@@ -14,7 +14,13 @@ import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
 } from "../store/session-title.js";
-import type { AskQuestionItem, MascotState, SessionState } from "../types/acp.js";
+import type {
+  AskQuestionItem,
+  MascotState,
+  PromptAttachments,
+  PromptImage,
+  SessionState,
+} from "../types/acp.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
@@ -65,7 +71,8 @@ export type AcpClientLike = Pick<
   | "setModel"
   | "setConfigOption"
   | "resolvePermission"
->;
+> &
+  Partial<Pick<AcpClient, "supportsImagePrompts">>;
 
 export interface AppProps {
   store: SessionStore;
@@ -73,6 +80,8 @@ export interface AppProps {
   workspaceRoot: string;
   /** Whether mouse-wheel scrolling is active (disabled via `--no-mouse`). */
   mouseEnabled?: boolean;
+  /** Clipboard image reader for Ctrl+V (injectable for tests). */
+  readClipboardImage?: () => Promise<PromptImage>;
 }
 
 function findPendingAskQuestions(
@@ -338,6 +347,7 @@ export function App({
   client,
   workspaceRoot,
   mouseEnabled = true,
+  readClipboardImage,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -401,7 +411,7 @@ export function App({
   }, [activeSessionId]);
 
   const handleSubmitPrompt = useCallback(
-    (text: string) => {
+    (text: string, attachments?: PromptAttachments) => {
       const slash = parseSlashCommand(text);
       if (slash?.name === "resume") {
         const filter = slash.args.trim() || undefined;
@@ -516,7 +526,10 @@ export function App({
       if (isTurnRunning) {
         return;
       }
-      void client.sendPrompt(activeSessionId, text).catch((error) => {
+      const sending = attachments
+        ? client.sendPrompt(activeSessionId, text, attachments)
+        : client.sendPrompt(activeSessionId, text);
+      void sending.catch((error) => {
         setBannerError(`Failed to send prompt: ${formatError(error)}`);
       });
     },
@@ -823,6 +836,9 @@ export function App({
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}
         onOpenPicker={handleOpenPicker}
+        imagesSupported={client.supportsImagePrompts?.() ?? false}
+        onAttachError={setBannerError}
+        {...(readClipboardImage ? { readClipboardImage } : {})}
       />
 
       <StatusLine

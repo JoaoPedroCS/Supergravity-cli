@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type AnyMessage,
+  type ContentBlock,
   type ClientConnection,
   type InitializeRequest,
   type InitializeResponse,
@@ -30,6 +31,7 @@ import type {
   AvailableThoughtLevel,
   PermissionContent,
   PermissionOption,
+  PromptAttachments,
   SessionState,
   SessionStatus,
   TurnUsage,
@@ -101,6 +103,7 @@ const SESSION_UPDATE_INTERNAL_METHOD = "_anti_friction/session_update";
 const DEFAULT_KILL_GRACE_MS = 2000;
 /** Upper bound on flushing `session/cancel` notifications during shutdown. */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
+export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -595,6 +598,8 @@ export class AcpClient {
   private readonly rehydratingSessions = new Set<string>();
   /** Sessions closed via `session/close`; crash recovery must never reload them. */
   private readonly closedSessions = new Set<string>();
+  /** Whether the running `agy acp` advertised `promptCapabilities.image`. */
+  private imagePromptsSupported = false;
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -755,7 +760,20 @@ export class AcpClient {
     await this.loadSessionInternal(sessionId, cwd);
   }
 
-  async sendPrompt(sessionId: string, text: string): Promise<void> {
+  /** True when `agy acp` advertised `promptCapabilities.image` at initialize. */
+  supportsImagePrompts(): boolean {
+    return this.imagePromptsSupported;
+  }
+
+  async sendPrompt(
+    sessionId: string,
+    text: string,
+    attachments: PromptAttachments = {},
+  ): Promise<void> {
+    const images = attachments.images ?? [];
+    if (images.length > 0 && !this.imagePromptsSupported) {
+      throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
+    }
     await this.waitForRecovery();
     const conn = this.requireConnection();
 
@@ -769,13 +787,21 @@ export class AcpClient {
       finishOnClose: resolveClosed,
     };
     this.activeTurns.set(sessionId, turnToken);
-    this.store.beginTurn(sessionId, text);
+    this.store.beginTurn(sessionId, attachments.displayText ?? text);
 
+    const prompt: ContentBlock[] = [
+      ...(text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : []),
+      ...images.map((image) => ({
+        type: "image" as const,
+        data: image.data,
+        mimeType: image.mimeType,
+      })),
+    ];
     const promptPromise = conn.agent.request<PromptResponse>(
       methods.agent.session.prompt,
       {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt,
       },
     );
     const mappedPrompt = promptPromise.then((response) => ({
@@ -1009,10 +1035,12 @@ export class AcpClient {
         clientCapabilities: {},
         clientInfo: { name: "anti-friction", version: "0.1.0" },
       };
-      await conn.agent.request<InitializeResponse>(
+      const initResponse = await conn.agent.request<InitializeResponse>(
         methods.agent.initialize,
         initRequest,
       );
+      this.imagePromptsSupported =
+        initResponse?.agentCapabilities?.promptCapabilities?.image === true;
       initialized = true;
     } catch (error) {
       if (this.child === child) {

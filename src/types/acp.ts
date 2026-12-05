@@ -71,6 +71,20 @@ export interface PermissionOption {
 }
 
 /** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
+/** An image attached to a prompt, sent as an ACP `image` content block. */
+export interface PromptImage {
+  /** Base64-encoded image bytes. */
+  data: string;
+  mimeType: string;
+}
+
+/** Extra prompt content beyond the plain text. */
+export interface PromptAttachments {
+  images?: PromptImage[];
+  /** What the transcript shows for the user turn (the input with its `[Image #N]` chips). */
+  displayText?: string;
+}
+
 export type PermissionContent =
   | { kind: "text"; text: string }
   | { kind: "diff"; path: string; oldText: string | null; newText: string };

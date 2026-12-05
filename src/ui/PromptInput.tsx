@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
-import type { AvailableCommand } from "../types/acp.js";
+import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
+import { readClipboardImage as readSystemClipboardImage } from "../input/clipboard.js";
 import {
   LOCAL_SLASH_COMMANDS,
   type PickerKind,
@@ -29,10 +30,27 @@ export interface PromptInputProps {
   accentColor?: string;
   /** Optional terminal column override (defaults to `useWindowSize().columns`). */
   columns?: number;
-  onSubmit: (text: string) => void;
+  /**
+   * Called with the prompt text. When images are attached, their `[Image #N]` chips are
+   * stripped from `text` and passed as `attachments` (with the chip text for the transcript).
+   */
+  onSubmit: (text: string, attachments?: PromptAttachments) => void;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenPicker: (kind: PickerKind) => void;
+  /** Whether `agy acp` accepts image content blocks (`promptCapabilities.image`). */
+  imagesSupported?: boolean;
+  /** Shows an attachment problem (no image, missing tool, unsupported) to the user. */
+  onAttachError?: (message: string) => void;
+  /** Clipboard image reader (injectable for tests). */
+  readClipboardImage?: () => Promise<PromptImage>;
+}
+
+export const IMAGES_UNSUPPORTED_NOTICE = "Images aren't supported by this agy version";
+
+interface ImageAttachment {
+  id: number;
+  image: PromptImage;
 }
 
 interface SlashSuggestion {
@@ -47,6 +65,8 @@ interface InputState {
   cursor: number;
   suggestionIndex: number;
   windowStart: number;
+  /** Images whose `[Image #N]` chips live in `value`. */
+  images: readonly ImageAttachment[];
 }
 
 const LOCAL_COMMANDS: readonly SlashSuggestion[] = LOCAL_SLASH_COMMANDS;
@@ -130,15 +150,49 @@ const EMPTY_STATE: InputState = {
   cursor: 0,
   suggestionIndex: 0,
   windowStart: 0,
+  images: [],
 };
 
 function insertAt(state: InputState, text: string): InputState {
   return {
+    ...state,
     value: state.value.slice(0, state.cursor) + text + state.value.slice(state.cursor),
     cursor: state.cursor + text.length,
     suggestionIndex: 0,
     windowStart: 0,
   };
+}
+
+function chipText(id: number): string {
+  return `[Image #${id}]`;
+}
+
+const CHIP_REGEX = /\[Image #(\d+)\] ?/g;
+const CHIP_BEFORE_CURSOR_REGEX = /\[Image #(\d+)\]$/;
+
+/** Insert an `[Image #N] ` chip at the cursor, numbering from 1 per prompt. */
+function attachImage(state: InputState, image: PromptImage): InputState {
+  const id = state.images.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  return {
+    ...insertAt(state, `${chipText(id)} `),
+    images: [...state.images, { id, image }],
+  };
+}
+
+/** Split the input into the text sent to agy (chips removed) and the attached images. */
+function collectAttachments(state: InputState): { text: string; images: PromptImage[] } {
+  const byId = new Map(state.images.map((item) => [item.id, item.image]));
+  const images: PromptImage[] = [];
+  const stripped = state.value.replace(CHIP_REGEX, (chip, id: string) => {
+    const image = byId.get(Number(id));
+    if (!image) {
+      return chip;
+    }
+    byId.delete(Number(id));
+    images.push(image);
+    return "";
+  });
+  return { text: images.length > 0 ? stripped.trim() : state.value, images };
 }
 
 /**
@@ -156,6 +210,9 @@ export function PromptInput({
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
+  imagesSupported = false,
+  onAttachError,
+  readClipboardImage = readSystemClipboardImage,
 }: PromptInputProps): React.JSX.Element {
   const effectiveBorderColor = disabled
     ? "gray"
@@ -206,6 +263,7 @@ export function PromptInput({
           cursor: current.cursor,
           suggestionIndex: 0,
           windowStart: 0,
+          images: current.images,
         });
         return;
       }
@@ -248,6 +306,7 @@ export function PromptInput({
             cursor: completed.length,
             suggestionIndex: 0,
             windowStart: 0,
+            images: [],
           });
           return;
         }
@@ -257,9 +316,13 @@ export function PromptInput({
         }
 
         if (current.value.trim().length > 0) {
-          const submitted = current.value;
+          const { text, images } = collectAttachments(current);
           commitState(EMPTY_STATE);
-          onSubmit(submitted);
+          if (images.length > 0) {
+            onSubmit(text, { images, displayText: current.value });
+          } else {
+            onSubmit(current.value);
+          }
         }
         return;
       }
@@ -277,6 +340,7 @@ export function PromptInput({
               cursor: completed.length,
               suggestionIndex: 0,
               windowStart: 0,
+              images: [],
             });
           }
         }
@@ -331,17 +395,49 @@ export function PromptInput({
       }
 
       if (key.backspace || key.delete) {
+        const beforeCursor = current.value.slice(0, current.cursor);
+        const chip = CHIP_BEFORE_CURSOR_REGEX.exec(beforeCursor);
+        const chipId = chip ? Number(chip[1]) : null;
+        if (chip && current.images.some((item) => item.id === chipId)) {
+          // Backspace right after a chip removes the whole chip and its image.
+          commitState({
+            ...current,
+            value: beforeCursor.slice(0, chip.index) + current.value.slice(current.cursor),
+            cursor: chip.index,
+            suggestionIndex: 0,
+            windowStart: 0,
+            images: current.images.filter((item) => item.id !== chipId),
+          });
+          return;
+        }
         if (current.cursor > 0) {
           const nextValue =
             current.value.slice(0, current.cursor - 1) +
             current.value.slice(current.cursor);
           commitState({
+            ...current,
             value: nextValue,
             cursor: current.cursor - 1,
             suggestionIndex: 0,
             windowStart: 0,
           });
         }
+        return;
+      }
+
+      if (key.ctrl && input === "v") {
+        if (!imagesSupported) {
+          onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
+          return;
+        }
+        void readClipboardImage().then(
+          (image) => {
+            commitState(attachImage(stateRef.current, image));
+          },
+          (error: unknown) => {
+            onAttachError?.(error instanceof Error ? error.message : String(error));
+          },
+        );
         return;
       }
 

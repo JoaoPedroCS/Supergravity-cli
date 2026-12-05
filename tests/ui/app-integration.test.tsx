@@ -1095,3 +1095,70 @@ describe("<App /> integration", () => {
     expect(withoutMouse).toContain(ENABLE_AUTOWRAP);
   });
 });
+
+describe("App image attachments", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("sends a Ctrl+V clipboard image with the prompt when agy supports images", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({ supportsImagePrompts: () => true });
+    const image = { data: "QUFB", mimeType: "image/png" };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          readClipboardImage: async () => image,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("what is this ");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    expect(instance.lastFrame() ?? "").toContain("[Image #1]");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(client.sendPrompt).toHaveBeenCalledWith("s-1", "what is this", {
+      images: [image],
+      displayText: "what is this [Image #1] ",
+    });
+  });
+
+  it("shows that images are unsupported when agy does not advertise them", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+    const readClipboardImage = vi.fn(async () => ({ data: "QUFB", mimeType: "image/png" }));
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          readClipboardImage,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    expect(readClipboardImage).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Images aren't supported by this agy version");
+  });
+});

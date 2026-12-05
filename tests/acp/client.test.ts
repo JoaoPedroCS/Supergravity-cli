@@ -1164,3 +1164,69 @@ describe("normalizePermissionContent", () => {
     expect(normalizePermissionContent(undefined)).toEqual([]);
   });
 });
+
+describe("AcpClient image prompts", () => {
+  async function startClient(agentCapabilities: Record<string, unknown> | undefined) {
+    const child = new FakeChildProcess();
+    const prompts: unknown[] = [];
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1, ...(agentCapabilities ? { agentCapabilities } : {}) });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, { sessionId: "s1" });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        prompts.push(msg.params?.prompt);
+        child.respond(msg.id, { stopReason: "end_turn" });
+      }
+    });
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+      killGraceMs: 30,
+    });
+    await client.start();
+    await client.createSession("/proj");
+    return { client, store, prompts };
+  }
+
+  it("reports image support only when agy advertises promptCapabilities.image", async () => {
+    const withImages = await startClient({ promptCapabilities: { image: true } });
+    expect(withImages.client.supportsImagePrompts()).toBe(true);
+    await withImages.client.stop();
+
+    const without = await startClient({ loadSession: true });
+    expect(without.client.supportsImagePrompts()).toBe(false);
+    await without.client.stop();
+  });
+
+  it("sends attached images as ACP image content blocks after the text, without wrapper text", async () => {
+    const { client, store, prompts } = await startClient({ promptCapabilities: { image: true } });
+    await client.sendPrompt("s1", "what is this?", {
+      images: [{ data: "AAAA", mimeType: "image/png" }],
+      displayText: "what is this? [Image #1]",
+    });
+    expect(prompts).toEqual([
+      [
+        { type: "text", text: "what is this?" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+      ],
+    ]);
+    // The transcript shows the chip the user saw in the input.
+    expect(store.getSession("s1")?.entries[0]?.text).toBe("what is this? [Image #1]");
+
+    await client.sendPrompt("s1", "", { images: [{ data: "BBBB", mimeType: "image/jpeg" }] });
+    expect(prompts[1]).toEqual([{ type: "image", data: "BBBB", mimeType: "image/jpeg" }]);
+    await client.stop();
+  });
+
+  it("refuses to send images when agy does not support them", async () => {
+    const { client, prompts } = await startClient(undefined);
+    await expect(
+      client.sendPrompt("s1", "x", { images: [{ data: "AAAA", mimeType: "image/png" }] }),
+    ).rejects.toThrow("Images aren't supported by this agy version");
+    expect(prompts).toEqual([]);
+    await client.stop();
+  });
+});
