@@ -1,0 +1,59 @@
+import React, { useEffect, useState } from "react";
+import { Box, Text } from "ink";
+import { MASCOT_FRAMES } from "./sprites.generated.js";
+import type { MascotState } from "../types/acp.js";
+
+const ANIMATION_INTERVAL_MS = 450;
+
+export interface MascotProps {
+  state: MascotState;
+}
+
+/**
+ * Determine whether the current terminal environment advertises 24-bit truecolor support.
+ */
+export function supportsTruecolor(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const colorterm = env.COLORTERM?.trim().toLowerCase();
+  return colorterm === "truecolor" || colorterm === "24bit";
+}
+
+/**
+ * Render the reactive pixel-art genie mascot for the active session's MascotState.
+ */
+export function Mascot({ state }: MascotProps): React.JSX.Element {
+  const entry = MASCOT_FRAMES[state] ?? MASCOT_FRAMES.idle;
+  const frames = supportsTruecolor() ? entry.truecolor : entry.ansi256;
+  const [frameIndex, setFrameIndex] = useState(0);
+
+  useEffect(() => {
+    setFrameIndex(0);
+    if (frames.length <= 1) {
+      return undefined;
+    }
+
+    const timer = setInterval(() => {
+      setFrameIndex((prev) => (prev + 1) % frames.length);
+    }, ANIMATION_INTERVAL_MS);
+
+    timer.unref?.();
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [state, frames.length]);
+
+  const activeFrame = frames[frameIndex % frames.length] ?? "";
+  const lines = activeFrame.split("\n");
+
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {lines.map((line, index) => (
+        <Text key={index} wrap="truncate">
+          {line}
+        </Text>
+      ))}
+    </Box>
+  );
+}
