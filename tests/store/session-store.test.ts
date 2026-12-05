@@ -1,0 +1,459 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  SessionStore,
+  mapStatusToBadge,
+  mapStatusToMascot,
+} from "../../src/store/session-store.js";
+import type {
+  PendingPermission,
+  SessionState,
+  SessionStatus,
+  TurnUsage,
+} from "../../src/types/acp.js";
+
+function makeSession(
+  sessionId: string,
+  overrides: Partial<SessionState> = {},
+): SessionState {
+  return {
+    sessionId,
+    cwd: `/workspace/${sessionId}`,
+    status: "idle",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+    ],
+    modeId: "default",
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "plan", name: "Plan" },
+    ],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("SessionStore", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("isolates background chunk updates from subscribeActive and throttles subscribeBadges by 150ms", () => {
+    vi.useFakeTimers();
+
+    const store = new SessionStore();
+    const active = makeSession("s-active");
+    const background = makeSession("s-bg", { title: "Background job" });
+
+    store.upsertSession(active);
+    store.upsertSession(background);
+    store.setActiveSession("s-active");
+
+    const activeListener = vi.fn();
+    const badgeListener = vi.fn();
+    const unsubActive = store.subscribeActive(activeListener);
+    const unsubBadges = store.subscribeBadges(badgeListener);
+
+    store.beginTurn("s-bg", "run tests");
+    store.applySessionUpdate("s-bg", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "Thinking... " },
+    });
+    store.applySessionUpdate("s-bg", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Chunk 1 " },
+    });
+    store.applySessionUpdate("s-bg", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Chunk 2" },
+    });
+
+    // Active stream listeners must never fire for background session updates.
+    expect(activeListener).not.toHaveBeenCalled();
+    // Badge notifications must be coalesced behind the 150ms trailing timer.
+    expect(badgeListener).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(149);
+    expect(badgeListener).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(badgeListener).toHaveBeenCalledTimes(1);
+
+    const bgState = store.getSession("s-bg");
+    expect(bgState?.status).toBe("thinking");
+    expect(bgState?.activeTurn?.text).toBe("Thinking... Chunk 1 Chunk 2");
+
+    // Subsequent background completion triggers another trailing 150ms window.
+    store.completeTurn("s-bg", "end_turn", { inputTokens: 100, outputTokens: 50 });
+    expect(activeListener).not.toHaveBeenCalled();
+    expect(badgeListener).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(150);
+    expect(badgeListener).toHaveBeenCalledTimes(2);
+
+    const badges = store.getBadgeSummaries();
+    expect(badges).toEqual([
+      {
+        sessionId: "s-active",
+        title: undefined,
+        cwd: "/workspace/s-active",
+        status: "idle",
+        badge: "Idle",
+        isActive: true,
+      },
+      {
+        sessionId: "s-bg",
+        title: "Background job",
+        cwd: "/workspace/s-bg",
+        status: "done",
+        badge: "Idle",
+        isActive: false,
+      },
+    ]);
+
+    // Active session updates notify subscribeActive synchronously.
+    store.beginTurn("s-active", "hello");
+    expect(activeListener).toHaveBeenCalledTimes(1);
+    store.applySessionUpdate("s-active", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "hi" },
+    });
+    expect(activeListener).toHaveBeenCalledTimes(2);
+
+    unsubActive();
+    unsubBadges();
+  });
+
+  it("handles ask_question lifecycle including restoreAskQuestionChoices and markAskQuestionAnswered", () => {
+    const questions = [
+      {
+        question: "Pick a color",
+        options: ["Red", "Blue"],
+        is_multi_select: false,
+      },
+    ];
+
+    // Path 1: dismiss with Esc -> restoreAskQuestionChoices()
+    const store1 = new SessionStore();
+    store1.upsertSession(makeSession("s1"));
+    store1.setActiveSession("s1");
+    store1.beginTurn("s1", "help me choose");
+
+    store1.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-ask-1",
+      name: "ask_question",
+      title: "Ask question",
+      args: { questions },
+    });
+    expect(store1.getActiveSession()?.status).toBe("working");
+
+    store1.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-ask-1",
+      status: "pending",
+    });
+    store1.applySessionUpdate("s1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Pick a color:\n- [1] Red\n- [2] Blue" },
+    });
+    store1.completeTurn("s1", "end_turn");
+
+    const waitingSession = store1.getActiveSession()!;
+    expect(waitingSession.status).toBe("waiting_input");
+    expect(waitingSession.activeTurn).toBeNull();
+    expect(waitingSession.entries).toHaveLength(2);
+    expect(waitingSession.entries[1]?.hideNumberedChoices).toBe(true);
+    expect(waitingSession.entries[1]?.toolCalls[0]).toMatchObject({
+      toolCallId: "tc-ask-1",
+      name: "ask_question",
+      status: "pending",
+      questions,
+    });
+
+    store1.restoreAskQuestionChoices("s1");
+    const restored = store1.getActiveSession()!;
+    expect(restored.status).toBe("idle");
+    expect(restored.entries[1]?.hideNumberedChoices).toBe(false);
+    expect(restored.entries[1]?.toolCalls[0]?.status).toBe("pending");
+
+    // Path 2: submit answer -> markAskQuestionAnswered() (supports rawInput.questions too)
+    const store2 = new SessionStore();
+    store2.upsertSession(makeSession("s2"));
+    store2.setActiveSession("s2");
+    store2.beginTurn("s2", "choose");
+    store2.applySessionUpdate("s2", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-ask-2",
+      name: "ask_question",
+      title: "Ask question",
+      status: "pending",
+      rawInput: { questions },
+    });
+    store2.completeTurn("s2", "end_turn");
+    expect(store2.getActiveSession()?.status).toBe("waiting_input");
+
+    store2.markAskQuestionAnswered("s2");
+    const answered = store2.getActiveSession()!;
+    expect(answered.status).not.toBe("waiting_input");
+    expect(answered.status).toBe("idle");
+    expect(answered.entries[1]?.toolCalls[0]?.status).toBe("answered");
+    expect(answered.entries[1]?.hideNumberedChoices).toBe(true);
+  });
+
+  it("does not enter waiting_input if ask_question has invalid or missing questions", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1"));
+    store.beginTurn("s1", "hi");
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-bad",
+      name: "ask_question",
+      title: "Ask question",
+      status: "pending",
+      args: { questions: [] },
+    });
+    store.completeTurn("s1", "end_turn");
+    expect(store.getSession("s1")?.status).toBe("done");
+    expect(store.getSession("s1")?.entries[1]?.hideNumberedChoices).toBeUndefined();
+  });
+
+  it("transitions in-flight sessions to interrupted on markAllInFlightInterrupted while leaving idle untouched", () => {
+    const store = new SessionStore();
+    const perm: PendingPermission = {
+      sessionId: "s-approval",
+      toolCallId: "tc-perm",
+      title: "Run rm",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    };
+
+    store.upsertSession(makeSession("s-thinking", { status: "thinking" }));
+    store.upsertSession(
+      makeSession("s-working", {
+        status: "working",
+        activeTurn: {
+          id: "turn-w",
+          role: "assistant",
+          text: "partial output",
+          toolCalls: [],
+        },
+      }),
+    );
+    store.upsertSession(makeSession("s-approval", { status: "idle" }));
+    store.setPendingPermission("s-approval", perm);
+    store.upsertSession(makeSession("s-idle", { status: "idle" }));
+    store.upsertSession(makeSession("s-waiting-input", { status: "waiting_input" }));
+    store.setActiveSession("s-idle");
+
+    const activeListener = vi.fn();
+    store.subscribeActive(activeListener);
+
+    const idleBefore = store.getSession("s-idle");
+    const interrupted = store.markAllInFlightInterrupted("agy acp exited unexpectedly");
+
+    expect(interrupted).toEqual(["s-thinking", "s-working", "s-approval"]);
+    // Active session was idle, so subscribeActive must not fire.
+    expect(activeListener).not.toHaveBeenCalled();
+
+    expect(store.getSession("s-thinking")?.status).toBe("interrupted");
+    expect(store.getSession("s-thinking")?.entries.at(-1)).toMatchObject({
+      role: "system",
+      text: "agy acp exited unexpectedly",
+    });
+
+    const workingAfter = store.getSession("s-working")!;
+    expect(workingAfter.status).toBe("interrupted");
+    expect(workingAfter.activeTurn).toBeNull();
+    expect(workingAfter.entries.map((e) => e.text)).toEqual([
+      "partial output",
+      "agy acp exited unexpectedly",
+    ]);
+
+    const approvalAfter = store.getSession("s-approval")!;
+    expect(approvalAfter.status).toBe("interrupted");
+    expect(approvalAfter.pendingPermission).toBeNull();
+
+    expect(store.getSession("s-idle")).toBe(idleBefore);
+    expect(store.getSession("s-waiting-input")?.status).toBe("waiting_input");
+  });
+
+  it("applies commands, usage, mode, config options, permissions, and errors accurately", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1"));
+    store.setActiveSession("s1");
+
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "goal", description: "Run goal", input: { hint: "task" } },
+      ],
+    });
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 14200,
+      size: 1048576,
+    });
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "current_mode_update",
+      currentModeId: "plan",
+    });
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "gemini-2.5-flash",
+          options: [
+            { value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+            { value: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+          ],
+        },
+        {
+          id: "thought_level",
+          category: "model_config",
+          name: "Thought Level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            {
+              group: "levels",
+              name: "Levels",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "session_info_update",
+      title: "Refactor store",
+    });
+
+    const s1 = store.getActiveSession()!;
+    // Metadata updates should not push an idle session into thinking.
+    expect(s1.status).toBe("idle");
+    expect(s1.availableCommands).toEqual([
+      { name: "goal", description: "Run goal", input: { hint: "task" } },
+    ]);
+    expect(s1.contextUsage).toEqual({ used: 14200, size: 1048576 });
+    expect(s1.modeId).toBe("plan");
+    expect(s1.modelId).toBe("gemini-2.5-flash");
+    expect(s1.thoughtLevel).toBe("high");
+    expect(s1.availableThoughtLevels).toEqual([
+      { value: "low", name: "Low", description: null },
+      { value: "high", name: "High", description: null },
+    ]);
+    expect(s1.title).toBe("Refactor store");
+
+    // Tool call + permission + completion with usage
+    store.beginTurn("s1", "edit file");
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-1",
+      name: "write_file",
+      title: "Write file",
+      status: "in_progress",
+      rawInput: { path: "foo.ts" },
+    });
+    expect(store.getActiveSession()?.status).toBe("working");
+
+    const req: PendingPermission = {
+      sessionId: "s1",
+      toolCallId: "tc-1",
+      title: "Write foo.ts",
+      options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+    };
+    store.setPendingPermission("s1", req);
+    expect(store.getActiveSession()?.status).toBe("waiting_approval");
+
+    store.setPendingPermission("s1", null);
+    expect(store.getActiveSession()?.status).toBe("working");
+
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-1",
+      status: "completed",
+      rawOutput: { ok: true },
+    });
+    expect(store.getActiveSession()?.status).toBe("thinking");
+
+    const usage: TurnUsage = { inputTokens: 1200, outputTokens: 340, totalTokens: 1540 };
+    store.completeTurn("s1", "end_turn", usage);
+    expect(store.getActiveSession()?.status).toBe("done");
+    expect(store.getActiveSession()?.turnUsage).toEqual(usage);
+
+    store.setSessionError("s1", "session/load failed");
+    expect(store.getActiveSession()?.status).toBe("error");
+    expect(store.getActiveSession()?.errorMessage).toBe("session/load failed");
+  });
+
+  it("maintains snapshot identity stability and handles removeSession fallback", () => {
+    const store = new SessionStore();
+    expect(store.getActiveSession()).toBeNull();
+    expect(store.listSessions()).toEqual([]);
+    expect(store.getBadgeSummaries()).toEqual([]);
+
+    store.upsertSession(makeSession("s1"));
+    store.upsertSession(makeSession("s2"));
+    store.setActiveSession("s1");
+
+    const snap1 = store.getActiveSession();
+    const snap2 = store.getActiveSession();
+    expect(snap1).toBe(snap2);
+
+    const badges1 = store.getBadgeSummaries();
+    const badges2 = store.getBadgeSummaries();
+    expect(badges1).toBe(badges2);
+
+    store.removeSession("s1");
+    expect(store.getActiveSession()?.sessionId).toBe("s2");
+    expect(store.listSessions()).toHaveLength(1);
+
+    store.removeSession("s2");
+    expect(store.getActiveSession()).toBeNull();
+    expect(store.listSessions()).toEqual([]);
+  });
+
+  it("maps every SessionStatus to badge and mascot states", () => {
+    const badgeCases: Array<[SessionStatus, ReturnType<typeof mapStatusToBadge>]> = [
+      ["idle", "Idle"],
+      ["done", "Idle"],
+      ["thinking", "Working"],
+      ["working", "Working"],
+      ["waiting_approval", "Needs Approval"],
+      ["waiting_input", "Needs Input"],
+      ["interrupted", "Interrupted"],
+      ["error", "Error"],
+    ];
+    for (const [status, expected] of badgeCases) {
+      expect(mapStatusToBadge(status)).toBe(expected);
+    }
+
+    expect(mapStatusToMascot("idle")).toBe("idle");
+    expect(mapStatusToMascot("thinking")).toBe("thinking");
+    expect(mapStatusToMascot("working")).toBe("working");
+    expect(mapStatusToMascot("waiting_approval")).toBe("waiting_approval");
+    expect(mapStatusToMascot("waiting_input")).toBe("waiting_input");
+    expect(mapStatusToMascot("done")).toBe("done");
+    expect(mapStatusToMascot("error")).toBe("error");
+    expect(mapStatusToMascot("interrupted")).toBe("error");
+  });
+});
