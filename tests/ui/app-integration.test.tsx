@@ -474,6 +474,65 @@ describe("<App /> integration", () => {
     });
   });
 
+  it("a failed model change shows an error without erroring the session or orphaning a pending permission", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      setModel: vi.fn(async () => {
+        throw new Error("model unavailable");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    // A permission request arrives while the picker is open.
+    await act(async () => {
+      store.setPendingPermission("s-1", {
+        sessionId: "s-1",
+        toolCallId: "tc-perm-3",
+        title: "Edit file",
+        name: "edit_file",
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      });
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+
+    expect(client.setModel).toHaveBeenCalledWith("s-1", "gemini-2.5-flash");
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Failed to change model: model unavailable");
+    expect(store.getSession("s-1")?.status).toBe("waiting_approval");
+    expect(store.getSession("s-1")?.pendingPermission?.toolCallId).toBe("tc-perm-3");
+    expect(frame).toContain("Allow once");
+    expect(client.resolvePermission).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(client.resolvePermission).toHaveBeenCalledWith("s-1", {
+      outcome: "selected",
+      optionId: "allow-once",
+    });
+  });
+
   it("opens SessionSwitcher on left arrow and loads listSessions filtered by workspaceRoot", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());

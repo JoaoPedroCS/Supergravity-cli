@@ -815,6 +815,8 @@ export class AcpClient {
         this.store.completeTurn(sessionId, "cancelled");
         return;
       }
+      // Never drop a pending permission from the store without settling it.
+      this.resolvePermission(sessionId, { outcome: "cancelled" });
       this.store.setSessionError(sessionId, formatErrorMessage(error));
       throw error;
     } finally {

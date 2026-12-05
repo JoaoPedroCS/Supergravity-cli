@@ -242,7 +242,7 @@ export function App({
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
-  const [switcherError, setSwitcherError] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState<string | null>(null);
 
   const pendingAskQuestions = useMemo(
     () => findPendingAskQuestions(activeSession),
@@ -267,7 +267,7 @@ export function App({
       if (!activeSessionId || isTurnRunning) {
         return;
       }
-      setSwitcherError(null);
+      setBannerError(null);
       void client.sendPrompt(activeSessionId, text).catch(() => {});
     },
     [client, activeSessionId, isTurnRunning],
@@ -277,18 +277,18 @@ export function App({
     if (!activeSessionId) {
       return;
     }
-    setSwitcherError(null);
+    setBannerError(null);
     void client.cancelTurn(activeSessionId).catch(() => {});
   }, [client, activeSessionId]);
 
   const handleOpenSwitcher = useCallback(() => {
-    setSwitcherError(null);
+    setBannerError(null);
     setActivePicker(null);
     setSwitcherOpen(true);
   }, []);
 
   const handleCloseSwitcher = useCallback(() => {
-    setSwitcherError(null);
+    setBannerError(null);
     setSwitcherOpen(false);
   }, []);
 
@@ -297,7 +297,7 @@ export function App({
       if (!activeSessionId) {
         return;
       }
-      setSwitcherError(null);
+      setBannerError(null);
       setSwitcherOpen(false);
       setActivePicker(kind);
     },
@@ -305,27 +305,29 @@ export function App({
   );
 
   const handleClosePicker = useCallback(() => {
-    setSwitcherError(null);
+    setBannerError(null);
     setActivePicker(null);
   }, []);
 
   const handleSelectModel = useCallback(
     (modelId: string) => {
-      setSwitcherError(null);
+      setBannerError(null);
       setActivePicker(null);
       if (!activeSessionId) {
         return;
       }
+      // A failed switch is reported in the banner only: the session keeps its
+      // state, so a pending permission stays on screen and can still be answered.
       void client.setModel(activeSessionId, modelId).catch((error) => {
-        store.setSessionError(activeSessionId, formatError(error));
+        setBannerError(`Failed to change model: ${formatError(error)}`);
       });
     },
-    [client, store, activeSessionId],
+    [client, activeSessionId],
   );
 
   const handleSelectConfig = useCallback(
     (configId: string, value: string) => {
-      setSwitcherError(null);
+      setBannerError(null);
       setActivePicker(null);
       if (!activeSessionId) {
         return;
@@ -333,10 +335,10 @@ export function App({
       void client
         .setConfigOption(activeSessionId, configId, value)
         .catch((error) => {
-          store.setSessionError(activeSessionId, formatError(error));
+          setBannerError(`Failed to change ${configId}: ${formatError(error)}`);
         });
     },
-    [client, store, activeSessionId],
+    [client, activeSessionId],
   );
 
   const handlePermissionSelect = useCallback(
@@ -344,7 +346,7 @@ export function App({
       if (!activeSessionId) {
         return;
       }
-      setSwitcherError(null);
+      setBannerError(null);
       client.resolvePermission(activeSessionId, {
         outcome: "selected",
         optionId,
@@ -357,7 +359,7 @@ export function App({
     if (!activeSessionId) {
       return;
     }
-    setSwitcherError(null);
+    setBannerError(null);
     client.resolvePermission(activeSessionId, { outcome: "cancelled" });
     void client.cancelTurn(activeSessionId).catch(() => {});
   }, [client, activeSessionId]);
@@ -367,7 +369,7 @@ export function App({
       if (!activeSessionId) {
         return;
       }
-      setSwitcherError(null);
+      setBannerError(null);
       store.markAskQuestionAnswered(activeSessionId);
       void client.sendPrompt(activeSessionId, answerText).catch(() => {});
     },
@@ -378,16 +380,16 @@ export function App({
     if (!activeSessionId) {
       return;
     }
-    setSwitcherError(null);
+    setBannerError(null);
     store.restoreAskQuestionChoices(activeSessionId);
   }, [store, activeSessionId]);
 
   if (!activeSession) {
     return (
       <Box flexDirection="column" width={columns} height={rows}>
-        {switcherError ? (
+        {bannerError ? (
           <Box borderStyle="round" borderColor="red" paddingX={1}>
-            <Text color="red">Error: {switcherError}</Text>
+            <Text color="red">Error: {bannerError}</Text>
           </Box>
         ) : null}
         {switcherOpen ? (
@@ -397,7 +399,7 @@ export function App({
             workspaceRoot={workspaceRoot}
             activeSessionId={null}
             onClose={handleCloseSwitcher}
-            onError={setSwitcherError}
+            onError={setBannerError}
           />
         ) : (
           <Box
@@ -438,9 +440,9 @@ export function App({
     <Box flexDirection="column" width={columns} height={rows}>
       <Header session={activeSession} />
 
-      {switcherError ? (
+      {bannerError ? (
         <Box borderStyle="round" borderColor="red" paddingX={1}>
-          <Text color="red">Error: {switcherError}</Text>
+          <Text color="red">Error: {bannerError}</Text>
         </Box>
       ) : null}
 
@@ -459,7 +461,7 @@ export function App({
           workspaceRoot={workspaceRoot}
           activeSessionId={activeSession.sessionId}
           onClose={handleCloseSwitcher}
-          onError={setSwitcherError}
+          onError={setBannerError}
         />
       ) : activePicker !== null ? (
         <ConfigPicker
