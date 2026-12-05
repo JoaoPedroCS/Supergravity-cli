@@ -16,6 +16,8 @@ export const HEADER_COMPACT_ROWS = 4;
 
 export interface HeaderProps {
   session: SessionState;
+  /** Local title override (e.g. from `/rename`), taking precedence over ACP/prompt titles. */
+  overrideTitle?: string;
   /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
   /** Render a compact 2-line text-only header when vertical space is tight. */
@@ -51,6 +53,7 @@ export function computeFullHeaderRows(
  */
 export function Header({
   session,
+  overrideTitle,
   showMascot = true,
   compact = false,
 }: HeaderProps): React.JSX.Element {
@@ -69,6 +72,7 @@ export function Header({
     sessionId: session.sessionId,
     title: session.title,
     firstPrompt: getFirstUserPrompt(session.entries),
+    overrideTitle,
   });
 
   if (compact) {

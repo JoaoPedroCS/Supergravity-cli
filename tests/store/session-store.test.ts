@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import {
   SessionStore,
   mapStatusToBadge,
@@ -635,5 +639,53 @@ describe("SessionStore", () => {
       sessionId: "0b720136-543b-4c7d-9b3e-1234567890ab",
       firstPrompt: "Fix header title",
     });
+  });
+
+  it("stores and persists local session title overrides, notifies listeners, and updates badges (#33)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-store-meta-"));
+    const metaPath = path.join(tmpDir, "sessions.json");
+    try {
+      const metaStore = createLocalSessionMetaStore(metaPath);
+      const store = new SessionStore({ localMetaStore: metaStore });
+      store.upsertSession(makeSession("s-1", { title: "Original" }));
+      store.upsertSession(makeSession("s-2", { title: "Background" }));
+      store.setActiveSession("s-1");
+
+      const activeListener = vi.fn();
+      const localMetaListener = vi.fn();
+      store.subscribeActive(activeListener);
+      store.subscribeLocalMeta(localMetaListener);
+
+      const metaBefore = store.getAllLocalMeta();
+      expect(store.getAllLocalMeta()).toBe(metaBefore);
+
+      store.setSessionLocalTitle("s-1", "  My Custom Title  ");
+      expect(localMetaListener).toHaveBeenCalledTimes(1);
+      expect(activeListener).toHaveBeenCalledTimes(1);
+      expect(store.getSessionLocalMeta("s-1")).toEqual({ title: "My Custom Title" });
+      expect(store.getAllLocalMeta()).not.toBe(metaBefore);
+      expect(store.getBadgeSummaries()[0]).toMatchObject({
+        sessionId: "s-1",
+        overrideTitle: "My Custom Title",
+      });
+
+      // Background local title update notifies localMetaListener without firing activeListener.
+      store.setSessionLocalTitle("s-2", "BG Renamed");
+      expect(localMetaListener).toHaveBeenCalledTimes(2);
+      expect(activeListener).toHaveBeenCalledTimes(1);
+
+      // Fresh store backed by the same sessions.json sees persisted titles immediately.
+      const reloadedStore = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      expect(reloadedStore.getSessionLocalMeta("s-1")).toEqual({
+        title: "My Custom Title",
+      });
+      expect(reloadedStore.getSessionLocalMeta("s-2")).toEqual({
+        title: "BG Renamed",
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

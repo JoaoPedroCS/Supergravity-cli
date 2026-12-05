@@ -160,7 +160,8 @@ describe("PromptInput", () => {
     expect(frame).toContain("/model");
     expect(frame).toContain("/mode");
     expect(frame).toContain("/thought");
-    expect(frame).toContain("/goal");
+    expect(frame).toContain("/rename <name>");
+    expect(frame).toContain("↓ 2 more");
 
     await act(async () => {
       instance.stdin.write("go");

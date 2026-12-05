@@ -1,6 +1,10 @@
 import React, { act } from "react";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
+import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
@@ -238,6 +242,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/model");
     expect(helpText).toContain("/mode");
     expect(helpText).toContain("/thought");
+    expect(helpText).toContain("/rename <name>");
     expect(helpText).toContain("/usage");
     expect(helpText).toContain("/help");
     expect(helpText).toContain("/compact");
@@ -318,5 +323,214 @@ describe("/usage (#20)", () => {
     expect(text).toContain("150 thought");
     expect(text).toContain("25k / 100k (25%)");
     expect(text.toLowerCase()).toContain("quota");
+  });
+});
+
+describe("/rename (#33)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("shows usage for bare /rename without calling sendPrompt or changing title", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "Initial Title" }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    // Submit bare "/rename " (with trailing space so PromptInput submits instead of completing).
+    await act(async () => {
+      instance.stdin.write("/rename ");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(store.getSessionLocalMeta("s-1")).toBeUndefined();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Usage: /rename <name>");
+    expect(frame).toContain("Initial Title");
+  });
+
+  it("completes '/ren' + Enter to '/rename ' in the input bar instead of sending partial text", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "Initial" }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/ren");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /rename ");
+
+    await act(async () => {
+      instance.stdin.write("Sprint 42");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Sprint 42");
+    expect(store.getSessionLocalMeta("s-1")).toEqual({ title: "Sprint 42" });
+  });
+
+  it("renames locally, persists to sessions.json, and renders everywhere across restarts", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-rename-app-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      const sessionUuid = "0b720136-543b-4c7d-9b3e-1234567890ab";
+      const pastUuid = "99999999-aaaa-bbbb-cccc-dddddddddddd";
+      store.upsertSession(makeSession({ sessionId: sessionUuid, title: sessionUuid }));
+      store.setActiveSession(sessionUuid);
+
+      const client = makeMockClient({
+        listSessions: vi.fn(async () => [
+          {
+            sessionId: pastUuid,
+            cwd: "/workspace/app",
+            title: pastUuid,
+            updatedAt: "2026-12-05T02:00:00Z",
+          },
+        ]),
+      });
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/rename Auth Overhaul");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      const headerFrame = instance.lastFrame() ?? "";
+      expect(headerFrame).toContain("Auth Overhaul");
+      expect(headerFrame).toContain('Renamed session to "Auth Overhaul".');
+
+      // Open SessionSwitcher (Left arrow on empty input) and verify Open Sessions shows it.
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(instance.lastFrame() ?? "").toContain("Auth Overhaul");
+
+      await act(async () => {
+        instance.unmount();
+      });
+
+      // Fresh SessionStore + App reading from the same sessions.json sees it in Resume Past Session
+      // and in Header once resumed.
+      const store2 = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store2.upsertSession(makeSession({ sessionId: "s-fresh", title: "Fresh" }));
+      store2.setActiveSession("s-fresh");
+
+      const client2 = makeMockClient({
+        listSessions: vi.fn(async () => [
+          {
+            sessionId: sessionUuid,
+            cwd: "/workspace/app",
+            title: sessionUuid,
+            updatedAt: "2026-12-05T03:00:00Z",
+          },
+        ]),
+        loadSession: vi.fn(async (id: string, cwd: string) => {
+          store2.upsertSession(makeSession({ sessionId: id, cwd, title: id }));
+        }),
+      });
+
+      let instance2!: ReturnType<typeof render>;
+      await act(async () => {
+        instance2 = render(
+          React.createElement(App, {
+            store: store2,
+            client: client2,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      // Open SessionSwitcher -> Resume Past Session must show "Auth Overhaul" instead of UUID.
+      await act(async () => {
+        instance2.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const switcherFrame = instance2.lastFrame() ?? "";
+      expect(switcherFrame).toContain("Resume Past Session");
+      expect(switcherFrame).toContain("Auth Overhaul");
+      expect(switcherFrame).not.toContain(sessionUuid);
+
+      // Navigate down past Open Sessions (s-fresh) + New Session to the past session and press Enter.
+      await act(async () => {
+        instance2.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance2.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance2.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const resumedHeaderFrame = instance2.lastFrame() ?? "";
+      expect(resumedHeaderFrame).toContain("Auth Overhaul");
+      expect(resumedHeaderFrame).not.toContain(sessionUuid);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

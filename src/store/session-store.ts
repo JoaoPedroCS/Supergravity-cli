@@ -18,10 +18,19 @@ import type {
   TurnUsage,
 } from "../types/acp.js";
 import { getFirstUserPrompt } from "./session-title.js";
+import type {
+  LocalSessionMetaStore,
+  SessionLocalMeta,
+  SessionLocalMetaMap,
+} from "./local-session-meta.js";
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
   badgeThrottleMs?: number;
+  /** Optional persistent local metadata store (`sessions.json`). Defaults to in-memory only. */
+  localMetaStore?: LocalSessionMetaStore;
+  /** Optional initial local metadata overrides (used when no `localMetaStore` is provided). */
+  initialLocalMeta?: SessionLocalMetaMap;
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
@@ -437,15 +446,56 @@ export class SessionStore {
   private readonly sessions = new Map<string, SessionState>();
   private readonly activeListeners = new Set<() => void>();
   private readonly badgeListeners = new Set<() => void>();
+  private readonly localMetaListeners = new Set<() => void>();
   private readonly badgeThrottleMs: number;
+  private readonly localMetaStore?: LocalSessionMetaStore;
 
   private activeSessionId: string | null = null;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
+  private localMeta: SessionLocalMetaMap;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private nextEntrySeq = 1;
 
   constructor(options: SessionStoreOptions = {}) {
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
+    this.localMetaStore = options.localMetaStore;
+    this.localMeta = options.localMetaStore
+      ? { ...options.localMetaStore.getAll() }
+      : options.initialLocalMeta
+        ? { ...options.initialLocalMeta }
+        : {};
+  }
+
+  getSessionLocalMeta(sessionId: string): SessionLocalMeta | undefined {
+    return this.localMeta[sessionId];
+  }
+
+  getAllLocalMeta(): SessionLocalMetaMap {
+    return this.localMeta;
+  }
+
+  setSessionLocalTitle(sessionId: string, title: string): void {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (this.localMetaStore) {
+      this.localMeta = this.localMetaStore.setSessionTitleOverride(sessionId, trimmed);
+    } else {
+      this.localMeta = {
+        ...this.localMeta,
+        [sessionId]: {
+          ...this.localMeta[sessionId],
+          title: trimmed,
+        },
+      };
+    }
+    this.invalidateBadges();
+    this.emitLocalMeta();
+    if (sessionId === this.activeSessionId) {
+      this.emitActive();
+    }
+    this.scheduleBadgeEmit();
   }
 
   getActiveSession(): SessionState | null {
@@ -467,9 +517,11 @@ export class SessionStore {
     if (this.cachedBadgeSummaries === null) {
       this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
         const firstPrompt = getFirstUserPrompt(session.entries);
+        const overrideTitle = this.localMeta[session.sessionId]?.title;
         return {
           sessionId: session.sessionId,
           title: session.title,
+          ...(overrideTitle !== undefined ? { overrideTitle } : {}),
           ...(firstPrompt !== undefined ? { firstPrompt } : {}),
           cwd: session.cwd,
           status: session.status,
@@ -928,6 +980,13 @@ export class SessionStore {
     };
   }
 
+  subscribeLocalMeta(listener: () => void): () => void {
+    this.localMetaListeners.add(listener);
+    return () => {
+      this.localMetaListeners.delete(listener);
+    };
+  }
+
   dispose(): void {
     if (this.badgeTimer !== null) {
       clearTimeout(this.badgeTimer);
@@ -935,6 +994,7 @@ export class SessionStore {
     }
     this.activeListeners.clear();
     this.badgeListeners.clear();
+    this.localMetaListeners.clear();
   }
 
   private prepareActiveTurn(
@@ -986,6 +1046,12 @@ export class SessionStore {
 
   private emitActive(): void {
     for (const listener of [...this.activeListeners]) {
+      listener();
+    }
+  }
+
+  private emitLocalMeta(): void {
+    for (const listener of [...this.localMetaListeners]) {
       listener();
     }
   }

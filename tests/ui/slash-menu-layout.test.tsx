@@ -105,6 +105,12 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
+    // Scroll down 8 times to bring /finishing-a-development-branch into view alongside /model and /usage.
+    for (let i = 0; i < 8; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
 
     const boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     const contentRows = boxLines.slice(1, -1);
@@ -144,7 +150,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     let boxText = extractSuggestionBoxLines(instance.lastFrame() ?? "").join("\n");
     expect(boxText).not.toContain("Choose merge, PR, or cleanup.");
 
-    // Navigate down 7 times to highlight /finishing-a-development-branch.
+    // Navigate down once to highlight /new, then 7 more times to highlight /finishing-a-development-branch.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    expect(extractSuggestionBoxLines(instance.lastFrame() ?? "").join("\n")).toContain(
+      "for /clear)",
+    );
+
     for (let i = 0; i < 7; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
@@ -171,13 +184,13 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       expect(cont.slice(0, 30)).toBe(`│ ${" ".repeat(28)}`);
     }
 
-    // Previously highlighted /clear collapses back to 1 truncated line.
-    const clearRows = highlightedBoxLines.filter((line) =>
-      line.includes("/clear"),
+    // Previously highlighted /new collapses back to 1 truncated line.
+    const newRows = highlightedBoxLines.filter((line) =>
+      line.includes("/new"),
     );
-    expect(clearRows).toHaveLength(1);
-    expect(clearRows[0]).toContain("…");
-    expect(highlightedText).not.toContain("(alias: /new)");
+    expect(newRows).toHaveLength(1);
+    expect(newRows[0]).toContain("…");
+    expect(highlightedText).not.toContain("(alias for /clear)");
   });
 
   it("caps visible items at 8 and scrolls smoothly with dim ↑/↓ N more hints (#25)", async () => {
@@ -187,10 +200,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 7 local + 5 test commands = 12 total -> 8 visible, 4 below.
+    // 8 local + 5 test commands = 13 total -> 8 visible, 5 below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 4 more");
+    expect(boxLines.join("\n")).toContain("↓ 5 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -202,16 +215,16 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 4 more");
+    expect(boxLines.join("\n")).toContain("↓ 5 more");
 
-    // Move down once more to index 8 (/compact): window scrolls by 1 row.
+    // Move down once more to index 8 (/finishing-a-development-branch): window scrolls by 1 row.
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 3 more");
-    expect(boxLines.join("\n")).toContain("❯ /compact");
+    expect(boxLines.join("\n")).toContain("↓ 4 more");
+    expect(boxLines.join("\n")).toContain("❯ /finishing-a-developmen…");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up once to index 7: window stays at [1..8] without jumping back.
@@ -220,7 +233,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 3 more");
+    expect(boxLines.join("\n")).toContain("↓ 4 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -231,7 +244,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 4 more");
+    expect(boxLines.join("\n")).toContain("↓ 5 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -239,7 +252,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 4 more");
+    expect(boxLines.join("\n")).toContain("↑ 5 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -269,7 +282,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 7; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -280,13 +293,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │   /clear                    Start a fresh session in this workspace (alias:… │
+      │ ↑ 1 more                                                                     │
       │   /new                      Start a fresh session in this workspace (alias … │
       │   /model                    Switch ACP model                                 │
       │   /mode                     Switch ACP mode                                  │
       │   /thought                  Switch thinking level                            │
       │   /usage                    Show session token totals and context usage      │
       │   /help                     Show available commands and shortcuts            │
+      │   /rename <name>            Rename the current session locally               │
       │ ❯ /finishing-a-developmen…  Use when implementation is complete, all tests   │
       │                             pass, and you need to decide how to integrate    │
       │                             the work.                                        │
@@ -302,13 +316,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │   /clear                           Start a fresh session in this workspace (alias: /new)                             │
+      │ ↑ 1 more                                                                                                             │
       │   /new                             Start a fresh session in this workspace (alias for /clear)                        │
       │   /model                           Switch ACP model                                                                  │
       │   /mode                            Switch ACP mode                                                                   │
       │   /thought                         Switch thinking level                                                             │
       │   /usage                           Show session token totals and context usage                                       │
       │   /help                            Show available commands and shortcuts                                             │
+      │   /rename <name>                   Rename the current session locally                                                │
       │ ❯ /finishing-a-development-branch  Use when implementation is complete, all tests pass, and you need to decide how   │
       │                                    to integrate the work.                                                            │
       │                                    Choose merge, PR, or cleanup.                                                     │

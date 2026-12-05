@@ -391,4 +391,30 @@ describe("header mascot protection and compact fallback (#42)", () => {
     expect(titledFrame).toContain("Auth refactor");
     expect(titledFrame).not.toContain("Refactor the authentication");
   });
+
+  it("displays overrideTitle over ACP title and firstPrompt in both full and compact headers (#33)", async () => {
+    const { Header } = await import("../../src/ui/Header.js");
+    for (const compact of [false, true]) {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(Header, {
+            session: makeSession({
+              sessionId: "s-1",
+              title: "Original ACP Title",
+            }),
+            overrideTitle: "Local Custom Name",
+            showMascot: false,
+            compact,
+          }),
+        );
+      });
+      const frame = inst.lastFrame() ?? "";
+      expect(frame).toContain("Local Custom Name");
+      expect(frame).not.toContain("Original ACP Title");
+      await act(async () => {
+        inst.unmount();
+      });
+    }
+  });
 });

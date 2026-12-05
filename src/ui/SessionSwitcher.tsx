@@ -9,6 +9,7 @@ import {
   MASCOT_FULL_ROWS,
   MASCOT_SMALL_ROWS,
 } from "../mascot/sprites.generated.js";
+import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 
@@ -16,6 +17,7 @@ export interface PastSessionSummary {
   sessionId: string;
   cwd: string;
   title?: string;
+  overrideTitle?: string;
   updatedAt?: string;
 }
 
@@ -23,6 +25,8 @@ export interface SessionSwitcherProps {
   badges: BadgeSummary[];
   activeSessionId: string | null;
   pastSessions: PastSessionSummary[];
+  /** Optional local per-session metadata overrides (`sessions.json`). */
+  localMeta?: SessionLocalMetaMap;
   /** Mascot mood/animation state (defaults to `"idle"`). */
   mascotState?: MascotState;
   /** Optional terminal columns override (defaults to `useWindowSize().columns`). */
@@ -108,6 +112,7 @@ export function SessionSwitcher({
   badges,
   activeSessionId,
   pastSessions,
+  localMeta,
   mascotState = "idle",
   columns,
   rows,
@@ -279,6 +284,7 @@ export function SessionSwitcher({
                 sessionId: badge.sessionId,
                 title: badge.title,
                 firstPrompt: badge.firstPrompt,
+                overrideTitle: localMeta?.[badge.sessionId]?.title ?? badge.overrideTitle,
               });
               const isPendingRemove =
                 pendingRemoveSessionId === badge.sessionId;
@@ -337,6 +343,8 @@ export function SessionSwitcher({
               const displayTitle = resolveSessionDisplayTitle({
                 sessionId: session.sessionId,
                 title: session.title,
+                overrideTitle:
+                  localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
               });
 
               return (

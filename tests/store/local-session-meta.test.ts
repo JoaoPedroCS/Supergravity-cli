@@ -1,0 +1,163 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createLocalSessionMetaStore,
+  loadSessionMeta,
+  resolveSessionsMetaPath,
+  saveSessionMeta,
+} from "../../src/store/local-session-meta.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "af-meta-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("local-session-meta", () => {
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("resolveSessionsMetaPath", () => {
+    it("uses XDG_STATE_HOME when non-empty and absolute", () => {
+      expect(
+        resolveSessionsMetaPath(
+          { XDG_STATE_HOME: "  /custom/state  ", HOME: "/home/alice" },
+          "/home/bob",
+        ),
+      ).toBe(path.join("/custom/state", "anti-friction", "sessions.json"));
+    });
+
+    it("falls back to ~/.local/state/anti-friction/sessions.json when XDG_STATE_HOME is unset, blank, or relative", () => {
+      expect(resolveSessionsMetaPath({}, "/home/alice")).toBe(
+        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+      );
+      expect(
+        resolveSessionsMetaPath({ XDG_STATE_HOME: "   " }, "/home/alice"),
+      ).toBe(
+        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+      );
+      expect(
+        resolveSessionsMetaPath({ XDG_STATE_HOME: "relative/state" }, "/home/alice"),
+      ).toBe(
+        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+      );
+      expect(resolveSessionsMetaPath({ HOME: "/home/env-alice" })).toBe(
+        path.join(
+          "/home/env-alice",
+          ".local",
+          "state",
+          "anti-friction",
+          "sessions.json",
+        ),
+      );
+    });
+  });
+
+  describe("loadSessionMeta", () => {
+    it("returns {} when file is missing, empty, or malformed JSON", () => {
+      const dir = makeTempDir();
+      expect(loadSessionMeta(path.join(dir, "missing.json"))).toEqual({});
+
+      const emptyFile = path.join(dir, "empty.json");
+      fs.writeFileSync(emptyFile, "   \n", "utf8");
+      expect(loadSessionMeta(emptyFile)).toEqual({});
+
+      const corruptFile = path.join(dir, "corrupt.json");
+      fs.writeFileSync(corruptFile, "{not valid json", "utf8");
+      expect(loadSessionMeta(corruptFile)).toEqual({});
+
+      const arrayFile = path.join(dir, "array.json");
+      fs.writeFileSync(arrayFile, '["bad"]', "utf8");
+      expect(loadSessionMeta(arrayFile)).toEqual({});
+    });
+
+    it("filters invalid entries and non-string fields while keeping valid title and color", () => {
+      const dir = makeTempDir();
+      const file = path.join(dir, "sessions.json");
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          "s-valid": { title: "Auth work", color: "cyan" },
+          "s-title-only": { title: "Bugfix", color: 123 },
+          "s-empty": { title: "   " },
+          "s-bad-entry": "not-an-object",
+          "s-array": ["nope"],
+        }),
+        "utf8",
+      );
+
+      expect(loadSessionMeta(file)).toEqual({
+        "s-valid": { title: "Auth work", color: "cyan" },
+        "s-title-only": { title: "Bugfix" },
+      });
+    });
+  });
+
+  describe("saveSessionMeta", () => {
+    it("creates parent directory with 0700 and writes file atomically with 0600 permissions", () => {
+      const root = makeTempDir();
+      const targetDir = path.join(root, "nested", "anti-friction");
+      const targetFile = path.join(targetDir, "sessions.json");
+
+      saveSessionMeta(
+        {
+          "s-1": { title: "First session", color: "green" },
+        },
+        targetFile,
+      );
+
+      expect(fs.statSync(targetDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(targetFile).mode & 0o777).toBe(0o600);
+      expect(fs.readdirSync(targetDir)).toEqual(["sessions.json"]);
+      expect(loadSessionMeta(targetFile)).toEqual({
+        "s-1": { title: "First session", color: "green" },
+      });
+
+      // Overwriting preserves 0600 permissions and leaves no temp files.
+      saveSessionMeta(
+        {
+          "s-1": { title: "Renamed session", color: "green" },
+          "s-2": { title: "Second" },
+        },
+        targetFile,
+      );
+      expect(fs.statSync(targetFile).mode & 0o777).toBe(0o600);
+      expect(fs.readdirSync(targetDir)).toEqual(["sessions.json"]);
+      expect(loadSessionMeta(targetFile)).toEqual({
+        "s-1": { title: "Renamed session", color: "green" },
+        "s-2": { title: "Second" },
+      });
+    });
+  });
+
+  describe("createLocalSessionMetaStore", () => {
+    it("persists title and color overrides across reloads without clobbering sibling fields", () => {
+      const dir = makeTempDir();
+      const file = path.join(dir, "anti-friction", "sessions.json");
+
+      const store1 = createLocalSessionMetaStore(file);
+      expect(store1.getAll()).toEqual({});
+
+      store1.setSessionColorOverride("s-1", "magenta");
+      store1.setSessionTitleOverride("s-1", "API redesign");
+      expect(store1.getSessionMeta("s-1")).toEqual({
+        color: "magenta",
+        title: "API redesign",
+      });
+
+      const store2 = createLocalSessionMetaStore(file);
+      expect(store2.getSessionMeta("s-1")).toEqual({
+        color: "magenta",
+        title: "API redesign",
+      });
+    });
+  });
+});

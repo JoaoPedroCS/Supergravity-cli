@@ -137,6 +137,20 @@ function SessionSwitcherOverlay({
     getBadgesSnapshot,
   );
 
+  const subscribeLocalMeta = useCallback(
+    (listener: () => void) => store.subscribeLocalMeta(listener),
+    [store],
+  );
+  const getLocalMetaSnapshot = useCallback(
+    () => store.getAllLocalMeta(),
+    [store],
+  );
+  const localMeta = useSyncExternalStore(
+    subscribeLocalMeta,
+    getLocalMetaSnapshot,
+    getLocalMetaSnapshot,
+  );
+
   const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
 
   useEffect(() => {
@@ -226,6 +240,7 @@ function SessionSwitcherOverlay({
       badges={badges}
       activeSessionId={activeSessionId}
       pastSessions={pastSessions}
+      localMeta={localMeta}
       mascotState={mascotState}
       columns={columns}
       rows={rows}
@@ -260,6 +275,19 @@ export function App({
     subscribeActive,
     getActiveSnapshot,
     getActiveSnapshot,
+  );
+  const subscribeLocalMeta = useCallback(
+    (listener: () => void) => store.subscribeLocalMeta(listener),
+    [store],
+  );
+  const getLocalMetaSnapshot = useCallback(
+    () => store.getAllLocalMeta(),
+    [store],
+  );
+  const localMeta = useSyncExternalStore(
+    subscribeLocalMeta,
+    getLocalMetaSnapshot,
+    getLocalMetaSnapshot,
   );
 
   // Ctrl+C quits from anywhere; the CLI turns this result into exit code 130.
@@ -328,6 +356,23 @@ export function App({
             activeSessionId,
             formatUsageText(activeSession),
           );
+          return;
+        }
+        if (slash.name === "rename") {
+          const nextTitle = slash.args.replace(/[\r\n]+/g, " ").trim();
+          if (!nextTitle) {
+            store.appendSystemMessage(activeSessionId, "Usage: /rename <name>");
+            return;
+          }
+          try {
+            store.setSessionLocalTitle(activeSessionId, nextTitle);
+            store.appendSystemMessage(
+              activeSessionId,
+              `Renamed session to "${nextTitle}".`,
+            );
+          } catch (error) {
+            setBannerError(`Failed to save session title: ${formatError(error)}`);
+          }
           return;
         }
         if (!isAdvertisedCommand(slash.name, activeSession.availableCommands)) {
@@ -560,6 +605,7 @@ export function App({
     <Box flexDirection="column" width={columns} height={rows}>
       <Header
         session={activeSession}
+        overrideTitle={localMeta[activeSession.sessionId]?.title}
         showMascot={showHeaderMascot}
         compact={compactHeader}
       />

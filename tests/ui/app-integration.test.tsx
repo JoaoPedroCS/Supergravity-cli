@@ -10,7 +10,11 @@ import {
   ENABLE_SGR_MOUSE,
 } from "../../src/ui/terminal.js";
 import { PassThrough } from "node:stream";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { render as inkRender, Text } from "ink";
+import { saveSessionMeta } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -248,6 +252,49 @@ describe("full-screen terminal handling", () => {
     expect((renderSpy.mock.calls[0] as unknown[])[1]).toMatchObject({ alternateScreen: true });
     expect(unmount).toHaveBeenCalled();
     expect(mockClient.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads persisted sessions.json from XDG_STATE_HOME into SessionStore at startup (#33)", async () => {
+    const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), "af-cli-meta-"));
+    try {
+      const metaPath = path.join(tmpState, "anti-friction", "sessions.json");
+      saveSessionMeta({ "s-persisted": { title: "Persisted CLI Title" } }, metaPath);
+
+      let capturedStore: SessionStore | null = null;
+      const renderSpy = vi.fn((node: React.ReactElement) => {
+        capturedStore = (node.props as { store: SessionStore }).store;
+        return {
+          unmount: vi.fn(),
+          waitUntilExit: async () => {},
+          rerender: vi.fn(),
+          cleanup: vi.fn(),
+          clear: vi.fn(),
+          waitUntilRenderFlush: async () => {},
+        };
+      });
+      const mockClient = {
+        ...makeMockClient({
+          createSession: vi.fn(async () => "s-persisted"),
+        }),
+        start: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+      };
+
+      await main([], { XDG_STATE_HOME: tmpState }, {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: () => mockClient,
+        stderr: vi.fn(),
+        render: renderSpy as never,
+      });
+
+      expect(capturedStore).not.toBeNull();
+      expect(capturedStore!.getSessionLocalMeta("s-persisted")).toEqual({
+        title: "Persisted CLI Title",
+      });
+    } finally {
+      fs.rmSync(tmpState, { recursive: true, force: true });
+    }
   });
 
   it("enters the alternate screen with a hidden cursor and leaves it with the cursor shown", async () => {

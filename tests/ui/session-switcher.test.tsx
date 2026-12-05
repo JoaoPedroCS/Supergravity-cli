@@ -496,4 +496,51 @@ describe("SessionSwitcher", () => {
       ),
     ).toBe(true);
   });
+
+  it("prefers localMeta overrideTitle in both Open Sessions and Resume Past Session (#33)", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: [
+            {
+              sessionId: "s-open-1",
+              title: "Original Open Title",
+              cwd: "/repo",
+              status: "idle",
+              badge: "Idle",
+              isActive: true,
+            },
+          ],
+          activeSessionId: "s-open-1",
+          pastSessions: [
+            {
+              sessionId: "past-1",
+              cwd: "/repo",
+              title: "Original Past Title",
+              updatedAt: "2026-12-05T01:00:00Z",
+            },
+          ],
+          localMeta: {
+            "s-open-1": { title: "Renamed Open" },
+            "past-1": { title: "Renamed Past" },
+          },
+          columns: 100,
+          rows: 30,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Renamed Open");
+    expect(frame).not.toContain("Original Open Title");
+    expect(frame).toContain("Renamed Past");
+    expect(frame).not.toContain("Original Past Title");
+  });
 });

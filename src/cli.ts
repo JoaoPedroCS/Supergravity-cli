@@ -6,6 +6,11 @@ import { render, type Instance, type RenderOptions } from "ink";
 import { AcpClient, checkAgyAvailability } from "./acp/client.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
+import {
+  createLocalSessionMetaStore,
+  resolveSessionsMetaPath,
+  type LocalSessionMetaStore,
+} from "./store/local-session-meta.js";
 import { SessionStore } from "./store/session-store.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
@@ -33,6 +38,7 @@ export interface MainDeps {
   stderr?: (message: string) => void;
   stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
+  localMetaStore?: LocalSessionMetaStore;
 }
 
 /**
@@ -141,7 +147,10 @@ export async function main(
   if (debugLogger.filePath) {
     logError(`Anti-Friction debug log: ${debugLogger.filePath}`);
   }
-  const store = new SessionStore();
+  const localMetaStore =
+    deps.localMetaStore ??
+    createLocalSessionMetaStore(resolveSessionsMetaPath(env));
+  const store = new SessionStore({ localMetaStore });
   const client = createClient({
     store,
     debugLogger,
