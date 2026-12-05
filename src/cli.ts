@@ -9,7 +9,9 @@ import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import { SessionStore } from "./store/session-store.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
+  DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
+  ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
   installResizeClear,
 } from "./ui/terminal.js";
@@ -148,6 +150,7 @@ export async function main(
 
   let inkInstance: Instance | null = null;
   let mouseReportingActive = false;
+  let autowrapDisabled = false;
   let cleanedUp = false;
 
   const cleanupSync = (): void => {
@@ -175,12 +178,20 @@ export async function main(
   };
 
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
-  // safe to call more than once. Also disable mouse reporting if it was enabled.
+  // safe to call more than once. Also restore mouse reporting and auto-wrap.
   const restoreTerminal = (): void => {
     if (mouseReportingActive) {
       mouseReportingActive = false;
       try {
         outStream.write(DISABLE_SGR_MOUSE);
+      } catch {
+        // Ignore teardown write errors; best-effort restore.
+      }
+    }
+    if (autowrapDisabled) {
+      autowrapDisabled = false;
+      try {
+        outStream.write(ENABLE_AUTOWRAP);
       } catch {
         // Ignore teardown write errors; best-effort restore.
       }
@@ -223,20 +234,26 @@ export async function main(
     const sessionId = await client.createSession(workspaceRoot);
     store.setActiveSession(sessionId);
 
-    inkInstance = renderApp(
+    const makeAppElement = () =>
       React.createElement(App, {
         store,
         client,
         workspaceRoot,
         mouseEnabled,
-      }),
-      INK_RENDER_OPTIONS,
-    );
+      });
+
+    inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);
+    outStream.write(DISABLE_AUTOWRAP);
+    autowrapDisabled = true;
     if (mouseEnabled) {
       outStream.write(ENABLE_SGR_MOUSE);
       mouseReportingActive = true;
     }
-    const disposeResizeClear = installResizeClear(outStream, inkInstance);
+    const disposeResizeClear = installResizeClear(outStream, inkInstance, {
+      onRedraw: () => {
+        inkInstance?.rerender(makeAppElement());
+      },
+    });
 
     try {
       const exitResult = await inkInstance.waitUntilExit();

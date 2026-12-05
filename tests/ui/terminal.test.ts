@@ -2,7 +2,10 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import {
   CLEAR_SCREEN,
+  DEFAULT_RESIZE_DEBOUNCE_MS,
+  DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
+  ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
   installResizeClear,
   isSgrMouseSequence,
@@ -20,26 +23,53 @@ class FakeStdout extends EventEmitter {
 }
 
 describe("installResizeClear", () => {
-  it("clears the screen before other resize listeners when the size really changes", () => {
-    const stdout = new FakeStdout();
-    const order: string[] = [];
-    stdout.on("resize", () => order.push("ink"));
-    const instance = { clear: vi.fn(() => order.push("clear")) };
-    const dispose = installResizeClear(stdout, instance);
+  it("debounces rapid resizes by ~50ms, then clears once and triggers a redraw (#47)", () => {
+    vi.useFakeTimers();
+    try {
+      expect(DISABLE_AUTOWRAP).toBe("\u001b[?7l");
+      expect(ENABLE_AUTOWRAP).toBe("\u001b[?7h");
+      expect(DEFAULT_RESIZE_DEBOUNCE_MS).toBe(50);
 
-    stdout.columns = 120;
-    stdout.emit("resize");
-    expect(stdout.writes).toEqual([CLEAR_SCREEN]);
-    expect(order).toEqual(["clear", "ink"]);
+      const stdout = new FakeStdout();
+      const order: string[] = [];
+      const instance = { clear: vi.fn(() => order.push("clear")) };
+      const onRedraw = vi.fn(() => order.push("redraw"));
+      const dispose = installResizeClear(stdout, instance, {
+        debounceMs: 50,
+        onRedraw,
+      });
 
-    // A spurious resize with the same size does not blank the screen.
-    stdout.emit("resize");
-    expect(stdout.writes).toHaveLength(1);
+      // Rapid drag events should coalesce into one clear + redraw after 50ms.
+      stdout.columns = 100;
+      stdout.emit("resize");
+      vi.advanceTimersByTime(20);
+      stdout.columns = 90;
+      stdout.emit("resize");
+      vi.advanceTimersByTime(20);
+      stdout.columns = 80;
+      stdout.emit("resize");
 
-    dispose();
-    stdout.rows = 50;
-    stdout.emit("resize");
-    expect(stdout.writes).toHaveLength(1);
+      expect(stdout.writes).toEqual([]);
+      expect(onRedraw).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(50);
+      expect(stdout.writes).toEqual([CLEAR_SCREEN]);
+      expect(order).toEqual(["clear", "redraw"]);
+
+      // A spurious resize with the same size does not blank the screen.
+      stdout.emit("resize");
+      vi.advanceTimersByTime(100);
+      expect(stdout.writes).toHaveLength(1);
+
+      // Disposing cancels any pending timer and removes the listener.
+      stdout.rows = 50;
+      stdout.emit("resize");
+      dispose();
+      vi.advanceTimersByTime(100);
+      expect(stdout.writes).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

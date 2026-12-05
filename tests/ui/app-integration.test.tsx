@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { INK_RENDER_OPTIONS, main, parseCliFlags } from "../../src/cli.js";
-import { DISABLE_SGR_MOUSE, ENABLE_SGR_MOUSE } from "../../src/ui/terminal.js";
+import {
+  DISABLE_AUTOWRAP,
+  DISABLE_SGR_MOUSE,
+  ENABLE_AUTOWRAP,
+  ENABLE_SGR_MOUSE,
+} from "../../src/ui/terminal.js";
 import { PassThrough } from "node:stream";
 import { render as inkRender, Text } from "ink";
 import { SessionStore } from "../../src/store/session-store.js";
@@ -812,9 +817,13 @@ describe("<App /> integration", () => {
     const withMouse = await runWithArgs([]);
     expect(withMouse).toContain(ENABLE_SGR_MOUSE);
     expect(withMouse).toContain(DISABLE_SGR_MOUSE);
+    expect(withMouse).toContain(DISABLE_AUTOWRAP);
+    expect(withMouse).toContain(ENABLE_AUTOWRAP);
 
     const withoutMouse = await runWithArgs(["--no-mouse"]);
     expect(withoutMouse).not.toContain(ENABLE_SGR_MOUSE);
     expect(withoutMouse).not.toContain(DISABLE_SGR_MOUSE);
+    expect(withoutMouse).toContain(DISABLE_AUTOWRAP);
+    expect(withoutMouse).toContain(ENABLE_AUTOWRAP);
   });
 });

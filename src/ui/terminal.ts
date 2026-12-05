@@ -1,5 +1,11 @@
 /** Erase the whole screen and move the cursor home. */
 export const CLEAR_SCREEN = "\u001b[2J\u001b[H";
+/** Disable terminal line auto-wrap so resize clips instead of reflowing old rows. */
+export const DISABLE_AUTOWRAP = "\u001b[?7l";
+/** Restore terminal line auto-wrap on exit. */
+export const ENABLE_AUTOWRAP = "\u001b[?7h";
+/** Default debounce interval (ms) before clearing and redrawing after a resize. */
+export const DEFAULT_RESIZE_DEBOUNCE_MS = 50;
 /** Enable X10/SGR mouse reporting (wheel + clicks in SGR coordinate format). */
 export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1006h";
 /** Disable X10/SGR mouse reporting. */
@@ -101,29 +107,58 @@ export interface ResizableStdout {
   off(event: "resize", listener: () => void): unknown;
 }
 
+export interface ResizeClearOptions {
+  /** Delay (ms) to wait for drag resizes to settle before clearing (default 50ms). */
+  debounceMs?: number;
+  /** Trigger a fresh render after the debounced clear. */
+  onRedraw?: () => void;
+}
+
 /**
- * Clear the screen before Ink redraws on a real terminal resize, so reflowed
- * rows of the previous frame never linger. The listener is prepended so it runs
- * before Ink's own resize handler. Returns a disposer.
+ * Debounce terminal resizes so rapid window drags coalesce into one full clear
+ * (`\x1b[2J\x1b[H`) and redraw at the settled size. Returns a disposer.
  */
 export function installResizeClear(
   stdout: ResizableStdout,
   instance: { clear(): void },
+  options: ResizeClearOptions = {},
 ): () => void {
+  const debounceMs = options.debounceMs ?? DEFAULT_RESIZE_DEBOUNCE_MS;
   let lastColumns = stdout.columns;
   let lastRows = stdout.rows;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = (): void => {
+    timer = null;
+    stdout.write(CLEAR_SCREEN);
+    // Reset Ink's frame bookkeeping so the next frame is drawn from the top.
+    instance.clear();
+    options.onRedraw?.();
+  };
+
   const onResize = (): void => {
     if (stdout.columns === lastColumns && stdout.rows === lastRows) {
       return;
     }
     lastColumns = stdout.columns;
     lastRows = stdout.rows;
-    stdout.write(CLEAR_SCREEN);
-    // Reset Ink's frame bookkeeping so the next frame is drawn from the top.
-    instance.clear();
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    if (debounceMs <= 0) {
+      flush();
+      return;
+    }
+    timer = setTimeout(flush, debounceMs);
+    timer.unref?.();
   };
+
   stdout.prependListener("resize", onResize);
   return () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
     stdout.off("resize", onResize);
   };
 }
