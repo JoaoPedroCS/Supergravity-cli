@@ -516,6 +516,8 @@ export class AcpClient {
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly activeTurns = new Map<string, ActiveTurnEntry>();
   private readonly rehydratingSessions = new Set<string>();
+  /** Sessions closed via `session/close`; crash recovery must never reload them. */
+  private readonly closedSessions = new Set<string>();
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -625,6 +627,8 @@ export class AcpClient {
   }
 
   async loadSession(sessionId: string, cwd: string): Promise<void> {
+    // An explicit resume reopens a previously closed session.
+    this.closedSessions.delete(sessionId);
     await this.waitForRecovery();
     await this.loadSessionInternal(sessionId, cwd);
   }
@@ -708,9 +712,9 @@ export class AcpClient {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    await this.waitForRecovery();
-    const conn = this.requireConnection();
-
+    // Capture state and release local resources synchronously, so callers may
+    // drop the session from the store right after calling this.
+    this.closedSessions.add(sessionId);
     const turnToken = this.activeTurns.get(sessionId);
     const existing = this.store.getSession(sessionId);
     const isActive =
@@ -724,6 +728,8 @@ export class AcpClient {
     }
 
     try {
+      await this.waitForRecovery();
+      const conn = this.requireConnection();
       if (isActive) {
         await conn.agent.notify(methods.agent.session.cancel, { sessionId });
       }
@@ -887,7 +893,11 @@ export class AcpClient {
   }
 
   private handleSessionUpdate(notification: SessionNotification): void {
-    if (!notification || typeof notification.sessionId !== "string") {
+    if (
+      !notification ||
+      typeof notification.sessionId !== "string" ||
+      this.closedSessions.has(notification.sessionId)
+    ) {
       return;
     }
     const update = notification.update as unknown;
@@ -1100,6 +1110,9 @@ export class AcpClient {
           recoveryConn.signal.aborted
         ) {
           return;
+        }
+        if (this.closedSessions.has(session.sessionId)) {
+          continue;
         }
         try {
           await this.loadSessionInternal(session.sessionId, session.cwd, recoveryConn);

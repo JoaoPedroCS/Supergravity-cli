@@ -730,6 +730,60 @@ describe("AcpClient", () => {
     expect(spawnCount).toBe(2);
   });
 
+  it("never reloads a closed session during crash recovery", async () => {
+    const child1 = new FakeChildProcess();
+    const child2 = new FakeChildProcess();
+    let spawnCount = 0;
+    let sessionSeq = 0;
+    const child2Methods: Array<[string, unknown]> = [];
+
+    child1.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child1.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        sessionSeq += 1;
+        child1.respond(msg.id, { sessionId: `s${sessionSeq}` });
+      } else if (msg.method === "session/close" && msg.id != null) {
+        child1.respond(msg.id, {});
+      }
+    });
+    child2.onClientMessage((msg) => {
+      if (msg.method) {
+        child2Methods.push([msg.method, msg.params?.sessionId]);
+      }
+      if (msg.method === "initialize" && msg.id != null) {
+        child2.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        child2.respond(msg.id, {});
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => {
+        spawnCount += 1;
+        return (spawnCount === 1 ? child1 : child2) as unknown as ChildProcess;
+      }),
+    });
+    clientsToStop.push(client);
+    await client.start();
+    await client.createSession("/proj/one");
+    await client.createSession("/proj/two");
+
+    // Close s1 but keep it in the store (e.g. removal not yet applied).
+    await client.closeSession("s1");
+    child1.crash(1);
+
+    await vi.waitFor(() => {
+      expect(child2Methods.some(([m]) => m === "session/load")).toBe(true);
+    });
+    expect(child2Methods.filter(([m]) => m === "session/load")).toEqual([
+      ["session/load", "s2"],
+    ]);
+  });
+
   it("delivers session/update variants tolerated by SessionStore without SDK Zod validation drops or stderr noise", async () => {
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const child = new FakeChildProcess();

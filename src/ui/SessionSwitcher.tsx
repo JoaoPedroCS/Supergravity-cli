@@ -16,8 +16,10 @@ export interface SessionSwitcherProps {
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   onResumeSession: (sessionId: string, cwd: string) => void;
-  onStopSession: (sessionId: string) => void;
-  onRemoveSession: (sessionId: string) => void;
+  /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
+  onCancelSession: (sessionId: string) => void;
+  /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
+  onCloseSession: (sessionId: string) => void;
   onClose: () => void;
 }
 
@@ -39,7 +41,8 @@ const REMOVE_CONFIRM_MS = 2000;
 
 /**
  * Render the multi-session switcher overlay with live status badges,
- * New Session action, past session resume list, and Ctrl+X two-step teardown.
+ * New Session action, past session resume list, and Ctrl+X two-step teardown
+ * (1st press cancels the turn, 2nd press within 2s closes and removes the session).
  */
 export function SessionSwitcher({
   badges,
@@ -48,8 +51,8 @@ export function SessionSwitcher({
   onSelectSession,
   onNewSession,
   onResumeSession,
-  onStopSession,
-  onRemoveSession,
+  onCancelSession,
+  onCloseSession,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
   const items = useMemo<SwitcherItem[]>(() => {
@@ -130,12 +133,12 @@ export function SessionSwitcher({
       const targetId = current.badge.sessionId;
       if (pendingRemoveSessionId === targetId) {
         clearConfirm();
-        onRemoveSession(targetId);
+        onCloseSession(targetId);
         return;
       }
 
       clearConfirm();
-      onStopSession(targetId);
+      onCancelSession(targetId);
       setPendingRemoveSessionId(targetId);
       confirmTimerRef.current = setTimeout(() => {
         confirmTimerRef.current = null;
@@ -200,7 +203,7 @@ export function SessionSwitcher({
                 {isPendingRemove && (
                   <Box marginLeft={2}>
                     <Text color="yellow">
-                      Press Ctrl+X again within 2s to remove, or Esc to cancel
+                      Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
                     </Text>
                   </Box>
                 )}
@@ -249,7 +252,7 @@ export function SessionSwitcher({
 
       <Box marginTop={1}>
         <Text dimColor>
-          ↑/↓ navigate · Enter select · Ctrl+X stop/remove · Esc close
+          ↑/↓ navigate · Enter select · Ctrl+X cancel turn (twice: close) · Esc close
         </Text>
       </Box>
     </Box>

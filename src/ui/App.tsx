@@ -170,24 +170,26 @@ function SessionSwitcherOverlay({
     [client, store, onClose, onError],
   );
 
-  const handleStopSession = useCallback(
+  const handleCancelSession = useCallback(
     (sessionId: string) => {
-      void client.closeSession(sessionId).catch((error) => {
-        const message = `Failed to close session: ${formatError(error)}`;
-        if (store.getSession(sessionId)) {
-          store.setSessionError(sessionId, message);
-        }
-        onError(message);
+      void client.cancelTurn(sessionId).catch((error) => {
+        onError(`Failed to cancel turn: ${formatError(error)}`);
+      });
+    },
+    [client, onError],
+  );
+
+  const handleCloseSession = useCallback(
+    (sessionId: string) => {
+      // closeSession captures the session state synchronously, so the entry can
+      // leave the menu right away while session/close completes in the background.
+      const closing = client.closeSession(sessionId);
+      store.removeSession(sessionId);
+      void closing.catch((error) => {
+        onError(`Failed to close session: ${formatError(error)}`);
       });
     },
     [client, store, onError],
-  );
-
-  const handleRemoveSession = useCallback(
-    (sessionId: string) => {
-      store.removeSession(sessionId);
-    },
-    [store],
   );
 
   return (
@@ -198,8 +200,8 @@ function SessionSwitcherOverlay({
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       onResumeSession={handleResumeSession}
-      onStopSession={handleStopSession}
-      onRemoveSession={handleRemoveSession}
+      onCancelSession={handleCancelSession}
+      onCloseSession={handleCloseSession}
       onClose={onClose}
     />
   );

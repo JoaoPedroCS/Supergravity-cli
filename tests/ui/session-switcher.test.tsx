@@ -95,8 +95,8 @@ describe("SessionSwitcher", () => {
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
           onResumeSession: vi.fn(),
-          onStopSession: vi.fn(),
-          onRemoveSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
           onClose: vi.fn(),
         }),
       );
@@ -132,8 +132,8 @@ describe("SessionSwitcher", () => {
           onSelectSession,
           onNewSession,
           onResumeSession,
-          onStopSession: vi.fn(),
-          onRemoveSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
           onClose: vi.fn(),
         }),
       );
@@ -167,10 +167,10 @@ describe("SessionSwitcher", () => {
     expect(onResumeSession).toHaveBeenCalledWith("past-1", "/repo");
   });
 
-  it("stops on first Ctrl+X with 2s confirmation and removes on second Ctrl+X within 2s", async () => {
+  it("cancels the turn on first Ctrl+X and closes+removes on second Ctrl+X within 2s", async () => {
     vi.useFakeTimers();
-    const onStopSession = vi.fn();
-    const onRemoveSession = vi.fn();
+    const onCancelSession = vi.fn();
+    const onCloseSession = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -182,8 +182,8 @@ describe("SessionSwitcher", () => {
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
           onResumeSession: vi.fn(),
-          onStopSession,
-          onRemoveSession,
+          onCancelSession,
+          onCloseSession,
           onClose: vi.fn(),
         }),
       );
@@ -193,9 +193,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.stdin.write("\u0018");
     });
-    expect(onStopSession).toHaveBeenCalledTimes(1);
-    expect(onStopSession).toHaveBeenCalledWith("s-working");
-    expect(onRemoveSession).not.toHaveBeenCalled();
+    expect(onCancelSession).toHaveBeenCalledTimes(1);
+    expect(onCancelSession).toHaveBeenCalledWith("s-working");
+    expect(onCloseSession).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toMatch(/Ctrl\+X.*2s/i);
 
     // Second Ctrl+X within 2s
@@ -205,14 +205,14 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.stdin.write("\u0018");
     });
-    expect(onRemoveSession).toHaveBeenCalledTimes(1);
-    expect(onRemoveSession).toHaveBeenCalledWith("s-working");
+    expect(onCloseSession).toHaveBeenCalledTimes(1);
+    expect(onCloseSession).toHaveBeenCalledWith("s-working");
   });
 
   it("expires Ctrl+X confirmation after 2000ms", async () => {
     vi.useFakeTimers();
-    const onStopSession = vi.fn();
-    const onRemoveSession = vi.fn();
+    const onCancelSession = vi.fn();
+    const onCloseSession = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -224,8 +224,8 @@ describe("SessionSwitcher", () => {
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
           onResumeSession: vi.fn(),
-          onStopSession,
-          onRemoveSession,
+          onCancelSession,
+          onCloseSession,
           onClose: vi.fn(),
         }),
       );
@@ -234,7 +234,7 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.stdin.write("\u0018");
     });
-    expect(onStopSession).toHaveBeenCalledTimes(1);
+    expect(onCancelSession).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
@@ -246,13 +246,13 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.stdin.write("\u0018");
     });
-    expect(onStopSession).toHaveBeenCalledTimes(2);
-    expect(onRemoveSession).not.toHaveBeenCalled();
+    expect(onCancelSession).toHaveBeenCalledTimes(2);
+    expect(onCloseSession).not.toHaveBeenCalled();
   });
 
   it("cancels pending Ctrl+X confirmation on Esc without closing, and closes on Esc normally", async () => {
-    const onStopSession = vi.fn();
-    const onRemoveSession = vi.fn();
+    const onCancelSession = vi.fn();
+    const onCloseSession = vi.fn();
     const onClose = vi.fn();
 
     let instance!: ReturnType<typeof render>;
@@ -265,8 +265,8 @@ describe("SessionSwitcher", () => {
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
           onResumeSession: vi.fn(),
-          onStopSession,
-          onRemoveSession,
+          onCancelSession,
+          onCloseSession,
           onClose,
         }),
       );
@@ -284,7 +284,7 @@ describe("SessionSwitcher", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(onClose).not.toHaveBeenCalled();
-    expect(onRemoveSession).not.toHaveBeenCalled();
+    expect(onCloseSession).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").not.toMatch(/Ctrl\+X.*2s/i);
 
     // Second Esc with no pending confirmation closes the switcher

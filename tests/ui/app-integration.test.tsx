@@ -406,6 +406,45 @@ describe("<App /> integration", () => {
     expect(frame).not.toContain("Other project session");
   });
 
+  it("Ctrl+X in the switcher cancels the turn first, then closes and removes the session on a second press", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "First" }));
+    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(client.cancelTurn).toHaveBeenCalledWith("s-1");
+    expect(client.closeSession).not.toHaveBeenCalled();
+    expect(store.getSession("s-1")).toBeDefined();
+
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(client.closeSession).toHaveBeenCalledWith("s-1");
+    expect(store.getSession("s-1")).toBeUndefined();
+    expect(instance.lastFrame() ?? "").not.toContain("First");
+    expect(instance.lastFrame() ?? "").toContain("Second");
+  });
+
   it("opens ConfigPicker on /model and calls client.setModel without sending a prompt", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());
