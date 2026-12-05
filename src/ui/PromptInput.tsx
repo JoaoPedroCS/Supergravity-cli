@@ -350,10 +350,11 @@ export function PromptInput({
       : state.value.slice(state.cursor + 1);
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" flexShrink={0}>
       {visibleSuggestions.length > 0 ? (
         <Box
           flexDirection="column"
+          flexShrink={0}
           borderStyle="round"
           borderColor="gray"
           paddingX={1}
@@ -375,6 +376,7 @@ export function PromptInput({
 
       <Box
         flexDirection="row"
+        flexShrink={0}
         borderStyle="round"
         borderColor={disabled ? "gray" : "cyan"}
         paddingX={1}

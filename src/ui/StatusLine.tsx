@@ -74,7 +74,12 @@ export function StatusLine({
   }
 
   return (
-    <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
+    <Box
+      flexDirection="row"
+      flexShrink={0}
+      justifyContent="space-between"
+      paddingX={1}
+    >
       <Text dimColor>{turnText}</Text>
       <Text color={ctxColor} dimColor={ctxColor === undefined}>
         {ctxText}

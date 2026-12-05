@@ -72,6 +72,7 @@ describe("slash command gating (#17)", () => {
           client,
           workspaceRoot: "/workspace/app",
         }),
+        { columns: 100, rows: 35 },
       );
     });
 
@@ -111,6 +112,7 @@ describe("slash command gating (#17)", () => {
           client,
           workspaceRoot: "/workspace/app",
         }),
+        { columns: 100, rows: 35 },
       );
     });
 
@@ -155,6 +157,7 @@ describe("/clear and /new (#18)", () => {
           client,
           workspaceRoot: "/workspace/app",
         }),
+        { columns: 100, rows: 35 },
       );
     });
 
@@ -214,6 +217,7 @@ describe("/help (#19)", () => {
           client,
           workspaceRoot: "/workspace/app",
         }),
+        { columns: 100, rows: 35 },
       );
     });
 
@@ -225,13 +229,20 @@ describe("/help (#19)", () => {
     });
 
     expect(client.sendPrompt).not.toHaveBeenCalled();
+    const entries = store.getActiveSession()?.entries ?? [];
+    const helpEntry = [...entries].reverse().find((e) => e.role === "system");
+    expect(helpEntry).toBeDefined();
+    const helpText = helpEntry!.text;
+    expect(helpText).toContain("/clear");
+    expect(helpText).toContain("/new");
+    expect(helpText).toContain("/model");
+    expect(helpText).toContain("/mode");
+    expect(helpText).toContain("/thought");
+    expect(helpText).toContain("/usage");
+    expect(helpText).toContain("/help");
+    expect(helpText).toContain("/compact");
+    expect(helpText).toContain("/goal");
     const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("/clear");
-    expect(frame).toContain("/new");
-    expect(frame).toContain("/model");
-    expect(frame).toContain("/mode");
-    expect(frame).toContain("/thought");
-    expect(frame).toContain("/help");
     expect(frame).toContain("/compact");
     expect(frame).toContain("/goal");
   });
@@ -282,6 +293,7 @@ describe("/usage (#20)", () => {
           client,
           workspaceRoot: "/workspace/app",
         }),
+        { columns: 100, rows: 35 },
       );
     });
 

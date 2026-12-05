@@ -523,7 +523,7 @@ export function App({
       <Header session={activeSession} showMascot={showHeaderMascot} />
 
       {bannerError ? (
-        <Box borderStyle="round" borderColor="red" paddingX={1}>
+        <Box flexShrink={0} borderStyle="round" borderColor="red" paddingX={1}>
           <Text color="red">Error: {bannerError}</Text>
         </Box>
       ) : null}

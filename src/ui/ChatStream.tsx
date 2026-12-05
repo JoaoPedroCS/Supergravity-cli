@@ -400,12 +400,19 @@ export function ChatStream({
     lastEntry.role === "assistant";
 
   return (
-    <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+    <Box
+      flexDirection="column"
+      flexGrow={1}
+      flexShrink={1}
+      minHeight={0}
+      overflow="hidden"
+    >
       <Box
         ref={viewportRef}
         flexDirection="column"
         flexGrow={1}
         flexShrink={1}
+        minHeight={0}
         overflow="hidden"
         contentOffsetY={offsetTop}
       >

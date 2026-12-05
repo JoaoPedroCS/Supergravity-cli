@@ -40,6 +40,7 @@ export function Header({ session, showMascot = true }: HeaderProps): React.JSX.E
   return (
     <Box
       flexDirection="row"
+      flexShrink={0}
       borderStyle="round"
       borderColor="gray"
       paddingX={1}
