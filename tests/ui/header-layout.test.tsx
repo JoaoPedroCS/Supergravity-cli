@@ -103,7 +103,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
     expect(headerCloseIdx + 1).toBeLessThanOrEqual(4);
   });
 
-  it("draws the full uncropped mascot and Model line when terminal is tall enough", async () => {
+  it("draws the full uncropped 13-row small mascot and Model line when terminal is tall enough", async () => {
     windowSize.columns = 100;
     windowSize.rows = 40;
 
@@ -125,8 +125,66 @@ describe("header mascot protection and compact fallback (#42)", () => {
     const frame = instance.lastFrame() ?? "";
     const lines = frame.split("\n");
     const mascotRows = lines.filter((l) => HALF_BLOCK_ROW.test(l)).length;
-    expect(mascotRows).toBe(10);
+    expect(mascotRows).toBe(13);
     expect(frame).toContain("Model: Gemini 2.5 Pro");
+  });
+
+  it("uses MASCOT_SMALL_ROWS (13) for the compact/full switching boundary", async () => {
+    const { computeFullHeaderRows, MIN_CHAT_ROWS } = await import(
+      "../../src/ui/Header.js"
+    );
+    const { MASCOT_SMALL_ROWS } = await import(
+      "../../src/mascot/sprites.generated.js"
+    );
+    expect(MASCOT_SMALL_ROWS).toBe(13);
+    expect(computeFullHeaderRows(true, false)).toBe(15);
+
+    const minFullTerminalRows = computeFullHeaderRows(true, false) + MIN_CHAT_ROWS + 4;
+    expect(minFullTerminalRows).toBe(27);
+
+    const store = new SessionStore();
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+
+    // 1 row short of full header + 8 chat rows + 4 prompt/status rows => compact.
+    windowSize.columns = 100;
+    windowSize.rows = minFullTerminalRows - 1;
+    let compactInstance!: ReturnType<typeof render>;
+    await act(async () => {
+      compactInstance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+    expect(
+      (compactInstance.lastFrame() ?? "")
+        .split("\n")
+        .filter((l) => HALF_BLOCK_ROW.test(l)),
+    ).toHaveLength(0);
+    await act(async () => {
+      compactInstance.unmount();
+    });
+
+    // Exactly at threshold => full header with 13-row small genie.
+    windowSize.rows = minFullTerminalRows;
+    let fullInstance!: ReturnType<typeof render>;
+    await act(async () => {
+      fullInstance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+    expect(
+      (fullInstance.lastFrame() ?? "")
+        .split("\n")
+        .filter((l) => HALF_BLOCK_ROW.test(l)),
+    ).toHaveLength(13);
   });
 
   it("renders the exact status label for every SessionStatus without mislabeling any as Interrupted", async () => {

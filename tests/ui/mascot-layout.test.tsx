@@ -96,11 +96,11 @@ describe("mascot layout", () => {
     expect(lines.join("\n")).toContain("Type a message to start");
   });
 
-  it("shows only the 10-row head crop in the header once the chat has started", async () => {
+  it("shows the 13-row small genie in the header once the chat has started", async () => {
     windowSize.columns = 100;
     windowSize.rows = 50;
     const lines = await renderApp(makeSession({ entries: chatEntries }));
-    expect(spriteRowCount(lines)).toBe(10);
+    expect(spriteRowCount(lines)).toBe(13);
     expect(lines.join("\n")).not.toContain("Type a message to start");
     expect(lines.join("\n")).toContain("hi there");
   });

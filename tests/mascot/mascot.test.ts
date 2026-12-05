@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Box, Text } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { Mascot, supportsTruecolor } from "../../src/mascot/Mascot.js";
+import * as generatedSprites from "../../src/mascot/sprites.generated.js";
 import {
-  MASCOT_FRAMES,
   MASCOT_FULL_ROWS,
-  MASCOT_HEAD_ROWS,
+  MASCOT_SMALL_COLS,
+  MASCOT_SMALL_ROWS,
+  MASCOT_SPRITES,
   MASCOT_WIDTH,
 } from "../../src/mascot/sprites.generated.js";
 import type { MascotState } from "../../src/types/acp.js";
@@ -41,13 +43,16 @@ describe("supportsTruecolor", () => {
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 
-describe("MASCOT_FRAMES", () => {
-  it("contains all 7 MascotState keys with full and head frames in truecolor and 256 colors", () => {
-    expect(Object.keys(MASCOT_FRAMES).sort()).toEqual([...ALL_MASCOT_STATES].sort());
+describe("MASCOT_SPRITES", () => {
+  it("contains all 7 MascotState keys with full and small frames in truecolor and 256 colors and no head crop", () => {
+    expect(Object.keys(MASCOT_SPRITES).sort()).toEqual([...ALL_MASCOT_STATES].sort());
+    expect("MASCOT_HEAD_ROWS" in generatedSprites).toBe(false);
+    expect("MASCOT_HEAD_COLS" in generatedSprites).toBe(false);
 
     for (const state of ALL_MASCOT_STATES) {
-      for (const variant of ["full", "head"] as const) {
-        const frames = MASCOT_FRAMES[state][variant];
+      expect("head" in MASCOT_SPRITES[state]).toBe(false);
+      for (const variant of ["full", "small"] as const) {
+        const frames = MASCOT_SPRITES[state][variant];
         expect(frames.truecolor.length).toBeGreaterThan(0);
         expect(frames.ansi256.length).toBeGreaterThan(0);
         for (const frame of frames.truecolor) {
@@ -64,26 +69,28 @@ describe("MASCOT_FRAMES", () => {
     }
   });
 
-  it("keeps the native 34x48 sprite: 34 columns, 24 rows full and 10 rows for the head crop", () => {
+  it("keeps native sprite dimensions: 34x24 full (genie_34x48) and 18x13 small (genie_18x26)", () => {
     expect(MASCOT_WIDTH).toBe(34);
     expect(MASCOT_FULL_ROWS).toBe(24);
-    expect(MASCOT_HEAD_ROWS).toBe(10);
+    expect(MASCOT_SMALL_COLS).toBe(18);
+    expect(MASCOT_SMALL_ROWS).toBe(13);
     for (const mode of ["truecolor", "ansi256"] as const) {
-      const full = MASCOT_FRAMES.idle.full[mode][0]!.split("\n");
-      const head = MASCOT_FRAMES.idle.head[mode][0]!.split("\n");
+      const full = MASCOT_SPRITES.idle.full[mode][0]!.split("\n");
+      const small = MASCOT_SPRITES.idle.small[mode][0]!.split("\n");
       expect(full).toHaveLength(24);
-      expect(head).toHaveLength(10);
-      for (const line of [...full, ...head]) {
+      expect(small).toHaveLength(13);
+      for (const line of full) {
         expect(Array.from(stripAnsi(line))).toHaveLength(34);
       }
-      // The head crop is exactly the top 10 rows of the full sprite.
-      expect(head).toEqual(full.slice(0, 10));
+      for (const line of small) {
+        expect(Array.from(stripAnsi(line))).toHaveLength(18);
+      }
     }
   });
 
   it("uses the same frames for every state for now", () => {
     for (const state of ALL_MASCOT_STATES) {
-      expect(MASCOT_FRAMES[state]).toEqual(MASCOT_FRAMES.idle);
+      expect(MASCOT_SPRITES[state]).toEqual(MASCOT_SPRITES.idle);
     }
   });
 });
@@ -102,7 +109,7 @@ describe("<Mascot />", () => {
     }
   });
 
-  it("renders the 10-row head crop by default in truecolor", async () => {
+  it("renders the 13-row small genie by default in truecolor", async () => {
     process.env.COLORTERM = "truecolor";
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -111,7 +118,25 @@ describe("<Mascot />", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame).toMatch(HALF_BLOCK_REGEX);
     expect(frame).toMatch(TRUECOLOR_REGEX);
-    expect(frame.split("\n")).toHaveLength(10);
+    const lines = frame.split("\n");
+    expect(lines).toHaveLength(13);
+    expect(lines.map(stripAnsi)).toEqual(
+      MASCOT_SPRITES.idle.small.truecolor[0]!
+        .split("\n")
+        .map((line) => stripAnsi(line).trimEnd()),
+    );
+  });
+
+  it("renders the 13-row small genie explicitly with variant='small'", async () => {
+    process.env.COLORTERM = "truecolor";
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(Mascot, { state: "idle", variant: "small" }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.split("\n")).toHaveLength(13);
   });
 
   it("renders the full 24-row sprite and falls back to 256 colors when COLORTERM is unset", async () => {
@@ -125,7 +150,7 @@ describe("<Mascot />", () => {
     expect(frame.split("\n")).toHaveLength(24);
   });
 
-  it("preserves its sprite geometry inside a constrained horizontal row", async () => {
+  it("preserves its 18-col x 13-row sprite geometry inside a constrained horizontal row", async () => {
     process.env.COLORTERM = "truecolor";
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -144,9 +169,9 @@ describe("<Mascot />", () => {
       );
     });
     const lines = (instance.lastFrame() ?? "").split("\n");
-    expect(lines).toHaveLength(10);
-    expect(Array.from(stripAnsi(lines[0]!)).slice(0, 34).join("")).toBe(
-      Array.from(stripAnsi(MASCOT_FRAMES.idle.head.truecolor[0]!.split("\n")[0]!)).join(""),
+    expect(lines).toHaveLength(13);
+    expect(Array.from(stripAnsi(lines[0]!)).slice(0, 18).join("")).toBe(
+      Array.from(stripAnsi(MASCOT_SPRITES.idle.small.truecolor[0]!.split("\n")[0]!)).join(""),
     );
   });
 });

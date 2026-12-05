@@ -1,15 +1,15 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
-import { MASCOT_FRAMES } from "./sprites.generated.js";
+import { MASCOT_SPRITES } from "./sprites.generated.js";
 import type { MascotState } from "../types/acp.js";
 
 const ANIMATION_INTERVAL_MS = 450;
 
-export type MascotVariant = "full" | "head";
+export type MascotVariant = "full" | "small";
 
 export interface MascotProps {
   state: MascotState;
-  /** `full` = whole 34×24 sprite (welcome screen); `head` = 34×10 head crop (header). */
+  /** `full` = whole 34×24 sprite (welcome screen); `small` = 18×13 small genie (header). */
   variant?: MascotVariant;
 }
 
@@ -27,8 +27,8 @@ export function supportsTruecolor(
  * Render the pixel-art genie mascot (half-block cells at the sprite's native
  * resolution) for the active session's MascotState.
  */
-export function Mascot({ state, variant = "head" }: MascotProps): React.JSX.Element {
-  const entry = (MASCOT_FRAMES[state] ?? MASCOT_FRAMES.idle)[variant];
+export function Mascot({ state, variant = "small" }: MascotProps): React.JSX.Element {
+  const entry = (MASCOT_SPRITES[state] ?? MASCOT_SPRITES.idle)[variant];
   const frames = supportsTruecolor() ? entry.truecolor : entry.ansi256;
   const [frameIndex, setFrameIndex] = useState(0);
 

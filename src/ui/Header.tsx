@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { Mascot } from "../mascot/Mascot.js";
-import { MASCOT_HEAD_ROWS } from "../mascot/sprites.generated.js";
+import { MASCOT_SMALL_ROWS } from "../mascot/sprites.generated.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
 
@@ -38,7 +38,7 @@ export function computeFullHeaderRows(
   hasErrorMessage: boolean,
 ): number {
   const textRows = hasErrorMessage ? 6 : 5;
-  const contentRows = showMascot ? Math.max(textRows, MASCOT_HEAD_ROWS) : textRows;
+  const contentRows = showMascot ? Math.max(textRows, MASCOT_SMALL_ROWS) : textRows;
   return contentRows + 2;
 }
 
@@ -117,7 +117,7 @@ export function Header({
       paddingX={1}
       gap={2}
     >
-      {showMascot ? <Mascot state={mapStatusToMascot(session.status)} variant="head" /> : null}
+      {showMascot ? <Mascot state={mapStatusToMascot(session.status)} variant="small" /> : null}
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
         <Box
           flexDirection="row"
