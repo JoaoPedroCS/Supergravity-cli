@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "ink-testing-library";
+import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
 import {
   ChatStream,
@@ -129,7 +130,7 @@ describe("ChatStream", () => {
     });
   });
 
-  it("renders completed entries in Static and activeTurn with tool-call pills below", async () => {
+  it("renders completed entries and activeTurn with tool-call pills below", async () => {
     const entries: TranscriptEntry[] = [
       {
         id: "e1",
@@ -226,6 +227,70 @@ describe("ChatStream", () => {
     expect(thoughtIdx).toBeGreaterThan(headerIdx);
     expect(answerIdx).toBeGreaterThan(thoughtIdx);
     expect(lines[answerIdx]).not.toContain("let me check");
+  });
+
+  it("scrolls with PageUp/PageDown and follows the tail while streaming", async () => {
+    const entries: TranscriptEntry[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `m${i}`,
+      role: "user" as const,
+      text: `message ${i}`,
+      toolCalls: [],
+    }));
+    const view = (activeTurn: TranscriptEntry | null) =>
+      React.createElement(
+        Box,
+        { height: 8, flexDirection: "column" },
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn,
+          hideTrailingChoices: false,
+        }),
+      );
+    const tick = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(null));
+      await tick();
+    });
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("message 19");
+    expect(frame).not.toContain("message 0\n");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+      await tick();
+    });
+    frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("message 19");
+    expect(frame).toMatch(/↓ \d+ more lines/);
+
+    // New streamed content does not yank a scrolled-up view.
+    const streaming: TranscriptEntry = { id: "a1", role: "assistant", text: "streamed reply", toolCalls: [] };
+    await act(async () => {
+      instance.rerender(view(streaming));
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("streamed reply");
+
+    // Scrolling back to the bottom resumes following the tail.
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[6~");
+        await tick();
+      });
+    }
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("streamed reply");
+    expect(frame).not.toMatch(/more lines/);
+
+    await act(async () => {
+      instance.rerender(view({ ...streaming, text: "streamed reply\nline two\nline three" }));
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("line three");
   });
 
   it("hides trailing numbered choices when hideTrailingChoices is true and restores them on Esc", async () => {

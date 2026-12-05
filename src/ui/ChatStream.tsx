@@ -1,5 +1,5 @@
-import React from "react";
-import { Box, Static, Text } from "ink";
+import React, { memo, useRef, useState } from "react";
+import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type {
   ToolCallRecord,
   ToolCallStatus,
@@ -10,6 +10,8 @@ export interface ChatStreamProps {
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
   hideTrailingChoices: boolean;
+  /** Whether PageUp/PageDown scroll the transcript (off while a modal owns them). */
+  scrollKeysActive?: boolean;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -280,7 +282,7 @@ function ThoughtBlock({ thought }: { thought: string }): React.JSX.Element {
   );
 }
 
-function TranscriptEntryView({
+const TranscriptEntryView = memo(function TranscriptEntryView({
   entry,
   stripChoices,
   isStreaming = false,
@@ -348,54 +350,92 @@ function TranscriptEntryView({
       </Box>
     </Box>
   );
-}
+});
 
 /**
- * Render settled transcript turns inside Ink `<Static>` and the active streaming turn below.
- * Holds a pending `ask_question` turn in the live region until the picker is dismissed or answered
- * so `<Static>` never freezes hidden numbered choices before `Esc` can restore them.
+ * Render the whole transcript in a scrollable viewport that follows the tail while
+ * streaming. PageUp/PageDown scroll; scrolling back to the bottom resumes following.
+ * A pending `ask_question` turn has its trailing numbered choices hidden until the
+ * picker is answered or dismissed (Esc restores them).
  */
 export function ChatStream({
   entries,
   activeTurn,
   hideTrailingChoices,
+  scrollKeysActive = true,
 }: ChatStreamProps): React.JSX.Element {
+  const viewportRef = useRef<DOMElement>(null);
+  const contentRef = useRef<DOMElement>(null);
+  const viewport = useBoxMetrics(viewportRef);
+  const content = useBoxMetrics(contentRef);
+
+  // null = follow the tail; otherwise the pinned top row of the viewport.
+  const [pinnedTop, setPinnedTop] = useState<number | null>(null);
+
+  const maxScroll = Math.max(0, content.height - viewport.height);
+  const offsetTop = pinnedTop === null ? maxScroll : Math.min(pinnedTop, maxScroll);
+  const rowsBelow = maxScroll - offsetTop;
+
+  useInput(
+    (_input, key) => {
+      if (!key.pageUp && !key.pageDown) {
+        return;
+      }
+      const page = Math.max(1, viewport.height - 1);
+      if (key.pageUp) {
+        setPinnedTop(Math.max(0, offsetTop - page));
+        return;
+      }
+      const nextTop = offsetTop + page;
+      setPinnedTop(nextTop >= maxScroll ? null : nextTop);
+    },
+    { isActive: scrollKeysActive },
+  );
+
   const lastEntry = entries.length > 0 ? entries[entries.length - 1] : undefined;
-  const holdLastEntryLive =
+  const holdLastEntry =
     hideTrailingChoices &&
     activeTurn === null &&
     lastEntry !== undefined &&
     lastEntry.role === "assistant";
 
-  const staticEntries = holdLastEntryLive ? entries.slice(0, -1) : entries;
-  const heldEntry = holdLastEntryLive ? lastEntry : null;
-
   return (
-    <Box flexDirection="column">
-      <Static items={staticEntries}>
-        {(entry) => (
-          <TranscriptEntryView
-            key={entry.id}
-            entry={entry}
-            stripChoices={entry.hideNumberedChoices === true}
-          />
-        )}
-      </Static>
-
-      <Box flexDirection="column">
-        {heldEntry ? (
-          <TranscriptEntryView entry={heldEntry} stripChoices={true} />
-        ) : null}
-        {activeTurn ? (
-          <TranscriptEntryView
-            entry={activeTurn}
-            stripChoices={
-              hideTrailingChoices || activeTurn.hideNumberedChoices === true
-            }
-            isStreaming={true}
-          />
-        ) : null}
+    <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+      <Box
+        ref={viewportRef}
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        overflow="hidden"
+        contentOffsetY={offsetTop}
+      >
+        <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+          {entries.map((entry, index) => (
+            <TranscriptEntryView
+              key={entry.id}
+              entry={entry}
+              stripChoices={
+                entry.hideNumberedChoices === true ||
+                (holdLastEntry && index === entries.length - 1)
+              }
+            />
+          ))}
+          {activeTurn ? (
+            <TranscriptEntryView
+              entry={activeTurn}
+              stripChoices={
+                hideTrailingChoices || activeTurn.hideNumberedChoices === true
+              }
+              isStreaming={true}
+            />
+          ) : null}
+        </Box>
       </Box>
+      {rowsBelow > 0 ? (
+        <Text color="yellow" wrap="truncate">
+          ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
+        </Text>
+      ) : null}
     </Box>
   );
 }

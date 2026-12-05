@@ -436,14 +436,13 @@ export function App({
         </Box>
       ) : null}
 
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
-        <ChatStream
-          key={activeSession.sessionId}
-          entries={activeSession.entries}
-          activeTurn={activeSession.activeTurn}
-          hideTrailingChoices={pendingAskQuestions !== null}
-        />
-      </Box>
+      <ChatStream
+        key={activeSession.sessionId}
+        entries={activeSession.entries}
+        activeTurn={activeSession.activeTurn}
+        hideTrailingChoices={pendingAskQuestions !== null}
+        scrollKeysActive={pendingPermission === null}
+      />
 
       {switcherOpen ? (
         <SessionSwitcherOverlay
