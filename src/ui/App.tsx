@@ -35,6 +35,7 @@ import { StatusLine } from "./StatusLine.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
+  formatContextText,
   formatHelpText,
   formatUsageText,
   isAdvertisedCommand,
@@ -436,6 +437,13 @@ export function App({
           store.appendSystemMessage(
             activeSessionId,
             formatUsageText(activeSession),
+          );
+          return;
+        }
+        if (slash.name === "context") {
+          store.appendSystemMessage(
+            activeSessionId,
+            formatContextText(activeSession),
           );
           return;
         }

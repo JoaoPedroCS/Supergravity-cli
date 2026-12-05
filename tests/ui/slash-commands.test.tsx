@@ -7,6 +7,7 @@ import { cleanup, render } from "ink-testing-library";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
+import { formatContextText } from "../../src/ui/slash-commands.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 (
@@ -245,6 +246,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/rename <name>");
     expect(helpText).toContain("/resume");
     expect(helpText).toContain("/usage");
+    expect(helpText).toContain("/context");
     expect(helpText).toContain("/help");
     expect(helpText).toContain("/compact");
     expect(helpText).toContain("/goal");
@@ -799,5 +801,169 @@ describe("/resume (#35)", () => {
     expect(frame).toContain('Resume Past Session (filter: "beta")');
     expect(frame).toContain("› Beta Feature");
     expect(frame).not.toContain("Alpha Bug");
+  });
+});
+
+describe("formatContextText (#37)", () => {
+  it("formats context window tokens/% and full last-turn in/out/thought/cached breakdown including cached read/write", () => {
+    const session = makeSession({
+      contextUsage: { used: 12500, size: 200000 },
+      turnUsage: {
+        inputTokens: 1500,
+        outputTokens: 350,
+        thoughtTokens: 120,
+        cachedReadTokens: 800,
+        cachedWriteTokens: 200,
+        totalTokens: 1850,
+      },
+    });
+
+    const text = formatContextText(session);
+    expect(text).toContain("Context window: 12,500 / 200,000 tokens (6.3%)");
+    expect(text).toContain("Last turn:");
+    expect(text).toContain("1,500 in");
+    expect(text).toContain("350 out");
+    expect(text).toContain("120 thought");
+    expect(text).toContain("1,000 cached (800 read, 200 write)");
+  });
+
+  it("formats exact integer percentages and cached count when cachedWriteTokens is absent or 0", () => {
+    const session = makeSession({
+      contextUsage: { used: 25000, size: 100000 },
+      turnUsage: {
+        inputTokens: 1000,
+        outputTokens: 200,
+        thoughtTokens: 50,
+        cachedReadTokens: 500,
+      },
+    });
+
+    const text = formatContextText(session);
+    expect(text).toContain("Context window: 25,000 / 100,000 tokens (25%)");
+    expect(text).toContain("1,000 in");
+    expect(text).toContain("200 out");
+    expect(text).toContain("50 thought");
+    expect(text).toContain("500 cached");
+    expect(text).not.toContain("write");
+  });
+
+  it("handles only contextUsage present (no completed turns yet)", () => {
+    const session = makeSession({
+      contextUsage: { used: 4200, size: 128000 },
+      turnUsage: null,
+    });
+
+    const text = formatContextText(session);
+    expect(text).toContain("Context window: 4,200 / 128,000 tokens (3.3%)");
+    expect(text).toContain("Last turn: no completed turns yet");
+  });
+
+  it("handles only turnUsage present (no usage_update yet or size <= 0) and defaults missing optional breakdown fields to 0", () => {
+    const session = makeSession({
+      contextUsage: null,
+      turnUsage: {
+        inputTokens: 800,
+        outputTokens: 150,
+      },
+    });
+
+    const text = formatContextText(session);
+    expect(text).toContain("Context window: not yet reported by agent");
+    expect(text).toContain("800 in");
+    expect(text).toContain("150 out");
+    expect(text).toContain("0 thought");
+    expect(text).toContain("0 cached");
+
+    const zeroWindowSession = makeSession({
+      contextUsage: { used: 100, size: 0 },
+      turnUsage: { inputTokens: 10, outputTokens: 20 },
+    });
+    expect(formatContextText(zeroWindowSession)).toContain(
+      "Context window: not yet reported by agent",
+    );
+  });
+
+  it("handles fresh session with neither contextUsage nor turnUsage", () => {
+    const session = makeSession({
+      contextUsage: null,
+      turnUsage: null,
+    });
+
+    const text = formatContextText(session);
+    expect(text).toContain("Context window: not yet reported by agent");
+    expect(text).toContain("Last turn: no completed turns yet");
+  });
+});
+
+describe("/context (#37)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders context window usage and last turn in/out/thought/cached breakdown locally without calling sendPrompt", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+
+    store.beginTurn("s-1", "first");
+    store.completeTurn("s-1", "end_turn", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedReadTokens: 500,
+      thoughtTokens: 50,
+      totalTokens: 1200,
+    });
+    store.beginTurn("s-1", "second");
+    store.completeTurn("s-1", "end_turn", {
+      inputTokens: 1500,
+      outputTokens: 300,
+      cachedReadTokens: 700,
+      cachedWriteTokens: 100,
+      thoughtTokens: 90,
+      totalTokens: 1800,
+    });
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "usage_update",
+      used: 25000,
+      size: 100000,
+    });
+
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/context");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    const entries = store.getActiveSession()?.entries ?? [];
+    const lastSystem = [...entries].reverse().find((e) => e.role === "system");
+    expect(lastSystem).toBeDefined();
+    const text = lastSystem!.text;
+    expect(text).toContain("25,000 / 100,000 tokens (25%)");
+    // Shows ONLY last turn's breakdown (1,500 in, 300 out, 90 thought, 800 cached), not cumulative!
+    expect(text).toContain("1,500 in");
+    expect(text).toContain("300 out");
+    expect(text).toContain("90 thought");
+    expect(text).toContain("800 cached (700 read, 100 write)");
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("25,000 / 100,000 tokens (25%)");
   });
 });

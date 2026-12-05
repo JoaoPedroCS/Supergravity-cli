@@ -19,6 +19,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
   { name: "usage", description: "Show session token totals and context usage" },
+  { name: "context", description: "Show context window and last-turn token breakdown" },
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
   { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
@@ -61,6 +62,49 @@ export function formatUsageText(session: SessionState): string {
   lines.push(
     "Account quota: not available via agy ACP or CLI flags (run `agy` directly and use /usage to inspect account quota).",
   );
+  return lines.join("\n");
+}
+
+function formatExactTokens(count: number): string {
+  return Math.max(0, Math.round(count)).toLocaleString("en-US");
+}
+
+/**
+ * Format the local `/context` output: context window occupancy from `usage_update`
+ * and the last completed turn's in/out/thought/cached token breakdown.
+ */
+export function formatContextText(session: SessionState): string {
+  const lines: string[] = [];
+
+  if (session.contextUsage && session.contextUsage.size > 0) {
+    const used = Math.max(0, session.contextUsage.used);
+    const size = session.contextUsage.size;
+    const pct = ((used / size) * 100).toFixed(1).replace(/\.0$/, "");
+    lines.push(
+      `Context window: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${pct}%)`,
+    );
+  } else {
+    lines.push("Context window: not yet reported by agent");
+  }
+
+  if (session.turnUsage) {
+    const inTokens = session.turnUsage.inputTokens ?? 0;
+    const outTokens = session.turnUsage.outputTokens ?? 0;
+    const thoughtTokens = session.turnUsage.thoughtTokens ?? 0;
+    const cachedRead = session.turnUsage.cachedReadTokens ?? 0;
+    const cachedWrite = session.turnUsage.cachedWriteTokens ?? 0;
+    const cachedTotal = cachedRead + cachedWrite;
+    const cachedLabel =
+      cachedWrite > 0
+        ? `${formatExactTokens(cachedTotal)} cached (${formatExactTokens(cachedRead)} read, ${formatExactTokens(cachedWrite)} write)`
+        : `${formatExactTokens(cachedTotal)} cached`;
+    lines.push(
+      `Last turn: ${formatExactTokens(inTokens)} in · ${formatExactTokens(outTokens)} out · ${formatExactTokens(thoughtTokens)} thought · ${cachedLabel}`,
+    );
+  } else {
+    lines.push("Last turn: no completed turns yet");
+  }
+
   return lines.join("\n");
 }
 
