@@ -13,6 +13,8 @@ export interface DebugLogger {
 export interface CreateDebugLoggerOptions {
   enabled: boolean;
   filePath?: string;
+  /** Environment used to resolve `XDG_STATE_HOME` / `HOME` (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -22,15 +24,26 @@ export function isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean 
   return argv.includes("--debug") || env.ANTI_FRICTION_DEBUG === "1";
 }
 
-function defaultDebugLogPath(): string {
-  return path.join(
-    os.tmpdir(),
-    `anti-friction-debug-${process.pid}-${Date.now()}.jsonl`,
-  );
+/**
+ * Per-user state directory for debug logs: `$XDG_STATE_HOME/anti-friction`, falling
+ * back to `~/.local/state/anti-friction`.
+ */
+export function debugLogDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  const stateHome =
+    env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME)
+      ? env.XDG_STATE_HOME
+      : path.join(env.HOME || os.homedir(), ".local", "state");
+  return path.join(stateHome, "anti-friction");
+}
+
+function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return path.join(debugLogDirectory(env), `debug-${stamp}-${process.pid}.jsonl`);
 }
 
 /**
- * Create an opt-in JSONL debug logger that enforces 0600 permissions when enabled.
+ * Create an opt-in JSONL debug logger. The file is created atomically with mode
+ * 0600 and `O_EXCL`, so an existing file or symlink at the path is never reused.
  */
 export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogger {
   if (!options.enabled) {
@@ -41,11 +54,10 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
     };
   }
 
-  const targetPath = options.filePath ?? defaultDebugLogPath();
+  const targetPath = options.filePath ?? defaultDebugLogPath(options.env ?? process.env);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
-  let fd: number | null = fs.openSync(targetPath, "a", 0o600);
-  // Explicitly chmod so permissions stay strictly 0600 regardless of process umask.
-  fs.chmodSync(targetPath, 0o600);
+  const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
+  let fd: number | null = fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600);
 
   return {
     filePath: targetPath,

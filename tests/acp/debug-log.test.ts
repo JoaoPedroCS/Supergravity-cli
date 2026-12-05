@@ -2,7 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createDebugLogger, isDebugEnabled } from "../../src/acp/debug-log.js";
+import {
+  createDebugLogger,
+  debugLogDirectory,
+  isDebugEnabled,
+} from "../../src/acp/debug-log.js";
 
 describe("debug-log", () => {
   it("is disabled by default and writes nothing", () => {
@@ -28,13 +32,14 @@ describe("debug-log", () => {
     fs.unlinkSync(target);
   });
 
-  it("supports default filePath, enforces 0600 on existing files, and ignores log after close", () => {
-    const logger = createDebugLogger({ enabled: true });
-    expect(logger.filePath).toBeTruthy();
-    const generatedPath = logger.filePath!;
+  it("defaults to the XDG state directory, creates the file 0600, and ignores log after close", () => {
+    const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "af-state-"));
     try {
-      const stat = fs.statSync(generatedPath);
-      expect(stat.mode & 0o777).toBe(0o600);
+      const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
+      const generatedPath = logger.filePath!;
+      expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "anti-friction"));
+      expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
       logger.log("out", { method: "session/new" });
       logger.close();
       logger.close();
@@ -42,7 +47,33 @@ describe("debug-log", () => {
       const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
       expect(lines).toHaveLength(1);
     } finally {
-      fs.rmSync(generatedPath, { force: true });
+      fs.rmSync(stateHome, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to ~/.local/state/anti-friction without XDG_STATE_HOME", () => {
+    expect(debugLogDirectory({ HOME: "/home/someone" })).toBe(
+      "/home/someone/.local/state/anti-friction",
+    );
+    expect(debugLogDirectory({ HOME: "/home/someone", XDG_STATE_HOME: "relative" })).toBe(
+      "/home/someone/.local/state/anti-friction",
+    );
+  });
+
+  it("refuses to reuse an existing file or symlink at the log path (O_EXCL)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-excl-"));
+    try {
+      const existing = path.join(dir, "existing.jsonl");
+      fs.writeFileSync(existing, "", { mode: 0o644 });
+      expect(() => createDebugLogger({ enabled: true, filePath: existing })).toThrow(/EEXIST/);
+      expect(fs.statSync(existing).mode & 0o777).toBe(0o644);
+
+      const link = path.join(dir, "link.jsonl");
+      fs.symlinkSync(path.join(dir, "target"), link);
+      expect(() => createDebugLogger({ enabled: true, filePath: link })).toThrow(/EEXIST/);
+      expect(fs.existsSync(path.join(dir, "target"))).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

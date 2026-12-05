@@ -117,7 +117,11 @@ export async function main(
   const workspaceRoot = await resolveRoot(process.cwd());
   const debugLogger = createDebugLogger({
     enabled: flags.debug || isDebugEnabled(argv, env),
+    env,
   });
+  if (debugLogger.filePath) {
+    logError(`Anti-Friction debug log: ${debugLogger.filePath}`);
+  }
   const store = new SessionStore();
   const client = createClient({
     store,
