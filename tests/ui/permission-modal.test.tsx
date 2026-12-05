@@ -110,4 +110,64 @@ describe("PermissionModal", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it("shows the full long command, including its dangerous tail", async () => {
+    const longCommand = `${"echo step && ".repeat(40)}rm -rf /tmp/danger`;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ rawInput: { command: longCommand } }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+          maxDetailRows: 200,
+        }),
+      );
+    });
+    const compact = (instance.lastFrame() ?? "").replace(/[│\s]/g, "");
+    expect(compact).toContain(longCommand.replace(/\s/g, ""));
+    expect(compact).toContain("&&rm-rf/tmp/danger");
+  });
+
+  it("renders toolCall.content diffs and scrolls with PgDn/PgUp", async () => {
+    const oldText = Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n");
+    const newText = oldText.replace("line 5\n", "line FIVE\n").replace("line 110", "line LAST");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({
+            rawInput: undefined,
+            content: [{ kind: "diff", path: "src/app.ts", oldText, newText }],
+          }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+          maxDetailRows: 10,
+        }),
+      );
+    });
+
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Diff: src/app.ts");
+    expect(frame).toContain("- line 5");
+    expect(frame).toContain("+ line FIVE");
+    expect(frame).toMatch(/▼ \d+ more lines/);
+    expect(frame).not.toContain("+ line LAST");
+
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[6~");
+      });
+    }
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("- line 110");
+    expect(frame).toContain("+ line LAST");
+    expect(frame).toContain("— end —");
+    expect(frame).toMatch(/▲ \d+ lines above/);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/▼ \d+ more lines/);
+  });
 });

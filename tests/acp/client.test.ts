@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AcpClient, checkAgyAvailability } from "../../src/acp/client.js";
+import {
+  AcpClient,
+  checkAgyAvailability,
+  normalizePermissionContent,
+} from "../../src/acp/client.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import { SessionStore } from "../../src/store/session-store.js";
 
@@ -986,5 +990,24 @@ describe("AcpClient", () => {
     await client.sendPrompt("s1", "continue");
     expect(store.getSession("s1")?.status).toBe("done");
     expect(store.getSession("s1")?.entries.at(-1)?.text).toBe("Resumed after 2 crashes");
+  });
+});
+
+describe("normalizePermissionContent", () => {
+  it("keeps text blocks and diffs from toolCall.content and drops unsupported items", () => {
+    expect(
+      normalizePermissionContent([
+        { type: "content", content: { type: "text", text: "about to run" } },
+        { type: "diff", path: "a.ts", oldText: "x", newText: "y" },
+        { type: "diff", path: "new.ts", newText: "z" },
+        { type: "terminal", terminalId: "t1" },
+        "junk",
+      ]),
+    ).toEqual([
+      { kind: "text", text: "about to run" },
+      { kind: "diff", path: "a.ts", oldText: "x", newText: "y" },
+      { kind: "diff", path: "new.ts", oldText: null, newText: "z" },
+    ]);
+    expect(normalizePermissionContent(undefined)).toEqual([]);
   });
 });

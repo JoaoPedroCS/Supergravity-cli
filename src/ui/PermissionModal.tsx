@@ -1,36 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, useWindowSize } from "ink";
 import type { PendingPermission } from "../types/acp.js";
+import { buildPermissionDetailLines } from "./permission-details.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
   onSelect: (optionId: string) => void;
   onCancel: () => void;
+  /** Rows available for the scrollable detail area (defaults to half the terminal). */
+  maxDetailRows?: number;
 }
 
-function formatRawInput(rawInput: unknown): string | null {
-  if (rawInput === undefined || rawInput === null) {
-    return null;
-  }
-
-  let text: string;
-  if (typeof rawInput === "string") {
-    text = rawInput;
-  } else {
-    try {
-      text = JSON.stringify(rawInput);
-    } catch {
-      text = String(rawInput);
-    }
-  }
-
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  return trimmed.length > 240 ? `${trimmed.slice(0, 237)}...` : trimmed;
-}
+// Round border (2 columns) + paddingX={1} (2 columns).
+const MODAL_HORIZONTAL_CHROME = 4;
 
 /**
  * Render a dynamic permission prompt modal using the options provided by `agy`.
@@ -39,6 +21,7 @@ export function PermissionModal({
   permission,
   onSelect,
   onCancel,
+  maxDetailRows,
 }: PermissionModalProps): React.JSX.Element {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -52,14 +35,39 @@ export function PermissionModal({
       ? ((selectedIndex % options.length) + options.length) % options.length
       : 0;
 
-  const inputPreview = useMemo(
-    () => formatRawInput(permission.rawInput),
-    [permission.rawInput],
+  const { columns, rows } = useWindowSize();
+  const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
+  const detailLines = useMemo(
+    () => buildPermissionDetailLines(permission, detailWidth),
+    [permission, detailWidth],
   );
+  const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
+  const overflows = detailLines.length > viewportRows;
+  // Reserve two rows for the "above"/"below" indicators when scrolling.
+  const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
+  const maxScroll = Math.max(0, detailLines.length - visibleRows);
+
+  const [scrollTop, setScrollTop] = useState(0);
+  useEffect(() => {
+    setScrollTop(0);
+  }, [permission.toolCallId]);
+  const clampedScroll = Math.min(scrollTop, maxScroll);
 
   useInput((_input, key) => {
     if (key.escape) {
       onCancel();
+      return;
+    }
+
+    if (key.pageDown || key.pageUp) {
+      const step = Math.max(1, visibleRows - 1);
+      setScrollTop(
+        Math.max(0, Math.min(maxScroll, clampedScroll + (key.pageDown ? step : -step))),
+      );
+      return;
+    }
+    if (key.home || key.end) {
+      setScrollTop(key.home ? 0 : maxScroll);
       return;
     }
 
@@ -97,7 +105,9 @@ export function PermissionModal({
         <Text bold color="yellow">
           {permission.title ?? "Permission Required"}
         </Text>
-        <Text dimColor>↑/↓ Navigate · Enter Select · Esc Cancel</Text>
+        <Text dimColor>
+          ↑/↓ Navigate · Enter Select · Esc Cancel{overflows ? " · PgUp/PgDn Scroll" : ""}
+        </Text>
       </Box>
 
       {permission.name ? (
@@ -107,9 +117,33 @@ export function PermissionModal({
         </Box>
       ) : null}
 
-      {inputPreview ? (
-        <Box>
-          <Text dimColor>Input: {inputPreview}</Text>
+      {detailLines.length > 0 ? (
+        <Box flexDirection="column" marginTop={1}>
+          {overflows ? (
+            <Text color="yellow">
+              {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
+            </Text>
+          ) : null}
+          {detailLines
+            .slice(clampedScroll, clampedScroll + visibleRows)
+            .map((line, index) => (
+              <Text
+                key={clampedScroll + index}
+                wrap="truncate"
+                color={line.color}
+                bold={line.bold}
+                dimColor={line.dim}
+              >
+                {line.text.length > 0 ? line.text : " "}
+              </Text>
+            ))}
+          {overflows ? (
+            <Text color="yellow">
+              {clampedScroll < maxScroll
+                ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
+                : "— end —"}
+            </Text>
+          ) : null}
         </Box>
       ) : null}
 

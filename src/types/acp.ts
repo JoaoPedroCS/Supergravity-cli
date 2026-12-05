@@ -60,12 +60,18 @@ export interface PermissionOption {
   kind: string;
 }
 
+/** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
+export type PermissionContent =
+  | { kind: "text"; text: string }
+  | { kind: "diff"; path: string; oldText: string | null; newText: string };
+
 export interface PendingPermission {
   sessionId: string;
   toolCallId: string;
   title?: string;
   name?: string;
   rawInput?: unknown;
+  content?: PermissionContent[];
   options: PermissionOption[];
 }
 

@@ -28,6 +28,7 @@ import type {
   AvailableMode,
   AvailableModel,
   AvailableThoughtLevel,
+  PermissionContent,
   PermissionOption,
   SessionState,
   SessionStatus,
@@ -397,6 +398,37 @@ function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
   });
 
   return { readable, writable };
+}
+
+/**
+ * Normalize ACP `toolCall.content` into text blocks and diffs for the permission modal.
+ */
+export function normalizePermissionContent(raw: unknown): PermissionContent[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const result: PermissionContent[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (item.type === "diff" && typeof item.path === "string" && typeof item.newText === "string") {
+      result.push({
+        kind: "diff",
+        path: item.path,
+        oldText: typeof item.oldText === "string" ? item.oldText : null,
+        newText: item.newText,
+      });
+    } else if (
+      item.type === "content" &&
+      isRecord(item.content) &&
+      item.content.type === "text" &&
+      typeof item.content.text === "string"
+    ) {
+      result.push({ kind: "text", text: item.content.text });
+    }
+  }
+  return result;
 }
 
 /**
@@ -951,12 +983,14 @@ export class AcpClient {
           }))
         : [];
 
+      const content = normalizePermissionContent(toolCall.content);
       this.store.setPendingPermission(sessionId, {
         sessionId,
         toolCallId: toolCall.toolCallId,
         ...(typeof toolCall.title === "string" ? { title: toolCall.title } : {}),
         ...(typeof toolCall.name === "string" ? { name: toolCall.name } : {}),
         ...(toolCall.rawInput !== undefined ? { rawInput: toolCall.rawInput } : {}),
+        ...(content.length > 0 ? { content } : {}),
         options: mappedOptions,
       });
     });
