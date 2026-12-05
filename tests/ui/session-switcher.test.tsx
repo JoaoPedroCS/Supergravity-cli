@@ -1,0 +1,297 @@
+import React, { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "ink-testing-library";
+import { SessionSwitcher } from "../../src/ui/SessionSwitcher.js";
+import type { BadgeSummary } from "../../src/types/acp.js";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeBadges(): BadgeSummary[] {
+  return [
+    {
+      sessionId: "s-working",
+      title: "Fix auth",
+      cwd: "/repo",
+      status: "working",
+      badge: "Working",
+      isActive: true,
+    },
+    {
+      sessionId: "s-approval",
+      title: "Edit config",
+      cwd: "/repo",
+      status: "waiting_approval",
+      badge: "Needs Approval",
+      isActive: false,
+    },
+    {
+      sessionId: "s-input",
+      title: "Clarify spec",
+      cwd: "/repo",
+      status: "waiting_input",
+      badge: "Needs Input",
+      isActive: false,
+    },
+    {
+      sessionId: "s-idle",
+      title: "Explore repo",
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    },
+    {
+      sessionId: "s-interrupted",
+      title: "Cancelled run",
+      cwd: "/repo",
+      status: "interrupted",
+      badge: "Interrupted",
+      isActive: false,
+    },
+    {
+      sessionId: "s-error",
+      title: "Broken build",
+      cwd: "/repo",
+      status: "error",
+      badge: "Error",
+      isActive: false,
+    },
+  ];
+}
+
+const pastSessions = [
+  {
+    sessionId: "past-1",
+    cwd: "/repo",
+    title: "Previous refactor",
+    updatedAt: "2026-12-05T01:00:00Z",
+  },
+  {
+    sessionId: "past-2",
+    cwd: "/repo/sub",
+    title: "Earlier investigation",
+    updatedAt: "2026-12-04T22:00:00Z",
+  },
+];
+
+describe("SessionSwitcher", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders all open session badges and marks the active session", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges(),
+          activeSessionId: "s-working",
+          pastSessions,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onStopSession: vi.fn(),
+          onRemoveSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Working");
+    expect(frame).toContain("Needs Approval");
+    expect(frame).toContain("Needs Input");
+    expect(frame).toContain("Idle");
+    expect(frame).toContain("Interrupted");
+    expect(frame).toContain("Error");
+    expect(frame).toContain("Fix auth");
+    expect(frame).toContain("active");
+    expect(frame).toContain("New Session");
+    expect(frame).toContain("Previous refactor");
+  });
+
+  it("navigates with arrows and activates open session, New Session, and past session on Enter", async () => {
+    const onSelectSession = vi.fn();
+    const onNewSession = vi.fn();
+    const onResumeSession = vi.fn();
+
+    const badges = makeBadges().slice(0, 2);
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges,
+          activeSessionId: "s-working",
+          pastSessions,
+          onSelectSession,
+          onNewSession,
+          onResumeSession,
+          onStopSession: vi.fn(),
+          onRemoveSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Move down to second open session ("s-approval") and press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectSession).toHaveBeenCalledWith("s-approval");
+
+    // Move down to New Session and press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+
+    // Move down to first past session and press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onResumeSession).toHaveBeenCalledWith("past-1", "/repo");
+  });
+
+  it("stops on first Ctrl+X with 2s confirmation and removes on second Ctrl+X within 2s", async () => {
+    vi.useFakeTimers();
+    const onStopSession = vi.fn();
+    const onRemoveSession = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 2),
+          activeSessionId: "s-working",
+          pastSessions: [],
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onStopSession,
+          onRemoveSession,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // First Ctrl+X on highlighted open session ("s-working")
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(onStopSession).toHaveBeenCalledTimes(1);
+    expect(onStopSession).toHaveBeenCalledWith("s-working");
+    expect(onRemoveSession).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toMatch(/Ctrl\+X.*2s/i);
+
+    // Second Ctrl+X within 2s
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(onRemoveSession).toHaveBeenCalledTimes(1);
+    expect(onRemoveSession).toHaveBeenCalledWith("s-working");
+  });
+
+  it("expires Ctrl+X confirmation after 2000ms", async () => {
+    vi.useFakeTimers();
+    const onStopSession = vi.fn();
+    const onRemoveSession = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions: [],
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onStopSession,
+          onRemoveSession,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(onStopSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    expect(instance.lastFrame() ?? "").not.toMatch(/Ctrl\+X.*2s/i);
+
+    // Next Ctrl+X starts a fresh stop+confirm cycle rather than removing
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(onStopSession).toHaveBeenCalledTimes(2);
+    expect(onRemoveSession).not.toHaveBeenCalled();
+  });
+
+  it("cancels pending Ctrl+X confirmation on Esc without closing, and closes on Esc normally", async () => {
+    const onStopSession = vi.fn();
+    const onRemoveSession = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions: [],
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onStopSession,
+          onRemoveSession,
+          onClose,
+        }),
+      );
+    });
+
+    // Trigger pending confirmation
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/Ctrl\+X.*2s/i);
+
+    // Esc cancels confirmation without calling onClose
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRemoveSession).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toMatch(/Ctrl\+X.*2s/i);
+
+    // Second Esc with no pending confirmation closes the switcher
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

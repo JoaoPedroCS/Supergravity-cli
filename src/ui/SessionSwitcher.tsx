@@ -1,0 +1,257 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useInput } from "ink";
+import type { BadgeSummary, SessionBadge } from "../types/acp.js";
+
+export interface PastSessionSummary {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: string;
+}
+
+export interface SessionSwitcherProps {
+  badges: BadgeSummary[];
+  activeSessionId: string | null;
+  pastSessions: PastSessionSummary[];
+  onSelectSession: (sessionId: string) => void;
+  onNewSession: () => void;
+  onResumeSession: (sessionId: string, cwd: string) => void;
+  onStopSession: (sessionId: string) => void;
+  onRemoveSession: (sessionId: string) => void;
+  onClose: () => void;
+}
+
+type SwitcherItem =
+  | { kind: "open"; badge: BadgeSummary }
+  | { kind: "new" }
+  | { kind: "past"; session: PastSessionSummary };
+
+const BADGE_COLORS: Record<SessionBadge, string> = {
+  Working: "cyan",
+  "Needs Approval": "yellow",
+  "Needs Input": "magenta",
+  Idle: "green",
+  Interrupted: "gray",
+  Error: "red",
+};
+
+const REMOVE_CONFIRM_MS = 2000;
+
+/**
+ * Render the multi-session switcher overlay with live status badges,
+ * New Session action, past session resume list, and Ctrl+X two-step teardown.
+ */
+export function SessionSwitcher({
+  badges,
+  activeSessionId,
+  pastSessions,
+  onSelectSession,
+  onNewSession,
+  onResumeSession,
+  onStopSession,
+  onRemoveSession,
+  onClose,
+}: SessionSwitcherProps): React.JSX.Element {
+  const items = useMemo<SwitcherItem[]>(() => {
+    const list: SwitcherItem[] = badges.map((badge) => ({
+      kind: "open",
+      badge,
+    }));
+    list.push({ kind: "new" });
+    for (const session of pastSessions) {
+      list.push({ kind: "past", session });
+    }
+    return list;
+  }, [badges, pastSessions]);
+
+  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
+    string | null
+  >(null);
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearConfirm = useCallback(() => {
+    if (confirmTimerRef.current !== null) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setPendingRemoveSessionId(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) {
+        clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clampedIndex =
+    items.length > 0
+      ? ((selectedIndex % items.length) + items.length) % items.length
+      : 0;
+
+  useInput((input, key) => {
+    if (key.escape) {
+      if (pendingRemoveSessionId !== null) {
+        clearConfirm();
+        return;
+      }
+      onClose();
+      return;
+    }
+
+    if (items.length === 0) {
+      return;
+    }
+
+    if (key.upArrow) {
+      clearConfirm();
+      setSelectedIndex((prev) => (prev - 1 + items.length) % items.length);
+      return;
+    }
+
+    if (key.downArrow) {
+      clearConfirm();
+      setSelectedIndex((prev) => (prev + 1) % items.length);
+      return;
+    }
+
+    const current = items[clampedIndex];
+    if (!current) {
+      return;
+    }
+
+    if (input === "x" && key.ctrl) {
+      if (current.kind !== "open") {
+        return;
+      }
+      const targetId = current.badge.sessionId;
+      if (pendingRemoveSessionId === targetId) {
+        clearConfirm();
+        onRemoveSession(targetId);
+        return;
+      }
+
+      clearConfirm();
+      onStopSession(targetId);
+      setPendingRemoveSessionId(targetId);
+      confirmTimerRef.current = setTimeout(() => {
+        confirmTimerRef.current = null;
+        setPendingRemoveSessionId(null);
+      }, REMOVE_CONFIRM_MS);
+      return;
+    }
+
+    if (key.return) {
+      clearConfirm();
+      if (current.kind === "open") {
+        onSelectSession(current.badge.sessionId);
+      } else if (current.kind === "new") {
+        onNewSession();
+      } else {
+        onResumeSession(current.session.sessionId, current.session.cwd);
+      }
+    }
+  });
+
+  const newItemIndex = badges.length;
+  const pastStartIndex = badges.length + 1;
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+    >
+      <Text bold color="cyan">
+        Sessions
+      </Text>
+
+      {badges.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold dimColor>
+            Open Sessions
+          </Text>
+          {badges.map((badge, idx) => {
+            const isSelected = idx === clampedIndex;
+            const isActive =
+              badge.isActive || badge.sessionId === activeSessionId;
+            const label = badge.title || badge.sessionId;
+            const isPendingRemove =
+              pendingRemoveSessionId === badge.sessionId;
+
+            return (
+              <Box key={badge.sessionId} flexDirection="column">
+                <Box flexDirection="row" gap={1}>
+                  <Text color={isSelected ? "cyan" : undefined}>
+                    {isSelected ? "›" : " "}
+                  </Text>
+                  <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
+                    {label}
+                  </Text>
+                  <Text color={BADGE_COLORS[badge.badge]}>
+                    [{badge.badge}]
+                  </Text>
+                  {isActive && <Text color="green">(active)</Text>}
+                </Box>
+                {isPendingRemove && (
+                  <Box marginLeft={2}>
+                    <Text color="yellow">
+                      Press Ctrl+X again within 2s to remove, or Esc to cancel
+                    </Text>
+                  </Box>
+                )}
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+
+      <Box flexDirection="row" gap={1} marginTop={1}>
+        <Text color={clampedIndex === newItemIndex ? "cyan" : undefined}>
+          {clampedIndex === newItemIndex ? "›" : " "}
+        </Text>
+        <Text
+          bold={clampedIndex === newItemIndex}
+          color={clampedIndex === newItemIndex ? "green" : undefined}
+        >
+          + New Session
+        </Text>
+      </Box>
+
+      {pastSessions.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold dimColor>
+            Resume Past Session
+          </Text>
+          {pastSessions.map((session, idx) => {
+            const itemIndex = pastStartIndex + idx;
+            const isSelected = itemIndex === clampedIndex;
+            const label = session.title || session.sessionId;
+
+            return (
+              <Box key={session.sessionId} flexDirection="row" gap={1}>
+                <Text color={isSelected ? "cyan" : undefined}>
+                  {isSelected ? "›" : " "}
+                </Text>
+                <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
+                  {label}
+                </Text>
+                <Text dimColor>{session.cwd}</Text>
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+
+      <Box marginTop={1}>
+        <Text dimColor>
+          ↑/↓ navigate · Enter select · Ctrl+X stop/remove · Esc close
+        </Text>
+      </Box>
+    </Box>
+  );
+}
