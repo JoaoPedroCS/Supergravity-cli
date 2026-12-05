@@ -67,7 +67,22 @@ function buildSuggestions(
     }
   }
 
-  return all.filter((cmd) => cmd.name.toLowerCase().startsWith(query));
+  const matches = all.filter((cmd) => cmd.name.toLowerCase().startsWith(query));
+  // An exact name match is highlighted first so Enter acts on what was typed.
+  const exactIdx = matches.findIndex((cmd) => cmd.name.toLowerCase() === query);
+  if (exactIdx > 0) {
+    const [exact] = matches.splice(exactIdx, 1);
+    matches.unshift(exact!);
+  }
+  return matches;
+}
+
+function completionFor(suggestion: SlashSuggestion): string {
+  return suggestion.pickerKind ? `/${suggestion.name}` : `/${suggestion.name} `;
+}
+
+function wrapIndex(index: number, length: number): number {
+  return ((index % length) + length) % length;
 }
 
 /**
@@ -124,6 +139,29 @@ export function PromptInput({
           return;
         }
 
+        // Enter on a highlighted suggestion completes it instead of sending the
+        // partial text. A fully typed argument-less command is sent as is.
+        const highlighted =
+          currentSuggestions.length > 0
+            ? currentSuggestions[
+                wrapIndex(current.suggestionIndex, currentSuggestions.length)
+              ]
+            : undefined;
+        if (highlighted) {
+          const isExact =
+            current.value.slice(1).toLowerCase() ===
+            highlighted.name.toLowerCase();
+          if (!isExact || highlighted.hint !== undefined) {
+            const completed = completionFor(highlighted);
+            commitState({
+              value: completed,
+              cursor: completed.length,
+              suggestionIndex: 0,
+            });
+            return;
+          }
+        }
+
         if (isTurnRunning) {
           return;
         }
@@ -138,15 +176,12 @@ export function PromptInput({
 
       if (key.tab) {
         if (currentSuggestions.length > 0) {
-          const idx =
-            ((current.suggestionIndex % currentSuggestions.length) +
-              currentSuggestions.length) %
-            currentSuggestions.length;
-          const chosen = currentSuggestions[idx];
+          const chosen =
+            currentSuggestions[
+              wrapIndex(current.suggestionIndex, currentSuggestions.length)
+            ];
           if (chosen) {
-            const completed = chosen.pickerKind
-              ? `/${chosen.name}`
-              : `/${chosen.name} `;
+            const completed = completionFor(chosen);
             commitState({
               value: completed,
               cursor: completed.length,
@@ -238,10 +273,7 @@ export function PromptInput({
   );
 
   const clampedSuggestionIndex =
-    suggestions.length > 0
-      ? ((state.suggestionIndex % suggestions.length) + suggestions.length) %
-        suggestions.length
-      : 0;
+    suggestions.length > 0 ? wrapIndex(state.suggestionIndex, suggestions.length) : 0;
   const windowStart = Math.max(
     0,
     Math.min(

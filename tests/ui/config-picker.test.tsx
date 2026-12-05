@@ -178,6 +178,81 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("/goal ship it");
   });
 
+  it("Enter on a highlighted suggestion completes it instead of submitting", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/mo" highlights /model; Down moves to /mode; Enter completes, second Enter opens it.
+    await act(async () => {
+      instance.stdin.write("/mo");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /mode");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+
+    // Agent command: "/com" + Enter completes to "/compact ", then Enter submits.
+    await act(async () => {
+      instance.stdin.write("/com");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("/compact ");
+  });
+
+  it("submits a fully typed argument-less agent command on the first Enter", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("/compact");
+  });
+
   it("opens switcher on Left arrow when empty, and moves cursor when non-empty", async () => {
     const onOpenSwitcher = vi.fn();
     const onSubmit = vi.fn();
