@@ -1,10 +1,21 @@
 import React, { useMemo, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import type { AvailableCommand } from "../types/acp.js";
 import {
   LOCAL_SLASH_COMMANDS,
   type PickerKind,
 } from "./slash-commands.js";
+import {
+  adjustScrollWindow,
+  COLUMN_GAP,
+  computeSlashMenuWidths,
+  formatSingleLineDescription,
+  formatSlashCommandLabel,
+  MAX_VISIBLE_SUGGESTIONS,
+  padRight,
+  truncateText,
+  wrapDescriptionText,
+} from "./slash-menu-layout.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
 export type { PickerKind };
@@ -13,6 +24,8 @@ export interface PromptInputProps {
   disabled?: boolean;
   isTurnRunning: boolean;
   availableCommands: AvailableCommand[];
+  /** Optional terminal column override (defaults to `useWindowSize().columns`). */
+  columns?: number;
   onSubmit: (text: string) => void;
   onCancel: () => void;
   onOpenSwitcher: () => void;
@@ -30,6 +43,7 @@ interface InputState {
   value: string;
   cursor: number;
   suggestionIndex: number;
+  windowStart: number;
 }
 
 const LOCAL_COMMANDS: readonly SlashSuggestion[] = LOCAL_SLASH_COMMANDS;
@@ -40,8 +54,6 @@ const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
     cmd.pickerKind!,
   ]),
 );
-
-const MAX_VISIBLE_SUGGESTIONS = 8;
 
 function buildSuggestions(
   value: string,
@@ -110,11 +122,19 @@ function moveCursorVertically(value: string, cursor: number, direction: -1 | 1):
   return Math.min(nextStart + column, nextEnd === -1 ? value.length : nextEnd);
 }
 
+const EMPTY_STATE: InputState = {
+  value: "",
+  cursor: 0,
+  suggestionIndex: 0,
+  windowStart: 0,
+};
+
 function insertAt(state: InputState, text: string): InputState {
   return {
     value: state.value.slice(0, state.cursor) + text + state.value.slice(state.cursor),
     cursor: state.cursor + text.length,
     suggestionIndex: 0,
+    windowStart: 0,
   };
 }
 
@@ -127,16 +147,16 @@ export function PromptInput({
   disabled = false,
   isTurnRunning,
   availableCommands,
+  columns,
   onSubmit,
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
 }: PromptInputProps): React.JSX.Element {
-  const [state, setState] = useState<InputState>({
-    value: "",
-    cursor: 0,
-    suggestionIndex: 0,
-  });
+  const { columns: windowColumns } = useWindowSize();
+  const terminalColumns = columns ?? windowColumns;
+
+  const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
 
   const commitState = (next: InputState): void => {
@@ -178,6 +198,7 @@ export function PromptInput({
             current.value.slice(current.cursor),
           cursor: current.cursor,
           suggestionIndex: 0,
+          windowStart: 0,
         });
         return;
       }
@@ -186,7 +207,7 @@ export function PromptInput({
         const trimmed = current.value.trim().toLowerCase();
         const localPicker = LOCAL_PICKER_MAP.get(trimmed);
         if (localPicker) {
-          commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+          commitState(EMPTY_STATE);
           onOpenPicker(localPicker);
           return;
         }
@@ -202,7 +223,7 @@ export function PromptInput({
             : undefined;
         if (highlighted) {
           if (highlighted.pickerKind) {
-            commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+            commitState(EMPTY_STATE);
             onOpenPicker(highlighted.pickerKind);
             return;
           }
@@ -210,7 +231,7 @@ export function PromptInput({
             if (isTurnRunning) {
               return;
             }
-            commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+            commitState(EMPTY_STATE);
             onSubmit(`/${highlighted.name}`);
             return;
           }
@@ -219,6 +240,7 @@ export function PromptInput({
             value: completed,
             cursor: completed.length,
             suggestionIndex: 0,
+            windowStart: 0,
           });
           return;
         }
@@ -229,7 +251,7 @@ export function PromptInput({
 
         if (current.value.trim().length > 0) {
           const submitted = current.value;
-          commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+          commitState(EMPTY_STATE);
           onSubmit(submitted);
         }
         return;
@@ -247,6 +269,7 @@ export function PromptInput({
               value: completed,
               cursor: completed.length,
               suggestionIndex: 0,
+              windowStart: 0,
             });
           }
         }
@@ -256,12 +279,20 @@ export function PromptInput({
       if (key.upArrow || key.downArrow) {
         const direction = key.upArrow ? -1 : 1;
         if (currentSuggestions.length > 0) {
+          const nextIndex = wrapIndex(
+            current.suggestionIndex + direction,
+            currentSuggestions.length,
+          );
+          const nextWindowStart = adjustScrollWindow(
+            current.windowStart,
+            nextIndex,
+            currentSuggestions.length,
+            MAX_VISIBLE_SUGGESTIONS,
+          );
           commitState({
             ...current,
-            suggestionIndex: wrapIndex(
-              current.suggestionIndex + direction,
-              currentSuggestions.length,
-            ),
+            suggestionIndex: nextIndex,
+            windowStart: nextWindowStart,
           });
           return;
         }
@@ -301,6 +332,7 @@ export function PromptInput({
             value: nextValue,
             cursor: current.cursor - 1,
             suggestionIndex: 0,
+            windowStart: 0,
           });
         }
         return;
@@ -344,17 +376,26 @@ export function PromptInput({
 
   const clampedSuggestionIndex =
     suggestions.length > 0 ? wrapIndex(state.suggestionIndex, suggestions.length) : 0;
-  const windowStart = Math.max(
-    0,
-    Math.min(
-      clampedSuggestionIndex - MAX_VISIBLE_SUGGESTIONS + 1,
-      suggestions.length - MAX_VISIBLE_SUGGESTIONS,
-    ),
+  const effectiveWindowStart = adjustScrollWindow(
+    state.windowStart,
+    clampedSuggestionIndex,
+    suggestions.length,
+    MAX_VISIBLE_SUGGESTIONS,
   );
   const visibleSuggestions = suggestions.slice(
-    windowStart,
-    windowStart + MAX_VISIBLE_SUGGESTIONS,
+    effectiveWindowStart,
+    effectiveWindowStart + MAX_VISIBLE_SUGGESTIONS,
   );
+  const aboveCount = effectiveWindowStart;
+  const belowCount = Math.max(
+    0,
+    suggestions.length - (effectiveWindowStart + visibleSuggestions.length),
+  );
+  const widths = useMemo(
+    () => computeSlashMenuWidths(suggestions, terminalColumns),
+    [suggestions, terminalColumns],
+  );
+  const descIndent = " ".repeat(widths.descIndentWidth);
 
   const beforeCursor = state.value.slice(0, state.cursor);
   const charAtCursor = state.value[state.cursor];
@@ -366,7 +407,7 @@ export function PromptInput({
       : state.value.slice(state.cursor + 1);
 
   return (
-    <Box flexDirection="column" flexShrink={0}>
+    <Box flexDirection="column" flexShrink={0} width={columns}>
       {visibleSuggestions.length > 0 ? (
         <Box
           flexDirection="column"
@@ -375,18 +416,48 @@ export function PromptInput({
           borderColor="gray"
           paddingX={1}
         >
+          {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
           {visibleSuggestions.map((cmd, index) => {
-            const isSelected = windowStart + index === clampedSuggestionIndex;
+            const isSelected = effectiveWindowStart + index === clampedSuggestionIndex;
+            const prefix = isSelected ? "❯ " : "  ";
+            const paddedName = padRight(
+              truncateText(formatSlashCommandLabel(cmd), widths.nameColWidth),
+              widths.nameColWidth,
+            );
+            const descLines = isSelected
+              ? wrapDescriptionText(cmd.description, widths.descColWidth)
+              : [formatSingleLineDescription(cmd.description, widths.descColWidth)];
+
             return (
-              <Box key={cmd.name} flexDirection="row" gap={1}>
-                <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
-                  {isSelected ? "❯" : " "} /{cmd.name}
-                  {cmd.hint ? ` <${cmd.hint}>` : ""}
-                </Text>
-                <Text dimColor>{cmd.description}</Text>
+              <Box key={cmd.name} flexDirection="column">
+                <Box flexDirection="row">
+                  <Box flexShrink={0}>
+                    <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                      {prefix}
+                      {paddedName}
+                    </Text>
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text>{COLUMN_GAP}</Text>
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text dimColor={!isSelected} wrap="truncate">
+                      {descLines[0]}
+                    </Text>
+                  </Box>
+                </Box>
+                {descLines.slice(1).map((line, lineIdx) => (
+                  <Box key={lineIdx} flexDirection="row">
+                    <Text dimColor={!isSelected}>
+                      {descIndent}
+                      {line}
+                    </Text>
+                  </Box>
+                ))}
               </Box>
             );
           })}
+          {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
         </Box>
       ) : null}
 
