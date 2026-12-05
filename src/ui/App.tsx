@@ -285,6 +285,18 @@ export function App({
 
       const slash = parseSlashCommand(text);
       if (slash !== null) {
+        if (slash.name === "clear" || slash.name === "new") {
+          const targetCwd = activeSession.cwd || workspaceRoot;
+          void client
+            .createSession(targetCwd)
+            .then((newId) => {
+              store.setActiveSession(newId);
+            })
+            .catch((error) => {
+              setBannerError(`Failed to create session: ${formatError(error)}`);
+            });
+          return;
+        }
         if (!isAdvertisedCommand(slash.name, activeSession.availableCommands)) {
           store.appendSystemMessage(
             activeSessionId,
@@ -301,7 +313,7 @@ export function App({
         setBannerError(`Failed to send prompt: ${formatError(error)}`);
       });
     },
-    [client, store, activeSession, activeSessionId, isTurnRunning],
+    [client, store, activeSession, activeSessionId, isTurnRunning, workspaceRoot],
   );
 
   const handleCancelTurn = useCallback(() => {

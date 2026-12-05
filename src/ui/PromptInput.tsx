@@ -1,8 +1,12 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import type { AvailableCommand } from "../types/acp.js";
+import {
+  LOCAL_SLASH_COMMANDS,
+  type PickerKind,
+} from "./slash-commands.js";
 
-export type PickerKind = "model" | "mode" | "thought_level";
+export type { PickerKind };
 
 export interface PromptInputProps {
   disabled?: boolean;
@@ -27,18 +31,13 @@ interface InputState {
   suggestionIndex: number;
 }
 
-const LOCAL_COMMANDS: readonly SlashSuggestion[] = [
-  { name: "model", description: "Switch ACP model", pickerKind: "model" },
-  { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
-  {
-    name: "thought",
-    description: "Switch thinking level",
-    pickerKind: "thought_level",
-  },
-];
+const LOCAL_COMMANDS: readonly SlashSuggestion[] = LOCAL_SLASH_COMMANDS;
 
 const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
-  LOCAL_COMMANDS.map((cmd) => [`/${cmd.name}`, cmd.pickerKind!]),
+  LOCAL_COMMANDS.filter((cmd) => cmd.pickerKind !== undefined).map((cmd) => [
+    `/${cmd.name}`,
+    cmd.pickerKind!,
+  ]),
 );
 
 const MAX_VISIBLE_SUGGESTIONS = 6;

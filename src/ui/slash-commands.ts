@@ -1,5 +1,24 @@
 import type { AvailableCommand } from "../types/acp.js";
 
+export type PickerKind = "model" | "mode" | "thought_level";
+
+export interface LocalCommandDef {
+  name: string;
+  description: string;
+  /** Argument hint when the command expects arguments (omitted for no-arg commands). */
+  hint?: string;
+  /** Opens a local config picker when present. */
+  pickerKind?: PickerKind;
+}
+
+export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
+  { name: "clear", description: "Start a fresh session in this workspace (alias: /new)" },
+  { name: "new", description: "Start a fresh session in this workspace (alias for /clear)" },
+  { name: "model", description: "Switch ACP model", pickerKind: "model" },
+  { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
+  { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
+];
+
 export interface ParsedSlashCommand {
   /** Command name without leading `/`, lowercased (empty string for bare `/`). */
   name: string;

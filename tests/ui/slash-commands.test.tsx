@@ -125,3 +125,70 @@ describe("slash command gating (#17)", () => {
     expect(client.sendPrompt).toHaveBeenCalledWith("s-1", "/compact");
   });
 });
+
+describe("/clear and /new (#18)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("handles /clear and /new locally by creating a new session in the same cwd and keeping the old session open", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", cwd: "/workspace/app" }));
+    store.setActiveSession("s-1");
+
+    let seq = 2;
+    const client = makeMockClient({
+      createSession: vi.fn(async (cwd: string) => {
+        const id = `s-${seq++}`;
+        store.upsertSession(makeSession({ sessionId: id, cwd, title: `Session ${id}` }));
+        return id;
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/clear");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(client.createSession).toHaveBeenCalledWith("/workspace/app");
+    expect(store.getActiveSession()?.sessionId).toBe("s-2");
+    // Old session remains in the open sessions list.
+    expect(store.getSession("s-1")).toBeDefined();
+
+    // Alias /new works the same way.
+    await act(async () => {
+      instance.stdin.write("/new");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(client.createSession).toHaveBeenCalledTimes(2);
+    expect(store.getActiveSession()?.sessionId).toBe("s-3");
+    expect(store.getSession("s-1")).toBeDefined();
+    expect(store.getSession("s-2")).toBeDefined();
+  });
+});
