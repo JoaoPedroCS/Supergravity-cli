@@ -533,6 +533,45 @@ describe("<App /> integration", () => {
     });
   });
 
+  it("shows prompt send failures and session listing failures instead of swallowing them", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      sendPrompt: vi.fn(async () => {
+        throw new Error("ACP client is not connected.");
+      }),
+      listSessions: vi.fn(async () => {
+        throw new Error("session/list timed out");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("hello");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(instance.lastFrame() ?? "").toContain(
+      "Failed to send prompt: ACP client is not connected.",
+    );
+
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(instance.lastFrame() ?? "").toContain(
+      "Failed to list sessions: session/list timed out",
+    );
+  });
+
   it("opens SessionSwitcher on left arrow and loads listSessions filtered by workspaceRoot", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());

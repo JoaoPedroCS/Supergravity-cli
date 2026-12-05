@@ -124,16 +124,17 @@ function SessionSwitcherOverlay({
         );
         setPastSessions(scoped);
       })
-      .catch(() => {
+      .catch((error) => {
         if (!cancelled) {
           setPastSessions([]);
+          onError(`Failed to list sessions: ${formatError(error)}`);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [client, store, workspaceRoot]);
+  }, [client, store, workspaceRoot, onError]);
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -268,7 +269,9 @@ export function App({
         return;
       }
       setBannerError(null);
-      void client.sendPrompt(activeSessionId, text).catch(() => {});
+      void client.sendPrompt(activeSessionId, text).catch((error) => {
+        setBannerError(`Failed to send prompt: ${formatError(error)}`);
+      });
     },
     [client, activeSessionId, isTurnRunning],
   );
@@ -371,7 +374,9 @@ export function App({
       }
       setBannerError(null);
       store.markAskQuestionAnswered(activeSessionId);
-      void client.sendPrompt(activeSessionId, answerText).catch(() => {});
+      void client.sendPrompt(activeSessionId, answerText).catch((error) => {
+        setBannerError(`Failed to send answer: ${formatError(error)}`);
+      });
     },
     [client, store, activeSessionId],
   );
