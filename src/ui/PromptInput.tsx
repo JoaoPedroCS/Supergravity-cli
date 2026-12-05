@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import { readClipboardImage as readSystemClipboardImage } from "../input/clipboard.js";
+import { imageFromPastedText } from "../input/image-path.js";
 import {
   LOCAL_SLASH_COMMANDS,
   type PickerKind,
@@ -226,6 +227,31 @@ export function PromptInput({
   const commitState = (next: InputState): void => {
     stateRef.current = next;
     setState(next);
+  };
+
+  /**
+   * Insert pasted text, or attach it as an image when it is a path to a .png/.jpg/.webp
+   * file (pasted or dragged in). Without image support the path stays as text.
+   */
+  const insertPastedText = (raw: string): void => {
+    const text = normalizeNewlines(raw);
+    if (text.length === 0) {
+      return;
+    }
+    let image: PromptImage | null = null;
+    try {
+      image = imageFromPastedText(text);
+    } catch (error) {
+      onAttachError?.(error instanceof Error ? error.message : String(error));
+    }
+    if (image && imagesSupported) {
+      commitState(attachImage(stateRef.current, image));
+      return;
+    }
+    if (image) {
+      onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
+    }
+    commitState(insertAt(stateRef.current, text));
   };
 
   const suggestions = useMemo(
@@ -462,17 +488,18 @@ export function PromptInput({
       }
 
       // Terminals without bracketed paste deliver a paste as one raw chunk.
-      commitState(insertAt(current, normalizeNewlines(input)));
+      if (input.length > 1) {
+        insertPastedText(input);
+        return;
+      }
+      commitState(insertAt(current, input));
     },
     { isActive: !disabled },
   );
 
   usePaste(
     (text) => {
-      const normalized = normalizeNewlines(text);
-      if (normalized.length > 0) {
-        commitState(insertAt(stateRef.current, normalized));
-      }
+      insertPastedText(text);
     },
     { isActive: !disabled },
   );

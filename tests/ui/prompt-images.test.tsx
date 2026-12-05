@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -120,6 +123,67 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
       expect(props.onAttachError).toHaveBeenCalledWith("No image in the clipboard");
     });
     expect(instance.lastFrame()).toContain("hi");
+    expect(instance.lastFrame()).not.toContain("[Image");
+  });
+});
+
+describe("PromptInput pasted image paths", () => {
+  let dir: string;
+  let shot: string;
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeShot(): void {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-paste-"));
+    shot = path.join(dir, "my shot.png");
+    fs.writeFileSync(shot, bytes);
+  }
+
+  const paste = (text: string) => `\u001b[200~${text}\u001b[201~`;
+
+  it("attaches a bracketed-pasted image path (quoted, as dragged) as a chip", async () => {
+    makeShot();
+    const { instance, props, type } = await renderInput();
+
+    await type("see ");
+    await type(paste(`'${shot}'`));
+    expect(instance.lastFrame()).toContain("see [Image #1]");
+    expect(instance.lastFrame()).not.toContain(dir);
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("see", {
+      images: [{ data: bytes.toString("base64"), mimeType: "image/png" }],
+      displayText: "see [Image #1] ",
+    });
+  });
+
+  it("attaches an image path delivered as one raw chunk without bracketed paste", async () => {
+    makeShot();
+    const { instance, type } = await renderInput();
+    await type(shot.replace(/ /g, "\\ "));
+    expect(instance.lastFrame()).toContain("[Image #1]");
+  });
+
+  it("keeps non-image paths as ordinary text", async () => {
+    makeShot();
+    const notes = path.join(dir, "notes.txt");
+    fs.writeFileSync(notes, "hi");
+    const { instance, props, type } = await renderInput();
+    await type(paste(notes));
+    expect(instance.lastFrame()).toContain("notes.txt");
+    expect(instance.lastFrame()).not.toContain("[Image");
+    expect(props.onAttachError).not.toHaveBeenCalled();
+  });
+
+  it("pastes the path as text and explains why when agy lacks image support", async () => {
+    makeShot();
+    const { instance, props, type } = await renderInput({ imagesSupported: false });
+    await type(paste(shot));
+    expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
+    expect(instance.lastFrame()).toContain("my shot.png");
     expect(instance.lastFrame()).not.toContain("[Image");
   });
 });
