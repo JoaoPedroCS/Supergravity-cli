@@ -242,6 +242,8 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/help");
     expect(helpText).toContain("/compact");
     expect(helpText).toContain("/goal");
+    expect(helpText).toContain("Shift+drag");
+    expect(helpText).toContain("--no-mouse");
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("/compact");
     expect(frame).toContain("/goal");

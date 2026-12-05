@@ -91,6 +91,10 @@ export function formatHelpText(
   if (extraNotes.length > 0) {
     lines.push("", ...extraNotes);
   }
+  lines.push(
+    "",
+    "Tips: Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).",
+  );
 
   return lines.join("\n");
 }

@@ -59,6 +59,8 @@ export interface AppProps {
   store: SessionStore;
   client: AcpClientLike;
   workspaceRoot: string;
+  /** Whether mouse-wheel scrolling is active (disabled via `--no-mouse`). */
+  mouseEnabled?: boolean;
 }
 
 function findPendingAskQuestions(
@@ -235,6 +237,7 @@ export function App({
   store,
   client,
   workspaceRoot,
+  mouseEnabled = true,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -550,6 +553,7 @@ export function App({
           activeTurn={activeSession.activeTurn}
           hideTrailingChoices={pendingAskQuestions !== null}
           scrollKeysActive={pendingPermission === null}
+          mouseScrollActive={mouseEnabled}
         />
       ) : (
         <Welcome

@@ -473,6 +473,55 @@ describe("ChatStream", () => {
     expect(toolIdx).toBeGreaterThan(firstTextIdx);
     expect(finalTextIdx).toBeGreaterThan(toolIdx);
   });
+
+  it("scrolls ~3 lines on SGR mouse wheel up/down and ignores other mouse events (#45)", async () => {
+    const entries: TranscriptEntry[] = Array.from({ length: 15 }, (_, i) => ({
+      id: `m-${i}`,
+      role: "user" as const,
+      text: `WheelRow ${i + 1}`,
+      toolCalls: [],
+    }));
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 8, width: 60 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // At the tail initially: no "more lines" banner.
+    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
+
+    // Mouse click (button 0) must not scroll.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;10;5M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
+
+    // Wheel up (button 64) scrolls up by 3 lines -> 3 more lines below.
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;5M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("3 more lines");
+
+    // Wheel down (button 65) scrolls back to the tail.
+    await act(async () => {
+      instance.stdin.write("\u001b[<65;10;5M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
+  });
 });
 
 describe("StatusLine", () => {

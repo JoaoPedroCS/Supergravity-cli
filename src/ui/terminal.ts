@@ -1,5 +1,60 @@
 /** Erase the whole screen and move the cursor home. */
 export const CLEAR_SCREEN = "\u001b[2J\u001b[H";
+/** Enable X10/SGR mouse reporting (wheel + clicks in SGR coordinate format). */
+export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1006h";
+/** Disable X10/SGR mouse reporting. */
+export const DISABLE_SGR_MOUSE = "\u001b[?1000l\u001b[?1006l";
+
+const SGR_MOUSE_RE = /^(?:\u001b)?\[<(\d+);(\d+);(\d+)([Mm])$/;
+const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
+
+/**
+ * Return true if `input` is an SGR mouse event sequence (with or without the
+ * leading ESC, which Ink's `useInput` strips).
+ */
+export function isSgrMouseSequence(input: string): boolean {
+  return SGR_MOUSE_RE.test(input);
+}
+
+/**
+ * Parse a single SGR mouse wheel event into `"up"` or `"down"`, ignoring clicks,
+ * releases, drags, and non-mouse input.
+ */
+export function parseSgrMouseWheel(input: string): "up" | "down" | null {
+  const match = SGR_MOUSE_RE.exec(input);
+  if (!match || match[4] !== "M") {
+    return null;
+  }
+  const button = Number(match[1]);
+  // Bits 6 (64) + 0..1 encode wheel up (64) and wheel down (65); ignore modifiers in bits 2..4.
+  if ((button & 67) === 64) {
+    return "up";
+  }
+  if ((button & 67) === 65) {
+    return "down";
+  }
+  return null;
+}
+
+/**
+ * Extract all SGR mouse wheel directions (`"up"` / `"down"`) from a raw stdin chunk.
+ * Ignores non-wheel mouse events and regular keyboard bytes.
+ */
+export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> {
+  const events: Array<"up" | "down"> = [];
+  for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
+    if (match[4] !== "M") {
+      continue;
+    }
+    const button = Number(match[1]);
+    if ((button & 67) === 64) {
+      events.push("up");
+    } else if ((button & 67) === 65) {
+      events.push("down");
+    }
+  }
+  return events;
+}
 
 export interface ResizableStdout {
   columns?: number;

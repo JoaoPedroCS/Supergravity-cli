@@ -5,6 +5,7 @@ import {
   LOCAL_SLASH_COMMANDS,
   type PickerKind,
 } from "./slash-commands.js";
+import { isSgrMouseSequence } from "./terminal.js";
 
 export type { PickerKind };
 
@@ -306,7 +307,13 @@ export function PromptInput({
         return;
       }
 
-      if (key.ctrl || key.meta || !input || input.startsWith("\u001b")) {
+      if (
+        key.ctrl ||
+        key.meta ||
+        !input ||
+        input.startsWith("\u001b") ||
+        isSgrMouseSequence(input)
+      ) {
         return;
       }
 

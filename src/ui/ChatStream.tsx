@@ -1,17 +1,23 @@
-import React, { memo, useRef, useState } from "react";
-import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
+import React, { memo, useEffect, useRef, useState } from "react";
+import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
+import { extractSgrMouseWheelEvents } from "./terminal.js";
 import type {
   ToolCallRecord,
   ToolCallStatus,
   TranscriptEntry,
 } from "../types/acp.js";
 
+/** Lines scrolled per mouse wheel notch. */
+const MOUSE_WHEEL_STEP = 3;
+
 export interface ChatStreamProps {
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
   hideTrailingChoices: boolean;
-  /** Whether PageUp/PageDown scroll the transcript (off while a modal owns them). */
+  /** Whether PageUp/PageDown (and mouse wheel when enabled) scroll the transcript. */
   scrollKeysActive?: boolean;
+  /** Whether SGR mouse-wheel scrolling is active (disabled with `--no-mouse`). */
+  mouseScrollActive?: boolean;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -432,6 +438,7 @@ export function ChatStream({
   activeTurn,
   hideTrailingChoices,
   scrollKeysActive = true,
+  mouseScrollActive = true,
 }: ChatStreamProps): React.JSX.Element {
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
@@ -441,9 +448,42 @@ export function ChatStream({
   // null = follow the tail; otherwise the pinned top row of the viewport.
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
 
+  const { stdin } = useStdin();
   const maxScroll = Math.max(0, content.height - viewport.height);
+  const maxScrollRef = useRef(maxScroll);
+  maxScrollRef.current = maxScroll;
   const offsetTop = pinnedTop === null ? maxScroll : Math.min(pinnedTop, maxScroll);
   const rowsBelow = maxScroll - offsetTop;
+
+  // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
+  // so observe mouse wheel events from `stdin` data events directly.
+  useEffect(() => {
+    if (!scrollKeysActive || !mouseScrollActive || !stdin) {
+      return undefined;
+    }
+    const onData = (raw: Buffer | string) => {
+      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+      const events = extractSgrMouseWheelEvents(chunk);
+      if (events.length === 0) {
+        return;
+      }
+      setPinnedTop((prev) => {
+        const limit = maxScrollRef.current;
+        let current = prev === null ? limit : Math.min(prev, limit);
+        for (const dir of events) {
+          current =
+            dir === "up"
+              ? Math.max(0, current - MOUSE_WHEEL_STEP)
+              : Math.min(limit, current + MOUSE_WHEEL_STEP);
+        }
+        return current >= limit ? null : current;
+      });
+    };
+    stdin.on("data", onData);
+    return () => {
+      stdin.off("data", onData);
+    };
+  }, [stdin, scrollKeysActive, mouseScrollActive]);
 
   useInput(
     (_input, key) => {

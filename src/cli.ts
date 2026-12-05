@@ -8,11 +8,16 @@ import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import { SessionStore } from "./store/session-store.js";
 import { App, type AcpClientLike } from "./ui/App.js";
-import { installResizeClear } from "./ui/terminal.js";
+import {
+  DISABLE_SGR_MOUSE,
+  ENABLE_SGR_MOUSE,
+  installResizeClear,
+} from "./ui/terminal.js";
 
 export interface CliFlags {
   isolated: boolean;
   debug: boolean;
+  noMouse: boolean;
 }
 
 export interface MainDeps {
@@ -24,6 +29,7 @@ export interface MainDeps {
     Pick<AcpClient, "start" | "stop"> &
     Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
+  stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
 }
 
@@ -87,12 +93,13 @@ export function formatCliStartupError(error: unknown): string {
 }
 
 /**
- * Parse supported CLI flags (`--isolated`, `--debug`) from `argv`.
+ * Parse supported CLI flags (`--isolated`, `--debug`, `--no-mouse`) from `argv`.
  */
 export function parseCliFlags(argv: string[]): CliFlags {
   return {
     isolated: argv.includes("--isolated"),
     debug: argv.includes("--debug"),
+    noMouse: argv.includes("--no-mouse"),
   };
 }
 
@@ -113,7 +120,9 @@ export async function main(
     ((options: ConstructorParameters<typeof AcpClient>[0]) =>
       new AcpClient(options));
   const logError = deps.stderr ?? ((msg: string) => console.error(msg));
+  const outStream = deps.stdout ?? process.stdout;
   const renderApp = deps.render ?? render;
+  const mouseEnabled = !flags.noMouse;
 
   const availability = await checkAvailability();
   if (!availability.ok) {
@@ -138,6 +147,7 @@ export async function main(
   });
 
   let inkInstance: Instance | null = null;
+  let mouseReportingActive = false;
   let cleanedUp = false;
 
   const cleanupSync = (): void => {
@@ -165,8 +175,16 @@ export async function main(
   };
 
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
-  // safe to call more than once.
+  // safe to call more than once. Also disable mouse reporting if it was enabled.
   const restoreTerminal = (): void => {
+    if (mouseReportingActive) {
+      mouseReportingActive = false;
+      try {
+        outStream.write(DISABLE_SGR_MOUSE);
+      } catch {
+        // Ignore teardown write errors; best-effort restore.
+      }
+    }
     try {
       inkInstance?.unmount();
     } catch {
@@ -210,10 +228,15 @@ export async function main(
         store,
         client,
         workspaceRoot,
+        mouseEnabled,
       }),
       INK_RENDER_OPTIONS,
     );
-    const disposeResizeClear = installResizeClear(process.stdout, inkInstance);
+    if (mouseEnabled) {
+      outStream.write(ENABLE_SGR_MOUSE);
+      mouseReportingActive = true;
+    }
+    const disposeResizeClear = installResizeClear(outStream, inkInstance);
 
     try {
       const exitResult = await inkInstance.waitUntilExit();
