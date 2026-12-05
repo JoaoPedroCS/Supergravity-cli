@@ -192,3 +192,47 @@ describe("/clear and /new (#18)", () => {
     expect(store.getSession("s-2")).toBeDefined();
   });
 });
+
+describe("/help (#19)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders TUI commands and agent-advertised commands locally without calling sendPrompt", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/help");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("/clear");
+    expect(frame).toContain("/new");
+    expect(frame).toContain("/model");
+    expect(frame).toContain("/mode");
+    expect(frame).toContain("/thought");
+    expect(frame).toContain("/help");
+    expect(frame).toContain("/compact");
+    expect(frame).toContain("/goal");
+  });
+});

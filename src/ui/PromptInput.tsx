@@ -40,7 +40,7 @@ const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
   ]),
 );
 
-const MAX_VISIBLE_SUGGESTIONS = 6;
+const MAX_VISIBLE_SUGGESTIONS = 8;
 
 function buildSuggestions(
   value: string,

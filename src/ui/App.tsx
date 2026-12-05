@@ -23,7 +23,11 @@ import {
 import { StatusLine } from "./StatusLine.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
-import { isAdvertisedCommand, parseSlashCommand } from "./slash-commands.js";
+import {
+  formatHelpText,
+  isAdvertisedCommand,
+  parseSlashCommand,
+} from "./slash-commands.js";
 
 /** Below this width the mascot is hidden everywhere. */
 export const MASCOT_MIN_COLUMNS = 70;
@@ -295,6 +299,13 @@ export function App({
             .catch((error) => {
               setBannerError(`Failed to create session: ${formatError(error)}`);
             });
+          return;
+        }
+        if (slash.name === "help") {
+          store.appendSystemMessage(
+            activeSessionId,
+            formatHelpText(activeSession.availableCommands),
+          );
           return;
         }
         if (!isAdvertisedCommand(slash.name, activeSession.availableCommands)) {

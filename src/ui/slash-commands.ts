@@ -17,7 +17,41 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
+  { name: "help", description: "Show available commands and shortcuts" },
 ];
+
+/**
+ * Format the local `/help` output listing TUI commands and agent-advertised commands.
+ */
+export function formatHelpText(
+  availableCommands: readonly AvailableCommand[],
+  extraNotes: readonly string[] = [],
+): string {
+  const lines: string[] = ["TUI commands:"];
+  for (const cmd of LOCAL_SLASH_COMMANDS) {
+    const sig = cmd.hint ? `/${cmd.name} <${cmd.hint}>` : `/${cmd.name}`;
+    lines.push(`  ${sig} — ${cmd.description}`);
+  }
+
+  const localNames = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
+  const agentOnly = availableCommands.filter(
+    (c) => !localNames.has(c.name.toLowerCase()),
+  );
+  if (agentOnly.length > 0) {
+    lines.push("", "Agent commands:");
+    for (const cmd of agentOnly) {
+      const sig = cmd.input?.hint ? `/${cmd.name} <${cmd.input.hint}>` : `/${cmd.name}`;
+      const firstLine = cmd.description.split(/\r?\n/)[0] ?? "";
+      lines.push(`  ${sig} — ${firstLine}`);
+    }
+  }
+
+  if (extraNotes.length > 0) {
+    lines.push("", ...extraNotes);
+  }
+
+  return lines.join("\n");
+}
 
 export interface ParsedSlashCommand {
   /** Command name without leading `/`, lowercased (empty string for bare `/`). */
