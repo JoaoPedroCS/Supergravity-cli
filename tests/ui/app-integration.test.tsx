@@ -766,6 +766,174 @@ describe("<App /> integration", () => {
     expect(instance.lastFrame() ?? "").toContain("Second");
   });
 
+  it("immediately moves a closed session into Resume Past Session on 2nd Ctrl+X before listSessions reconciles (#34)", async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "First" }));
+    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
+    store.setActiveSession("s-1");
+
+    const reconcileDeferred = createDeferred<
+      Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }>
+    >();
+    const listSessions = vi
+      .fn<AcpClientLike["listSessions"]>()
+      .mockResolvedValueOnce([
+        { sessionId: "past-old", cwd: "/workspace/app", title: "Older session" },
+      ])
+      .mockImplementationOnce(() => reconcileDeferred.promise);
+    const client = makeMockClient({ listSessions });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1st Ctrl+X cancels turn; 2nd Ctrl+X closes s-1.
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.closeSession).toHaveBeenCalledWith("s-1");
+    expect(listSessions).toHaveBeenCalledTimes(2);
+
+    // Before reconcileDeferred resolves, s-1 is already shown in Resume Past Session.
+    const immediateFrame = instance.lastFrame() ?? "";
+    const [openPart = "", pastPart = ""] = immediateFrame.split("Resume Past Session");
+    expect(openPart).not.toContain("First");
+    expect(openPart).toContain("Second");
+    expect(pastPart).toContain("First");
+    expect(pastPart).toContain("Older session");
+    expect(pastPart.indexOf("First")).toBeLessThan(pastPart.indexOf("Older session"));
+
+    // Once listSessions resolves, pastSessions reconciles with the authoritative list.
+    await act(async () => {
+      reconcileDeferred.resolve([
+        { sessionId: "past-old", cwd: "/workspace/app", title: "Older session" },
+        { sessionId: "s-1", cwd: "/workspace/app", title: "Server-reconciled First" },
+      ]);
+      await Promise.resolve();
+    });
+
+    const reconciledFrame = instance.lastFrame() ?? "";
+    const [, reconciledPast = ""] = reconciledFrame.split("Resume Past Session");
+    expect(reconciledPast).toContain("Server-reconciled First");
+    expect(reconciledPast).toContain("Older session");
+    expect(reconciledPast).not.toContain("First\n");
+    expect(reconciledPast.indexOf("Older session")).toBeLessThan(
+      reconciledPast.indexOf("Server-reconciled First"),
+    );
+  });
+
+  it("deduplicates closed sessions already in pastSessions and keeps optimistic entry if reconciliation fails (#34)", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
+    store.setActiveSession("s-2");
+
+    let rejectReconcile!: (error: unknown) => void;
+    const listSessions = vi
+      .fn<AcpClientLike["listSessions"]>()
+      .mockResolvedValueOnce([
+        { sessionId: "s-1", cwd: "/workspace/app", title: "Stale past First" },
+        { sessionId: "past-2", cwd: "/workspace/app", title: "Past Two" },
+      ])
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectReconcile = reject;
+          }),
+      );
+    const client = makeMockClient({ listSessions });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Simulate s-1 being open (untitled, with a first user prompt) while pastSessions
+    // already held an older entry for s-1.
+    await act(async () => {
+      store.upsertSession(
+        makeSession({
+          sessionId: "s-1",
+          title: undefined,
+          entries: [
+            {
+              id: "u-1",
+              role: "user",
+              text: "Debug cache invalidation",
+              toolCalls: [],
+            },
+          ],
+        }),
+      );
+    });
+
+    // Select s-1 (2nd open session: index 1) and close it with 2x Ctrl+X.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const immediateFrame = instance.lastFrame() ?? "";
+    const [, immediatePast = ""] = immediateFrame.split("Resume Past Session");
+    expect(immediatePast).toContain("Debug cache invalidation");
+    expect(immediatePast).not.toContain("Stale past First");
+    expect(immediatePast.match(/Debug cache invalidation/g)).toHaveLength(1);
+    expect(immediatePast).toContain("Past Two");
+
+    // If listSessions rejects during reconciliation, keep the optimistic entry and surface the error.
+    await act(async () => {
+      rejectReconcile(new Error("session/list timed out"));
+      await Promise.resolve();
+    });
+
+    const afterErrorFrame = instance.lastFrame() ?? "";
+    expect(afterErrorFrame).toContain("Failed to list sessions: session/list timed out");
+    const [, errorPast = ""] = afterErrorFrame.split("Resume Past Session");
+    expect(errorPast).toContain("Debug cache invalidation");
+    expect(errorPast).toContain("Past Two");
+  });
+
   it("opens ConfigPicker on /model and calls client.setModel without sending a prompt", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());

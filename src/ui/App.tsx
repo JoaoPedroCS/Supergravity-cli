@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -9,6 +10,10 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
+import {
+  getFirstUserPrompt,
+  resolveSessionDisplayTitle,
+} from "../store/session-title.js";
 import type { AskQuestionItem, MascotState, SessionState } from "../types/acp.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker } from "./AskQuestionPicker.js";
@@ -96,6 +101,32 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Snapshot a closing session's resume metadata before removing it from `SessionStore`
+ * so it can appear in `Resume Past Session` immediately before `session/list` resolves.
+ */
+function buildOptimisticPastSession(
+  store: SessionStore,
+  sessionId: string,
+  workspaceRoot: string,
+): PastSessionSummary {
+  const closingSession = store.getSession(sessionId);
+  const firstPrompt = closingSession
+    ? getFirstUserPrompt(closingSession.entries)
+    : undefined;
+  const resolved = resolveSessionDisplayTitle({
+    sessionId,
+    title: closingSession?.title,
+    firstPrompt,
+  });
+  return {
+    sessionId,
+    cwd: closingSession?.cwd || workspaceRoot,
+    ...(resolved.isPlaceholder ? {} : { title: resolved.text }),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 interface SessionSwitcherOverlayProps {
   store: SessionStore;
   client: AcpClientLike;
@@ -152,31 +183,34 @@ function SessionSwitcherOverlay({
   );
 
   const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
+  const mountedRef = useRef(true);
+  const listRequestSeqRef = useRef(0);
+
+  const refreshPastSessions = useCallback(async () => {
+    const reqId = ++listRequestSeqRef.current;
+    try {
+      const listed = await client.listSessions();
+      if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
+        return;
+      }
+      const scoped = filterSessionsByRoot(listed, workspaceRoot).filter(
+        (s) => !store.getSession(s.sessionId),
+      );
+      setPastSessions(scoped);
+    } catch (error) {
+      if (mountedRef.current && reqId === listRequestSeqRef.current) {
+        onError(`Failed to list sessions: ${formatError(error)}`);
+      }
+    }
+  }, [client, store, workspaceRoot, onError]);
 
   useEffect(() => {
-    let cancelled = false;
-    void client
-      .listSessions()
-      .then((listed) => {
-        if (cancelled) {
-          return;
-        }
-        const scoped = filterSessionsByRoot(listed, workspaceRoot).filter(
-          (s) => !store.getSession(s.sessionId),
-        );
-        setPastSessions(scoped);
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setPastSessions([]);
-          onError(`Failed to list sessions: ${formatError(error)}`);
-        }
-      });
-
+    mountedRef.current = true;
+    void refreshPastSessions();
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
     };
-  }, [client, store, workspaceRoot, onError]);
+  }, [refreshPastSessions]);
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -224,15 +258,32 @@ function SessionSwitcherOverlay({
 
   const handleCloseSession = useCallback(
     (sessionId: string) => {
+      const optimisticEntry = buildOptimisticPastSession(
+        store,
+        sessionId,
+        workspaceRoot,
+      );
       // closeSession captures the session state synchronously, so the entry can
-      // leave the menu right away while session/close completes in the background.
+      // move from Open Sessions to Resume Past Session right away while
+      // session/close completes and session/list reconciles in the background.
       const closing = client.closeSession(sessionId);
       store.removeSession(sessionId);
-      void closing.catch((error) => {
-        onError(`Failed to close session: ${formatError(error)}`);
-      });
+      listRequestSeqRef.current += 1;
+      setPastSessions((prev) => [
+        optimisticEntry,
+        ...prev.filter((item) => item.sessionId !== sessionId),
+      ]);
+      void closing
+        .then(() => {
+          if (mountedRef.current) {
+            void refreshPastSessions();
+          }
+        })
+        .catch((error) => {
+          onError(`Failed to close session: ${formatError(error)}`);
+        });
     },
-    [client, store, onError],
+    [client, store, workspaceRoot, refreshPastSessions, onError],
   );
 
   return (

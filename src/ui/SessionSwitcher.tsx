@@ -126,11 +126,15 @@ export function SessionSwitcher({
   const windowSize = useWindowSize();
   const effectiveColumns = columns ?? windowSize.columns;
   const effectiveRows = rows ?? windowSize.rows;
+  const visiblePastSessions = useMemo(() => {
+    const openIds = new Set(badges.map((badge) => badge.sessionId));
+    return pastSessions.filter((session) => !openIds.has(session.sessionId));
+  }, [badges, pastSessions]);
   const mascotVariant = selectHomeMascotVariant({
     columns: effectiveColumns,
     rows: effectiveRows,
     badgeCount: badges.length,
-    pastCount: pastSessions.length,
+    pastCount: visiblePastSessions.length,
   });
   const items = useMemo<SwitcherItem[]>(() => {
     const list: SwitcherItem[] = badges.map((badge) => ({
@@ -138,11 +142,11 @@ export function SessionSwitcher({
       badge,
     }));
     list.push({ kind: "new" });
-    for (const session of pastSessions) {
+    for (const session of visiblePastSessions) {
       list.push({ kind: "past", session });
     }
     return list;
-  }, [badges, pastSessions]);
+  }, [badges, visiblePastSessions]);
 
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
@@ -332,12 +336,12 @@ export function SessionSwitcher({
           </Text>
         </Box>
 
-        {pastSessions.length > 0 && (
+        {visiblePastSessions.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Text bold dimColor>
               Resume Past Session
             </Text>
-            {pastSessions.map((session, idx) => {
+            {visiblePastSessions.map((session, idx) => {
               const itemIndex = pastStartIndex + idx;
               const isSelected = itemIndex === clampedIndex;
               const displayTitle = resolveSessionDisplayTitle({
