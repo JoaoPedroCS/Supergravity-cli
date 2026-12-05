@@ -12,7 +12,7 @@
   - `npm test` (`npx vitest run`) — run full test suite
   - `npx tsc --noEmit` — typecheck
   - `npm run build` — compile `src/` to `dist/`
-  - `npm run generate:mascot` — regenerate `src/mascot/sprites.generated.ts` from `Mascot-look/base.png`
+  - `npm run generate:mascot` — regenerate `src/mascot/sprites.generated.ts` from `Mascot-look/genie_34x48.png` (native resolution, no resizing: each vertical pixel pair → one `▀` cell, fg = top, bg = bottom, transparent = terminal background; full 34×24 sprite + 34×10 head crop, truecolor and 256-color)
 
 ## Current Progress & Resume Rules
 - **Completed (Tasks 1–10 + final review):**

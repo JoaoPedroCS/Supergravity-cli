@@ -1,9 +1,14 @@
 import React, { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { Box, Text } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { Mascot, supportsTruecolor } from "../../src/mascot/Mascot.js";
-import { MASCOT_FRAMES } from "../../src/mascot/sprites.generated.js";
+import {
+  MASCOT_FRAMES,
+  MASCOT_FULL_ROWS,
+  MASCOT_HEAD_ROWS,
+  MASCOT_WIDTH,
+} from "../../src/mascot/sprites.generated.js";
 import type { MascotState } from "../../src/types/acp.js";
 
 (
@@ -34,38 +39,52 @@ describe("supportsTruecolor", () => {
   });
 });
 
+const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
+
 describe("MASCOT_FRAMES", () => {
-  it("contains all 7 MascotState keys with non-empty truecolor and ansi256 half-block frames", () => {
-    expect(Object.keys(MASCOT_FRAMES).sort()).toEqual(
-      [...ALL_MASCOT_STATES].sort(),
-    );
+  it("contains all 7 MascotState keys with full and head frames in truecolor and 256 colors", () => {
+    expect(Object.keys(MASCOT_FRAMES).sort()).toEqual([...ALL_MASCOT_STATES].sort());
 
     for (const state of ALL_MASCOT_STATES) {
-      const variant = MASCOT_FRAMES[state];
-      expect(variant.truecolor.length).toBeGreaterThan(0);
-      expect(variant.ansi256.length).toBeGreaterThan(0);
-
-      for (const frame of variant.truecolor) {
-        expect(frame.length).toBeGreaterThan(0);
-        expect(frame).toMatch(TRUECOLOR_REGEX);
-        expect(frame).not.toMatch(ANSI256_REGEX);
-        expect(frame).toMatch(HALF_BLOCK_REGEX);
-      }
-
-      for (const frame of variant.ansi256) {
-        expect(frame.length).toBeGreaterThan(0);
-        expect(frame).toMatch(ANSI256_REGEX);
-        expect(frame).not.toMatch(TRUECOLOR_REGEX);
-        expect(frame).toMatch(HALF_BLOCK_REGEX);
+      for (const variant of ["full", "head"] as const) {
+        const frames = MASCOT_FRAMES[state][variant];
+        expect(frames.truecolor.length).toBeGreaterThan(0);
+        expect(frames.ansi256.length).toBeGreaterThan(0);
+        for (const frame of frames.truecolor) {
+          expect(frame).toMatch(TRUECOLOR_REGEX);
+          expect(frame).not.toMatch(ANSI256_REGEX);
+          expect(frame).toMatch(HALF_BLOCK_REGEX);
+        }
+        for (const frame of frames.ansi256) {
+          expect(frame).toMatch(ANSI256_REGEX);
+          expect(frame).not.toMatch(TRUECOLOR_REGEX);
+          expect(frame).toMatch(HALF_BLOCK_REGEX);
+        }
       }
     }
   });
 
-  it("produces distinct state accents across mascot states", () => {
-    const firstFrames = new Set(
-      ALL_MASCOT_STATES.map((state) => MASCOT_FRAMES[state].truecolor[0]),
-    );
-    expect(firstFrames.size).toBe(ALL_MASCOT_STATES.length);
+  it("keeps the native 34x48 sprite: 34 columns, 24 rows full and 10 rows for the head crop", () => {
+    expect(MASCOT_WIDTH).toBe(34);
+    expect(MASCOT_FULL_ROWS).toBe(24);
+    expect(MASCOT_HEAD_ROWS).toBe(10);
+    for (const mode of ["truecolor", "ansi256"] as const) {
+      const full = MASCOT_FRAMES.idle.full[mode][0]!.split("\n");
+      const head = MASCOT_FRAMES.idle.head[mode][0]!.split("\n");
+      expect(full).toHaveLength(24);
+      expect(head).toHaveLength(10);
+      for (const line of [...full, ...head]) {
+        expect(Array.from(stripAnsi(line))).toHaveLength(34);
+      }
+      // The head crop is exactly the top 10 rows of the full sprite.
+      expect(head).toEqual(full.slice(0, 10));
+    }
+  });
+
+  it("uses the same frames for every state for now", () => {
+    for (const state of ALL_MASCOT_STATES) {
+      expect(MASCOT_FRAMES[state]).toEqual(MASCOT_FRAMES.idle);
+    }
   });
 });
 
@@ -76,7 +95,6 @@ describe("<Mascot />", () => {
     await act(async () => {
       cleanup();
     });
-    vi.useRealTimers();
     if (originalColorterm === undefined) {
       delete process.env.COLORTERM;
     } else {
@@ -84,94 +102,51 @@ describe("<Mascot />", () => {
     }
   });
 
-  it("renders a non-empty half-block frame for waiting_input", async () => {
+  it("renders the 10-row head crop by default in truecolor", async () => {
     process.env.COLORTERM = "truecolor";
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(React.createElement(Mascot, { state: "waiting_input" }));
     });
     const frame = instance.lastFrame() ?? "";
-
-    expect(frame.trim().length).toBeGreaterThan(0);
     expect(frame).toMatch(HALF_BLOCK_REGEX);
     expect(frame).toMatch(TRUECOLOR_REGEX);
+    expect(frame.split("\n")).toHaveLength(10);
   });
 
-  it("falls back to 256-color ANSI frames when COLORTERM is unset", async () => {
+  it("renders the full 24-row sprite and falls back to 256 colors when COLORTERM is unset", async () => {
     delete process.env.COLORTERM;
     let instance!: ReturnType<typeof render>;
     await act(async () => {
-      instance = render(React.createElement(Mascot, { state: "idle" }));
+      instance = render(React.createElement(Mascot, { state: "idle", variant: "full" }));
     });
     const frame = instance.lastFrame() ?? "";
-
-    expect(frame.trim().length).toBeGreaterThan(0);
-    expect(frame).toMatch(HALF_BLOCK_REGEX);
     expect(frame).toMatch(ANSI256_REGEX);
+    expect(frame.split("\n")).toHaveLength(24);
   });
 
-  it("preserves its 8-row sprite geometry inside a constrained horizontal row", async () => {
+  it("preserves its sprite geometry inside a constrained horizontal row", async () => {
     process.env.COLORTERM = "truecolor";
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
         React.createElement(
           Box,
-          { flexDirection: "row", width: 40 },
+          { flexDirection: "row", width: 60 },
           React.createElement(Mascot, { state: "waiting_approval" }),
           React.createElement(
             Box,
             { flexDirection: "column", marginLeft: 1 },
-            React.createElement(
-              Text,
-              null,
-              "Model: gemini-2.5-pro-experimental",
-            ),
+            React.createElement(Text, null, "Model: gemini-2.5-pro-experimental"),
             React.createElement(Text, null, "CWD: /workspace/anti-friction"),
           ),
         ),
       );
     });
-    const frame = instance.lastFrame() ?? "";
-
-    expect(frame.split("\n")).toHaveLength(8);
-  });
-
-  it("animates multi-frame states and resets frame index when state changes", async () => {
-    vi.useFakeTimers();
-    process.env.COLORTERM = "truecolor";
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(Mascot, { state: "thinking" }));
-    });
-    const frame0 = instance.lastFrame() ?? "";
-    expect(frame0.split("\n")).toHaveLength(8);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(450);
-    });
-    const frame1 = instance.lastFrame() ?? "";
-    expect(frame1.split("\n")).toHaveLength(8);
-    expect(frame1).not.toBe(frame0);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(450);
-    });
-    const frame2 = instance.lastFrame() ?? "";
-    expect(frame2).toBe(frame0);
-
-    await act(async () => {
-      instance.rerender(React.createElement(Mascot, { state: "done" }));
-    });
-    const doneFrame = instance.lastFrame() ?? "";
-    expect(doneFrame.split("\n")).toHaveLength(8);
-    expect(doneFrame).not.toBe(frame0);
-    expect(doneFrame).not.toBe(frame1);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(450);
-    });
-    expect(instance.lastFrame()).toBe(doneFrame);
+    const lines = (instance.lastFrame() ?? "").split("\n");
+    expect(lines).toHaveLength(10);
+    expect(Array.from(stripAnsi(lines[0]!)).slice(0, 34).join("")).toBe(
+      Array.from(stripAnsi(MASCOT_FRAMES.idle.head.truecolor[0]!.split("\n")[0]!)).join(""),
+    );
   });
 });

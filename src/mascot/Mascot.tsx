@@ -5,8 +5,12 @@ import type { MascotState } from "../types/acp.js";
 
 const ANIMATION_INTERVAL_MS = 450;
 
+export type MascotVariant = "full" | "head";
+
 export interface MascotProps {
   state: MascotState;
+  /** `full` = whole 34×24 sprite (welcome screen); `head` = 34×10 head crop (header). */
+  variant?: MascotVariant;
 }
 
 /**
@@ -20,10 +24,11 @@ export function supportsTruecolor(
 }
 
 /**
- * Render the reactive pixel-art genie mascot for the active session's MascotState.
+ * Render the pixel-art genie mascot (half-block cells at the sprite's native
+ * resolution) for the active session's MascotState.
  */
-export function Mascot({ state }: MascotProps): React.JSX.Element {
-  const entry = MASCOT_FRAMES[state] ?? MASCOT_FRAMES.idle;
+export function Mascot({ state, variant = "head" }: MascotProps): React.JSX.Element {
+  const entry = (MASCOT_FRAMES[state] ?? MASCOT_FRAMES.idle)[variant];
   const frames = supportsTruecolor() ? entry.truecolor : entry.ansi256;
   const [frameIndex, setFrameIndex] = useState(0);
 
@@ -42,7 +47,7 @@ export function Mascot({ state }: MascotProps): React.JSX.Element {
     return () => {
       clearInterval(timer);
     };
-  }, [state, frames.length]);
+  }, [state, variant, frames.length]);
 
   const activeFrame = frames[frameIndex % frames.length] ?? "";
   const lines = activeFrame.split("\n");
