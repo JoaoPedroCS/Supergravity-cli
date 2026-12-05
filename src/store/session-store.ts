@@ -14,6 +14,7 @@ import type {
   ToolCallRecord,
   ToolCallStatus,
   TranscriptEntry,
+  TurnBlock,
   TurnUsage,
 } from "../types/acp.js";
 
@@ -307,6 +308,27 @@ function updateLatestEntry(
   return nextEntries;
 }
 
+function appendTurnBlock(
+  blocks: TurnBlock[] | undefined,
+  next: TurnBlock,
+): TurnBlock[] {
+  const list = blocks ?? [];
+  if (next.kind === "tool_call") {
+    if (list.some((b) => b.kind === "tool_call" && b.toolCallId === next.toolCallId)) {
+      return list;
+    }
+    return [...list, next];
+  }
+  const last = list[list.length - 1];
+  if (last && last.kind === next.kind) {
+    return [
+      ...list.slice(0, -1),
+      { kind: next.kind, text: `${last.text}${next.text}` },
+    ];
+  }
+  return [...list, next];
+}
+
 function applyToolCallUpdate(
   session: SessionState,
   u: Record<string, unknown>,
@@ -351,7 +373,15 @@ function applyToolCallUpdate(
     existingIndex >= 0
       ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))
       : [...turn.toolCalls, updatedRecord];
-  const nextTurn: TranscriptEntry = { ...turn, toolCalls: nextToolCalls };
+  const nextBlocks = appendTurnBlock(turn.blocks, {
+    kind: "tool_call",
+    toolCallId: u.toolCallId,
+  });
+  const nextTurn: TranscriptEntry = {
+    ...turn,
+    toolCalls: nextToolCalls,
+    blocks: nextBlocks,
+  };
   const nextStatus: SessionStatus =
     session.status === "waiting_approval"
       ? "waiting_approval"
@@ -535,8 +565,22 @@ export class SessionStore {
       const { entries, turn } = this.prepareActiveTurn(session, "assistant");
       const nextTurn: TranscriptEntry =
         kind === "agent_thought_chunk"
-          ? { ...turn, thought: `${turn.thought ?? ""}${u.content.text}` }
-          : { ...turn, text: `${turn.text}${u.content.text}` };
+          ? {
+              ...turn,
+              thought: `${turn.thought ?? ""}${u.content.text}`,
+              blocks: appendTurnBlock(turn.blocks, {
+                kind: "thought",
+                text: u.content.text,
+              }),
+            }
+          : {
+              ...turn,
+              text: `${turn.text}${u.content.text}`,
+              blocks: appendTurnBlock(turn.blocks, {
+                kind: "text",
+                text: u.content.text,
+              }),
+            };
       const nextStatus: SessionStatus =
         session.status === "waiting_approval"
           ? "waiting_approval"

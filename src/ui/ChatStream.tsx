@@ -324,6 +324,75 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     thought.length === 0 &&
     entry.toolCalls.length === 0;
 
+  if (entry.blocks && entry.blocks.length > 0) {
+    const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
+    let lastTextBlockIdx = -1;
+    for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
+      if (entry.blocks[i]?.kind === "text") {
+        lastTextBlockIdx = i;
+        break;
+      }
+    }
+
+    const renderedBlocks: Array<{ key: string; kind: string; node: React.JSX.Element }> = [];
+    for (let i = 0; i < entry.blocks.length; i += 1) {
+      const block = entry.blocks[i]!;
+      if (block.kind === "thought") {
+        const trimmedThought = block.text.trim();
+        if (trimmedThought.length > 0) {
+          renderedBlocks.push({
+            key: `blk-thought-${i}`,
+            kind: "thought",
+            node: <ThoughtBlock thought={trimmedThought} />,
+          });
+        }
+      } else if (block.kind === "text") {
+        const blockText =
+          stripChoices && i === lastTextBlockIdx
+            ? stripTrailingNumberedChoices(block.text)
+            : block.text;
+        if (blockText.length > 0) {
+          renderedBlocks.push({
+            key: `blk-text-${i}`,
+            kind: "text",
+            node: <FormattedMarkdown text={blockText} />,
+          });
+        }
+      } else if (block.kind === "tool_call") {
+        const tc = toolMap.get(block.toolCallId);
+        if (tc) {
+          renderedBlocks.push({
+            key: `blk-tool-${tc.toolCallId}`,
+            kind: "tool_call",
+            node: <ToolCallPill toolCall={tc} />,
+          });
+        }
+      }
+    }
+
+    return (
+      <Box flexDirection="row" marginBottom={1} gap={1}>
+        <Text bold color="cyan">
+          ◆
+        </Text>
+        <Box flexDirection="column" flexGrow={1}>
+          {isEmptyStreaming ? <Text dimColor>Thinking...</Text> : null}
+          {renderedBlocks.map((item, idx) => {
+            const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;
+            const needsGap =
+              prev !== undefined &&
+              !(prev.kind === "tool_call" && item.kind === "tool_call");
+            return (
+              <Box key={item.key} flexDirection="column" marginTop={needsGap ? 1 : 0}>
+                {item.node}
+              </Box>
+            );
+          })}
+        </Box>
+      </Box>
+    );
+  }
+
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
       <Text bold color="cyan">

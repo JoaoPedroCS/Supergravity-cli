@@ -8,6 +8,7 @@ import {
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { StatusLine, formatTokenCount } from "../../src/ui/StatusLine.js";
+import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 
 (
@@ -397,6 +398,80 @@ describe("ChatStream", () => {
     expect(answeredFrame).toContain("[answered]");
     expect(answeredFrame).not.toContain("- [1] Red");
     expect(answeredFrame).not.toContain("- [2] Blue");
+  });
+
+  it("renders thought, tool calls, and text chunks in arrival order (#44)", async () => {
+    const store = new SessionStore();
+    store.upsertSession({
+      sessionId: "s-order",
+      cwd: "/workspace/app",
+      status: "idle",
+      modelId: "m",
+      availableModels: [],
+      modeId: "default",
+      availableModes: [],
+      thoughtLevel: "low",
+      availableThoughtLevels: [],
+      availableCommands: [],
+      entries: [],
+      activeTurn: null,
+      pendingPermission: null,
+      turnUsage: null,
+      contextUsage: null,
+    });
+    store.setActiveSession("s-order");
+    store.beginTurn("s-order", "Check files");
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "Let me inspect first." },
+    });
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Checking " },
+    });
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "now." },
+    });
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-1",
+      name: "read_file",
+      title: "Read package.json",
+      status: "in_progress",
+    });
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-1",
+      status: "completed",
+    });
+    store.applySessionUpdate("s-order", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "All done after reading." },
+    });
+    store.completeTurn("s-order", "end_turn");
+
+    const session = store.getActiveSession()!;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: session.entries,
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    const thoughtIdx = frame.indexOf("Let me inspect first.");
+    const firstTextIdx = frame.indexOf("Checking now.");
+    const toolIdx = frame.indexOf("Read package.json");
+    const finalTextIdx = frame.indexOf("All done after reading.");
+
+    expect(thoughtIdx).toBeGreaterThan(-1);
+    expect(firstTextIdx).toBeGreaterThan(thoughtIdx);
+    expect(toolIdx).toBeGreaterThan(firstTextIdx);
+    expect(finalTextIdx).toBeGreaterThan(toolIdx);
   });
 });
 

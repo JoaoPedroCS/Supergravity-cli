@@ -85,6 +85,11 @@ export interface PendingPermission {
   options: PermissionOption[];
 }
 
+export type TurnBlock =
+  | { kind: "thought"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "tool_call"; toolCallId: string };
+
 export interface TranscriptEntry {
   id: string;
   role: "user" | "assistant" | "system";
@@ -92,6 +97,8 @@ export interface TranscriptEntry {
   /** Model reasoning (`agent_thought_chunk`), kept apart from the answer text. */
   thought?: string;
   toolCalls: ToolCallRecord[];
+  /** Timeline of assistant turn events in arrival order (merges consecutive text/thought chunks). */
+  blocks?: TurnBlock[];
   hideNumberedChoices?: boolean;
 }
 
