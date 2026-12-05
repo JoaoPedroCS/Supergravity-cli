@@ -6,6 +6,8 @@ import type { SessionState, SessionStatus } from "../types/acp.js";
 
 export interface HeaderProps {
   session: SessionState;
+  /** Show the 34×10 head crop of the mascot (hidden on the welcome screen and narrow terminals). */
+  showMascot?: boolean;
 }
 
 const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
@@ -20,9 +22,9 @@ const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
 };
 
 /**
- * Render the compact top header with the reactive genie mascot and active session metadata.
+ * Render the top header with the genie's head crop and active session metadata.
  */
-export function Header({ session }: HeaderProps): React.JSX.Element {
+export function Header({ session, showMascot = true }: HeaderProps): React.JSX.Element {
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
@@ -43,7 +45,7 @@ export function Header({ session }: HeaderProps): React.JSX.Element {
       paddingX={1}
       gap={2}
     >
-      <Mascot state={mapStatusToMascot(session.status)} />
+      {showMascot ? <Mascot state={mapStatusToMascot(session.status)} variant="head" /> : null}
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
         <Box
           flexDirection="row"
@@ -90,7 +92,7 @@ export function Header({ session }: HeaderProps): React.JSX.Element {
         ) : null}
 
         <Text dimColor wrap="truncate">
-          ← Sessions  /model  /mode  /thought  Esc Cancel
+          ← Sessions  /model  /mode  /thought  PgUp/PgDn Scroll  Esc Cancel
         </Text>
       </Box>
     </Box>

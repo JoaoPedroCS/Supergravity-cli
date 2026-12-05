@@ -21,6 +21,18 @@ import {
   type PastSessionSummary,
 } from "./SessionSwitcher.js";
 import { StatusLine } from "./StatusLine.js";
+import { Welcome } from "./Welcome.js";
+import { mapStatusToMascot } from "../store/session-store.js";
+
+/** Below this width the mascot is hidden everywhere. */
+export const MASCOT_MIN_COLUMNS = 70;
+/** Header heights (rows, including the border) with and without the 10-row head crop. */
+const HEADER_ROWS_WITH_MASCOT = 12;
+const HEADER_ROWS_TEXT_ONLY = 8;
+/** Prompt input box (3) + status line (1). */
+const PROMPT_AND_STATUS_ROWS = 4;
+/** Permission modal rows besides its options and scrollable details. */
+const PERMISSION_MODAL_CHROME_ROWS = 8;
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -435,6 +447,24 @@ export function App({
   }
 
   const pendingPermission = activeSession.pendingPermission;
+  const hasMessages =
+    activeSession.entries.length > 0 || activeSession.activeTurn !== null;
+  const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
+  // The head crop only appears once the chat has started (the welcome screen
+  // shows the full sprite instead), and never while the permission modal needs
+  // the vertical space.
+  const showHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
+  const headerRows = showHeaderMascot ? HEADER_ROWS_WITH_MASCOT : HEADER_ROWS_TEXT_ONLY;
+  const permissionDetailRows = Math.max(
+    3,
+    rows -
+      headerRows -
+      PROMPT_AND_STATUS_ROWS -
+      (bannerError ? 3 : 0) -
+      PERMISSION_MODAL_CHROME_ROWS -
+      (pendingPermission?.options.length ?? 0) -
+      1,
+  );
   const hasOverlay =
     switcherOpen ||
     activePicker !== null ||
@@ -443,7 +473,7 @@ export function App({
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
-      <Header session={activeSession} />
+      <Header session={activeSession} showMascot={showHeaderMascot} />
 
       {bannerError ? (
         <Box borderStyle="round" borderColor="red" paddingX={1}>
@@ -451,13 +481,20 @@ export function App({
         </Box>
       ) : null}
 
-      <ChatStream
-        key={activeSession.sessionId}
-        entries={activeSession.entries}
-        activeTurn={activeSession.activeTurn}
-        hideTrailingChoices={pendingAskQuestions !== null}
-        scrollKeysActive={pendingPermission === null}
-      />
+      {hasMessages ? (
+        <ChatStream
+          key={activeSession.sessionId}
+          entries={activeSession.entries}
+          activeTurn={activeSession.activeTurn}
+          hideTrailingChoices={pendingAskQuestions !== null}
+          scrollKeysActive={pendingPermission === null}
+        />
+      ) : (
+        <Welcome
+          mascotState={mapStatusToMascot(activeSession.status)}
+          showMascot={mascotFitsWidth}
+        />
+      )}
 
       {switcherOpen ? (
         <SessionSwitcherOverlay
@@ -480,6 +517,7 @@ export function App({
       ) : pendingPermission !== null ? (
         <PermissionModal
           permission={pendingPermission}
+          maxDetailRows={permissionDetailRows}
           onSelect={handlePermissionSelect}
           onCancel={handlePermissionCancel}
         />

@@ -46,6 +46,7 @@
 ## Implementation Notes
 - `@agentclientprotocol/sdk` v2.12.1 removed `ClientSideConnection`; `AcpClient` uses `@agentclientprotocol/sdk/unstable` `client()` (`ClientConnection`) + `ndJsonStream` and rewrites incoming `session/update` notifications to an internal method after `DebugLogger` capture so `ClientApp`'s strict `SessionUpdateRouter` Zod parser does not drop valid `agy` payloads or print to stderr.
 - `ChatStream` renders the whole transcript in a scrollable viewport (`overflow="hidden"` + `contentOffsetY`, measured with `useBoxMetrics`) instead of `<Static>`; it follows the tail while streaming, PgUp/PgDn scroll (disabled while the permission modal owns those keys). Agent thoughts (`agent_thought_chunk`) live in `TranscriptEntry.thought` and render as a separate dimmed "Thinking…" block.
+- Mascot: a session without messages shows `<Welcome />` with the full 34×24 sprite (only when it fits vertically); once the chat starts the header shows the 34×10 head crop. The mascot is hidden below 70 columns (`MASCOT_MIN_COLUMNS`), and the header drops the head while the permission modal is open so the modal's detail area (`maxDetailRows`, computed in `App`) fits. All states share the same frames for now.
 - The root `<App />` box is sized to `useWindowSize()` (stdout columns × rows); `installResizeClear` (`src/ui/terminal.ts`) clears the screen before Ink redraws on a real resize.
 - SDD `review-package` expects short commit SHAs (e.g., `4b847a9`, `9f34160`).
 
