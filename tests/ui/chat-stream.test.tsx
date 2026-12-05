@@ -1,0 +1,363 @@
+import React, { act } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render } from "ink-testing-library";
+import { Header } from "../../src/ui/Header.js";
+import {
+  ChatStream,
+  stripTrailingNumberedChoices,
+} from "../../src/ui/ChatStream.js";
+import { StatusLine, formatTokenCount } from "../../src/ui/StatusLine.js";
+import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/home/joao/Projects/Anti-friction",
+    title: "Refactor UI",
+    status: "thinking",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+    ],
+    modeId: "accept-edits",
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "accept-edits", name: "Accept Edits" },
+    ],
+    thoughtLevel: "high",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("Header", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("displays resolved model, mode, thinking level, cwd, status, title, and mascot", async () => {
+    const session = makeSession();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(Header, { session }));
+    });
+    const frame = instance.lastFrame() ?? "";
+
+    expect(frame).toContain("Anti-Friction");
+    expect(frame).toContain("Refactor UI");
+    expect(frame).toContain("Gemini 2.5 Pro");
+    expect(frame).toContain("Accept Edits");
+    expect(frame).toContain("High");
+    expect(frame).toContain("/home/joao/Projects/Anti-friction");
+    expect(frame).toContain("Thinking...");
+    expect(frame).toMatch(/[▀▄█]/);
+  });
+
+  it("falls back to raw IDs when available lists are empty and renders errorMessage", async () => {
+    const session = makeSession({
+      title: undefined,
+      status: "error",
+      modelId: "custom-model-id",
+      availableModels: [],
+      modeId: "plan",
+      availableModes: [],
+      thoughtLevel: "xhigh",
+      availableThoughtLevels: [],
+      errorMessage: "Session load failed",
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(Header, { session }));
+    });
+    const frame = instance.lastFrame() ?? "";
+
+    expect(frame).toContain("custom-model-id");
+    expect(frame).toContain("plan");
+    expect(frame).toContain("xhigh");
+    expect(frame).toContain("Error");
+    expect(frame).toContain("Session load failed");
+  });
+});
+
+describe("stripTrailingNumberedChoices", () => {
+  it("strips bracketed and numbered trailing choices while keeping the preamble", () => {
+    const bracketed = "Which color do you prefer?\n\n- [1] Red\n- [2] Blue";
+    expect(stripTrailingNumberedChoices(bracketed)).toBe(
+      "Which color do you prefer?",
+    );
+
+    const dotted = "Pick one:\n1. Alpha\n2. Beta\n";
+    expect(stripTrailingNumberedChoices(dotted)).toBe("Pick one:");
+
+    const parens = "Pick one:\n1) Alpha\n2) Beta";
+    expect(stripTrailingNumberedChoices(parens)).toBe("Pick one:");
+  });
+
+  it("leaves normal prose and non-trailing numbered lists untouched", () => {
+    const prose = "Here is a normal response with no choices.";
+    expect(stripTrailingNumberedChoices(prose)).toBe(prose);
+
+    const nonTrailing = "Steps:\n1. First step\n2. Second step\n\nAll done!";
+    expect(stripTrailingNumberedChoices(nonTrailing)).toBe(nonTrailing);
+  });
+
+  it("returns empty string when the entire text is numbered choices", () => {
+    expect(stripTrailingNumberedChoices("- [1] Red\n- [2] Blue")).toBe("");
+  });
+});
+
+describe("ChatStream", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders completed entries in Static and activeTurn with tool-call pills below", async () => {
+    const entries: TranscriptEntry[] = [
+      {
+        id: "e1",
+        role: "user",
+        text: "Fix the bug",
+        toolCalls: [],
+      },
+      {
+        id: "e2",
+        role: "assistant",
+        text: "Done fixing.",
+        toolCalls: [
+          {
+            toolCallId: "tc-1",
+            name: "edit_file",
+            title: "Edit file",
+            status: "completed",
+          },
+        ],
+      },
+    ];
+    const activeTurn: TranscriptEntry = {
+      id: "e3",
+      role: "assistant",
+      text: "Running checks now",
+      toolCalls: [
+        {
+          toolCallId: "tc-2",
+          name: "run_command",
+          title: "Run tests",
+          status: "in_progress",
+        },
+        {
+          toolCallId: "tc-3",
+          name: "lint",
+          title: "Lint code",
+          status: "pending",
+        },
+        {
+          toolCallId: "tc-4",
+          name: "old_tool",
+          title: "Old tool",
+          status: "failed",
+        },
+      ],
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+
+    expect(frame).toContain("Fix the bug");
+    expect(frame).toContain("Done fixing.");
+    expect(frame).toContain("[completed]");
+    expect(frame).toContain("Running checks now");
+    expect(frame).toContain("[in_progress]");
+    expect(frame).toContain("[pending]");
+    expect(frame).toContain("[failed]");
+  });
+
+  it("hides trailing numbered choices when hideTrailingChoices is true and restores them on Esc", async () => {
+    const pendingEntry: TranscriptEntry = {
+      id: "e1",
+      role: "assistant",
+      text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
+      toolCalls: [
+        {
+          toolCallId: "tc-ask",
+          name: "ask_question",
+          title: "Ask question",
+          status: "pending",
+        },
+      ],
+      hideNumberedChoices: true,
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [pendingEntry],
+          activeTurn: null,
+          hideTrailingChoices: true,
+        }),
+      );
+    });
+    const hiddenFrame = instance.lastFrame() ?? "";
+    expect(hiddenFrame).toContain("Choose a theme:");
+    expect(hiddenFrame).not.toContain("- [1] Red");
+    expect(hiddenFrame).not.toContain("- [2] Blue");
+
+    const restoredEntry: TranscriptEntry = {
+      ...pendingEntry,
+      hideNumberedChoices: false,
+    };
+    await act(async () => {
+      instance.rerender(
+        React.createElement(ChatStream, {
+          entries: [restoredEntry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const restoredFrame = instance.lastFrame() ?? "";
+    expect(restoredFrame).toContain("Choose a theme:");
+    expect(restoredFrame).toContain("- [1] Red");
+    expect(restoredFrame).toContain("- [2] Blue");
+  });
+
+  it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
+    const pendingEntry: TranscriptEntry = {
+      id: "e1",
+      role: "assistant",
+      text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
+      toolCalls: [
+        {
+          toolCallId: "tc-ask",
+          name: "ask_question",
+          title: "Ask question",
+          status: "pending",
+        },
+      ],
+      hideNumberedChoices: true,
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [pendingEntry],
+          activeTurn: null,
+          hideTrailingChoices: true,
+        }),
+      );
+    });
+
+    const answeredEntry: TranscriptEntry = {
+      ...pendingEntry,
+      toolCalls: [
+        {
+          toolCallId: "tc-ask",
+          name: "ask_question",
+          title: "Ask question",
+          status: "answered",
+        },
+      ],
+      hideNumberedChoices: true,
+    };
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(ChatStream, {
+          entries: [answeredEntry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const answeredFrame = instance.lastFrame() ?? "";
+    expect(answeredFrame).toContain("Choose a theme:");
+    expect(answeredFrame).toContain("[answered]");
+    expect(answeredFrame).not.toContain("- [1] Red");
+    expect(answeredFrame).not.toContain("- [2] Blue");
+  });
+});
+
+describe("StatusLine", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("formats turn usage and context window usage cleanly", async () => {
+    expect(formatTokenCount(340)).toBe("340");
+    expect(formatTokenCount(1200)).toBe("1.2k");
+    expect(formatTokenCount(14200)).toBe("14.2k");
+    expect(formatTokenCount(1048576)).toBe("1048k");
+    expect(formatTokenCount(1048000)).toBe("1048k");
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(StatusLine, {
+          turnUsage: {
+            inputTokens: 1200,
+            outputTokens: 340,
+            cachedReadTokens: 500,
+            thoughtTokens: 1500,
+          },
+          contextUsage: {
+            used: 14200,
+            size: 1048576,
+          },
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+
+    expect(frame).toContain("Turn: 1.2k in / 340 out");
+    expect(frame).toContain("500 cached");
+    expect(frame).toContain("1.5k thought");
+    expect(frame).toContain("Ctx: 14.2k / 1048k (1%)");
+  });
+
+  it("handles null usages and zero context size without NaN", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(StatusLine, {
+          turnUsage: null,
+          contextUsage: { used: 0, size: 0 },
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+
+    expect(frame).toContain("Turn: —");
+    expect(frame).toContain("Ctx: 0 / 0 (0%)");
+    expect(frame).not.toContain("NaN");
+  });
+});
