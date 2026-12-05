@@ -1,0 +1,731 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpClient, checkAgyAvailability } from "../../src/acp/client.js";
+import { createDebugLogger } from "../../src/acp/debug-log.js";
+import { SessionStore } from "../../src/store/session-store.js";
+
+interface RpcMessage {
+  jsonrpc: "2.0";
+  id?: number | string | null;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+class FakeChildProcess extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  killed = false;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  readonly killCalls: Array<NodeJS.Signals | number | undefined> = [];
+  private buffer = "";
+  private readonly handlers = new Set<(msg: RpcMessage) => void>();
+
+  constructor() {
+    super();
+    this.stdin.setEncoding("utf8");
+    this.stdin.on("data", (chunk: string) => {
+      this.buffer += chunk;
+      let idx = this.buffer.indexOf("\n");
+      while (idx !== -1) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (line.length > 0) {
+          const parsed = JSON.parse(line) as RpcMessage;
+          for (const handler of this.handlers) {
+            handler(parsed);
+          }
+        }
+        idx = this.buffer.indexOf("\n");
+      }
+    });
+  }
+
+  onClientMessage(handler: (msg: RpcMessage) => void): void {
+    this.handlers.add(handler);
+  }
+
+  sendToClient(msg: Record<string, unknown>): void {
+    this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
+  }
+
+  respond(id: number | string, result: unknown): void {
+    this.sendToClient({ id, result });
+  }
+
+  respondError(id: number | string, code: number, message: string, data?: unknown): void {
+    this.sendToClient({ id, error: { code, message, data } });
+  }
+
+  notify(method: string, params: unknown): void {
+    this.sendToClient({ method, params });
+  }
+
+  requestClient(id: number | string, method: string, params: unknown): void {
+    this.sendToClient({ id, method, params });
+  }
+
+  crash(code = 1): void {
+    this.exitCode = code;
+    this.emit("exit", code, null);
+  }
+
+  kill(signal?: NodeJS.Signals | number): boolean {
+    this.killed = true;
+    this.killCalls.push(signal);
+    return true;
+  }
+}
+
+function asSpawnFn(fn: (cmd: string, args: readonly string[], opts?: unknown) => unknown): typeof spawn {
+  return fn as unknown as typeof spawn;
+}
+
+describe("checkAgyAvailability", () => {
+  it("returns ok: true when agy acp --help exits with code 0", async () => {
+    const calls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const spawnFn = asSpawnFn((cmd, args) => {
+      calls.push({ cmd, args });
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.stdout.write("Usage: agy acp [flags]\n");
+        child.stdout.end();
+        child.stderr.end();
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const res = await checkAgyAvailability(spawnFn);
+    expect(calls).toEqual([{ cmd: "agy", args: ["acp", "--help"] }]);
+    expect(res).toEqual({ ok: true });
+  });
+
+  it("returns v1.5.0+ guidance when agy acp --help exits non-zero or binary is missing", async () => {
+    const failExitSpawn = asSpawnFn(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.stderr.write("unknown command 'acp'");
+        child.emit("exit", 1, null);
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const failExit = await checkAgyAvailability(failExitSpawn);
+    expect(failExit.ok).toBe(false);
+    if (!failExit.ok) {
+      expect(failExit.error).toMatch(/1\.5\.0/);
+    }
+
+    const missingSpawn = asSpawnFn(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        const err = Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" });
+        child.emit("error", err);
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const missing = await checkAgyAvailability(missingSpawn);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.error).toMatch(/1\.5\.0/);
+      expect(missing.error).toMatch(/agy/i);
+    }
+  });
+
+  it("rejects versions below 1.5.0 when reported by --help", async () => {
+    const oldVersionSpawn = asSpawnFn(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.stdout.write("agy 1.4.2\n");
+        child.emit("exit", 0, null);
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const res = await checkAgyAvailability(oldVersionSpawn);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toMatch(/1\.5\.0/);
+    }
+  });
+});
+
+describe("AcpClient", () => {
+  const clientsToStop: AcpClient[] = [];
+  const tempFiles: string[] = [];
+
+  afterEach(async () => {
+    while (clientsToStop.length > 0) {
+      const client = clientsToStop.pop()!;
+      await client.stop();
+    }
+    while (tempFiles.length > 0) {
+      const file = tempFiles.pop()!;
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  it("spawns default vs --isolated args, advertises empty clientCapabilities, and logs JSON-RPC frames", async () => {
+    const spawnCalls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const receivedInit: RpcMessage[] = [];
+
+    const makeSpawn = () =>
+      asSpawnFn((cmd, args) => {
+        spawnCalls.push({ cmd, args });
+        const child = new FakeChildProcess();
+        child.onClientMessage((msg) => {
+          if (msg.method === "initialize" && msg.id != null) {
+            receivedInit.push(msg);
+            child.respond(msg.id, {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            });
+          }
+        });
+        return child as unknown as ChildProcess;
+      });
+
+    const debugPath = path.join(os.tmpdir(), `af-client-dbg-${Date.now()}.jsonl`);
+    tempFiles.push(debugPath);
+    const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+
+    const defaultClient = new AcpClient({
+      store: new SessionStore(),
+      debugLogger,
+      spawnFn: makeSpawn(),
+    });
+    clientsToStop.push(defaultClient);
+    await defaultClient.start();
+
+    const isolatedClient = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      isolated: true,
+      spawnFn: makeSpawn(),
+    });
+    clientsToStop.push(isolatedClient);
+    await isolatedClient.start();
+
+    expect(spawnCalls).toEqual([
+      { cmd: "agy", args: ["acp"] },
+      { cmd: "agy", args: ["acp", "--process-per-session"] },
+    ]);
+
+    expect(receivedInit).toHaveLength(2);
+    expect(receivedInit[0]?.params?.clientCapabilities).toEqual({});
+    expect(receivedInit[0]?.params?.clientCapabilities).not.toHaveProperty("fs");
+    expect(receivedInit[0]?.params?.clientCapabilities).not.toHaveProperty("terminal");
+
+    debugLogger.close();
+    const lines = fs
+      .readFileSync(debugPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { direction: string; payload: RpcMessage });
+    expect(lines.some((l) => l.direction === "out" && l.payload.method === "initialize")).toBe(true);
+    expect(lines.some((l) => l.direction === "in" && l.payload.id === receivedInit[0]?.id)).toBe(true);
+  });
+
+  it("maps unauthenticated initialize/auth errors and startup auth stderr to an actionable agy acp --login message", async () => {
+    const rpcAuthSpawn = asSpawnFn(() => {
+      const child = new FakeChildProcess();
+      child.onClientMessage((msg) => {
+        if (msg.method === "initialize" && msg.id != null) {
+          child.respondError(msg.id, -32000, "Authentication required");
+        }
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const client1 = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: rpcAuthSpawn,
+    });
+    clientsToStop.push(client1);
+    await expect(client1.start()).rejects.toThrow(/agy acp --login/);
+
+    const stderrAuthSpawn = asSpawnFn(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.stderr.write("Not logged in. Please run agy acp --login");
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+      });
+      return child as unknown as ChildProcess;
+    });
+
+    const client2 = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: stderrAuthSpawn,
+    });
+    clientsToStop.push(client2);
+    await expect(client2.start()).rejects.toThrow(/agy acp --login/);
+  });
+
+  it("multiplexes concurrent sendPrompt calls in parallel without blocking each other and handles session metadata, list, and load", async () => {
+    const child = new FakeChildProcess();
+    const activePromptIds = new Map<string, number | string>();
+    let sessionSeq = 0;
+
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+        return;
+      }
+      if (msg.method === "session/new" && msg.id != null) {
+        sessionSeq += 1;
+        const sessionId = `s${sessionSeq}`;
+        child.respond(msg.id, {
+          sessionId,
+          modes: {
+            currentModeId: "default",
+            availableModes: [
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          models: {
+            currentModelId: "gemini-2.5-pro",
+            availableModels: [
+              { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+              { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "thought_level",
+              category: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        });
+        return;
+      }
+      if (msg.method === "session/list" && msg.id != null) {
+        if (!msg.params?.cursor) {
+          child.respond(msg.id, {
+            sessions: [{ sessionId: "old-1", cwd: "/proj", title: "First", updatedAt: null }],
+            nextCursor: "page-2",
+          });
+        } else {
+          child.respond(msg.id, {
+            sessions: [{ sessionId: "old-2", cwd: "/proj/sub", title: null, updatedAt: "2026-12-05T00:00:00Z" }],
+            nextCursor: null,
+          });
+        }
+        return;
+      }
+      if (msg.method === "session/load" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        if (sid === "missing") {
+          child.respondError(msg.id, -32002, "Session not found");
+          return;
+        }
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Resumed history" },
+          },
+        });
+        child.respond(msg.id, {
+          modes: {
+            currentModeId: "plan",
+            availableModes: [{ id: "plan", name: "Plan" }],
+          },
+        });
+        return;
+      }
+      if (msg.method === "session/set_model" && msg.id != null) {
+        child.respond(msg.id, {});
+        return;
+      }
+      if (msg.method === "session/set_config_option" && msg.id != null) {
+        child.respond(msg.id, {
+          configOptions: [
+            {
+              id: "thought_level",
+              category: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: msg.params?.value,
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        });
+        return;
+      }
+      if (msg.method === "session/prompt" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        activePromptIds.set(sid, msg.id);
+        if (activePromptIds.size === 2) {
+          // Both prompts arrived concurrently before either resolved.
+          child.notify("session/update", {
+            sessionId: "s1",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "One-" },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: "s2",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Two!" },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: "s1",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-ask",
+              name: "ask_question",
+              title: "Ask question",
+              status: "pending",
+              args: {
+                questions: [{ question: "Color?", options: ["Red", "Blue"] }],
+              },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: "s1",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "DoneOne" },
+            },
+          });
+
+          const id2 = activePromptIds.get("s2")!;
+          const id1 = activePromptIds.get("s1")!;
+          child.respond(id2, {
+            stopReason: "end_turn",
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          });
+          setTimeout(() => {
+            child.respond(id1, {
+              stopReason: "end_turn",
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            });
+          }, 15);
+        }
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+    });
+    clientsToStop.push(client);
+    await client.start();
+
+    const listed = await client.listSessions();
+    expect(listed).toEqual([
+      { sessionId: "old-1", cwd: "/proj", title: "First" },
+      { sessionId: "old-2", cwd: "/proj/sub", updatedAt: "2026-12-05T00:00:00Z" },
+    ]);
+
+    await client.loadSession("old-1", "/proj");
+    expect(store.getSession("old-1")?.status).toBe("idle");
+    expect(store.getSession("old-1")?.modeId).toBe("plan");
+    expect(store.getSession("old-1")?.entries.map((e) => e.text)).toEqual(["Resumed history"]);
+
+    await expect(client.loadSession("missing", "/proj")).rejects.toThrow(/Session not found/);
+    expect(store.getSession("missing")).toBeUndefined();
+
+    const s1 = await client.createSession("/proj");
+    const s2 = await client.createSession("/proj");
+    expect([s1, s2]).toEqual(["s1", "s2"]);
+
+    await client.setModel("s1", "gemini-2.5-flash");
+    await client.setConfigOption("s1", "thought_level", "high");
+    expect(store.getSession("s1")?.modelId).toBe("gemini-2.5-flash");
+    expect(store.getSession("s1")?.thoughtLevel).toBe("high");
+
+    const order: string[] = [];
+    const p1 = client.sendPrompt("s1", "prompt 1").then(() => {
+      order.push("s1");
+    });
+    const p2 = client.sendPrompt("s2", "prompt 2").then(() => {
+      order.push("s2");
+    });
+
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["s2", "s1"]);
+
+    const state1 = store.getSession("s1")!;
+    const state2 = store.getSession("s2")!;
+    expect(state2.status).toBe("done");
+    expect(state2.entries.at(-1)?.text).toBe("Two!");
+    expect(state2.turnUsage?.totalTokens).toBe(15);
+
+    expect(state1.status).toBe("waiting_input");
+    expect(state1.entries.at(-1)?.text).toBe("One-DoneOne");
+    expect(state1.entries.at(-1)?.toolCalls[0]?.questions).toEqual([
+      { question: "Color?", options: ["Red", "Blue"] },
+    ]);
+  });
+
+  it("resolves permissions, cancels turns, and sends session/cancel before session/close on active closeSession", async () => {
+    const child = new FakeChildProcess();
+    const sentMethods: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const clientResponses: RpcMessage[] = [];
+    const promptRequestIds = new Map<string, number | string>();
+    let permSeq = 0;
+
+    child.onClientMessage((msg) => {
+      if (msg.method) {
+        sentMethods.push({ method: msg.method, params: msg.params });
+      } else if (msg.id != null) {
+        clientResponses.push(msg);
+      }
+
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        const id = msg.id === 1 ? "s1" : "s2";
+        child.respond(msg.id, { sessionId: id });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        promptRequestIds.set(sid, msg.id);
+        permSeq += 1;
+        child.requestClient(`perm-${permSeq}`, "session/request_permission", {
+          sessionId: sid,
+          toolCall: { toolCallId: `tc-${permSeq}`, title: "Run command", name: "bash" },
+          options: [
+            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+          ],
+        });
+      } else if (msg.method === "session/cancel") {
+        const sid = msg.params?.sessionId as string;
+        if (sid === "s2") {
+          const promptId = promptRequestIds.get("s2");
+          if (promptId != null) {
+            child.respond(promptId, { stopReason: "cancelled" });
+          }
+        }
+      } else if (msg.method === "session/close" && msg.id != null) {
+        child.respond(msg.id, {});
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+    });
+    clientsToStop.push(client);
+    await client.start();
+
+    await client.createSession("/proj");
+    await client.createSession("/proj");
+
+    // 1. Explicit resolvePermission("selected") + cancelTurn
+    const p2 = client.sendPrompt("s2", "run test");
+    await vi.waitFor(() => {
+      expect(store.getSession("s2")?.status).toBe("waiting_approval");
+    });
+    client.resolvePermission("s2", { outcome: "selected", optionId: "allow_once" });
+    expect(store.getSession("s2")?.pendingPermission).toBeNull();
+    expect(store.getSession("s2")?.status).toBe("thinking");
+    await vi.waitFor(() => {
+      expect(clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-1",
+        result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+      });
+    });
+
+    await client.cancelTurn("s2");
+    await p2;
+    expect(store.getSession("s2")?.status).toBe("interrupted");
+
+    // 2. closeSession on active s1 with pending permission -> cancels permission, sends session/cancel then session/close
+    const p1 = client.sendPrompt("s1", "run rm");
+    await vi.waitFor(() => {
+      expect(store.getSession("s1")?.status).toBe("waiting_approval");
+    });
+
+    sentMethods.length = 0;
+    await client.closeSession("s1");
+    await p1;
+
+    expect(clientResponses).toContainEqual({
+      jsonrpc: "2.0",
+      id: "perm-2",
+      result: { outcome: { outcome: "cancelled" } },
+    });
+    expect(sentMethods.map((m) => m.method)).toEqual([
+      "session/cancel",
+      "session/close",
+    ]);
+
+    // 3. closeSession on non-active s2 -> sends session/close without session/cancel
+    sentMethods.length = 0;
+    await client.closeSession("s2");
+    expect(sentMethods.map((m) => m.method)).toEqual(["session/close"]);
+  });
+
+  it("recovers from unexpected child exit: marks in-flight interrupted, clears permissions, respawns, initializes, reloads sessions, and marks only failed session/load as error", async () => {
+    const child1 = new FakeChildProcess();
+    const child2 = new FakeChildProcess();
+    let spawnCount = 0;
+    const child2Methods: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let sessionSeq = 0;
+
+    child1.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child1.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        sessionSeq += 1;
+        child1.respond(msg.id, { sessionId: `s${sessionSeq}` });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        if (sid === "s1") {
+          child1.notify("session/update", {
+            sessionId: "s1",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "partial work" },
+            },
+          });
+          child1.requestClient("perm-crash", "session/request_permission", {
+            sessionId: "s1",
+            toolCall: { toolCallId: "tc-c", title: "Edit file" },
+            options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+          });
+        }
+      }
+    });
+
+    child2.onClientMessage((msg) => {
+      if (msg.method) {
+        child2Methods.push({ method: msg.method, params: msg.params });
+      }
+      if (msg.method === "initialize" && msg.id != null) {
+        child2.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        if (sid === "s2") {
+          child2.respondError(msg.id, -32002, "Session s2 corrupted");
+        } else {
+          child2.respond(msg.id, {
+            modes: {
+              currentModeId: "default",
+              availableModes: [{ id: "default", name: "Default" }],
+            },
+          });
+        }
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        child2.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Recovered!" },
+          },
+        });
+        child2.respond(msg.id, { stopReason: "end_turn" });
+      }
+    });
+
+    const spawnFn = asSpawnFn(() => {
+      spawnCount += 1;
+      return (spawnCount === 1 ? child1 : child2) as unknown as ChildProcess;
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn,
+    });
+    clientsToStop.push(client);
+    await client.start();
+
+    await client.createSession("/proj/one");
+    await client.createSession("/proj/two");
+    await client.createSession("/proj/three");
+
+    const p1 = client.sendPrompt("s1", "do work");
+    const p3 = client.sendPrompt("s3", "thinking work");
+    await vi.waitFor(() => {
+      expect(store.getSession("s1")?.pendingPermission).not.toBeNull();
+      expect(store.getSession("s3")?.status).toBe("thinking");
+    });
+    expect(store.getSession("s2")?.status).toBe("idle");
+
+    // Simulate unexpected crash of child1
+    child1.crash(1);
+
+    // Immediately upon crash, in-flight sessions are interrupted and pending permissions are cleared.
+    expect(store.getSession("s1")?.status).toBe("interrupted");
+    expect(store.getSession("s1")?.pendingPermission).toBeNull();
+    expect(store.getSession("s3")?.status).toBe("interrupted");
+    expect(store.getSession("s2")?.status).toBe("idle");
+
+    await vi.waitFor(() => {
+      expect(spawnCount).toBe(2);
+      expect(store.getSession("s2")?.status).toBe("error");
+    });
+
+    await Promise.all([p1, p3]);
+
+    const s1 = store.getSession("s1")!;
+    expect(s1.status).toBe("interrupted");
+    expect(s1.pendingPermission).toBeNull();
+    expect(s1.entries.some((e) => e.role === "system")).toBe(true);
+
+    const s2 = store.getSession("s2")!;
+    expect(s2.status).toBe("error");
+    expect(s2.errorMessage).toContain("Session s2 corrupted");
+
+    const s3 = store.getSession("s3")!;
+    expect(s3.status).toBe("interrupted");
+
+    expect(child2Methods[0]?.method).toBe("initialize");
+    expect(child2Methods[0]?.params?.clientCapabilities).toEqual({});
+    expect(child2Methods.slice(1).map((m) => [m.method, m.params?.sessionId])).toEqual([
+      ["session/load", "s1"],
+      ["session/load", "s2"],
+      ["session/load", "s3"],
+    ]);
+
+    // Recovered sessions continue working seamlessly on the respawned child.
+    await client.sendPrompt("s1", "continue");
+    expect(store.getSession("s1")?.status).toBe("done");
+    expect(store.getSession("s1")?.entries.at(-1)?.text).toBe("Recovered!");
+
+    // Intentional stop terminates child2 without triggering another respawn.
+    await client.stop();
+    expect(child2.killed).toBe(true);
+    expect(spawnCount).toBe(2);
+  });
+});
