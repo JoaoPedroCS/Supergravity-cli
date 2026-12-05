@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, usePaste } from "ink";
 import type { AvailableCommand } from "../types/acp.js";
 
 export type PickerKind = "model" | "mode" | "thought_level";
@@ -47,7 +47,7 @@ function buildSuggestions(
   value: string,
   availableCommands: AvailableCommand[],
 ): SlashSuggestion[] {
-  if (!value.startsWith("/") || value.includes(" ")) {
+  if (!value.startsWith("/") || /\s/.test(value)) {
     return [];
   }
 
@@ -85,8 +85,42 @@ function wrapIndex(index: number, length: number): number {
   return ((index % length) + length) % length;
 }
 
+/** Normalize pasted or raw multi-char input so line breaks are always `\n`. */
+export function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+/** Move the cursor to the same column on the previous (-1) or next (+1) line. */
+function moveCursorVertically(value: string, cursor: number, direction: -1 | 1): number | null {
+  const lineStart = value.lastIndexOf("\n", cursor - 1) + 1;
+  const column = cursor - lineStart;
+  if (direction === -1) {
+    if (lineStart === 0) {
+      return null;
+    }
+    const prevStart = value.lastIndexOf("\n", lineStart - 2) + 1;
+    return Math.min(prevStart + column, lineStart - 1);
+  }
+  const lineEnd = value.indexOf("\n", cursor);
+  if (lineEnd === -1) {
+    return null;
+  }
+  const nextStart = lineEnd + 1;
+  const nextEnd = value.indexOf("\n", nextStart);
+  return Math.min(nextStart + column, nextEnd === -1 ? value.length : nextEnd);
+}
+
+function insertAt(state: InputState, text: string): InputState {
+  return {
+    value: state.value.slice(0, state.cursor) + text + state.value.slice(state.cursor),
+    cursor: state.cursor + text.length,
+    suggestionIndex: 0,
+  };
+}
+
 /**
- * Render the bottom prompt input bar with cursor editing, `/` slash-command autocomplete,
+ * Render the bottom prompt input bar with multi-line cursor editing (`\` + Enter or
+ * Alt+Enter insert a line break; pastes use bracketed paste), `/` slash-command autocomplete,
  * local `/model` `/mode` `/thought` pickers, `←` session switcher shortcut, and `Esc` cancel.
  */
 export function PromptInput({
@@ -127,6 +161,24 @@ export function PromptInput({
         if (isTurnRunning) {
           onCancel();
         }
+        return;
+      }
+
+      if (key.return && key.meta) {
+        commitState(insertAt(current, "\n"));
+        return;
+      }
+
+      if (key.return && current.cursor > 0 && current.value[current.cursor - 1] === "\\") {
+        // "\" + Enter: replace the backslash with a line break.
+        commitState({
+          value:
+            current.value.slice(0, current.cursor - 1) +
+            "\n" +
+            current.value.slice(current.cursor),
+          cursor: current.cursor,
+          suggestionIndex: 0,
+        });
         return;
       }
 
@@ -192,21 +244,21 @@ export function PromptInput({
         return;
       }
 
-      if (key.upArrow) {
+      if (key.upArrow || key.downArrow) {
+        const direction = key.upArrow ? -1 : 1;
         if (currentSuggestions.length > 0) {
-          const nextIdx =
-            (current.suggestionIndex - 1 + currentSuggestions.length) %
-            currentSuggestions.length;
-          commitState({ ...current, suggestionIndex: nextIdx });
+          commitState({
+            ...current,
+            suggestionIndex: wrapIndex(
+              current.suggestionIndex + direction,
+              currentSuggestions.length,
+            ),
+          });
+          return;
         }
-        return;
-      }
-
-      if (key.downArrow) {
-        if (currentSuggestions.length > 0) {
-          const nextIdx =
-            (current.suggestionIndex + 1) % currentSuggestions.length;
-          commitState({ ...current, suggestionIndex: nextIdx });
+        const nextCursor = moveCursorVertically(current.value, current.cursor, direction);
+        if (nextCursor !== null) {
+          commitState({ ...current, cursor: nextCursor });
         }
         return;
       }
@@ -259,15 +311,18 @@ export function PromptInput({
         return;
       }
 
-      const nextValue =
-        current.value.slice(0, current.cursor) +
-        input +
-        current.value.slice(current.cursor);
-      commitState({
-        value: nextValue,
-        cursor: current.cursor + input.length,
-        suggestionIndex: 0,
-      });
+      // Terminals without bracketed paste deliver a paste as one raw chunk.
+      commitState(insertAt(current, normalizeNewlines(input)));
+    },
+    { isActive: !disabled },
+  );
+
+  usePaste(
+    (text) => {
+      const normalized = normalizeNewlines(text);
+      if (normalized.length > 0) {
+        commitState(insertAt(stateRef.current, normalized));
+      }
     },
     { isActive: !disabled },
   );
@@ -287,8 +342,13 @@ export function PromptInput({
   );
 
   const beforeCursor = state.value.slice(0, state.cursor);
-  const cursorChar = state.value[state.cursor] ?? " ";
-  const afterCursor = state.value.slice(state.cursor + 1);
+  const charAtCursor = state.value[state.cursor];
+  // A cursor sitting on a line break is drawn as a highlighted blank before the break.
+  const cursorChar = charAtCursor === undefined || charAtCursor === "\n" ? " " : charAtCursor;
+  const afterCursor =
+    charAtCursor === "\n"
+      ? state.value.slice(state.cursor)
+      : state.value.slice(state.cursor + 1);
 
   return (
     <Box flexDirection="column">
@@ -329,7 +389,7 @@ export function PromptInput({
           {afterCursor}
         </Text>
         {state.value.length === 0 ? (
-          <Text dimColor>Type a message or /command...</Text>
+          <Text dimColor>{"Type a message or /command... (\\ + Enter for a new line)"}</Text>
         ) : null}
       </Box>
     </Box>

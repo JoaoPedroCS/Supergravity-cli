@@ -253,6 +253,75 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("/compact");
   });
 
+  it("inserts line breaks with \\+Enter and Alt+Enter, then submits the multi-line text", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("one\\");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("two");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b\r");
+    });
+    await act(async () => {
+      instance.stdin.write("three");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("one");
+    expect(frame).toContain("two");
+    expect(frame).toContain("three");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("one\ntwo\nthree");
+  });
+
+  it("inserts bracketed pastes verbatim with normalized line breaks", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[200~Error: boom\r\n  at a()\r  at b()\u001b[201~");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("Error: boom\n  at a()\n  at b()");
+  });
+
   it("opens switcher on Left arrow when empty, and moves cursor when non-empty", async () => {
     const onOpenSwitcher = vi.fn();
     const onSubmit = vi.fn();
