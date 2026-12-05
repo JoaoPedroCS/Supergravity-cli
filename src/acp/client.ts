@@ -1002,7 +1002,9 @@ export class AcpClient {
       if (!isExisting) {
         if (
           nextActiveTurn &&
-          (nextActiveTurn.text.length > 0 || nextActiveTurn.toolCalls.length > 0)
+          (nextActiveTurn.text.length > 0 ||
+            (nextActiveTurn.thought?.length ?? 0) > 0 ||
+            nextActiveTurn.toolCalls.length > 0)
         ) {
           nextEntries = [...nextEntries, nextActiveTurn];
         }

@@ -93,7 +93,8 @@ describe("SessionStore", () => {
 
     const bgState = store.getSession("s-bg");
     expect(bgState?.status).toBe("thinking");
-    expect(bgState?.activeTurn?.text).toBe("Thinking... Chunk 1 Chunk 2");
+    expect(bgState?.activeTurn?.text).toBe("Chunk 1 Chunk 2");
+    expect(bgState?.activeTurn?.thought).toBe("Thinking... ");
 
     // Subsequent background completion triggers another trailing 150ms window.
     store.completeTurn("s-bg", "end_turn", { inputTokens: 100, outputTokens: 50 });

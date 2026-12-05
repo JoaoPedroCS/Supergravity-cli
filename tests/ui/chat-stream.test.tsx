@@ -198,6 +198,36 @@ describe("ChatStream", () => {
     expect(frame).toContain("[failed]");
   });
 
+  it("renders thoughts in a separate Thinking block, never glued to the answer", async () => {
+    const activeTurn: TranscriptEntry = {
+      id: "t1",
+      role: "assistant",
+      thought: "let me check the file.",
+      text: "Here is the fix",
+      toolCalls: [],
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [],
+          activeTurn,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const lines = (instance.lastFrame() ?? "").split("\n");
+
+    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
+    const thoughtIdx = lines.findIndex((l) => l.includes("let me check the file."));
+    const answerIdx = lines.findIndex((l) => l.includes("Here is the fix"));
+    expect(headerIdx).toBeGreaterThanOrEqual(0);
+    expect(thoughtIdx).toBeGreaterThan(headerIdx);
+    expect(answerIdx).toBeGreaterThan(thoughtIdx);
+    expect(lines[answerIdx]).not.toContain("let me check");
+  });
+
   it("hides trailing numbered choices when hideTrailingChoices is true and restores them on Esc", async () => {
     const pendingEntry: TranscriptEntry = {
       id: "e1",

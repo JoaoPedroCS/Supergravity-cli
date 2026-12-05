@@ -259,6 +259,27 @@ function ToolCallPill({
   );
 }
 
+/**
+ * Render model reasoning as a separate dimmed "Thinking…" block, never mixed into the answer.
+ */
+function ThoughtBlock({ thought }: { thought: string }): React.JSX.Element {
+  const lines = thought.trim().split(/\r?\n/);
+  return (
+    <Box flexDirection="column">
+      <Text dimColor italic>
+        ✻ Thinking…
+      </Text>
+      <Box flexDirection="column" paddingLeft={2}>
+        {lines.map((line, i) => (
+          <Text key={i} dimColor italic>
+            {line}
+          </Text>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
 function TranscriptEntryView({
   entry,
   stripChoices,
@@ -294,8 +315,12 @@ function TranscriptEntryView({
     );
   }
 
+  const thought = entry.thought?.trim() ?? "";
   const isEmptyStreaming =
-    isStreaming && displayText.length === 0 && entry.toolCalls.length === 0;
+    isStreaming &&
+    displayText.length === 0 &&
+    thought.length === 0 &&
+    entry.toolCalls.length === 0;
 
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
@@ -304,7 +329,12 @@ function TranscriptEntryView({
       </Text>
       <Box flexDirection="column" flexGrow={1}>
         {isEmptyStreaming ? <Text dimColor>Thinking...</Text> : null}
-        {displayText.length > 0 ? <FormattedMarkdown text={displayText} /> : null}
+        {thought.length > 0 ? <ThoughtBlock thought={thought} /> : null}
+        {displayText.length > 0 ? (
+          <Box marginTop={thought.length > 0 ? 1 : 0}>
+            <FormattedMarkdown text={displayText} />
+          </Box>
+        ) : null}
         {entry.toolCalls.length > 0 ? (
           <Box
             flexDirection="column"

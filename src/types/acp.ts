@@ -73,6 +73,8 @@ export interface TranscriptEntry {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  /** Model reasoning (`agent_thought_chunk`), kept apart from the answer text. */
+  thought?: string;
   toolCalls: ToolCallRecord[];
   hideNumberedChoices?: boolean;
 }

@@ -156,7 +156,11 @@ function deriveInFlightStatus(toolCalls: ToolCallRecord[]): "thinking" | "workin
 }
 
 function hasTurnContent(turn: TranscriptEntry): boolean {
-  return turn.text.length > 0 || turn.toolCalls.length > 0;
+  return (
+    turn.text.length > 0 ||
+    (turn.thought?.length ?? 0) > 0 ||
+    turn.toolCalls.length > 0
+  );
 }
 
 function flushActiveTurn(
@@ -528,10 +532,10 @@ export class SessionStore {
         return;
       }
       const { entries, turn } = this.prepareActiveTurn(session, "assistant");
-      const nextTurn: TranscriptEntry = {
-        ...turn,
-        text: `${turn.text}${u.content.text}`,
-      };
+      const nextTurn: TranscriptEntry =
+        kind === "agent_thought_chunk"
+          ? { ...turn, thought: `${turn.thought ?? ""}${u.content.text}` }
+          : { ...turn, text: `${turn.text}${u.content.text}` };
       const nextStatus: SessionStatus =
         session.status === "waiting_approval"
           ? "waiting_approval"
