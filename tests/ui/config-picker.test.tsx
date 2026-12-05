@@ -12,7 +12,7 @@ import type { AvailableCommand, SessionState } from "../../src/types/acp.js";
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
-    cwd: "/home/joao/Projects/Anti-friction",
+    cwd: "/workspace/anti-friction",
     title: "Test Session",
     status: "idle",
     modelId: "gemini-2.5-pro",

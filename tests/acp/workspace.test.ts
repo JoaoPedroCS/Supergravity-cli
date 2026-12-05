@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,8 +7,15 @@ import { filterSessionsByRoot, isUnderRoot, resolveWorkspaceRoot } from "../../s
 
 describe("workspace root & filtering", () => {
   it("resolves git toplevel inside repo and falls back to cwd outside git", async () => {
-    const repoRoot = await resolveWorkspaceRoot("/home/joao/Projects/Anti-friction/docs");
-    expect(repoRoot).toBe("/home/joao/Projects/Anti-friction");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "af-repo-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      const nested = path.join(repo, "docs", "deep");
+      fs.mkdirSync(nested, { recursive: true });
+      expect(await resolveWorkspaceRoot(nested)).toBe(fs.realpathSync(repo));
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
     const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "af-nongit-"));
     expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
     fs.rmSync(nonGit, { recursive: true, force: true });
