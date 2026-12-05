@@ -1,13 +1,21 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { Mascot } from "../mascot/Mascot.js";
+import { MASCOT_HEAD_ROWS } from "../mascot/sprites.generated.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
 
+/** Minimum chat rows required before switching to the compact header. */
+export const MIN_CHAT_ROWS = 8;
+/** Compact header height (2 text lines + top/bottom border). */
+export const HEADER_COMPACT_ROWS = 4;
+
 export interface HeaderProps {
   session: SessionState;
-  /** Show the 34×10 head crop of the mascot (hidden on the welcome screen and narrow terminals). */
+  /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
+  /** Render a compact 2-line text-only header when vertical space is tight. */
+  compact?: boolean;
 }
 
 const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
@@ -22,9 +30,26 @@ const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
 };
 
 /**
- * Render the top header with the genie's head crop and active session metadata.
+ * Compute the exact full header height (including top/bottom borders) so the
+ * layout never shrinks the header or crops the mascot.
  */
-export function Header({ session, showMascot = true }: HeaderProps): React.JSX.Element {
+export function computeFullHeaderRows(
+  showMascot: boolean,
+  hasErrorMessage: boolean,
+): number {
+  const textRows = hasErrorMessage ? 6 : 5;
+  const contentRows = showMascot ? Math.max(textRows, MASCOT_HEAD_ROWS) : textRows;
+  return contentRows + 2;
+}
+
+/**
+ * Render the top header with the mascot (when it fits) and active session metadata.
+ */
+export function Header({
+  session,
+  showMascot = true,
+  compact = false,
+}: HeaderProps): React.JSX.Element {
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
@@ -37,10 +62,56 @@ export function Header({ session, showMascot = true }: HeaderProps): React.JSX.E
 
   const statusMeta = STATUS_META[session.status];
 
+  if (compact) {
+    return (
+      <Box
+        flexDirection="column"
+        flexShrink={0}
+        height={HEADER_COMPACT_ROWS}
+        borderStyle="round"
+        borderColor="gray"
+        paddingX={1}
+      >
+        <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
+          <Box flexShrink={1}>
+            <Text wrap="truncate">
+              <Text bold color="cyan">
+                Anti-Friction
+              </Text>
+              {session.title ? <Text dimColor> · {session.title}</Text> : null}
+            </Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text color={statusMeta.color} bold>
+              {statusMeta.label}
+            </Text>
+          </Box>
+        </Box>
+        {session.errorMessage ? (
+          <Text color="red" wrap="truncate">
+            {session.errorMessage}
+          </Text>
+        ) : (
+          <Text wrap="truncate">
+            <Text dimColor>Model: </Text>
+            <Text>{modelName}</Text>
+            <Text dimColor> · Mode: </Text>
+            <Text>{modeName}</Text>
+            <Text dimColor> · Thinking: </Text>
+            <Text>{thoughtName}</Text>
+          </Text>
+        )}
+      </Box>
+    );
+  }
+
+  const minHeight = computeFullHeaderRows(showMascot, Boolean(session.errorMessage));
+
   return (
     <Box
       flexDirection="row"
       flexShrink={0}
+      minHeight={minHeight}
       borderStyle="round"
       borderColor="gray"
       paddingX={1}

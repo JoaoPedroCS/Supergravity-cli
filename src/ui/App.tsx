@@ -13,7 +13,12 @@ import type { AskQuestionItem, SessionState } from "../types/acp.js";
 import { AskQuestionPicker } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
-import { Header } from "./Header.js";
+import {
+  computeFullHeaderRows,
+  Header,
+  HEADER_COMPACT_ROWS,
+  MIN_CHAT_ROWS,
+} from "./Header.js";
 import { PermissionModal } from "./PermissionModal.js";
 import { PromptInput, type PickerKind } from "./PromptInput.js";
 import {
@@ -32,9 +37,6 @@ import {
 
 /** Below this width the mascot is hidden everywhere. */
 export const MASCOT_MIN_COLUMNS = 70;
-/** Header heights (rows, including the border) with and without the 10-row head crop. */
-const HEADER_ROWS_WITH_MASCOT = 12;
-const HEADER_ROWS_TEXT_ONLY = 8;
 /** Prompt input box (3) + status line (1). */
 const PROMPT_AND_STATUS_ROWS = 4;
 /** Permission modal rows besides its options and scrollable details. */
@@ -497,17 +499,26 @@ export function App({
   const hasMessages =
     activeSession.entries.length > 0 || activeSession.activeTurn !== null;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
-  // The head crop only appears once the chat has started (the welcome screen
-  // shows the full sprite instead), and never while the permission modal needs
-  // the vertical space.
-  const showHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
-  const headerRows = showHeaderMascot ? HEADER_ROWS_WITH_MASCOT : HEADER_ROWS_TEXT_ONLY;
+  const bannerRows = bannerError ? 3 : 0;
+  const wantsHeaderMascot =
+    hasMessages && mascotFitsWidth && pendingPermission === null;
+  const fullHeaderRows = computeFullHeaderRows(
+    wantsHeaderMascot,
+    Boolean(activeSession.errorMessage),
+  );
+  // Switch to a compact text-only header whenever the full header would leave
+  // fewer than MIN_CHAT_ROWS for the chat viewport.
+  const compactHeader =
+    hasMessages &&
+    rows < fullHeaderRows + MIN_CHAT_ROWS + PROMPT_AND_STATUS_ROWS + bannerRows;
+  const showHeaderMascot = wantsHeaderMascot && !compactHeader;
+  const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
   const permissionDetailRows = Math.max(
     3,
     rows -
       headerRows -
       PROMPT_AND_STATUS_ROWS -
-      (bannerError ? 3 : 0) -
+      bannerRows -
       PERMISSION_MODAL_CHROME_ROWS -
       (pendingPermission?.options.length ?? 0) -
       1,
@@ -520,7 +531,11 @@ export function App({
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
-      <Header session={activeSession} showMascot={showHeaderMascot} />
+      <Header
+        session={activeSession}
+        showMascot={showHeaderMascot}
+        compact={compactHeader}
+      />
 
       {bannerError ? (
         <Box flexShrink={0} borderStyle="round" borderColor="red" paddingX={1}>
