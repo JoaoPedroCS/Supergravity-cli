@@ -127,6 +127,11 @@ function buildOptimisticPastSession(
   };
 }
 
+interface SessionSwitcherOptions {
+  initialFocus: "open" | "resume";
+  resumeFilter?: string;
+}
+
 interface SessionSwitcherOverlayProps {
   store: SessionStore;
   client: AcpClientLike;
@@ -135,6 +140,8 @@ interface SessionSwitcherOverlayProps {
   mascotState: MascotState;
   columns: number;
   rows: number;
+  initialFocus?: "open" | "resume";
+  resumeFilter?: string;
   onClose: () => void;
   onError: (message: string) => void;
 }
@@ -151,6 +158,8 @@ function SessionSwitcherOverlay({
   mascotState,
   columns,
   rows,
+  initialFocus,
+  resumeFilter,
   onClose,
   onError,
 }: SessionSwitcherOverlayProps): React.JSX.Element {
@@ -183,11 +192,13 @@ function SessionSwitcherOverlay({
   );
 
   const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
+  const [loadingPast, setLoadingPast] = useState(true);
   const mountedRef = useRef(true);
   const listRequestSeqRef = useRef(0);
 
   const refreshPastSessions = useCallback(async () => {
     const reqId = ++listRequestSeqRef.current;
+    setLoadingPast(true);
     try {
       const listed = await client.listSessions();
       if (!mountedRef.current || reqId !== listRequestSeqRef.current) {
@@ -200,6 +211,10 @@ function SessionSwitcherOverlay({
     } catch (error) {
       if (mountedRef.current && reqId === listRequestSeqRef.current) {
         onError(`Failed to list sessions: ${formatError(error)}`);
+      }
+    } finally {
+      if (mountedRef.current && reqId === listRequestSeqRef.current) {
+        setLoadingPast(false);
       }
     }
   }, [client, store, workspaceRoot, onError]);
@@ -295,6 +310,9 @@ function SessionSwitcherOverlay({
       mascotState={mascotState}
       columns={columns}
       rows={rows}
+      initialFocus={initialFocus}
+      resumeFilter={resumeFilter}
+      loadingPast={loadingPast}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       onResumeSession={handleResumeSession}
@@ -352,7 +370,8 @@ export function App({
   // The root layout always spans the full terminal and is recomputed on resize.
   const { columns, rows } = useWindowSize();
 
-  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherOptions, setSwitcherOptions] =
+    useState<SessionSwitcherOptions | null>(null);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -376,12 +395,23 @@ export function App({
 
   const handleSubmitPrompt = useCallback(
     (text: string) => {
+      const slash = parseSlashCommand(text);
+      if (slash?.name === "resume") {
+        const filter = slash.args.trim() || undefined;
+        setBannerError(null);
+        setActivePicker(null);
+        setSwitcherOptions({
+          initialFocus: "resume",
+          ...(filter ? { resumeFilter: filter } : {}),
+        });
+        return;
+      }
+
       if (!activeSessionId || !activeSession) {
         return;
       }
       setBannerError(null);
 
-      const slash = parseSlashCommand(text);
       if (slash !== null) {
         if (slash.name === "clear" || slash.name === "new") {
           const targetCwd = activeSession.cwd || workspaceRoot;
@@ -456,12 +486,12 @@ export function App({
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
     setActivePicker(null);
-    setSwitcherOpen(true);
+    setSwitcherOptions({ initialFocus: "open" });
   }, []);
 
   const handleCloseSwitcher = useCallback(() => {
     setBannerError(null);
-    setSwitcherOpen(false);
+    setSwitcherOptions(null);
   }, []);
 
   const handleOpenPicker = useCallback(
@@ -470,7 +500,7 @@ export function App({
         return;
       }
       setBannerError(null);
-      setSwitcherOpen(false);
+      setSwitcherOptions(null);
       setActivePicker(kind);
     },
     [activeSessionId],
@@ -563,7 +593,7 @@ export function App({
     ? mapStatusToMascot(activeSession.status)
     : "idle";
 
-  if (switcherOpen) {
+  if (switcherOptions !== null) {
     return (
       <Box flexDirection="column" width={columns} height={rows}>
         {bannerError ? (
@@ -579,6 +609,8 @@ export function App({
           mascotState={activeMascotState}
           columns={columns}
           rows={Math.max(0, rows - bannerRows)}
+          initialFocus={switcherOptions.initialFocus}
+          resumeFilter={switcherOptions.resumeFilter}
           onClose={handleCloseSwitcher}
           onError={setBannerError}
         />

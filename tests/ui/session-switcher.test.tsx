@@ -543,4 +543,239 @@ describe("SessionSwitcher", () => {
     expect(frame).toContain("Renamed Past");
     expect(frame).not.toContain("Original Past Title");
   });
+
+  it("places initial cursor on the first past session when initialFocus='resume' and resumes it on Enter (#35)", async () => {
+    const onSelectSession = vi.fn();
+    const onNewSession = vi.fn();
+    const onResumeSession = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 2),
+          activeSessionId: "s-working",
+          pastSessions,
+          initialFocus: "resume",
+          columns: 100,
+          rows: 35,
+          onSelectSession,
+          onNewSession,
+          onResumeSession,
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("› Previous refactor");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onResumeSession).toHaveBeenCalledTimes(1);
+    expect(onResumeSession).toHaveBeenCalledWith("past-1", "/repo");
+    expect(onSelectSession).not.toHaveBeenCalled();
+    expect(onNewSession).not.toHaveBeenCalled();
+  });
+
+  it("moves cursor to the first past session when pastSessions finish loading asynchronously under initialFocus='resume' (#35)", async () => {
+    const onResumeSession = vi.fn();
+    const props = {
+      badges: makeBadges().slice(0, 1),
+      activeSessionId: "s-working",
+      pastSessions: [] as typeof pastSessions,
+      initialFocus: "resume" as const,
+      loadingPast: true,
+      columns: 100,
+      rows: 35,
+      onSelectSession: vi.fn(),
+      onNewSession: vi.fn(),
+      onResumeSession,
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SessionSwitcher, props));
+    });
+
+    // While past sessions are still loading, cursor falls back safely to + New Session.
+    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          pastSessions,
+          loadingPast: false,
+        }),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("› Previous refactor");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onResumeSession).toHaveBeenCalledWith("past-1", "/repo");
+  });
+
+  it("filters past sessions case-insensitively by resolved display title including localMeta overrides and shows empty state (#35)", async () => {
+    const onResumeSession = vi.fn();
+    const customPast = [
+      {
+        sessionId: "past-1",
+        cwd: "/repo",
+        title: "Original Past Title",
+        updatedAt: "2026-12-05T01:00:00Z",
+      },
+      {
+        sessionId: "past-2",
+        cwd: "/repo/sub",
+        title: "Database Migration",
+        updatedAt: "2026-12-04T22:00:00Z",
+      },
+    ];
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions: customPast,
+          localMeta: {
+            "past-1": { title: "Auth Overhaul" },
+          },
+          initialFocus: "resume",
+          resumeFilter: "AUTH",
+          columns: 100,
+          rows: 35,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession,
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain('Resume Past Session (filter: "AUTH")');
+    expect(frame).toContain("› Auth Overhaul");
+    expect(frame).not.toContain("Database Migration");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onResumeSession).toHaveBeenCalledWith("past-1", "/repo");
+
+    // Non-matching filter shows explicit empty-match message and falls back safely.
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions: customPast,
+          localMeta: {
+            "past-1": { title: "Auth Overhaul" },
+          },
+          initialFocus: "resume",
+          resumeFilter: "nonexistent",
+          columns: 100,
+          rows: 35,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession,
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const emptyFrame = instance.lastFrame() ?? "";
+    expect(emptyFrame).toContain('Resume Past Session (filter: "nonexistent")');
+    expect(emptyFrame).toContain('No past sessions matching "nonexistent"');
+    expect(emptyFrame).not.toContain("Auth Overhaul");
+    expect(emptyFrame).not.toContain("Database Migration");
+  });
+
+  it("preserves manual cursor navigation if user moves arrows before async pastSessions resolve (#35)", async () => {
+    const props = {
+      badges: makeBadges().slice(0, 1),
+      activeSessionId: "s-working",
+      pastSessions: [] as typeof pastSessions,
+      initialFocus: "resume" as const,
+      loadingPast: true,
+      columns: 100,
+      rows: 35,
+      onSelectSession: vi.fn(),
+      onNewSession: vi.fn(),
+      onResumeSession: vi.fn(),
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SessionSwitcher, props));
+    });
+
+    // User manually moves Up onto the open session while past sessions are still loading.
+    await act(async () => {
+      instance.stdin.write("\u001b[A");
+    });
+    expect(instance.lastFrame() ?? "").toContain("› Fix auth");
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          pastSessions,
+          loadingPast: false,
+        }),
+      );
+    });
+
+    // Cursor remains on the user's chosen open session rather than jumping away.
+    expect(instance.lastFrame() ?? "").toContain("› Fix auth");
+  });
+
+  it("treats whitespace-only resumeFilter as unfiltered (#35)", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions,
+          initialFocus: "resume",
+          resumeFilter: "   ",
+          columns: 100,
+          rows: 35,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Resume Past Session");
+    expect(frame).not.toContain("filter:");
+    expect(frame).toContain("› Previous refactor");
+    expect(frame).toContain("Earlier investigation");
+  });
 });

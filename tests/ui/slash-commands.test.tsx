@@ -243,6 +243,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/mode");
     expect(helpText).toContain("/thought");
     expect(helpText).toContain("/rename <name>");
+    expect(helpText).toContain("/resume");
     expect(helpText).toContain("/usage");
     expect(helpText).toContain("/help");
     expect(helpText).toContain("/compact");
@@ -532,5 +533,271 @@ describe("/rename (#33)", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("/resume (#35)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens Home Screen with cursor on the first past session, never calls sendPrompt, and resumes on Enter", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "Active Work" }));
+    store.setActiveSession("s-1");
+
+    const client = makeMockClient({
+      listSessions: vi.fn(async () => [
+        {
+          sessionId: "past-1",
+          cwd: "/workspace/app",
+          title: "First Past Session",
+          updatedAt: "2026-12-05T03:00:00Z",
+        },
+        {
+          sessionId: "past-2",
+          cwd: "/workspace/app/sub",
+          title: "Second Past Session",
+          updatedAt: "2026-12-05T02:00:00Z",
+        },
+      ]),
+      loadSession: vi.fn(async (id: string, cwd: string) => {
+        store.upsertSession(makeSession({ sessionId: id, cwd, title: "First Past Session" }));
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/resume");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(client.listSessions).toHaveBeenCalledTimes(1);
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Resume Past Session");
+    expect(frame).toContain("› First Past Session");
+
+    // Pressing Enter immediately resumes the first past session.
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.loadSession).toHaveBeenCalledTimes(1);
+    expect(client.loadSession).toHaveBeenCalledWith("past-1", "/workspace/app");
+    expect(store.getActiveSession()?.sessionId).toBe("past-1");
+  });
+
+  it("handles async listSessions resolution under /resume by jumping cursor to the first past session once loaded", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "Active Work" }));
+    store.setActiveSession("s-1");
+
+    let resolveList!: (
+      sessions: Array<{ sessionId: string; cwd: string; title?: string }>,
+    ) => void;
+    const listPromise = new Promise<
+      Array<{ sessionId: string; cwd: string; title?: string }>
+    >((resolve) => {
+      resolveList = resolve;
+    });
+
+    const client = makeMockClient({
+      listSessions: vi.fn(() => listPromise),
+      loadSession: vi.fn(async (id: string, cwd: string) => {
+        store.upsertSession(makeSession({ sessionId: id, cwd, title: "Loaded Async" }));
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/res");
+    });
+    // One Enter on highlighted /resume in the slash menu runs /resume immediately.
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Sessions");
+    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+
+    await act(async () => {
+      resolveList([
+        {
+          sessionId: "past-async",
+          cwd: "/workspace/app",
+          title: "Loaded Async",
+        },
+      ]);
+      await Promise.resolve();
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("› Loaded Async");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.loadSession).toHaveBeenCalledWith("past-async", "/workspace/app");
+  });
+
+  it("filters past sessions case-insensitively with /resume <text> (including /rename overrides) and clears filter on Esc", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-resume-filter-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store.upsertSession(makeSession({ sessionId: "s-1", title: "Active Work" }));
+      store.setActiveSession("s-1");
+      store.setSessionLocalTitle("past-renamed", "Sprint 42 Auth");
+
+      const client = makeMockClient({
+        listSessions: vi.fn(async () => [
+          {
+            sessionId: "past-1",
+            cwd: "/workspace/app",
+            title: "Build Pipeline",
+          },
+          {
+            sessionId: "past-renamed",
+            cwd: "/workspace/app",
+            title: "past-renamed",
+          },
+        ]),
+      });
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/resume auth");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      const filteredFrame = instance.lastFrame() ?? "";
+      expect(filteredFrame).toContain('Resume Past Session (filter: "auth")');
+      expect(filteredFrame).toContain("› Sprint 42 Auth");
+      expect(filteredFrame).not.toContain("Build Pipeline");
+
+      // Esc closes the Home Screen.
+      await act(async () => {
+        instance.stdin.write("\u001b");
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      });
+      expect(instance.lastFrame() ?? "").not.toContain("Open Sessions");
+
+      // Reopening with Left arrow shows unfiltered list with cursor back on Open Sessions.
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const normalFrame = instance.lastFrame() ?? "";
+      expect(normalFrame).toContain("› Active Work");
+      expect(normalFrame).toContain("Build Pipeline");
+      expect(normalFrame).toContain("Sprint 42 Auth");
+      expect(normalFrame).not.toContain("filter:");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports Tab completion from '/res' to '/resume ' followed by filter text", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "Active Work" }));
+    store.setActiveSession("s-1");
+
+    const client = makeMockClient({
+      listSessions: vi.fn(async () => [
+        { sessionId: "past-1", cwd: "/workspace/app", title: "Alpha Bug" },
+        { sessionId: "past-2", cwd: "/workspace/app", title: "Beta Feature" },
+      ]),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/res");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    await act(async () => {
+      instance.stdin.write("beta");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain('Resume Past Session (filter: "beta")');
+    expect(frame).toContain("› Beta Feature");
+    expect(frame).not.toContain("Alpha Bug");
   });
 });

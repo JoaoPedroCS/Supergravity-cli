@@ -33,6 +33,12 @@ export interface SessionSwitcherProps {
   columns?: number;
   /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
   rows?: number;
+  /** Optional initial focus target (`"open"` by default, or `"resume"` for `/resume`). */
+  initialFocus?: "open" | "resume";
+  /** Optional case-insensitive title filter for Resume Past Session (`/resume <text>`). */
+  resumeFilter?: string;
+  /** Whether past sessions are still loading asynchronously. */
+  loadingPast?: boolean;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   onResumeSession: (sessionId: string, cwd: string) => void;
@@ -116,6 +122,9 @@ export function SessionSwitcher({
   mascotState = "idle",
   columns,
   rows,
+  initialFocus = "open",
+  resumeFilter,
+  loadingPast = false,
   onSelectSession,
   onNewSession,
   onResumeSession,
@@ -126,15 +135,34 @@ export function SessionSwitcher({
   const windowSize = useWindowSize();
   const effectiveColumns = columns ?? windowSize.columns;
   const effectiveRows = rows ?? windowSize.rows;
+  const normalizedFilter = resumeFilter?.trim() ?? "";
+  const filterNeedle = normalizedFilter.toLowerCase();
   const visiblePastSessions = useMemo(() => {
     const openIds = new Set(badges.map((badge) => badge.sessionId));
-    return pastSessions.filter((session) => !openIds.has(session.sessionId));
-  }, [badges, pastSessions]);
+    const nonOpen = pastSessions.filter((session) => !openIds.has(session.sessionId));
+    if (!filterNeedle) {
+      return nonOpen;
+    }
+    return nonOpen.filter((session) => {
+      const displayTitle = resolveSessionDisplayTitle({
+        sessionId: session.sessionId,
+        title: session.title,
+        overrideTitle:
+          localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
+      });
+      return displayTitle.text.toLowerCase().includes(filterNeedle);
+    });
+  }, [badges, pastSessions, filterNeedle, localMeta]);
   const mascotVariant = selectHomeMascotVariant({
     columns: effectiveColumns,
     rows: effectiveRows,
     badgeCount: badges.length,
-    pastCount: visiblePastSessions.length,
+    pastCount:
+      visiblePastSessions.length > 0
+        ? visiblePastSessions.length
+        : normalizedFilter.length > 0
+          ? 1
+          : 0,
   });
   const items = useMemo<SwitcherItem[]>(() => {
     const list: SwitcherItem[] = badges.map((badge) => ({
@@ -148,11 +176,35 @@ export function SessionSwitcher({
     return list;
   }, [badges, visiblePastSessions]);
 
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const firstPastIndex = items.findIndex((item) => item.kind === "past");
+  const [selectedIndex, setSelectedIndex] = useState<number>(() => {
+    if (initialFocus === "resume") {
+      return firstPastIndex >= 0 ? firstPastIndex : badges.length;
+    }
+    return 0;
+  });
+  const pendingResumeFocusRef = useRef(
+    initialFocus === "resume" && firstPastIndex === -1,
+  );
+  const prevLoadingPastRef = useRef(loadingPast);
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
   >(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const wasLoading = prevLoadingPastRef.current;
+    prevLoadingPastRef.current = loadingPast;
+    if (!pendingResumeFocusRef.current) {
+      return;
+    }
+    if (firstPastIndex >= 0) {
+      pendingResumeFocusRef.current = false;
+      setSelectedIndex(firstPastIndex);
+    } else if (wasLoading && !loadingPast) {
+      pendingResumeFocusRef.current = false;
+    }
+  }, [firstPastIndex, loadingPast]);
 
   const clearConfirm = useCallback(() => {
     if (confirmTimerRef.current !== null) {
@@ -191,12 +243,14 @@ export function SessionSwitcher({
     }
 
     if (key.upArrow) {
+      pendingResumeFocusRef.current = false;
       clearConfirm();
       setSelectedIndex((prev) => (prev - 1 + items.length) % items.length);
       return;
     }
 
     if (key.downArrow) {
+      pendingResumeFocusRef.current = false;
       clearConfirm();
       setSelectedIndex((prev) => (prev + 1) % items.length);
       return;
@@ -336,37 +390,50 @@ export function SessionSwitcher({
           </Text>
         </Box>
 
-        {visiblePastSessions.length > 0 && (
+        {(visiblePastSessions.length > 0 || normalizedFilter.length > 0) && (
           <Box flexDirection="column" marginTop={1}>
             <Text bold dimColor>
-              Resume Past Session
+              {normalizedFilter.length > 0
+                ? `Resume Past Session (filter: "${normalizedFilter}")`
+                : "Resume Past Session"}
             </Text>
-            {visiblePastSessions.map((session, idx) => {
-              const itemIndex = pastStartIndex + idx;
-              const isSelected = itemIndex === clampedIndex;
-              const displayTitle = resolveSessionDisplayTitle({
-                sessionId: session.sessionId,
-                title: session.title,
-                overrideTitle:
-                  localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
-              });
+            {visiblePastSessions.length === 0 ? (
+              <Box marginLeft={2}>
+                <Text dimColor>
+                  {loadingPast
+                    ? "Loading past sessions…"
+                    : `No past sessions matching "${normalizedFilter}"`}
+                </Text>
+              </Box>
+            ) : (
+              visiblePastSessions.map((session, idx) => {
+                const itemIndex = pastStartIndex + idx;
+                const isSelected = itemIndex === clampedIndex;
+                const displayTitle = resolveSessionDisplayTitle({
+                  sessionId: session.sessionId,
+                  title: session.title,
+                  overrideTitle:
+                    localMeta?.[session.sessionId]?.title ??
+                    session.overrideTitle,
+                });
 
-              return (
-                <Box key={session.sessionId} flexDirection="row" gap={1}>
-                  <Text color={isSelected ? "cyan" : undefined}>
-                    {isSelected ? "›" : " "}
-                  </Text>
-                  <Text
-                    bold={isSelected}
-                    color={isSelected ? "cyan" : undefined}
-                    dimColor={displayTitle.isPlaceholder}
-                  >
-                    {displayTitle.text}
-                  </Text>
-                  <Text dimColor>{session.cwd}</Text>
-                </Box>
-              );
-            })}
+                return (
+                  <Box key={session.sessionId} flexDirection="row" gap={1}>
+                    <Text color={isSelected ? "cyan" : undefined}>
+                      {isSelected ? "›" : " "}
+                    </Text>
+                    <Text
+                      bold={isSelected}
+                      color={isSelected ? "cyan" : undefined}
+                      dimColor={displayTitle.isPlaceholder}
+                    >
+                      {displayTitle.text}
+                    </Text>
+                    <Text dimColor>{session.cwd}</Text>
+                  </Box>
+                );
+              })
+            )}
           </Box>
         )}
       </Box>

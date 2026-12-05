@@ -21,6 +21,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
+  { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
 ];
 
 /**
