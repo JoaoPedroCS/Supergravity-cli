@@ -32,7 +32,7 @@ import {
   MIN_CHAT_ROWS,
 } from "./Header.js";
 import { PermissionModal } from "./PermissionModal.js";
-import { PromptInput, type PickerKind } from "./PromptInput.js";
+import { PromptInput, type PickerKind, type PromptInputHandle } from "./PromptInput.js";
 import {
   SessionSwitcher,
   type PastSessionSummary,
@@ -82,7 +82,12 @@ export interface AppProps {
   mouseEnabled?: boolean;
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
+  /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
+  ctrlCExitWindowMs?: number;
 }
+
+export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
+const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
 
 function findPendingAskQuestions(
   session: SessionState | null,
@@ -348,6 +353,7 @@ export function App({
   workspaceRoot,
   mouseEnabled = true,
   readClipboardImage,
+  ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -376,13 +382,48 @@ export function App({
     getLocalMetaSnapshot,
   );
 
-  // Ctrl+C quits from anywhere; the CLI turns this result into exit code 130.
+  // Double Ctrl+C quits from anywhere: the first press clears a non-empty input, or
+  // arms the exit and shows a notice for `ctrlCExitWindowMs`; a second press inside that
+  // window exits through the normal cleanup path (the CLI turns 130 into the exit code).
   const { exit } = useApp();
-  useInput((input, key) => {
-    if (key.ctrl && input === "c") {
-      exit(130);
+  const promptInputRef = useRef<PromptInputHandle>(null);
+  const [exitNoticeVisible, setExitNoticeVisible] = useState(false);
+  const exitArmedUntilRef = useRef(0);
+  const exitNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarmExit = useCallback(() => {
+    exitArmedUntilRef.current = 0;
+    if (exitNoticeTimerRef.current) {
+      clearTimeout(exitNoticeTimerRef.current);
+      exitNoticeTimerRef.current = null;
     }
+    setExitNoticeVisible(false);
+  }, []);
+  useEffect(() => disarmExit, [disarmExit]);
+  useInput((input, key) => {
+    if (!(key.ctrl && input === "c")) {
+      return;
+    }
+    if (promptInputRef.current?.clear()) {
+      disarmExit();
+      return;
+    }
+    if (Date.now() < exitArmedUntilRef.current) {
+      disarmExit();
+      exit(130);
+      return;
+    }
+    disarmExit();
+    exitArmedUntilRef.current = Date.now() + ctrlCExitWindowMs;
+    setExitNoticeVisible(true);
+    exitNoticeTimerRef.current = setTimeout(disarmExit, ctrlCExitWindowMs);
+    exitNoticeTimerRef.current.unref?.();
   });
+  const exitNotice = exitNoticeVisible ? CTRL_C_EXIT_NOTICE : null;
+  const exitNoticeLine = exitNotice ? (
+    <Box flexShrink={0} paddingX={1}>
+      <Text dimColor>{exitNotice}</Text>
+    </Box>
+  ) : null;
 
   // The root layout always spans the full terminal and is recomputed on resize.
   const { columns, rows } = useWindowSize();
@@ -688,12 +729,13 @@ export function App({
           activeSessionId={activeSessionId}
           mascotState={activeMascotState}
           columns={columns}
-          rows={Math.max(0, rows - bannerRows)}
+          rows={Math.max(0, rows - bannerRows - (exitNotice ? 1 : 0))}
           initialFocus={switcherOptions.initialFocus}
           resumeFilter={switcherOptions.resumeFilter}
           onClose={handleCloseSwitcher}
           onError={setBannerError}
         />
+        {exitNoticeLine}
       </Box>
     );
   }
@@ -720,6 +762,7 @@ export function App({
           </Text>
         </Box>
         <PromptInput
+          ref={promptInputRef}
           disabled={false}
           isTurnRunning={false}
           availableCommands={[]}
@@ -728,6 +771,7 @@ export function App({
           onOpenSwitcher={handleOpenSwitcher}
           onOpenPicker={handleOpenPicker}
         />
+        {exitNoticeLine}
       </Box>
     );
   }
@@ -828,6 +872,7 @@ export function App({
       ) : null}
 
       <PromptInput
+        ref={promptInputRef}
         disabled={hasOverlay}
         isTurnRunning={isTurnRunning}
         availableCommands={activeSession.availableCommands}
@@ -844,6 +889,7 @@ export function App({
       <StatusLine
         turnUsage={activeSession.turnUsage}
         contextUsage={activeSession.contextUsage}
+        notice={exitNotice}
       />
     </Box>
   );

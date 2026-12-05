@@ -47,7 +47,7 @@ export interface MainDeps {
  */
 export const INK_RENDER_OPTIONS: RenderOptions = {
   alternateScreen: true,
-  // Ctrl+C is handled by <App /> so it can exit with code 130.
+  // Ctrl+C is handled by <App /> (double press) so it can clear input and exit with code 130.
   exitOnCtrlC: false,
 };
 

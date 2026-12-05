@@ -353,6 +353,8 @@ describe("exit codes", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     stdin.write("\u0003");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stdin.write("\u0003");
     await expect(instance.waitUntilExit()).resolves.toBe(130);
 
     const mockClient = { ...makeMockClient(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
@@ -374,12 +376,15 @@ describe("exit codes", () => {
     expect(mockClient.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("Ctrl+C still exits Ink with 130 while on the full-screen Home Screen", async () => {
+  it("Ctrl+C twice still exits Ink with 130 while on the full-screen Home Screen", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());
     store.setActiveSession("s-1");
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 });
-    stdout.resume();
+    let stdoutText = "";
+    stdout.on("data", (chunk: Buffer) => {
+      stdoutText += chunk.toString();
+    });
     const stdin = Object.assign(new PassThrough(), {
       isTTY: true,
       setRawMode: () => stdin,
@@ -405,6 +410,12 @@ describe("exit codes", () => {
       stdin.write("\u001b[D");
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
+    await act(async () => {
+      stdin.write("\u0003");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(stdoutText).toContain("Open Sessions");
+    expect(stdoutText).toContain("Press Ctrl+C again to exit");
     await act(async () => {
       stdin.write("\u0003");
     });
@@ -1160,5 +1171,112 @@ describe("App image attachments", () => {
     });
     expect(readClipboardImage).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("Images aren't supported by this agy version");
+  });
+});
+
+describe("double Ctrl+C to exit", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  function seededStore(): SessionStore {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    return store;
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("first press on an empty input shows a notice that disappears after the window", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store: seededStore(),
+          client: makeMockClient(),
+          workspaceRoot: "/workspace/app",
+          ctrlCExitWindowMs: 60,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Press Ctrl+C again to exit");
+    await act(async () => {
+      await sleep(100);
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("Press Ctrl+C again to exit");
+  });
+
+  it("first press clears typed text and attached images without arming exit", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store: seededStore(),
+          client: makeMockClient({ supportsImagePrompts: () => true }),
+          workspaceRoot: "/workspace/app",
+          readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("draft reply ");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    expect(instance.lastFrame() ?? "").toContain("draft reply [Image #1]");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Ctx:"); // still running, not exited
+    expect(frame).not.toContain("draft reply");
+    expect(frame).not.toContain("[Image #1]");
+    expect(frame).not.toContain("Press Ctrl+C again to exit");
+  });
+
+  it("exits with 130 only on the second press after the input is empty", async () => {
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 });
+    stdout.resume();
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const instance = inkRender(
+      React.createElement(App, {
+        store: seededStore(),
+        client: makeMockClient(),
+        workspaceRoot: "/workspace/app",
+      }),
+      {
+        ...INK_RENDER_OPTIONS,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+      },
+    );
+    let exitCode: unknown = "running";
+    void instance.waitUntilExit().then((code) => {
+      exitCode = code;
+    });
+    await sleep(20);
+    stdin.write("some text");
+    await sleep(20);
+    stdin.write("\u0003"); // clears the text
+    await sleep(20);
+    stdin.write("\u0003"); // empty input: shows the notice
+    await sleep(20);
+    expect(exitCode).toBe("running");
+    stdin.write("\u0003"); // second press within 2 s: exits
+    await sleep(20);
+    expect(exitCode).toBe(130);
   });
 });

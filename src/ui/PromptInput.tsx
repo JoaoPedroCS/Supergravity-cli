@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import { readClipboardImage as readSystemClipboardImage } from "../input/clipboard.js";
@@ -23,7 +23,14 @@ import { isSgrMouseSequence } from "./terminal.js";
 
 export type { PickerKind };
 
+/** Imperative handle the App uses for Ctrl+C. */
+export interface PromptInputHandle {
+  /** Clear the typed text and attached images; returns false if there was nothing to clear. */
+  clear(): boolean;
+}
+
 export interface PromptInputProps {
+  ref?: React.Ref<PromptInputHandle>;
   disabled?: boolean;
   isTurnRunning: boolean;
   availableCommands: AvailableCommand[];
@@ -214,6 +221,7 @@ export function PromptInput({
   imagesSupported = false,
   onAttachError,
   readClipboardImage = readSystemClipboardImage,
+  ref,
 }: PromptInputProps): React.JSX.Element {
   const effectiveBorderColor = disabled
     ? "gray"
@@ -228,6 +236,21 @@ export function PromptInput({
     stateRef.current = next;
     setState(next);
   };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      clear: () => {
+        const current = stateRef.current;
+        if (current.value.length === 0 && current.images.length === 0) {
+          return false;
+        }
+        commitState(EMPTY_STATE);
+        return true;
+      },
+    }),
+    [],
+  );
 
   /**
    * Insert pasted text, or attach it as an image when it is a path to a .png/.jpg/.webp
