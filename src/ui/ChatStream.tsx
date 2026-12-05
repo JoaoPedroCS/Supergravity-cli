@@ -1,6 +1,8 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import React, { memo, useEffect, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
-import { extractSgrMouseWheelEvents } from "./terminal.js";
+import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import type {
   ToolCallRecord,
   ToolCallStatus,
@@ -18,6 +20,10 @@ export interface ChatStreamProps {
   scrollKeysActive?: boolean;
   /** Whether SGR mouse-wheel scrolling is active (disabled with `--no-mouse`). */
   mouseScrollActive?: boolean;
+  /** Workspace root used to display `file://` links as relative paths. */
+  workspaceRoot?: string;
+  /** Override OSC 8 hyperlink support detection (defaults to terminal env check). */
+  hyperlinksEnabled?: boolean;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -101,11 +107,53 @@ export function stripTrailingNumberedChoices(text: string): string {
 type TextSegment =
   | { kind: "plain"; value: string }
   | { kind: "bold"; value: string }
-  | { kind: "code"; value: string };
+  | { kind: "code"; value: string }
+  | { kind: "link"; label: string; url: string };
+
+interface LinkRenderOptions {
+  workspaceRoot?: string;
+  hyperlinksEnabled: boolean;
+}
+
+function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | null {
+  if (!url.startsWith("file://")) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    const fsPath = fileURLToPath(parsed);
+    const fragment = parsed.hash || "";
+    if (workspaceRoot) {
+      const rel = path.relative(workspaceRoot, fsPath);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        return `${rel.split(path.sep).join("/")}${fragment}`;
+      }
+    }
+    return `${fsPath}${fragment}`;
+  } catch {
+    return null;
+  }
+}
+
+function formatMarkdownLink(
+  label: string,
+  url: string,
+  options: LinkRenderOptions,
+): string {
+  const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
+  const display = fileDisplay ?? label;
+  if (options.hyperlinksEnabled) {
+    return `\u001b]8;;${url}\u0007${display}\u001b]8;;\u0007`;
+  }
+  if (fileDisplay !== null) {
+    return fileDisplay;
+  }
+  return `${display} (${url})`;
+}
 
 function parseInlineSegments(line: string): TextSegment[] {
   const segments: TextSegment[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\(([^)\s]+)\))/g;
   let lastIndex = 0;
 
   for (const match of line.matchAll(tokenRe)) {
@@ -118,6 +166,8 @@ function parseInlineSegments(line: string): TextSegment[] {
       segments.push({ kind: "code", value: token.slice(1, -1) });
     } else if (token.startsWith("**") && token.endsWith("**")) {
       segments.push({ kind: "bold", value: token.slice(2, -2) });
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      segments.push({ kind: "link", label: match[2], url: match[3] });
     }
     lastIndex = idx + token.length;
   }
@@ -129,7 +179,11 @@ function parseInlineSegments(line: string): TextSegment[] {
   return segments;
 }
 
-function renderInlineLine(line: string, keyPrefix: string): React.JSX.Element {
+function renderInlineLine(
+  line: string,
+  keyPrefix: string,
+  linkOptions: LinkRenderOptions,
+): React.JSX.Element {
   const headingMatch = /^(#{1,3})\s+(.*)$/.exec(line);
   if (headingMatch) {
     return (
@@ -158,6 +212,13 @@ function renderInlineLine(line: string, keyPrefix: string): React.JSX.Element {
           return (
             <Text key={i} bold>
               {seg.value}
+            </Text>
+          );
+        }
+        if (seg.kind === "link") {
+          return (
+            <Text key={i} color="cyan" underline>
+              {formatMarkdownLink(seg.label, seg.url, linkOptions)}
             </Text>
           );
         }
@@ -210,7 +271,13 @@ function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   return blocks;
 }
 
-function FormattedMarkdown({ text }: { text: string }): React.JSX.Element {
+function FormattedMarkdown({
+  text,
+  linkOptions,
+}: {
+  text: string;
+  linkOptions: LinkRenderOptions;
+}): React.JSX.Element {
   const blocks = splitMarkdownBlocks(text);
   return (
     <Box flexDirection="column">
@@ -237,7 +304,7 @@ function FormattedMarkdown({ text }: { text: string }): React.JSX.Element {
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
             {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`),
+              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions),
             )}
           </Box>
         );
@@ -292,10 +359,12 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
   entry,
   stripChoices,
   isStreaming = false,
+  linkOptions,
 }: {
   entry: TranscriptEntry;
   stripChoices: boolean;
   isStreaming?: boolean;
+  linkOptions: LinkRenderOptions;
 }): React.JSX.Element {
   const displayText = stripChoices
     ? stripTrailingNumberedChoices(entry.text)
@@ -361,7 +430,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
           renderedBlocks.push({
             key: `blk-text-${i}`,
             kind: "text",
-            node: <FormattedMarkdown text={blockText} />,
+            node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} />,
           });
         }
       } else if (block.kind === "tool_call") {
@@ -409,7 +478,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
         {thought.length > 0 ? <ThoughtBlock thought={thought} /> : null}
         {displayText.length > 0 ? (
           <Box marginTop={thought.length > 0 ? 1 : 0}>
-            <FormattedMarkdown text={displayText} />
+            <FormattedMarkdown text={displayText} linkOptions={linkOptions} />
           </Box>
         ) : null}
         {entry.toolCalls.length > 0 ? (
@@ -439,7 +508,13 @@ export function ChatStream({
   hideTrailingChoices,
   scrollKeysActive = true,
   mouseScrollActive = true,
+  workspaceRoot,
+  hyperlinksEnabled,
 }: ChatStreamProps): React.JSX.Element {
+  const linkOptions: LinkRenderOptions = {
+    workspaceRoot,
+    hyperlinksEnabled: hyperlinksEnabled ?? supportsHyperlinks(),
+  };
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
   const viewport = useBoxMetrics(viewportRef);
@@ -534,6 +609,7 @@ export function ChatStream({
                 entry.hideNumberedChoices === true ||
                 (holdLastEntry && index === entries.length - 1)
               }
+              linkOptions={linkOptions}
             />
           ))}
           {activeTurn ? (
@@ -543,6 +619,7 @@ export function ChatStream({
                 hideTrailingChoices || activeTurn.hideNumberedChoices === true
               }
               isStreaming={true}
+              linkOptions={linkOptions}
             />
           ) : null}
         </Box>

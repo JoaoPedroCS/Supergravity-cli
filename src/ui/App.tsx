@@ -554,6 +554,7 @@ export function App({
           hideTrailingChoices={pendingAskQuestions !== null}
           scrollKeysActive={pendingPermission === null}
           mouseScrollActive={mouseEnabled}
+          workspaceRoot={workspaceRoot}
         />
       ) : (
         <Welcome

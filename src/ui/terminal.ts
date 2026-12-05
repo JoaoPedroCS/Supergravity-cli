@@ -56,6 +56,43 @@ export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> 
   return events;
 }
 
+const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|Tabby|WarpTerminal|rio)$/i;
+
+/**
+ * Best-effort check for whether the current terminal supports OSC 8 clickable hyperlinks.
+ */
+export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.NO_HYPERLINKS && env.NO_HYPERLINKS !== "0") {
+    return false;
+  }
+  if (env.TERM === "dumb") {
+    return false;
+  }
+  if (env.FORCE_HYPERLINK === "1") {
+    return true;
+  }
+  if (
+    env.WT_SESSION ||
+    env.KITTY_WINDOW_ID ||
+    env.KONSOLE_VERSION ||
+    env.WEZTERM_EXECUTABLE
+  ) {
+    return true;
+  }
+  const vte = Number(env.VTE_VERSION);
+  if (Number.isFinite(vte) && vte >= 5000) {
+    return true;
+  }
+  if (env.TERM_PROGRAM && OSC8_TERM_PROGRAMS.test(env.TERM_PROGRAM)) {
+    return true;
+  }
+  const colorterm = env.COLORTERM?.trim().toLowerCase();
+  if (colorterm === "truecolor" || colorterm === "24bit") {
+    return true;
+  }
+  return false;
+}
+
 export interface ResizableStdout {
   columns?: number;
   rows?: number;

@@ -522,6 +522,51 @@ describe("ChatStream", () => {
     });
     expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
   });
+
+  it("renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46)", async () => {
+    const entry: TranscriptEntry = {
+      id: "link-1",
+      role: "assistant",
+      text: "See [Docs](https://example.com/docs) and [App.tsx](file:///workspace/app/src/ui/App.tsx#L10-L20).",
+      toolCalls: [],
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          workspaceRoot: "/workspace/app",
+          hyperlinksEnabled: true,
+        }),
+      );
+    });
+    const oscFrame = instance.lastFrame() ?? "";
+    expect(oscFrame).not.toContain("[Docs](");
+    expect(oscFrame).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
+    expect(oscFrame).toContain(
+      "\u001b]8;;file:///workspace/app/src/ui/App.tsx#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007",
+    );
+
+    // Fallback when terminal does not support OSC 8.
+    await act(async () => {
+      instance.rerender(
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          workspaceRoot: "/workspace/app",
+          hyperlinksEnabled: false,
+        }),
+      );
+    });
+    const plainFrame = instance.lastFrame() ?? "";
+    expect(plainFrame).not.toContain("\u001b]8;;");
+    expect(plainFrame).toContain("Docs (https://example.com/docs)");
+    expect(plainFrame).toContain("src/ui/App.tsx#L10-L20");
+  });
 });
 
 describe("StatusLine", () => {
