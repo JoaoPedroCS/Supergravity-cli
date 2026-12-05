@@ -191,8 +191,9 @@ export function PromptInput({
           return;
         }
 
-        // Enter on a highlighted suggestion completes it instead of sending the
-        // partial text. A fully typed argument-less command is sent as is.
+        // Enter on a highlighted suggestion acts on the selection instead of
+        // sending partial typed text: picker commands open immediately, no-arg
+        // commands execute right away, and arg commands insert `/<name> `.
         const highlighted =
           currentSuggestions.length > 0
             ? currentSuggestions[
@@ -200,18 +201,26 @@ export function PromptInput({
               ]
             : undefined;
         if (highlighted) {
-          const isExact =
-            current.value.slice(1).toLowerCase() ===
-            highlighted.name.toLowerCase();
-          if (!isExact || highlighted.hint !== undefined) {
-            const completed = completionFor(highlighted);
-            commitState({
-              value: completed,
-              cursor: completed.length,
-              suggestionIndex: 0,
-            });
+          if (highlighted.pickerKind) {
+            commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+            onOpenPicker(highlighted.pickerKind);
             return;
           }
+          if (!highlighted.hint) {
+            if (isTurnRunning) {
+              return;
+            }
+            commitState({ value: "", cursor: 0, suggestionIndex: 0 });
+            onSubmit(`/${highlighted.name}`);
+            return;
+          }
+          const completed = completionFor(highlighted);
+          commitState({
+            value: completed,
+            cursor: completed.length,
+            suggestionIndex: 0,
+          });
+          return;
         }
 
         if (isTurnRunning) {

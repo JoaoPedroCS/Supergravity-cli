@@ -178,7 +178,7 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("/goal ship it");
   });
 
-  it("Enter on a highlighted suggestion completes it instead of submitting", async () => {
+  it("runs a highlighted no-arg command immediately on Enter without sending partial text", async () => {
     const onSubmit = vi.fn();
     const onOpenPicker = vi.fn();
 
@@ -196,7 +196,51 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/mo" highlights /model; Down moves to /mode; Enter completes, second Enter opens it.
+    // "/" opens menu (/clear at 0, /new at 1); Down + Enter runs "/new" immediately, never "/".
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/new");
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("> /new");
+
+    // Partial no-arg agent command: "/com" + Enter runs "/compact" immediately, never "/com".
+    await act(async () => {
+      instance.stdin.write("/com");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(onSubmit).toHaveBeenLastCalledWith("/compact");
+  });
+
+  it("opens a highlighted picker command immediately on Enter and clears input", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/mo" highlights /model; Down moves to /mode; Enter opens the mode picker immediately.
     await act(async () => {
       instance.stdin.write("/mo");
     });
@@ -206,16 +250,90 @@ describe("PromptInput", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(onOpenPicker).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("> /mode");
 
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("> /mo");
+
+    // Pressing Enter again does not submit anything since input was cleared.
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+  });
 
-    // Agent command: "/com" + Enter completes to "/compact ", then Enter submits.
+  it("inserts '/<command> ' on Enter for commands with arguments and keeps cursor in input", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/go" highlights /goal (has hint); Enter completes to "/goal " without submitting.
+    await act(async () => {
+      instance.stdin.write("/go");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /goal");
+
+    // Typing arguments and pressing Enter submits the full command.
+    await act(async () => {
+      instance.stdin.write("fix bug");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/goal fix bug");
+
+    // Exact match for an arg-taking command ("/goal" + Enter) also completes without submitting.
+    await act(async () => {
+      instance.stdin.write("/goal");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("> /goal");
+  });
+
+  it("never submits typed text while the slash menu is open even when a turn is running", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: true,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
     await act(async () => {
       instance.stdin.write("/com");
     });
@@ -223,10 +341,67 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
     expect(onSubmit).not.toHaveBeenCalled();
+
+    // Clearing and navigating "/" -> Down -> Down (/model) still opens picker during a turn.
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        instance.stdin.write("\u007f");
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).toHaveBeenCalledWith("/compact ");
+    expect(onOpenPicker).toHaveBeenCalledWith("model");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("completes highlighted suggestions with Tab without submitting", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // Tab on /mo + Down completes "/mode" into input without opening picker yet.
+    await act(async () => {
+      instance.stdin.write("/mo");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /mode");
+
+    // Next Enter opens the mode picker.
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
   });
 
   it("submits a fully typed argument-less agent command on the first Enter", async () => {
