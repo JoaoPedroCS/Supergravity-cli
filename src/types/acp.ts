@@ -26,6 +26,16 @@ export interface TurnUsage {
   totalTokens?: number;
 }
 
+export interface SessionUsageTotals {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
 export interface ContextUsage {
   used: number;
   size: number;
@@ -127,6 +137,7 @@ export interface SessionState {
   activeTurn: TranscriptEntry | null;
   pendingPermission: PendingPermission | null;
   turnUsage: TurnUsage | null;
+  sessionUsage?: SessionUsageTotals;
   contextUsage: ContextUsage | null;
   errorMessage?: string;
 }

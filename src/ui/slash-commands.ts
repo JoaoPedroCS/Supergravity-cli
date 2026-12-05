@@ -1,4 +1,5 @@
-import type { AvailableCommand } from "../types/acp.js";
+import type { AvailableCommand, SessionState } from "../types/acp.js";
+import { formatTokenCount } from "./StatusLine.js";
 
 export type PickerKind = "model" | "mode" | "thought_level";
 
@@ -17,8 +18,49 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
+  { name: "usage", description: "Show session token totals and context usage" },
   { name: "help", description: "Show available commands and shortcuts" },
 ];
+
+/**
+ * Format the local `/usage` output: cumulative session token totals, context
+ * window usage, and a note that account quota is not exposed over ACP or CLI.
+ */
+export function formatUsageText(session: SessionState): string {
+  const lines: string[] = [];
+  const totals = session.sessionUsage;
+  if (totals && totals.turns > 0) {
+    const parts = [
+      `${formatTokenCount(totals.inputTokens)} in`,
+      `${formatTokenCount(totals.outputTokens)} out`,
+    ];
+    if (totals.cachedReadTokens > 0) {
+      parts.push(`${formatTokenCount(totals.cachedReadTokens)} cached`);
+    }
+    if (totals.thoughtTokens > 0) {
+      parts.push(`${formatTokenCount(totals.thoughtTokens)} thought`);
+    }
+    const turnLabel = totals.turns === 1 ? "1 turn" : `${totals.turns} turns`;
+    lines.push(`Session tokens (${turnLabel}): ${parts.join(" · ")}`);
+  } else {
+    lines.push("Session tokens: no completed turns yet");
+  }
+
+  if (session.contextUsage) {
+    const { used, size } = session.contextUsage;
+    const pct = size > 0 ? Math.round((used / size) * 100) : 0;
+    lines.push(
+      `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`,
+    );
+  } else {
+    lines.push("Context window: —");
+  }
+
+  lines.push(
+    "Account quota: not available via agy ACP or CLI flags (run `agy` directly and use /usage to inspect account quota).",
+  );
+  return lines.join("\n");
+}
 
 /**
  * Format the local `/help` output listing TUI commands and agent-advertised commands.

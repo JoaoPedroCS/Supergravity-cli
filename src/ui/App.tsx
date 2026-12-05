@@ -25,6 +25,7 @@ import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
   formatHelpText,
+  formatUsageText,
   isAdvertisedCommand,
   parseSlashCommand,
 } from "./slash-commands.js";
@@ -305,6 +306,13 @@ export function App({
           store.appendSystemMessage(
             activeSessionId,
             formatHelpText(activeSession.availableCommands),
+          );
+          return;
+        }
+        if (slash.name === "usage") {
+          store.appendSystemMessage(
+            activeSessionId,
+            formatUsageText(activeSession),
           );
           return;
         }

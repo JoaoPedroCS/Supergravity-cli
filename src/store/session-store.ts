@@ -10,6 +10,7 @@ import type {
   SessionBadge,
   SessionState,
   SessionStatus,
+  SessionUsageTotals,
   ToolCallRecord,
   ToolCallStatus,
   TranscriptEntry,
@@ -642,6 +643,28 @@ export class SessionStore {
         ? "interrupted"
         : "done";
 
+    let nextSessionUsage = session.sessionUsage;
+    if (usage) {
+      const prev: SessionUsageTotals = session.sessionUsage ?? {
+        turns: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 0,
+        totalTokens: 0,
+      };
+      nextSessionUsage = {
+        turns: prev.turns + 1,
+        inputTokens: prev.inputTokens + (usage.inputTokens ?? 0),
+        outputTokens: prev.outputTokens + (usage.outputTokens ?? 0),
+        cachedReadTokens: prev.cachedReadTokens + (usage.cachedReadTokens ?? 0),
+        cachedWriteTokens: prev.cachedWriteTokens + (usage.cachedWriteTokens ?? 0),
+        thoughtTokens: prev.thoughtTokens + (usage.thoughtTokens ?? 0),
+        totalTokens: prev.totalTokens + (usage.totalTokens ?? 0),
+      };
+    }
+
     this.commitSession(session, {
       ...session,
       status: nextStatus,
@@ -649,6 +672,7 @@ export class SessionStore {
       activeTurn: null,
       pendingPermission: isCancelled ? null : session.pendingPermission,
       turnUsage: usage !== undefined ? usage : session.turnUsage,
+      ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
     });
   }
 

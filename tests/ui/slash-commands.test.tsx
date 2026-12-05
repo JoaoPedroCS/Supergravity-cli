@@ -236,3 +236,73 @@ describe("/help (#19)", () => {
     expect(frame).toContain("/goal");
   });
 });
+
+describe("/usage (#20)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("accumulates session token totals across turns and renders /usage locally with context and quota notice", async () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+
+    // Simulate two completed turns with usage + context update.
+    store.beginTurn("s-1", "first");
+    store.completeTurn("s-1", "end_turn", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedReadTokens: 500,
+      thoughtTokens: 50,
+      totalTokens: 1200,
+    });
+    store.beginTurn("s-1", "second");
+    store.completeTurn("s-1", "end_turn", {
+      inputTokens: 1500,
+      outputTokens: 300,
+      cachedReadTokens: 700,
+      thoughtTokens: 100,
+      totalTokens: 1800,
+    });
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "usage_update",
+      used: 25000,
+      size: 100000,
+    });
+
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/usage");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    const entries = store.getActiveSession()?.entries ?? [];
+    const lastSystem = [...entries].reverse().find((e) => e.role === "system");
+    expect(lastSystem).toBeDefined();
+    const text = lastSystem!.text;
+    // Cumulative totals: 2500 in, 500 out, 1200 cached, 150 thought across 2 turns.
+    expect(text).toContain("2.5k in");
+    expect(text).toContain("500 out");
+    expect(text).toContain("1.2k cached");
+    expect(text).toContain("150 thought");
+    expect(text).toContain("25k / 100k (25%)");
+    expect(text.toLowerCase()).toContain("quota");
+  });
+});
