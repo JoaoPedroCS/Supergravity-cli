@@ -69,20 +69,20 @@
 - Produces (`src/types/acp.ts`): `SessionStatus`, `MascotState`, `TurnUsage`, `ContextUsage`, `AskQuestionItem`, `ToolCallRecord`, `PendingPermission`, `TranscriptEntry`, `SessionState`, `BadgeSummary`
 - Produces (`src/acp/debug-log.ts`): `isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean`, `createDebugLogger(options: { enabled: boolean; filePath?: string }): DebugLogger` (`log(direction: "in" | "out", payload: unknown): void`, `close(): void`, `filePath: string | null`)
 
-- [ ] **Step 1: Initialize `package.json`, `tsconfig.json`, `vitest.config.ts`, and install dependencies**
+- [x] **Step 1: Initialize `package.json`, `tsconfig.json`, `vitest.config.ts`, and install dependencies**
   - Create `package.json` (`"type": "module"`, `"bin": { "anti-friction": "dist/cli.js" }`, scripts `build`, `test`, `generate:mascot`, `start`).
   - Install runtime deps: `npm install @agentclientprotocol/sdk@^2.12.1 ink@^8.0.0 react@^19.3.1`
   - Install dev deps: `npm install -D typescript@^7.0.2 tsx@^4.23.15 vitest@^5.1.2 ink-testing-library@^4.0.0 @types/react@^19.3.0 @types/node pngjs@^7.0.0 @types/pngjs`
   - Configure `tsconfig.json` (`"module": "NodeNext"`, `"moduleResolution": "NodeNext"`, `"jsx": "react-jsx"`, `"strict": true`, `"outDir": "dist"`).
 
-- [ ] **Step 2: Write `src/types/acp.ts` with all shared protocol and store types**
+- [x] **Step 2: Write `src/types/acp.ts` with all shared protocol and store types**
   - `SessionStatus`: `"idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "interrupted" | "error"`
   - `MascotState`: `"idle" | "thinking" | "working" | "waiting_approval" | "waiting_input" | "done" | "error"`
   - `ToolCallRecord`: includes `toolCallId`, `name`, `title`, `status: "in_progress" | "pending" | "completed" | "failed" | "answered"`, `rawInput?`, `rawOutput?`, `questions?: AskQuestionItem[]`
   - `TranscriptEntry`: `{ id: string; role: "user" | "assistant" | "system"; text: string; toolCalls: ToolCallRecord[]; hideNumberedChoices?: boolean }`
   - `SessionState`: `sessionId`, `cwd`, `title?`, `status: SessionStatus`, `modelId`, `availableModels`, `modeId`, `availableModes`, `thoughtLevel`, `availableThoughtLevels`, `availableCommands`, `entries: TranscriptEntry[]`, `activeTurn: TranscriptEntry | null`, `pendingPermission: PendingPermission | null`, `turnUsage: TurnUsage | null`, `contextUsage: ContextUsage | null`, `errorMessage?: string`
 
-- [ ] **Step 3: Write the failing test in `tests/acp/debug-log.test.ts`**
+- [x] **Step 3: Write the failing test in `tests/acp/debug-log.test.ts`**
 
 ```ts
 import fs from "node:fs";
@@ -117,19 +117,19 @@ describe("debug-log", () => {
 });
 ```
 
-- [ ] **Step 4: Run test to verify it fails**
+- [x] **Step 4: Run test to verify it fails**
   - Run: `npx vitest run tests/acp/debug-log.test.ts`
   - Expected: FAIL with module not found (`../../src/acp/debug-log.js`).
 
-- [ ] **Step 5: Implement `src/acp/debug-log.ts`**
+- [x] **Step 5: Implement `src/acp/debug-log.ts`**
   - Open file descriptor lazily or on creation with `fs.openSync(filePath, "a", 0o600)` and `fs.chmodSync(filePath, 0o600)` so permissions are strictly `0600` regardless of `umask`.
   - Write newline-delimited JSON `{ ts, direction, payload }`.
 
-- [ ] **Step 6: Run test to verify it passes**
+- [x] **Step 6: Run test to verify it passes**
   - Run: `npx vitest run tests/acp/debug-log.test.ts`
   - Expected: PASS (2 tests).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add package.json package-lock.json tsconfig.json vitest.config.ts src/types/acp.ts src/acp/debug-log.ts tests/acp/debug-log.test.ts
@@ -150,7 +150,7 @@ git commit -m "chore: scaffold project, core ACP types, and 0600 debug logger"
   - `isUnderRoot(candidateCwd: string, root: string): boolean`
   - `filterSessionsByRoot<T extends { cwd: string }>(sessions: T[], root: string): T[]`
 
-- [ ] **Step 1: Write the failing test in `tests/acp/workspace.test.ts`**
+- [x] **Step 1: Write the failing test in `tests/acp/workspace.test.ts`**
 
 ```ts
 import fs from "node:fs";
@@ -183,19 +183,19 @@ describe("workspace root & filtering", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/acp/workspace.test.ts`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/acp/workspace.ts`**
+- [x] **Step 3: Implement `src/acp/workspace.ts`**
   - Run `git rev-parse --show-toplevel` with `execFile` in `cwd`; on non-zero exit fall back to `fs.realpathSync(cwd)`.
   - Implement `isUnderRoot` using `path.relative(path.resolve(root), path.resolve(candidateCwd))` — return `rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/acp/workspace.test.ts`
   - Expected: PASS (2 tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/acp/workspace.ts tests/acp/workspace.test.ts
@@ -222,25 +222,25 @@ git commit -m "feat: add workspace root resolution and session cwd filtering"
   - `subscribeActive(listener: () => void): () => void`, `subscribeBadges(listener: () => void): () => void`
   - `mapStatusToBadge(status: SessionStatus): BadgeSummary["badge"]`, `mapStatusToMascot(status: SessionStatus): MascotState`
 
-- [ ] **Step 1: Write the failing test in `tests/store/session-store.test.ts`**
+- [x] **Step 1: Write the failing test in `tests/store/session-store.test.ts`**
   - Test that background session chunk updates do **not** fire `subscribeActive` listeners, and badge updates are throttled (e.g., 150ms) on `subscribeBadges`.
   - Test `ask_question` lifecycle: `tool_call` (`ask_question`, `args.questions`) + `tool_call_update` (`status: "pending"`) + `completeTurn("end_turn")` sets status `"waiting_input"` and sets `hideNumberedChoices = true` on the entry; `restoreAskQuestionChoices()` sets `hideNumberedChoices = false` and status `"idle"`; `markAskQuestionAnswered()` marks the tool call `"answered"` and clears `waiting_input`.
   - Test `markAllInFlightInterrupted()` transitions `"thinking"`, `"working"`, and `"waiting_approval"` sessions to `"interrupted"`, clears `pendingPermission`, and leaves `"idle"` sessions untouched.
   - Test `mapStatusToBadge("waiting_input")` returns `"Needs Input"` and `mapStatusToMascot("waiting_input")` returns `"waiting_input"`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/store/session-store.test.ts`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/store/session-store.ts`**
+- [x] **Step 3: Implement `src/store/session-store.ts`**
   - Store `Map<string, SessionState>` outside React.
   - Emit active listeners synchronously on active session changes; coalesce badge listener notifications with a 150ms trailing timer.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/store/session-store.test.ts`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/store/session-store.ts tests/store/session-store.test.ts
@@ -266,7 +266,7 @@ git commit -m "feat: add external SessionStore with throttled background badges"
   - `setModel(sessionId: string, modelId: string): Promise<void>`, `setConfigOption(sessionId: string, configId: string, value: string): Promise<void>`
   - `resolvePermission(sessionId: string, outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" }): void`
 
-- [ ] **Step 1: Write the failing test in `tests/acp/client.test.ts`**
+- [x] **Step 1: Write the failing test in `tests/acp/client.test.ts`**
   - Use a fake in-memory stdio `PassThrough` transport simulating `agy acp` JSON-RPC:
     - Assert `initialize` sends `clientCapabilities: {}` (no `fs`, no `terminal`).
     - Assert `--isolated` passes `["acp", "--process-per-session"]`, while default passes `["acp"]`.
@@ -275,19 +275,19 @@ git commit -m "feat: add external SessionStore with throttled background badges"
     - Assert `checkAgyAvailability()` returns `{ ok: false, error: ... }` with v1.5.0+ guidance when `agy acp --help` fails, and `start()` maps unauthenticated `initialize`/auth errors to an actionable `agy acp --login` message.
     - Assert **crash recovery**: when the child emits `exit` unexpectedly while `s1` is `"thinking"` with a pending permission and `s2` is `"idle"`, `AcpClient` marks `s1` as `"interrupted"`, clears its pending permission, respawns `agy acp`, runs `initialize`, calls `session/load` for both `s1` and `s2`, and if `session/load` fails for `s2`, marks only `s2` as `"error"`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/acp/client.test.ts`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/acp/client.ts`**
-  - Wire `@agentclientprotocol/sdk` `ClientSideConnection` over `ndJsonStream` wrapping child `stdin`/`stdout`, piping raw frames through `DebugLogger`.
+- [x] **Step 3: Implement `src/acp/client.ts`**
+  - Wire `@agentclientprotocol/sdk` (`@agentclientprotocol/sdk/unstable` `client()` `ClientConnection` in v2.12.1) over `ndJsonStream` wrapping child `stdin`/`stdout`, piping raw frames through `DebugLogger` and rewriting incoming `session/update` notifications to an internal method to bypass strict SDK `SessionUpdateRouter` Zod drops.
   - Implement `requestPermission` handler on the client side to store a deferred resolver in `SessionStore` via `setPendingPermission`, resolving `{ outcome: { outcome: "cancelled" } }` automatically on `cancelTurn`, `closeSession`, or crash.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/acp/client.test.ts`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/acp/client.ts tests/acp/client.test.ts
@@ -309,24 +309,24 @@ git commit -m "feat: add AcpClient with parallel multiplexing and crash recovery
 - Produces (`src/mascot/sprites.generated.ts`): `MASCOT_FRAMES: Record<MascotState, { truecolor: string[]; ansi256: string[] }>`
 - Produces (`src/mascot/Mascot.tsx`): `supportsTruecolor(env?: NodeJS.ProcessEnv): boolean`, `Mascot({ state }: { state: MascotState })`
 
-- [ ] **Step 1: Write the failing test in `tests/mascot/mascot.test.ts`**
+- [x] **Step 1: Write the failing test in `tests/mascot/mascot.test.ts`**
   - Test `supportsTruecolor({ COLORTERM: "truecolor" }) === true`, `supportsTruecolor({ COLORTERM: "24bit" }) === true`, `supportsTruecolor({}) === false`.
   - Test `MASCOT_FRAMES` contains all 7 `MascotState` keys (`idle`, `thinking`, `working`, `waiting_approval`, `waiting_input`, `done`, `error`), each with non-empty `truecolor` (`\x1b[38;2;` / `\x1b[48;2;`) and `ansi256` (`\x1b[38;5;` / `\x1b[48;5;`) half-block (`▀`, `▄`, `█`) strings.
   - Render `<Mascot state="waiting_input" />` with `ink-testing-library` and assert non-empty frame output.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/mascot/mascot.test.ts`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `scripts/generate-mascot.ts`, run it to generate `src/mascot/sprites.generated.ts`, and implement `src/mascot/Mascot.tsx`**
+- [x] **Step 3: Implement `scripts/generate-mascot.ts`, run it to generate `src/mascot/sprites.generated.ts`, and implement `src/mascot/Mascot.tsx`**
   - Downsample `Mascot-look/base.png` using `pngjs` (nearest-neighbor pixel grid, e.g., 16x16 → 8 terminal rows via upper/lower half-block pairs), generate subtle state-specific color/badge accents for all 7 `MascotState`s, and emit both 24-bit truecolor and 256-color ANSI variants.
   - Run: `npm run generate:mascot`
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/mascot/mascot.test.ts`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add scripts/generate-mascot.ts src/mascot/sprites.generated.ts src/mascot/Mascot.tsx tests/mascot/mascot.test.ts
