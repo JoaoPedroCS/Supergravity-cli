@@ -124,6 +124,10 @@ export function PromptInput({
           return;
         }
 
+        if (isTurnRunning) {
+          return;
+        }
+
         if (current.value.trim().length > 0) {
           const submitted = current.value;
           commitState({ value: "", cursor: 0, suggestionIndex: 0 });

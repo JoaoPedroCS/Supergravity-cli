@@ -1037,10 +1037,10 @@ export class AcpClient {
     }
     this.activeTurns.clear();
 
-    this.resolveAllPendingPermissionsCancelled();
     this.store.markAllInFlightInterrupted(
       "agy acp exited unexpectedly; restarting and reloading sessions...",
     );
+    this.resolveAllPendingPermissionsCancelled();
 
     if (this.child === deadChild) {
       this.child = null;

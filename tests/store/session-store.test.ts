@@ -432,6 +432,73 @@ describe("SessionStore", () => {
     expect(store.listSessions()).toEqual([]);
   });
 
+  it("replays multi-turn user_message_chunk and agent_message_chunk updates cleanly on session/load", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-resume"));
+    store.setActiveSession("s-resume");
+
+    // Turn 1: user chunks -> assistant chunks
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Hello " },
+    });
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "world" },
+    });
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Hi " },
+    });
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "there!" },
+    });
+
+    // Turn 2: user chunk -> tool_call + assistant chunk
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Check status" },
+    });
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-replay-1",
+      name: "read_file",
+      title: "Read file",
+      status: "completed",
+    });
+    store.applySessionUpdate("s-resume", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "All green." },
+    });
+
+    const replayed = store.getSession("s-resume")!;
+    expect(replayed.entries).toHaveLength(3);
+    expect(replayed.entries[0]).toMatchObject({
+      role: "user",
+      text: "Hello world",
+    });
+    expect(replayed.entries[1]).toMatchObject({
+      role: "assistant",
+      text: "Hi there!",
+    });
+    expect(replayed.entries[2]).toMatchObject({
+      role: "user",
+      text: "Check status",
+    });
+    expect(replayed.activeTurn).toMatchObject({
+      role: "assistant",
+      text: "All green.",
+      toolCalls: [
+        expect.objectContaining({
+          toolCallId: "tc-replay-1",
+          name: "read_file",
+          status: "completed",
+        }),
+      ],
+    });
+  });
+
   it("maps every SessionStatus to badge and mascot states", () => {
     const badgeCases: Array<[SessionStatus, ReturnType<typeof mapStatusToBadge>]> = [
       ["idle", "Idle"],

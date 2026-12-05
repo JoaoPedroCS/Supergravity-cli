@@ -444,4 +444,77 @@ describe("<App /> integration", () => {
     expect(client.setModel).toHaveBeenCalledWith("s-1", "gemini-2.5-flash");
     expect(client.sendPrompt).not.toHaveBeenCalled();
   });
+
+  it("ignores Enter prompt submission while a turn is running", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ status: "thinking" }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("second prompt");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("second prompt");
+  });
+
+  it("surfaces SessionSwitcher createSession errors visibly in App", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+
+    const client = makeMockClient({
+      createSession: vi.fn(async () => {
+        throw new Error("RPC session/new failed");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    // Open SessionSwitcher with Left Arrow on empty prompt
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Move down from active session ("s-1") to "+ New Session" and press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.createSession).toHaveBeenCalledWith("/workspace/app");
+    expect(instance.lastFrame() ?? "").toContain("RPC session/new failed");
+  });
 });

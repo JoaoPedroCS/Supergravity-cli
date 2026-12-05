@@ -500,6 +500,26 @@ export class SessionStore {
     }
 
     const kind = u.sessionUpdate;
+    if (kind === "user_message_chunk") {
+      if (!isRecord(u.content) || typeof u.content.text !== "string") {
+        return;
+      }
+      if (u.content.type !== undefined && u.content.type !== "text") {
+        return;
+      }
+      const { entries, turn } = this.prepareActiveTurn(session, "user");
+      const nextTurn: TranscriptEntry = {
+        ...turn,
+        text: `${turn.text}${u.content.text}`,
+      };
+      this.commitSession(session, {
+        ...session,
+        entries,
+        activeTurn: nextTurn,
+      });
+      return;
+    }
+
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (!isRecord(u.content) || typeof u.content.text !== "string") {
         return;
@@ -507,7 +527,7 @@ export class SessionStore {
       if (u.content.type !== undefined && u.content.type !== "text") {
         return;
       }
-      const turn = this.ensureActiveTurn(session);
+      const { entries, turn } = this.prepareActiveTurn(session, "assistant");
       const nextTurn: TranscriptEntry = {
         ...turn,
         text: `${turn.text}${u.content.text}`,
@@ -519,13 +539,18 @@ export class SessionStore {
       this.commitSession(session, {
         ...session,
         status: nextStatus,
+        entries,
         activeTurn: nextTurn,
       });
       return;
     }
 
     if (kind === "tool_call" || kind === "tool_call_update") {
-      const nextSession = applyToolCallUpdate(session, u, this.ensureActiveTurn(session));
+      if (typeof u.toolCallId !== "string" || u.toolCallId.length === 0) {
+        return;
+      }
+      const { entries, turn } = this.prepareActiveTurn(session, "assistant");
+      const nextSession = applyToolCallUpdate({ ...session, entries }, u, turn);
       if (nextSession) {
         this.commitSession(session, nextSession);
       }
@@ -776,15 +801,22 @@ export class SessionStore {
     this.badgeListeners.clear();
   }
 
-  private ensureActiveTurn(session: SessionState): TranscriptEntry {
-    return (
-      session.activeTurn ?? {
+  private prepareActiveTurn(
+    session: SessionState,
+    role: "user" | "assistant",
+  ): { entries: TranscriptEntry[]; turn: TranscriptEntry } {
+    if (session.activeTurn && session.activeTurn.role === role) {
+      return { entries: session.entries, turn: session.activeTurn };
+    }
+    return {
+      entries: flushActiveTurn(session.entries, session.activeTurn),
+      turn: {
         id: this.nextEntryId(),
-        role: "assistant",
+        role,
         text: "",
         toolCalls: [],
-      }
-    );
+      },
+    };
   }
 
   private nextEntryId(): string {

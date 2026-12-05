@@ -80,6 +80,7 @@ interface SessionSwitcherOverlayProps {
   workspaceRoot: string;
   activeSessionId: string | null;
   onClose: () => void;
+  onError: (message: string) => void;
 }
 
 /**
@@ -92,6 +93,7 @@ function SessionSwitcherOverlay({
   workspaceRoot,
   activeSessionId,
   onClose,
+  onError,
 }: SessionSwitcherOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -148,8 +150,10 @@ function SessionSwitcherOverlay({
       .then((newId) => {
         store.setActiveSession(newId);
       })
-      .catch(() => {});
-  }, [client, store, workspaceRoot, onClose]);
+      .catch((error) => {
+        onError(`Failed to create session: ${formatError(error)}`);
+      });
+  }, [client, store, workspaceRoot, onClose, onError]);
 
   const handleResumeSession = useCallback(
     (sessionId: string, cwd: string) => {
@@ -159,16 +163,24 @@ function SessionSwitcherOverlay({
         .then(() => {
           store.setActiveSession(sessionId);
         })
-        .catch(() => {});
+        .catch((error) => {
+          onError(`Failed to resume session: ${formatError(error)}`);
+        });
     },
-    [client, store, onClose],
+    [client, store, onClose, onError],
   );
 
   const handleStopSession = useCallback(
     (sessionId: string) => {
-      void client.closeSession(sessionId).catch(() => {});
+      void client.closeSession(sessionId).catch((error) => {
+        const message = `Failed to close session: ${formatError(error)}`;
+        if (store.getSession(sessionId)) {
+          store.setSessionError(sessionId, message);
+        }
+        onError(message);
+      });
     },
-    [client],
+    [client, store, onError],
   );
 
   const handleRemoveSession = useCallback(
@@ -217,6 +229,7 @@ export function App({
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
+  const [switcherError, setSwitcherError] = useState<string | null>(null);
 
   const pendingAskQuestions = useMemo(
     () => findPendingAskQuestions(activeSession),
@@ -224,44 +237,68 @@ export function App({
   );
 
   const activeSessionId = activeSession?.sessionId ?? null;
+  const isTurnRunning =
+    activeSession !== null &&
+    (activeSession.status === "thinking" ||
+      activeSession.status === "working" ||
+      activeSession.status === "waiting_approval");
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setActivePicker(null);
+    }
+  }, [activeSessionId]);
 
   const handleSubmitPrompt = useCallback(
     (text: string) => {
-      if (!activeSessionId) {
+      if (!activeSessionId || isTurnRunning) {
         return;
       }
+      setSwitcherError(null);
       void client.sendPrompt(activeSessionId, text).catch(() => {});
     },
-    [client, activeSessionId],
+    [client, activeSessionId, isTurnRunning],
   );
 
   const handleCancelTurn = useCallback(() => {
     if (!activeSessionId) {
       return;
     }
+    setSwitcherError(null);
     void client.cancelTurn(activeSessionId).catch(() => {});
   }, [client, activeSessionId]);
 
   const handleOpenSwitcher = useCallback(() => {
+    setSwitcherError(null);
     setActivePicker(null);
     setSwitcherOpen(true);
   }, []);
 
   const handleCloseSwitcher = useCallback(() => {
+    setSwitcherError(null);
     setSwitcherOpen(false);
   }, []);
 
-  const handleOpenPicker = useCallback((kind: PickerKind) => {
-    setSwitcherOpen(false);
-    setActivePicker(kind);
-  }, []);
+  const handleOpenPicker = useCallback(
+    (kind: PickerKind) => {
+      if (!activeSessionId) {
+        return;
+      }
+      setSwitcherError(null);
+      setSwitcherOpen(false);
+      setActivePicker(kind);
+    },
+    [activeSessionId],
+  );
 
   const handleClosePicker = useCallback(() => {
+    setSwitcherError(null);
     setActivePicker(null);
   }, []);
 
   const handleSelectModel = useCallback(
     (modelId: string) => {
+      setSwitcherError(null);
       setActivePicker(null);
       if (!activeSessionId) {
         return;
@@ -275,6 +312,7 @@ export function App({
 
   const handleSelectConfig = useCallback(
     (configId: string, value: string) => {
+      setSwitcherError(null);
       setActivePicker(null);
       if (!activeSessionId) {
         return;
@@ -293,6 +331,7 @@ export function App({
       if (!activeSessionId) {
         return;
       }
+      setSwitcherError(null);
       client.resolvePermission(activeSessionId, {
         outcome: "selected",
         optionId,
@@ -305,6 +344,7 @@ export function App({
     if (!activeSessionId) {
       return;
     }
+    setSwitcherError(null);
     client.resolvePermission(activeSessionId, { outcome: "cancelled" });
     void client.cancelTurn(activeSessionId).catch(() => {});
   }, [client, activeSessionId]);
@@ -314,6 +354,7 @@ export function App({
       if (!activeSessionId) {
         return;
       }
+      setSwitcherError(null);
       store.markAskQuestionAnswered(activeSessionId);
       void client.sendPrompt(activeSessionId, answerText).catch(() => {});
     },
@@ -324,12 +365,18 @@ export function App({
     if (!activeSessionId) {
       return;
     }
+    setSwitcherError(null);
     store.restoreAskQuestionChoices(activeSessionId);
   }, [store, activeSessionId]);
 
   if (!activeSession) {
     return (
       <Box flexDirection="column">
+        {switcherError ? (
+          <Box borderStyle="round" borderColor="red" paddingX={1}>
+            <Text color="red">Error: {switcherError}</Text>
+          </Box>
+        ) : null}
         {switcherOpen ? (
           <SessionSwitcherOverlay
             store={store}
@@ -337,6 +384,7 @@ export function App({
             workspaceRoot={workspaceRoot}
             activeSessionId={null}
             onClose={handleCloseSwitcher}
+            onError={setSwitcherError}
           />
         ) : (
           <Box
@@ -373,14 +421,15 @@ export function App({
     pendingPermission !== null ||
     pendingAskQuestions !== null;
 
-  const isTurnRunning =
-    activeSession.status === "thinking" ||
-    activeSession.status === "working" ||
-    activeSession.status === "waiting_approval";
-
   return (
     <Box flexDirection="column">
       <Header session={activeSession} />
+
+      {switcherError ? (
+        <Box borderStyle="round" borderColor="red" paddingX={1}>
+          <Text color="red">Error: {switcherError}</Text>
+        </Box>
+      ) : null}
 
       <ChatStream
         key={activeSession.sessionId}
@@ -396,9 +445,11 @@ export function App({
           workspaceRoot={workspaceRoot}
           activeSessionId={activeSession.sessionId}
           onClose={handleCloseSwitcher}
+          onError={setSwitcherError}
         />
       ) : activePicker !== null ? (
         <ConfigPicker
+          key={activePicker}
           kind={activePicker}
           session={activeSession}
           onSelectModel={handleSelectModel}
@@ -413,6 +464,7 @@ export function App({
         />
       ) : pendingAskQuestions !== null ? (
         <AskQuestionPicker
+          key={`ask-${activeSession.sessionId}`}
           questions={pendingAskQuestions}
           onSubmit={handleAskQuestionSubmit}
           onDismiss={handleAskQuestionDismiss}
