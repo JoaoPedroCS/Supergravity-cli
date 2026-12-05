@@ -15,14 +15,15 @@
   - `npm run generate:mascot` — regenerate `src/mascot/sprites.generated.ts` from `Mascot-look/base.png`
 
 ## Current Progress & Resume Rules
-- **Completed (Tasks 1–5):**
+- **Completed (Tasks 1–6):**
   - Task 1 (`c1e9535`): Project scaffold (`package.json`, `tsconfig.json`, `vitest.config.ts`), `src/types/acp.ts`, `src/acp/debug-log.ts`
   - Task 2 (`1390f14`): `src/acp/workspace.ts` (`resolveWorkspaceRoot`, `isUnderRoot`, `filterSessionsByRoot`)
   - Task 3 (`5305719`): `src/store/session-store.ts` (`SessionStore`, throttled badges, `useSyncExternalStore`-safe)
   - Task 4 (`d1ff59c`, `a570270`): `src/acp/client.ts` (`AcpClient`, `checkAgyAvailability`, parallel multiplexing, crash recovery)
   - Task 5 (`c9a9b2d`): `scripts/generate-mascot.ts`, `src/mascot/sprites.generated.ts`, `src/mascot/Mascot.tsx`
-- **Next Task:** **Task 6** (`Header`, `<Static>` `ChatStream`, `StatusLine`), followed by Tasks 7–10 and the **Final Whole-Branch Review** (`4b847a93e26d375345cdea8422d470470c23da24..HEAD`, including deferred minors in `progress.md`).
-- **Approval Gate:** Wait for explicit user approval before starting Task 6.
+  - Task 6 (`08b5ed1`): `src/ui/Header.tsx`, `src/ui/ChatStream.tsx`, `src/ui/StatusLine.tsx`
+- **Next Task:** **Task 7** (`PromptInput`, `ConfigPicker`), followed by Tasks 8–10 and the **Final Whole-Branch Review** (`4b847a93e26d375345cdea8422d470470c23da24..HEAD`, including deferred minors in `progress.md`).
+- **Approval Gate:** Wait for explicit user approval before starting Task 7.
 - **Subagent Model Rule:** Always pass `Model: "inherit"` on every `invoke_subagent` dispatch (implementers, task reviewers, and final whole-branch reviewer).
 
 ## Non-Negotiable Spec Invariants

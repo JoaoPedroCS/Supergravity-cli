@@ -351,24 +351,24 @@ git commit -m "feat: add genie mascot sprite generator and Mascot component"
   - `stripTrailingNumberedChoices(text: string): string`
   - `StatusLine({ turnUsage, contextUsage }: { turnUsage: TurnUsage | null; contextUsage: ContextUsage | null })`
 
-- [ ] **Step 1: Write the failing test in `tests/ui/chat-stream.test.tsx`**
+- [x] **Step 1: Write the failing test in `tests/ui/chat-stream.test.tsx`**
   - Test `<Header />` displays model name, mode, thinking level, `cwd`, and mascot.
   - Test `<ChatStream />` renders finished `entries` in `<Static>` and active `activeTurn` below it.
   - Test `stripTrailingNumberedChoices` / `<ChatStream hideTrailingChoices={true} />` hides `agy`'s plain-text numbered choices (`- [1] Red\n- [2] Blue`) while keeping the question/preamble, and `hideTrailingChoices={false}` renders them again.
   - Test `<StatusLine />` formats per-turn usage (`Turn: 1.2k in / 340 out`) and context window (`Ctx: 14.2k / 1048k (1%)`).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/ui/chat-stream.test.tsx`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/ui/Header.tsx`, `src/ui/ChatStream.tsx`, and `src/ui/StatusLine.tsx`**
+- [x] **Step 3: Implement `src/ui/Header.tsx`, `src/ui/ChatStream.tsx`, and `src/ui/StatusLine.tsx`**
   - Use Ink `<Static items={entries}>` for completed turns and a live `<Box>` for `activeTurn` + tool-call status pills (`in_progress`, `completed`, `answered`).
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/ui/chat-stream.test.tsx`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/ui/Header.tsx src/ui/ChatStream.tsx src/ui/StatusLine.tsx tests/ui/chat-stream.test.tsx
