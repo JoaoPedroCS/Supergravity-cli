@@ -1058,6 +1058,92 @@ describe("AcpClient", () => {
     expect(store.getSession("s1")?.status).toBe("done");
     expect(store.getSession("s1")?.entries.at(-1)?.text).toBe("Resumed after 2 crashes");
   });
+
+  it("maps all ACP stopReason variants and JSON-RPC error codes accurately in sendPrompt", async () => {
+    const child = new FakeChildProcess();
+    const clientResponses: RpcMessage[] = [];
+    const responsesByPrompt = new Map<string, { ok: unknown } | { error: { code: number; message: string } }>([
+      ["p-end", { ok: { stopReason: "end_turn" } }],
+      ["p-max-tokens", { ok: { stopReason: "max_tokens" } }],
+      ["p-max-req", { ok: { stopReason: "max_turn_requests" } }],
+      ["p-refusal", { ok: { stopReason: "refusal" } }],
+      ["p-missing", { ok: {} }],
+      ["p-null-res", { ok: null }],
+      ["p-cancelled", { ok: { stopReason: "cancelled" } }],
+      ["p-stop-error", { ok: { stopReason: "error" } }],
+      ["p-msg-cancel", { error: { code: -32603, message: "Upstream cancelled request unexpectedly" } }],
+      ["p-rpc-cancel", { error: { code: -32800, message: "Request cancelled" } }],
+    ]);
+
+    child.onClientMessage((msg) => {
+      if (!msg.method && msg.id != null) {
+        clientResponses.push(msg);
+      }
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, { sessionId: "s1" });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        const blocks = msg.params?.prompt as Array<{ text?: string }> | undefined;
+        const promptText = blocks?.[0]?.text ?? "";
+        if (promptText === "p-rpc-cancel") {
+          child.requestClient("perm-rpc-cancel", "session/request_permission", {
+            sessionId: "s1",
+            toolCall: { toolCallId: "tc-rpc", title: "Run", name: "bash" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          });
+        }
+        const outcome = responsesByPrompt.get(promptText);
+        if (outcome && "ok" in outcome) {
+          child.respond(msg.id, outcome.ok);
+        } else if (outcome && "error" in outcome) {
+          child.respondError(msg.id, outcome.error.code, outcome.error.message);
+        }
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+    });
+    clientsToStop.push(client);
+    await client.start();
+    await client.createSession("/proj");
+
+    const expectedOk: Array<[string, string]> = [
+      ["p-end", "done"],
+      ["p-max-tokens", "done"],
+      ["p-max-req", "done"],
+      ["p-refusal", "done"],
+      ["p-missing", "done"],
+      ["p-null-res", "done"],
+      ["p-cancelled", "interrupted"],
+      ["p-stop-error", "error"],
+    ];
+
+    for (const [promptText, expectedStatus] of expectedOk) {
+      await client.sendPrompt("s1", promptText);
+      expect(store.getSession("s1")?.status).toBe(expectedStatus);
+    }
+
+    // A non--32800 JSON-RPC error mentioning "cancelled" must map to error, never interrupted.
+    await expect(client.sendPrompt("s1", "p-msg-cancel")).rejects.toThrow(/Upstream cancelled/);
+    expect(store.getSession("s1")?.status).toBe("error");
+
+    // A -32800 JSON-RPC cancellation must resolve cleanly as interrupted and settle pending permission.
+    await client.sendPrompt("s1", "p-rpc-cancel");
+    expect(store.getSession("s1")?.status).toBe("interrupted");
+    expect(store.getSession("s1")?.pendingPermission).toBeNull();
+    await vi.waitFor(() => {
+      expect(clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-rpc-cancel",
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    });
+  });
 });
 
 describe("normalizePermissionContent", () => {

@@ -524,4 +524,93 @@ describe("SessionStore", () => {
     expect(mapStatusToMascot("error")).toBe("error");
     expect(mapStatusToMascot("interrupted")).toBe("error");
   });
+
+  it("maps every ACP stopReason variant in completeTurn and clears interrupted on a subsequent turn", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-stop"));
+    store.setActiveSession("s-stop");
+
+    const cases: Array<[string | null | undefined, SessionStatus]> = [
+      ["end_turn", "done"],
+      ["max_tokens", "done"],
+      ["max_turn_requests", "done"],
+      ["refusal", "done"],
+      ["cancelled", "interrupted"],
+      ["error", "error"],
+      ["END_TURN", "done"],
+      [" cancelled ", "interrupted"],
+      ["ERROR", "error"],
+      [undefined, "done"],
+      [null, "done"],
+    ];
+
+    for (const [stopReason, expectedStatus] of cases) {
+      store.beginTurn("s-stop", `prompt for ${String(stopReason)}`);
+      store.applySessionUpdate("s-stop", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-1",
+        name: "read_file",
+        title: "Read file",
+        status: "completed",
+      });
+      store.applySessionUpdate("s-stop", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "finished" },
+      });
+      store.completeTurn("s-stop", stopReason);
+      expect(store.getSession("s-stop")?.status).toBe(expectedStatus);
+      expect(store.getSession("s-stop")?.activeTurn).toBeNull();
+    }
+
+    // Error and cancelled turns must also clear stale pendingPermission.
+    for (const stopReason of ["cancelled", "error"] as const) {
+      store.beginTurn("s-stop", `perm ${stopReason}`);
+      store.setPendingPermission("s-stop", {
+        sessionId: "s-stop",
+        toolCallId: "tc-perm",
+        title: "Run cmd",
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      store.completeTurn("s-stop", stopReason);
+      expect(store.getSession("s-stop")?.pendingPermission).toBeNull();
+    }
+
+    // Subsequent normal turn after interrupted must return to "done", never stay "interrupted".
+    store.beginTurn("s-stop", "retry");
+    expect(store.getSession("s-stop")?.status).toBe("thinking");
+    store.completeTurn("s-stop", "end_turn");
+    expect(store.getSession("s-stop")?.status).toBe("done");
+  });
+
+  it("applies late tool_call_update after completeTurn without reopening activeTurn or changing final status", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-late"));
+    store.beginTurn("s-late", "run");
+    store.applySessionUpdate("s-late", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-late",
+      name: "bash",
+      title: "Run check",
+      status: "in_progress",
+    });
+    store.completeTurn("s-late", "end_turn");
+    expect(store.getSession("s-late")?.status).toBe("done");
+    expect(store.getSession("s-late")?.activeTurn).toBeNull();
+
+    store.applySessionUpdate("s-late", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-late",
+      status: "completed",
+      rawOutput: { exitCode: 0 },
+    });
+
+    const after = store.getSession("s-late")!;
+    expect(after.status).toBe("done");
+    expect(after.activeTurn).toBeNull();
+    expect(after.entries.at(-1)?.toolCalls[0]).toMatchObject({
+      toolCallId: "tc-late",
+      status: "completed",
+      rawOutput: { exitCode: 0 },
+    });
+  });
 });

@@ -297,15 +297,55 @@ function updateLatestEntry(
   predicate: (entry: TranscriptEntry) => boolean,
   updater: (entry: TranscriptEntry) => TranscriptEntry,
 ): TranscriptEntry[] {
-  const nextEntries = [...entries];
-  for (let i = nextEntries.length - 1; i >= 0; i -= 1) {
-    const entry = nextEntries[i];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
     if (entry && predicate(entry)) {
+      const nextEntries = [...entries];
       nextEntries[i] = updater(entry);
-      break;
+      return nextEntries;
     }
   }
-  return nextEntries;
+  return entries;
+}
+
+function mergeToolCallRecord(
+  toolCallId: string,
+  u: Record<string, unknown>,
+  existing?: ToolCallRecord,
+): ToolCallRecord {
+  const extractedQuestions = extractQuestions(u);
+  const nextStatusField = isToolCallStatus(u.status)
+    ? u.status
+    : existing?.status ?? "in_progress";
+
+  return {
+    toolCallId,
+    name: typeof u.name === "string" ? u.name : existing?.name ?? "",
+    title:
+      typeof u.title === "string"
+        ? u.title
+        : existing?.title ?? (typeof u.name === "string" ? u.name : ""),
+    status: nextStatusField,
+    ...(u.rawInput !== undefined
+      ? { rawInput: u.rawInput }
+      : existing?.rawInput !== undefined
+        ? { rawInput: existing.rawInput }
+        : {}),
+    ...(u.rawOutput !== undefined
+      ? { rawOutput: u.rawOutput }
+      : existing?.rawOutput !== undefined
+        ? { rawOutput: existing.rawOutput }
+        : {}),
+    ...(extractedQuestions !== undefined
+      ? { questions: extractedQuestions }
+      : existing?.questions !== undefined
+        ? { questions: existing.questions }
+        : {}),
+  };
+}
+
+export function normalizeStopReason(stopReason?: string | null): string {
+  return typeof stopReason === "string" ? stopReason.trim().toLowerCase() : "";
 }
 
 function appendTurnBlock(
@@ -339,35 +379,7 @@ function applyToolCallUpdate(
   }
   const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === u.toolCallId);
   const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
-  const extractedQuestions = extractQuestions(u);
-  const nextStatusField = isToolCallStatus(u.status)
-    ? u.status
-    : existing?.status ?? "in_progress";
-
-  const updatedRecord: ToolCallRecord = {
-    toolCallId: u.toolCallId,
-    name: typeof u.name === "string" ? u.name : existing?.name ?? "",
-    title:
-      typeof u.title === "string"
-        ? u.title
-        : existing?.title ?? (typeof u.name === "string" ? u.name : ""),
-    status: nextStatusField,
-    ...(u.rawInput !== undefined
-      ? { rawInput: u.rawInput }
-      : existing?.rawInput !== undefined
-        ? { rawInput: existing.rawInput }
-        : {}),
-    ...(u.rawOutput !== undefined
-      ? { rawOutput: u.rawOutput }
-      : existing?.rawOutput !== undefined
-        ? { rawOutput: existing.rawOutput }
-        : {}),
-    ...(extractedQuestions !== undefined
-      ? { questions: extractedQuestions }
-      : existing?.questions !== undefined
-        ? { questions: existing.questions }
-        : {}),
-  };
+  const updatedRecord = mergeToolCallRecord(u.toolCallId, u, existing);
 
   const nextToolCalls =
     existingIndex >= 0
@@ -598,6 +610,28 @@ export class SessionStore {
       if (typeof u.toolCallId !== "string" || u.toolCallId.length === 0) {
         return;
       }
+      const toolCallId = u.toolCallId;
+      if (kind === "tool_call_update" && session.activeTurn === null && session.status !== "idle") {
+        // Late tool_call_update after turn completion: update matching record in-place
+        // without reopening an activeTurn or overriding the completed session status.
+        const updatedEntries = updateLatestEntry(
+          session.entries,
+          (entry) => entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
+          (entry) => ({
+            ...entry,
+            toolCalls: entry.toolCalls.map((tc) =>
+              tc.toolCallId === toolCallId ? mergeToolCallRecord(toolCallId, u, tc) : tc,
+            ),
+          }),
+        );
+        if (updatedEntries !== session.entries) {
+          this.commitSession(session, {
+            ...session,
+            entries: updatedEntries,
+          });
+        }
+        return;
+      }
       const { entries, turn } = this.prepareActiveTurn(session, "assistant");
       const nextSession = applyToolCallUpdate({ ...session, entries }, u, turn);
       if (nextSession) {
@@ -658,16 +692,22 @@ export class SessionStore {
     }
   }
 
-  completeTurn(sessionId: string, stopReason: string, usage?: TurnUsage | null): void {
+  completeTurn(
+    sessionId: string,
+    stopReason?: string | null,
+    usage?: TurnUsage | null,
+  ): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
     }
 
     const activeTurn = session.activeTurn;
-    const isCancelled = stopReason === "cancelled";
+    const normalizedStopReason = normalizeStopReason(stopReason);
+    const isCancelled = normalizedStopReason === "cancelled";
+    const isError = normalizedStopReason === "error";
     const hasPendingAsk =
-      stopReason === "end_turn" &&
+      normalizedStopReason === "end_turn" &&
       activeTurn !== null &&
       findLastPendingAskQuestion(activeTurn.toolCalls) !== undefined;
 
@@ -685,7 +725,9 @@ export class SessionStore {
       ? "waiting_input"
       : isCancelled
         ? "interrupted"
-        : "done";
+        : isError
+          ? "error"
+          : "done";
 
     let nextSessionUsage = session.sessionUsage;
     if (usage) {
@@ -714,7 +756,7 @@ export class SessionStore {
       status: nextStatus,
       entries: nextEntries,
       activeTurn: null,
-      pendingPermission: isCancelled ? null : session.pendingPermission,
+      pendingPermission: isCancelled || isError ? null : session.pendingPermission,
       turnUsage: usage !== undefined ? usage : session.turnUsage,
       ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
     });

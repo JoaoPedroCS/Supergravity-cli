@@ -23,7 +23,7 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
 import type { DebugLogger } from "./debug-log.js";
-import type { SessionStore } from "../store/session-store.js";
+import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import type {
   AvailableMode,
   AvailableModel,
@@ -797,10 +797,19 @@ export class AcpClient {
       if (conn !== this.connection || conn.signal.aborted) {
         return;
       }
+      const responseRecord = isRecord(result.response) ? result.response : undefined;
+      const stopReason =
+        typeof responseRecord?.stopReason === "string"
+          ? responseRecord.stopReason
+          : undefined;
+      const normalizedReason = normalizeStopReason(stopReason);
+      if (normalizedReason === "cancelled" || normalizedReason === "error") {
+        this.resolvePermission(sessionId, { outcome: "cancelled" });
+      }
       this.store.completeTurn(
         sessionId,
-        result.response.stopReason,
-        normalizeUsage(result.response.usage),
+        stopReason,
+        normalizeUsage(responseRecord?.usage),
       );
     } catch (error) {
       if (
@@ -812,6 +821,7 @@ export class AcpClient {
         return;
       }
       if (isRequestCancelledError(error)) {
+        this.resolvePermission(sessionId, { outcome: "cancelled" });
         this.store.completeTurn(sessionId, "cancelled");
         return;
       }

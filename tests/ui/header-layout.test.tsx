@@ -128,4 +128,38 @@ describe("header mascot protection and compact fallback (#42)", () => {
     expect(mascotRows).toBe(10);
     expect(frame).toContain("Model: Gemini 2.5 Pro");
   });
+
+  it("renders the exact status label for every SessionStatus without mislabeling any as Interrupted", async () => {
+    const { Header } = await import("../../src/ui/Header.js");
+    const cases: Array<[SessionState["status"], string]> = [
+      ["idle", "Idle"],
+      ["thinking", "Thinking..."],
+      ["working", "Working..."],
+      ["waiting_approval", "Needs Approval"],
+      ["waiting_input", "Needs Input"],
+      ["done", "Done"],
+      ["interrupted", "Interrupted"],
+      ["error", "Error"],
+    ];
+
+    for (const [status, label] of cases) {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Header, {
+            session: makeSession({ status }),
+            showMascot: false,
+          }),
+        );
+      });
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain(label);
+      if (status !== "interrupted") {
+        expect(frame).not.toContain("Interrupted");
+      }
+      await act(async () => {
+        instance.unmount();
+      });
+    }
+  });
 });
