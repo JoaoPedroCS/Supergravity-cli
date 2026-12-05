@@ -122,4 +122,47 @@ describe("mascot layout", () => {
     expect(spriteRowCount(lines)).toBe(0);
     expect(lines.join("\n")).toContain("Type a message to start");
   });
+
+  it("adapts the Home Screen mascot (full -> small -> hidden) to terminal size when opened with left arrow", async () => {
+    const openHomeAt = async (columns: number, rows: number) => {
+      windowSize.columns = columns;
+      windowSize.rows = rows;
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession({ entries: chatEntries }));
+      store.setActiveSession("s-1");
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      const frame = instance.lastFrame() ?? "";
+      await act(async () => {
+        instance.unmount();
+      });
+      return frame.split("\n");
+    };
+
+    const tallLines = await openHomeAt(100, 50);
+    expect(spriteRowCount(tallLines)).toBe(24);
+    expect(tallLines).toHaveLength(50);
+    expect(tallLines[tallLines.length - 2]).toContain("↑/↓ navigate");
+    expect(tallLines.join("\n")).toContain("Open Sessions");
+
+    const mediumLines = await openHomeAt(100, 30);
+    expect(spriteRowCount(mediumLines)).toBe(13);
+    expect(mediumLines.join("\n")).toContain("Open Sessions");
+
+    const shortLines = await openHomeAt(100, 24);
+    expect(spriteRowCount(shortLines)).toBe(0);
+    expect(shortLines.join("\n")).toContain("Open Sessions");
+
+    const narrowLines = await openHomeAt(69, 50);
+    expect(spriteRowCount(narrowLines)).toBe(0);
+    expect(narrowLines.join("\n")).toContain("Open Sessions");
+  });
 });

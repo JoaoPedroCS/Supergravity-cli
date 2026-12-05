@@ -326,6 +326,43 @@ describe("exit codes", () => {
     expect(process.exitCode).toBe(130);
     expect(mockClient.stop).toHaveBeenCalledTimes(1);
   });
+
+  it("Ctrl+C still exits Ink with 130 while on the full-screen Home Screen", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 });
+    stdout.resume();
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, { store, client: makeMockClient(), workspaceRoot: "/workspace/app" }),
+        {
+          ...INK_RENDER_OPTIONS,
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    // Open Home Screen with Left Arrow on empty prompt
+    await act(async () => {
+      stdin.write("\u001b[D");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await act(async () => {
+      stdin.write("\u0003");
+    });
+    await expect(instance.waitUntilExit()).resolves.toBe(130);
+  });
 });
 
 describe("<App /> integration", () => {
@@ -625,6 +662,22 @@ describe("<App /> integration", () => {
     expect(frame).toContain("Open Sessions");
     expect(frame).toContain("In-workspace session");
     expect(frame).not.toContain("Other project session");
+    // Full-screen Home Screen replaces Header, PromptInput, and StatusLine
+    expect(frame).not.toContain("Type a message to start");
+    expect(frame).not.toContain("Model: Gemini 2.5 Pro");
+    expect(frame).not.toContain("Turn: —");
+    expect(frame).toContain("↑/↓ navigate");
+
+    // Pressing Esc returns to the active session view
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    const returnedFrame = instance.lastFrame() ?? "";
+    expect(returnedFrame).not.toContain("Open Sessions");
+    expect(returnedFrame).toContain("Type a message to start");
+    expect(returnedFrame).toContain("Model: Gemini 2.5 Pro");
+    expect(returnedFrame).toContain("Turn: —");
   });
 
   it("Ctrl+X in the switcher cancels the turn first, then closes and removes the session on a second press", async () => {

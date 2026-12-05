@@ -220,4 +220,69 @@ describe("header mascot protection and compact fallback (#42)", () => {
       });
     }
   });
+
+  it("keeps the header pinned at the top while scrolling a long chat with PgUp/PgDn (#31b)", async () => {
+    windowSize.columns = 100;
+    windowSize.rows = 30;
+
+    const store = new SessionStore();
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const initialLines = (instance.lastFrame() ?? "").split("\n");
+    const headerTop = initialLines[0];
+    expect(headerTop).toMatch(/^╭/);
+    expect(initialLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(initialLines.slice(0, 15).join("\n")).toContain("Model: Gemini 2.5 Pro");
+    expect(initialLines.join("\n")).toContain("Message 20");
+    expect(initialLines.join("\n")).not.toContain("Message 1\n");
+
+    // Scroll up with PgUp — earlier messages appear while header stays pinned at top
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+    });
+
+    const scrolledUpLines = (instance.lastFrame() ?? "").split("\n");
+    expect(scrolledUpLines[0]).toBe(headerTop);
+    expect(scrolledUpLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(scrolledUpLines.slice(0, 15).join("\n")).toContain("Model: Gemini 2.5 Pro");
+    expect(scrolledUpLines.join("\n")).toContain("Message 1");
+    expect(scrolledUpLines.join("\n")).toContain("PgDn to scroll");
+
+    // Scroll back down with PgDn — tail returns and header stays pinned at top
+    await act(async () => {
+      instance.stdin.write("\u001b[6~");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[6~");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[6~");
+    });
+
+    const scrolledDownLines = (instance.lastFrame() ?? "").split("\n");
+    expect(scrolledDownLines[0]).toBe(headerTop);
+    expect(scrolledDownLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(scrolledDownLines.join("\n")).toContain("Message 20");
+  });
 });

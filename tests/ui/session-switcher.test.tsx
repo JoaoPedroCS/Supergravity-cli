@@ -294,4 +294,121 @@ describe("SessionSwitcher", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders full 24-row mascot above sections with key hints pinned at the bottom in a tall terminal", async () => {
+    process.env.COLORTERM = "truecolor";
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions,
+          columns: 100,
+          rows: 50,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    const lines = frame.split("\n");
+    const mascotIndices = lines
+      .map((line, index) => (/[▀▄]/.test(line) ? index : -1))
+      .filter((index) => index >= 0);
+
+    expect(mascotIndices).toHaveLength(24);
+    const lastMascotLine = mascotIndices[mascotIndices.length - 1]!;
+    const openIdx = lines.findIndex((l) => l.includes("Open Sessions"));
+    const newIdx = lines.findIndex((l) => l.includes("+ New Session"));
+    const pastIdx = lines.findIndex((l) => l.includes("Resume Past Session"));
+    const hintIdx = lines.findIndex((l) => l.includes("↑/↓ navigate"));
+
+    expect(openIdx).toBeGreaterThan(lastMascotLine);
+    expect(newIdx).toBeGreaterThan(openIdx);
+    expect(pastIdx).toBeGreaterThan(newIdx);
+    expect(hintIdx).toBeGreaterThan(pastIdx);
+  });
+
+  it("falls back to the 13-row small mascot on medium terminals and hides it on short or narrow terminals", async () => {
+    process.env.COLORTERM = "truecolor";
+    const countMascotRows = (frame: string) =>
+      frame.split("\n").filter((l) => /[▀▄]/.test(l)).length;
+
+    let medium!: ReturnType<typeof render>;
+    await act(async () => {
+      medium = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions,
+          columns: 100,
+          rows: 30,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    expect(countMascotRows(medium.lastFrame() ?? "")).toBe(13);
+    await act(async () => {
+      medium.unmount();
+    });
+
+    let shortTerm!: ReturnType<typeof render>;
+    await act(async () => {
+      shortTerm = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions,
+          columns: 100,
+          rows: 24,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const shortFrame = shortTerm.lastFrame() ?? "";
+    expect(countMascotRows(shortFrame)).toBe(0);
+    expect(shortFrame).toContain("Open Sessions");
+    expect(shortFrame).toContain("↑/↓ navigate");
+    await act(async () => {
+      shortTerm.unmount();
+    });
+
+    let narrow!: ReturnType<typeof render>;
+    await act(async () => {
+      narrow = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          pastSessions,
+          columns: 69,
+          rows: 50,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const narrowFrame = narrow.lastFrame() ?? "";
+    expect(countMascotRows(narrowFrame)).toBe(0);
+    expect(narrowFrame).toContain("Open Sessions");
+  });
 });

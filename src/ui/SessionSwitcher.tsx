@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
-import type { BadgeSummary, SessionBadge } from "../types/acp.js";
+import { Box, Text, useInput, useWindowSize } from "ink";
+import {
+  Mascot,
+  MASCOT_MIN_COLUMNS,
+  type MascotVariant,
+} from "../mascot/Mascot.js";
+import {
+  MASCOT_FULL_ROWS,
+  MASCOT_SMALL_ROWS,
+} from "../mascot/sprites.generated.js";
+import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -13,6 +22,12 @@ export interface SessionSwitcherProps {
   badges: BadgeSummary[];
   activeSessionId: string | null;
   pastSessions: PastSessionSummary[];
+  /** Mascot mood/animation state (defaults to `"idle"`). */
+  mascotState?: MascotState;
+  /** Optional terminal columns override (defaults to `useWindowSize().columns`). */
+  columns?: number;
+  /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
+  rows?: number;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   onResumeSession: (sessionId: string, cwd: string) => void;
@@ -21,6 +36,49 @@ export interface SessionSwitcherProps {
   /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
   onCloseSession: (sessionId: string) => void;
   onClose: () => void;
+}
+
+export type HomeMascotVariant = MascotVariant | "none";
+
+const MIN_HOME_LIST_ROWS = 8;
+const HOME_BORDER_ROWS = 2;
+const HOME_MASCOT_GAP_ROWS = 1;
+const HOME_FOOTER_ROWS = 2;
+
+/**
+ * Choose the largest uncropped mascot variant (`"full"`, `"small"`, or `"none"`)
+ * that fits above the session list, chrome, and pinned footer on the Home Screen.
+ */
+export function selectHomeMascotVariant({
+  columns,
+  rows,
+  badgeCount,
+  pastCount,
+}: {
+  columns: number;
+  rows: number;
+  badgeCount: number;
+  pastCount: number;
+}): HomeMascotVariant {
+  if (columns < MASCOT_MIN_COLUMNS) {
+    return "none";
+  }
+
+  const openRows = badgeCount > 0 ? 2 + badgeCount : 0;
+  const newRows = 2;
+  const pastRows = pastCount > 0 ? 2 + pastCount : 0;
+  const actualListRows = 1 + openRows + newRows + pastRows;
+  const usableListRows = Math.max(MIN_HOME_LIST_ROWS, actualListRows);
+  const listAndChromeRows =
+    HOME_BORDER_ROWS + HOME_MASCOT_GAP_ROWS + usableListRows + HOME_FOOTER_ROWS;
+
+  if (rows >= listAndChromeRows + MASCOT_FULL_ROWS) {
+    return "full";
+  }
+  if (rows >= listAndChromeRows + MASCOT_SMALL_ROWS) {
+    return "small";
+  }
+  return "none";
 }
 
 type SwitcherItem =
@@ -40,14 +98,18 @@ const BADGE_COLORS: Record<SessionBadge, string> = {
 const REMOVE_CONFIRM_MS = 2000;
 
 /**
- * Render the multi-session switcher overlay with live status badges,
- * New Session action, past session resume list, and Ctrl+X two-step teardown
+ * Render the full-screen Home Screen / multi-session switcher with adaptive mascot
+ * placement, live status badges, New Session action, past session resume list,
+ * pinned key hints footer, and Ctrl+X two-step teardown
  * (1st press cancels the turn, 2nd press within 2s closes and removes the session).
  */
 export function SessionSwitcher({
   badges,
   activeSessionId,
   pastSessions,
+  mascotState = "idle",
+  columns,
+  rows,
   onSelectSession,
   onNewSession,
   onResumeSession,
@@ -55,6 +117,15 @@ export function SessionSwitcher({
   onCloseSession,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
+  const windowSize = useWindowSize();
+  const effectiveColumns = columns ?? windowSize.columns;
+  const effectiveRows = rows ?? windowSize.rows;
+  const mascotVariant = selectHomeMascotVariant({
+    columns: effectiveColumns,
+    rows: effectiveRows,
+    badgeCount: badges.length,
+    pastCount: pastSessions.length,
+  });
   const items = useMemo<SwitcherItem[]>(() => {
     const list: SwitcherItem[] = badges.map((badge) => ({
       kind: "open",
@@ -165,94 +236,116 @@ export function SessionSwitcher({
   return (
     <Box
       flexDirection="column"
+      flexGrow={1}
+      flexShrink={1}
+      minHeight={0}
       borderStyle="round"
       borderColor="cyan"
       paddingX={1}
     >
-      <Text bold color="cyan">
-        Sessions
-      </Text>
+      {mascotVariant !== "none" ? (
+        <Box
+          flexDirection="column"
+          alignItems="center"
+          flexShrink={0}
+          marginBottom={1}
+        >
+          <Mascot state={mascotState} variant={mascotVariant} />
+        </Box>
+      ) : null}
 
-      {badges.length > 0 && (
-        <Box flexDirection="column" marginTop={1}>
-          <Text bold dimColor>
-            Open Sessions
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        overflow="hidden"
+      >
+        <Text bold color="cyan">
+          Sessions
+        </Text>
+
+        {badges.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold dimColor>
+              Open Sessions
+            </Text>
+            {badges.map((badge, idx) => {
+              const isSelected = idx === clampedIndex;
+              const isActive =
+                badge.isActive || badge.sessionId === activeSessionId;
+              const label = badge.title || badge.sessionId;
+              const isPendingRemove =
+                pendingRemoveSessionId === badge.sessionId;
+
+              return (
+                <Box key={badge.sessionId} flexDirection="column">
+                  <Box flexDirection="row" gap={1}>
+                    <Text color={isSelected ? "cyan" : undefined}>
+                      {isSelected ? "›" : " "}
+                    </Text>
+                    <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
+                      {label}
+                    </Text>
+                    <Text color={BADGE_COLORS[badge.badge]}>
+                      [{badge.badge}]
+                    </Text>
+                    {isActive && <Text color="green">(active)</Text>}
+                  </Box>
+                  {isPendingRemove && (
+                    <Box marginLeft={2}>
+                      <Text color="yellow">
+                        Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
+                      </Text>
+                    </Box>
+                  )}
+                </Box>
+              );
+            })}
+          </Box>
+        )}
+
+        <Box flexDirection="row" gap={1} marginTop={1}>
+          <Text color={clampedIndex === newItemIndex ? "cyan" : undefined}>
+            {clampedIndex === newItemIndex ? "›" : " "}
           </Text>
-          {badges.map((badge, idx) => {
-            const isSelected = idx === clampedIndex;
-            const isActive =
-              badge.isActive || badge.sessionId === activeSessionId;
-            const label = badge.title || badge.sessionId;
-            const isPendingRemove =
-              pendingRemoveSessionId === badge.sessionId;
+          <Text
+            bold={clampedIndex === newItemIndex}
+            color={clampedIndex === newItemIndex ? "green" : undefined}
+          >
+            + New Session
+          </Text>
+        </Box>
 
-            return (
-              <Box key={badge.sessionId} flexDirection="column">
-                <Box flexDirection="row" gap={1}>
+        {pastSessions.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold dimColor>
+              Resume Past Session
+            </Text>
+            {pastSessions.map((session, idx) => {
+              const itemIndex = pastStartIndex + idx;
+              const isSelected = itemIndex === clampedIndex;
+              const label = session.title || session.sessionId;
+
+              return (
+                <Box key={session.sessionId} flexDirection="row" gap={1}>
                   <Text color={isSelected ? "cyan" : undefined}>
                     {isSelected ? "›" : " "}
                   </Text>
                   <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
                     {label}
                   </Text>
-                  <Text color={BADGE_COLORS[badge.badge]}>
-                    [{badge.badge}]
-                  </Text>
-                  {isActive && <Text color="green">(active)</Text>}
+                  <Text dimColor>{session.cwd}</Text>
                 </Box>
-                {isPendingRemove && (
-                  <Box marginLeft={2}>
-                    <Text color="yellow">
-                      Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
-                    </Text>
-                  </Box>
-                )}
-              </Box>
-            );
-          })}
-        </Box>
-      )}
-
-      <Box flexDirection="row" gap={1} marginTop={1}>
-        <Text color={clampedIndex === newItemIndex ? "cyan" : undefined}>
-          {clampedIndex === newItemIndex ? "›" : " "}
-        </Text>
-        <Text
-          bold={clampedIndex === newItemIndex}
-          color={clampedIndex === newItemIndex ? "green" : undefined}
-        >
-          + New Session
-        </Text>
+              );
+            })}
+          </Box>
+        )}
       </Box>
 
-      {pastSessions.length > 0 && (
-        <Box flexDirection="column" marginTop={1}>
-          <Text bold dimColor>
-            Resume Past Session
-          </Text>
-          {pastSessions.map((session, idx) => {
-            const itemIndex = pastStartIndex + idx;
-            const isSelected = itemIndex === clampedIndex;
-            const label = session.title || session.sessionId;
-
-            return (
-              <Box key={session.sessionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? "cyan" : undefined}>
-                  {isSelected ? "›" : " "}
-                </Text>
-                <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
-                  {label}
-                </Text>
-                <Text dimColor>{session.cwd}</Text>
-              </Box>
-            );
-          })}
-        </Box>
-      )}
-
-      <Box marginTop={1}>
-        <Text dimColor>
-          ↑/↓ navigate · Enter select · Ctrl+X cancel turn (twice: close) · Esc close
+      <Box flexShrink={0} marginTop={1}>
+        <Text dimColor wrap="truncate">
+          ↑/↓ navigate · Enter select · Ctrl+X cancel/close · Esc back
         </Text>
       </Box>
     </Box>

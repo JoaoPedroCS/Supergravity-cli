@@ -9,7 +9,8 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
-import type { AskQuestionItem, SessionState } from "../types/acp.js";
+import type { AskQuestionItem, MascotState, SessionState } from "../types/acp.js";
+import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
@@ -35,8 +36,7 @@ import {
   parseSlashCommand,
 } from "./slash-commands.js";
 
-/** Below this width the mascot is hidden everywhere. */
-export const MASCOT_MIN_COLUMNS = 70;
+export { MASCOT_MIN_COLUMNS };
 /** Prompt input box (3) + status line (1). */
 const PROMPT_AND_STATUS_ROWS = 4;
 /** Permission modal rows besides its options and scrollable details. */
@@ -101,19 +101,25 @@ interface SessionSwitcherOverlayProps {
   client: AcpClientLike;
   workspaceRoot: string;
   activeSessionId: string | null;
+  mascotState: MascotState;
+  columns: number;
+  rows: number;
   onClose: () => void;
   onError: (message: string) => void;
 }
 
 /**
  * Isolated subscriber for throttled switcher badges so background session updates
- * never re-render the active chat stream while the switcher is closed.
+ * never re-render the active chat stream while the Home Screen is closed.
  */
 function SessionSwitcherOverlay({
   store,
   client,
   workspaceRoot,
   activeSessionId,
+  mascotState,
+  columns,
+  rows,
   onClose,
   onError,
 }: SessionSwitcherOverlayProps): React.JSX.Element {
@@ -220,6 +226,9 @@ function SessionSwitcherOverlay({
       badges={badges}
       activeSessionId={activeSessionId}
       pastSessions={pastSessions}
+      mascotState={mascotState}
+      columns={columns}
+      rows={rows}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       onResumeSession={handleResumeSession}
@@ -453,6 +462,34 @@ export function App({
     store.restoreAskQuestionChoices(activeSessionId);
   }, [store, activeSessionId]);
 
+  const bannerRows = bannerError ? 3 : 0;
+  const activeMascotState = activeSession
+    ? mapStatusToMascot(activeSession.status)
+    : "idle";
+
+  if (switcherOpen) {
+    return (
+      <Box flexDirection="column" width={columns} height={rows}>
+        {bannerError ? (
+          <Box flexShrink={0} borderStyle="round" borderColor="red" paddingX={1}>
+            <Text color="red">Error: {bannerError}</Text>
+          </Box>
+        ) : null}
+        <SessionSwitcherOverlay
+          store={store}
+          client={client}
+          workspaceRoot={workspaceRoot}
+          activeSessionId={activeSessionId}
+          mascotState={activeMascotState}
+          columns={columns}
+          rows={Math.max(0, rows - bannerRows)}
+          onClose={handleCloseSwitcher}
+          onError={setBannerError}
+        />
+      </Box>
+    );
+  }
+
   if (!activeSession) {
     return (
       <Box flexDirection="column" width={columns} height={rows}>
@@ -461,32 +498,21 @@ export function App({
             <Text color="red">Error: {bannerError}</Text>
           </Box>
         ) : null}
-        {switcherOpen ? (
-          <SessionSwitcherOverlay
-            store={store}
-            client={client}
-            workspaceRoot={workspaceRoot}
-            activeSessionId={null}
-            onClose={handleCloseSwitcher}
-            onError={setBannerError}
-          />
-        ) : (
-          <Box
-            flexDirection="column"
-            borderStyle="round"
-            borderColor="gray"
-            paddingX={1}
-          >
-            <Text bold color="cyan">
-              Anti-Friction
-            </Text>
-            <Text dimColor>
-              No active session. Press ← to open Sessions or create a new one.
-            </Text>
-          </Box>
-        )}
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor="gray"
+          paddingX={1}
+        >
+          <Text bold color="cyan">
+            Anti-Friction
+          </Text>
+          <Text dimColor>
+            No active session. Press ← to open Sessions or create a new one.
+          </Text>
+        </Box>
         <PromptInput
-          disabled={switcherOpen}
+          disabled={false}
           isTurnRunning={false}
           availableCommands={[]}
           onSubmit={handleSubmitPrompt}
@@ -502,7 +528,6 @@ export function App({
   const hasMessages =
     activeSession.entries.length > 0 || activeSession.activeTurn !== null;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
-  const bannerRows = bannerError ? 3 : 0;
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(
@@ -527,7 +552,6 @@ export function App({
       1,
   );
   const hasOverlay =
-    switcherOpen ||
     activePicker !== null ||
     pendingPermission !== null ||
     pendingAskQuestions !== null;
@@ -563,16 +587,7 @@ export function App({
         />
       )}
 
-      {switcherOpen ? (
-        <SessionSwitcherOverlay
-          store={store}
-          client={client}
-          workspaceRoot={workspaceRoot}
-          activeSessionId={activeSession.sessionId}
-          onClose={handleCloseSwitcher}
-          onError={setBannerError}
-        />
-      ) : activePicker !== null ? (
+      {activePicker !== null ? (
         <ConfigPicker
           key={activePicker}
           kind={activePicker}

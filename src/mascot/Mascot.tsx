@@ -5,6 +5,9 @@ import type { MascotState } from "../types/acp.js";
 
 const ANIMATION_INTERVAL_MS = 450;
 
+/** Below this width the mascot is hidden everywhere. */
+export const MASCOT_MIN_COLUMNS = 70;
+
 export type MascotVariant = "full" | "small";
 
 export interface MascotProps {
