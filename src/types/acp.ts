@@ -1,0 +1,141 @@
+export type SessionStatus =
+  | "idle"
+  | "thinking"
+  | "working"
+  | "waiting_approval"
+  | "waiting_input"
+  | "done"
+  | "interrupted"
+  | "error";
+
+export type MascotState =
+  | "idle"
+  | "thinking"
+  | "working"
+  | "waiting_approval"
+  | "waiting_input"
+  | "done"
+  | "error";
+
+export interface TurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+}
+
+export interface ContextUsage {
+  used: number;
+  size: number;
+}
+
+export interface AskQuestionItem {
+  question: string;
+  options: string[];
+  is_multi_select?: boolean;
+}
+
+export type ToolCallStatus =
+  | "in_progress"
+  | "pending"
+  | "completed"
+  | "failed"
+  | "answered";
+
+export interface ToolCallRecord {
+  toolCallId: string;
+  name: string;
+  title: string;
+  status: ToolCallStatus;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  questions?: AskQuestionItem[];
+}
+
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+export interface PendingPermission {
+  sessionId: string;
+  toolCallId: string;
+  title?: string;
+  name?: string;
+  rawInput?: unknown;
+  options: PermissionOption[];
+}
+
+export interface TranscriptEntry {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  toolCalls: ToolCallRecord[];
+  hideNumberedChoices?: boolean;
+}
+
+export interface AvailableModel {
+  modelId: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AvailableMode {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AvailableThoughtLevel {
+  value: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AvailableCommand {
+  name: string;
+  description: string;
+  input?: {
+    hint: string;
+  } | null;
+}
+
+export interface SessionState {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  status: SessionStatus;
+  modelId: string;
+  availableModels: AvailableModel[];
+  modeId: string;
+  availableModes: AvailableMode[];
+  thoughtLevel: string;
+  availableThoughtLevels: AvailableThoughtLevel[];
+  availableCommands: AvailableCommand[];
+  entries: TranscriptEntry[];
+  activeTurn: TranscriptEntry | null;
+  pendingPermission: PendingPermission | null;
+  turnUsage: TurnUsage | null;
+  contextUsage: ContextUsage | null;
+  errorMessage?: string;
+}
+
+export type SessionBadge =
+  | "Working"
+  | "Needs Approval"
+  | "Needs Input"
+  | "Idle"
+  | "Interrupted"
+  | "Error";
+
+export interface BadgeSummary {
+  sessionId: string;
+  title?: string;
+  cwd: string;
+  status: SessionStatus;
+  badge: SessionBadge;
+  isActive: boolean;
+}

@@ -1,0 +1,31 @@
+{
+  "name": "anti-friction",
+  "version": "0.1.0",
+  "description": "Lightweight Claude Code-style React/Ink TUI wrapping unmodified agy acp over stdio",
+  "type": "module",
+  "bin": {
+    "anti-friction": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "generate:mascot": "tsx scripts/generate-mascot.ts",
+    "start": "node dist/cli.js",
+    "dev": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
+    "ink": "^8.0.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pngjs": "^6.0.5",
+    "@types/react": "^19.3.3",
+    "ink-testing-library": "^4.0.0",
+    "pngjs": "^7.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
