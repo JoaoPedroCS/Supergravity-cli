@@ -94,6 +94,7 @@ const MAX_STDERR_CHARS = 4096;
 const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
 const MINIMUM_AGY_VERSION = "1.5.0";
+const SESSION_UPDATE_INTERNAL_METHOD = "_anti_friction/session_update";
 
 const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
   "thinking",
@@ -357,6 +358,21 @@ function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
     new TransformStream<AnyMessage, AnyMessage>({
       transform(message, controller) {
         safeLog("in", message);
+        // Rewrite incoming session/update to an internal method so ClientApp's
+        // built-in SessionUpdateRouter does not reject or drop valid-for-store
+        // payloads (e.g. missing tool_call.title or modeId) via strict Zod parsing
+        // while preserving Connection's per-task FIFO dispatch ordering.
+        if (
+          isRecord(message) &&
+          !("id" in message) &&
+          message.method === methods.client.session.update
+        ) {
+          controller.enqueue({
+            ...message,
+            method: SESSION_UPDATE_INTERNAL_METHOD,
+          } as AnyMessage);
+          return;
+        }
         controller.enqueue(message);
       },
     }),
@@ -799,7 +815,7 @@ export class AcpClient {
 
     const app = client({ name: "anti-friction" })
       .onNotification(
-        methods.client.session.update,
+        SESSION_UPDATE_INTERNAL_METHOD,
         (raw) => raw as SessionNotification,
         ({ params }) => {
           this.handleSessionUpdate(params);
@@ -936,8 +952,12 @@ export class AcpClient {
     });
   }
 
-  private async loadSessionInternal(sessionId: string, cwd: string): Promise<void> {
-    const conn = this.requireConnection();
+  private async loadSessionInternal(
+    sessionId: string,
+    cwd: string,
+    connOverride?: ClientConnection,
+  ): Promise<void> {
+    const conn = connOverride ?? this.requireConnection();
     const existingBefore = this.store.getSession(sessionId);
     const isExisting = existingBefore !== undefined;
 
@@ -1065,15 +1085,28 @@ export class AcpClient {
         return;
       }
 
+      const recoveryConn = this.connection;
+      if (!recoveryConn || recoveryConn.signal.aborted) {
+        return;
+      }
+
       const sessions = this.store.listSessions();
       for (const session of sessions) {
-        if (this.intentionallyStopped) {
+        if (
+          this.intentionallyStopped ||
+          this.connection !== recoveryConn ||
+          recoveryConn.signal.aborted
+        ) {
           return;
         }
         try {
-          await this.loadSessionInternal(session.sessionId, session.cwd);
+          await this.loadSessionInternal(session.sessionId, session.cwd, recoveryConn);
         } catch (error) {
-          if (this.intentionallyStopped) {
+          if (
+            this.intentionallyStopped ||
+            this.connection !== recoveryConn ||
+            recoveryConn.signal.aborted
+          ) {
             return;
           }
           this.store.setSessionError(session.sessionId, formatErrorMessage(error));
@@ -1123,7 +1156,7 @@ export class AcpClient {
   }
 
   private async waitForRecovery(): Promise<void> {
-    if (this.recoveryPromise) {
+    while (this.recoveryPromise) {
       await this.recoveryPromise;
     }
   }

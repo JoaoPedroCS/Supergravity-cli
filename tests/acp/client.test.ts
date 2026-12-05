@@ -166,6 +166,7 @@ describe("AcpClient", () => {
   const tempFiles: string[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     while (clientsToStop.length > 0) {
       const client = clientsToStop.pop()!;
       await client.stop();
@@ -727,5 +728,209 @@ describe("AcpClient", () => {
     await client.stop();
     expect(child2.killed).toBe(true);
     expect(spawnCount).toBe(2);
+  });
+
+  it("delivers session/update variants tolerated by SessionStore without SDK Zod validation drops or stderr noise", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const child = new FakeChildProcess();
+
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, { sessionId: "s1" });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        // 1. tool_call missing `title` (explicitly supported by SessionStore fallback)
+        child.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-notitle",
+            name: "ask_question",
+            status: "pending",
+            args: {
+              questions: [{ question: "Next step?", options: ["Continue", "Stop"] }],
+            },
+          },
+        });
+        // 2. current_mode_update with `modeId` instead of `currentModeId`
+        child.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "current_mode_update",
+            modeId: "plan",
+          },
+        });
+        // 3. config_option_update with `configId`/`value` instead of `configOptions` array
+        child.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "config_option_update",
+            configId: "model",
+            value: "gemini-2.5-flash",
+          },
+        });
+        // 4. unrecognized future sessionUpdate variant
+        child.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "future_custom_event",
+            payload: { ok: true },
+          },
+        });
+        child.respond(msg.id, { stopReason: "end_turn" });
+      }
+    });
+
+    const debugPath = path.join(os.tmpdir(), `af-client-update-dbg-${Date.now()}.jsonl`);
+    tempFiles.push(debugPath);
+    const debugLogger = createDebugLogger({ enabled: true, filePath: debugPath });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger,
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+    });
+    clientsToStop.push(client);
+    await client.start();
+
+    await client.createSession("/proj");
+    await client.sendPrompt("s1", "hello");
+
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    const session = store.getSession("s1")!;
+    expect(session.modeId).toBe("plan");
+    expect(session.modelId).toBe("gemini-2.5-flash");
+    expect(session.status).toBe("waiting_input");
+    expect(session.entries.at(-1)?.toolCalls[0]).toMatchObject({
+      toolCallId: "tc-notitle",
+      name: "ask_question",
+      title: "ask_question",
+      status: "pending",
+      questions: [{ question: "Next step?", options: ["Continue", "Stop"] }],
+    });
+
+    // Debug log must still record the unmodified "session/update" wire method name.
+    debugLogger.close();
+    const loggedMethods = fs
+      .readFileSync(debugPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as { payload: RpcMessage }).payload.method)
+      .filter((m): m is string => typeof m === "string");
+    expect(loggedMethods).toContain("session/update");
+    expect(loggedMethods).not.toContain("_anti_friction/session_update");
+  });
+
+  it("handles a secondary crash mid-session/load recovery without falsely marking surviving sessions as error", async () => {
+    const child1 = new FakeChildProcess();
+    const child2 = new FakeChildProcess();
+    const child3 = new FakeChildProcess();
+    let spawnCount = 0;
+    let sessionSeq = 0;
+    const child3Loads: string[] = [];
+
+    child1.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child1.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        sessionSeq += 1;
+        child1.respond(msg.id, { sessionId: `s${sessionSeq}` });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        child1.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "working..." },
+          },
+        });
+      }
+    });
+
+    child2.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child2.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        // Crash child2 right in the middle of the first session/load!
+        child2.crash(1);
+      }
+    });
+
+    child3.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child3.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        child3Loads.push(sid);
+        child3.respond(msg.id, {
+          modes: {
+            currentModeId: "default",
+            availableModes: [{ id: "default", name: "Default" }],
+          },
+        });
+      } else if (msg.method === "session/list" && msg.id != null) {
+        child3.respond(msg.id, { sessions: [] });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        const sid = msg.params?.sessionId as string;
+        child3.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Resumed after 2 crashes" },
+          },
+        });
+        child3.respond(msg.id, { stopReason: "end_turn" });
+      }
+    });
+
+    const children = [child1, child2, child3];
+    const spawnFn = asSpawnFn(() => {
+      const next = children[spawnCount];
+      spawnCount += 1;
+      return next as unknown as ChildProcess;
+    });
+
+    const store = new SessionStore();
+    const setErrorSpy = vi.spyOn(store, "setSessionError");
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn,
+    });
+    clientsToStop.push(client);
+    await client.start();
+
+    await client.createSession("/proj/one");
+    await client.createSession("/proj/two");
+    await client.createSession("/proj/three");
+
+    const p1 = client.sendPrompt("s1", "start");
+    await vi.waitFor(() => {
+      expect(store.getSession("s1")?.status).toBe("thinking");
+    });
+
+    // Crash child1 -> recovery1 spawns child2 -> child2 crashes during s1 session/load -> recovery2 spawns child3.
+    child1.crash(1);
+
+    await vi.waitFor(() => {
+      expect(spawnCount).toBe(3);
+      expect(child3Loads).toEqual(["s1", "s2", "s3"]);
+    });
+    await p1;
+
+    // Wait for the full chained recoveryPromise to finish via listSessions() before asserting post-recovery states.
+    await client.listSessions();
+
+    expect(setErrorSpy).not.toHaveBeenCalled();
+    expect(store.getSession("s1")?.status).toBe("interrupted");
+    expect(store.getSession("s2")?.status).toBe("idle");
+    expect(store.getSession("s2")?.errorMessage).toBeUndefined();
+    expect(store.getSession("s3")?.status).toBe("idle");
+    expect(store.getSession("s3")?.errorMessage).toBeUndefined();
+
+    await client.sendPrompt("s1", "continue");
+    expect(store.getSession("s1")?.status).toBe("done");
+    expect(store.getSession("s1")?.entries.at(-1)?.text).toBe("Resumed after 2 crashes");
   });
 });
