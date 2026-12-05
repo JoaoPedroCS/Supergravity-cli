@@ -1,12 +1,27 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { SessionSwitcher } from "../../src/ui/SessionSwitcher.js";
 import type { BadgeSummary } from "../../src/types/acp.js";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+
+const renderedTextProps: Array<{ dimColor?: boolean; children: unknown }> = [];
+
+vi.mock("ink", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("ink")>();
+  const TrackedText: typeof actual.Text = (props) => {
+    renderedTextProps.push({
+      dimColor: props.dimColor,
+      children: props.children,
+    });
+    return React.createElement(actual.Text, props);
+  };
+  return { ...actual, Text: TrackedText };
+});
+
+const { SessionSwitcher } = await import("../../src/ui/SessionSwitcher.js");
 
 function makeBadges(): BadgeSummary[] {
   return [
@@ -410,5 +425,75 @@ describe("SessionSwitcher", () => {
     const narrowFrame = narrow.lastFrame() ?? "";
     expect(countMascotRows(narrowFrame)).toBe(0);
     expect(narrowFrame).toContain("Open Sessions");
+  });
+
+  it("never renders raw UUIDs in Open Sessions or Resume Past Session (#32)", async () => {
+    renderedTextProps.length = 0;
+    const openUuidEmpty = "0b720136-543b-4c7d-9b3e-1234567890ab";
+    const openUuidPrompt = "11111111-2222-3333-4444-555555555555";
+    const pastUuid = "99999999-aaaa-bbbb-cccc-dddddddddddd";
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: [
+            {
+              sessionId: openUuidEmpty,
+              title: undefined,
+              cwd: "/repo",
+              status: "idle",
+              badge: "Idle",
+              isActive: false,
+            },
+            {
+              sessionId: openUuidPrompt,
+              title: openUuidPrompt,
+              firstPrompt: "Investigate   why   session   titles   leak   UUIDs",
+              cwd: "/repo",
+              status: "working",
+              badge: "Working",
+              isActive: true,
+            },
+          ],
+          activeSessionId: openUuidPrompt,
+          pastSessions: [
+            {
+              sessionId: pastUuid,
+              cwd: "/repo/sub",
+              title: pastUuid,
+              updatedAt: "2026-12-05T01:00:00Z",
+            },
+          ],
+          columns: 100,
+          rows: 30,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain(openUuidEmpty);
+    expect(frame).not.toContain(openUuidPrompt);
+    expect(frame).not.toContain(pastUuid);
+    expect(frame).toContain("Investigate why session titles leak UUI…");
+
+    const placeholderTexts = renderedTextProps.filter(
+      (t) => t.children === "New session",
+    );
+    expect(placeholderTexts.length).toBeGreaterThanOrEqual(2);
+    expect(placeholderTexts.every((t) => t.dimColor === true)).toBe(true);
+    expect(
+      renderedTextProps.some(
+        (t) =>
+          t.children === "Investigate why session titles leak UUI…" &&
+          t.dimColor === false,
+      ),
+    ).toBe(true);
   });
 });

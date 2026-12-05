@@ -117,6 +117,7 @@ describe("SessionStore", () => {
       {
         sessionId: "s-bg",
         title: "Background job",
+        firstPrompt: "run tests",
         cwd: "/workspace/s-bg",
         status: "done",
         badge: "Idle",
@@ -611,6 +612,28 @@ describe("SessionStore", () => {
       toolCallId: "tc-late",
       status: "completed",
       rawOutput: { exitCode: 0 },
+    });
+  });
+
+  it("populates firstPrompt on BadgeSummary from the first user prompt and updates cache when added", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("0b720136-543b-4c7d-9b3e-1234567890ab"));
+
+    expect(store.getBadgeSummaries()).toEqual([
+      {
+        sessionId: "0b720136-543b-4c7d-9b3e-1234567890ab",
+        title: undefined,
+        cwd: "/workspace/0b720136-543b-4c7d-9b3e-1234567890ab",
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+      },
+    ]);
+
+    store.beginTurn("0b720136-543b-4c7d-9b3e-1234567890ab", "Fix header title");
+    expect(store.getBadgeSummaries()[0]).toMatchObject({
+      sessionId: "0b720136-543b-4c7d-9b3e-1234567890ab",
+      firstPrompt: "Fix header title",
     });
   });
 });

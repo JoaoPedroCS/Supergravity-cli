@@ -9,6 +9,7 @@ import {
   MASCOT_FULL_ROWS,
   MASCOT_SMALL_ROWS,
 } from "../mascot/sprites.generated.js";
+import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 
 export interface PastSessionSummary {
@@ -274,7 +275,11 @@ export function SessionSwitcher({
               const isSelected = idx === clampedIndex;
               const isActive =
                 badge.isActive || badge.sessionId === activeSessionId;
-              const label = badge.title || badge.sessionId;
+              const displayTitle = resolveSessionDisplayTitle({
+                sessionId: badge.sessionId,
+                title: badge.title,
+                firstPrompt: badge.firstPrompt,
+              });
               const isPendingRemove =
                 pendingRemoveSessionId === badge.sessionId;
 
@@ -284,8 +289,12 @@ export function SessionSwitcher({
                     <Text color={isSelected ? "cyan" : undefined}>
                       {isSelected ? "›" : " "}
                     </Text>
-                    <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
-                      {label}
+                    <Text
+                      bold={isSelected}
+                      color={isSelected ? "cyan" : undefined}
+                      dimColor={displayTitle.isPlaceholder}
+                    >
+                      {displayTitle.text}
                     </Text>
                     <Text color={BADGE_COLORS[badge.badge]}>
                       [{badge.badge}]
@@ -325,15 +334,22 @@ export function SessionSwitcher({
             {pastSessions.map((session, idx) => {
               const itemIndex = pastStartIndex + idx;
               const isSelected = itemIndex === clampedIndex;
-              const label = session.title || session.sessionId;
+              const displayTitle = resolveSessionDisplayTitle({
+                sessionId: session.sessionId,
+                title: session.title,
+              });
 
               return (
                 <Box key={session.sessionId} flexDirection="row" gap={1}>
                   <Text color={isSelected ? "cyan" : undefined}>
                     {isSelected ? "›" : " "}
                   </Text>
-                  <Text bold={isSelected} color={isSelected ? "cyan" : undefined}>
-                    {label}
+                  <Text
+                    bold={isSelected}
+                    color={isSelected ? "cyan" : undefined}
+                    dimColor={displayTitle.isPlaceholder}
+                  >
+                    {displayTitle.text}
                   </Text>
                   <Text dimColor>{session.cwd}</Text>
                 </Box>

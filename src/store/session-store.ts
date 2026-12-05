@@ -17,6 +17,7 @@ import type {
   TurnBlock,
   TurnUsage,
 } from "../types/acp.js";
+import { getFirstUserPrompt } from "./session-title.js";
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
@@ -464,14 +465,18 @@ export class SessionStore {
 
   getBadgeSummaries(): BadgeSummary[] {
     if (this.cachedBadgeSummaries === null) {
-      this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => ({
-        sessionId: session.sessionId,
-        title: session.title,
-        cwd: session.cwd,
-        status: session.status,
-        badge: mapStatusToBadge(session.status),
-        isActive: session.sessionId === this.activeSessionId,
-      }));
+      this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
+        const firstPrompt = getFirstUserPrompt(session.entries);
+        return {
+          sessionId: session.sessionId,
+          title: session.title,
+          ...(firstPrompt !== undefined ? { firstPrompt } : {}),
+          cwd: session.cwd,
+          status: session.status,
+          badge: mapStatusToBadge(session.status),
+          isActive: session.sessionId === this.activeSessionId,
+        };
+      });
     }
     return this.cachedBadgeSummaries;
   }
@@ -958,9 +963,12 @@ export class SessionStore {
 
   private commitSession(prev: SessionState | undefined, next: SessionState): void {
     this.sessions.set(next.sessionId, next);
+    const prevFirstPrompt = prev ? getFirstUserPrompt(prev.entries) : undefined;
+    const nextFirstPrompt = getFirstUserPrompt(next.entries);
     const badgeChanged =
       prev === undefined ||
       prev.title !== next.title ||
+      prevFirstPrompt !== nextFirstPrompt ||
       prev.cwd !== next.cwd ||
       prev.status !== next.status;
     if (badgeChanged) {

@@ -3,6 +3,10 @@ import { Box, Text } from "ink";
 import { Mascot } from "../mascot/Mascot.js";
 import { MASCOT_SMALL_ROWS } from "../mascot/sprites.generated.js";
 import { mapStatusToMascot } from "../store/session-store.js";
+import {
+  getFirstUserPrompt,
+  resolveSessionDisplayTitle,
+} from "../store/session-title.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
 
 /** Minimum chat rows required before switching to the compact header. */
@@ -61,6 +65,11 @@ export function Header({
       ?.name ?? (session.thoughtLevel || "default");
 
   const statusMeta = STATUS_META[session.status];
+  const displayTitle = resolveSessionDisplayTitle({
+    sessionId: session.sessionId,
+    title: session.title,
+    firstPrompt: getFirstUserPrompt(session.entries),
+  });
 
   if (compact) {
     return (
@@ -78,7 +87,8 @@ export function Header({
               <Text bold color="cyan">
                 Anti-Friction
               </Text>
-              {session.title ? <Text dimColor> · {session.title}</Text> : null}
+              <Text dimColor> · </Text>
+              <Text dimColor={displayTitle.isPlaceholder}>{displayTitle.text}</Text>
             </Text>
           </Box>
           <Box flexShrink={0}>
@@ -130,7 +140,8 @@ export function Header({
               <Text bold color="cyan">
                 Anti-Friction
               </Text>
-              {session.title ? <Text dimColor> · {session.title}</Text> : null}
+              <Text dimColor> · </Text>
+              <Text dimColor={displayTitle.isPlaceholder}>{displayTitle.text}</Text>
             </Text>
           </Box>
           <Box flexShrink={0}>

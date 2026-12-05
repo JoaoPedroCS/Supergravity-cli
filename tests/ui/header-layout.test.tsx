@@ -9,10 +9,18 @@ import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const windowSize = { columns: 100, rows: 50 };
+const renderedTextProps: Array<{ dimColor?: boolean; children: unknown }> = [];
 
 vi.mock("ink", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ink")>();
-  return { ...actual, useWindowSize: () => windowSize };
+  const TrackedText: typeof actual.Text = (props) => {
+    renderedTextProps.push({
+      dimColor: props.dimColor,
+      children: props.children,
+    });
+    return React.createElement(actual.Text, props);
+  };
+  return { ...actual, Text: TrackedText, useWindowSize: () => windowSize };
 });
 
 const { App } = await import("../../src/ui/App.js");
@@ -284,5 +292,103 @@ describe("header mascot protection and compact fallback (#42)", () => {
     expect(scrolledDownLines[0]).toBe(headerTop);
     expect(scrolledDownLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
     expect(scrolledDownLines.join("\n")).toContain("Message 20");
+  });
+
+  it("never displays raw UUIDs in the header, falling back to first prompt or dim 'New session' (#32)", async () => {
+    const { Header } = await import("../../src/ui/Header.js");
+    const uuid = "0b720136-543b-4c7d-9b3e-1234567890ab";
+
+    // 1. Empty untitled session (even if title echoes raw UUID): shows dim "New session".
+    for (const compact of [false, true]) {
+      renderedTextProps.length = 0;
+      let emptyInst!: ReturnType<typeof render>;
+      await act(async () => {
+        emptyInst = render(
+          React.createElement(Header, {
+            session: makeSession({
+              sessionId: uuid,
+              title: uuid,
+              entries: [],
+            }),
+            showMascot: false,
+            compact,
+          }),
+        );
+      });
+      const frame = emptyInst.lastFrame() ?? "";
+      expect(frame).not.toContain(uuid);
+      expect(frame).toContain("New session");
+      expect(
+        renderedTextProps.some(
+          (t) => t.children === "New session" && t.dimColor === true,
+        ),
+      ).toBe(true);
+      await act(async () => {
+        emptyInst.unmount();
+      });
+    }
+
+    // 2. Untitled session with a user prompt: shows truncated ~40-char first prompt instead of UUID.
+    renderedTextProps.length = 0;
+    let promptInst!: ReturnType<typeof render>;
+    await act(async () => {
+      promptInst = render(
+        React.createElement(Header, {
+          session: makeSession({
+            sessionId: uuid,
+            title: undefined,
+            entries: [
+              {
+                id: "u-1",
+                role: "user",
+                text: "Refactor   the\nauthentication   middleware   for   sessions",
+                toolCalls: [],
+              },
+            ],
+          }),
+          showMascot: false,
+        }),
+      );
+    });
+    const promptFrame = promptInst.lastFrame() ?? "";
+    expect(promptFrame).not.toContain(uuid);
+    expect(promptFrame).not.toContain("New session");
+    expect(promptFrame).toContain("Refactor the authentication middleware …");
+    expect(
+      renderedTextProps.some(
+        (t) =>
+          t.children === "Refactor the authentication middleware …" &&
+          t.dimColor === false,
+      ),
+    ).toBe(true);
+    await act(async () => {
+      promptInst.unmount();
+    });
+
+    // 3. Once agy sets a real title, it replaces the first-prompt fallback.
+    let titledInst!: ReturnType<typeof render>;
+    await act(async () => {
+      titledInst = render(
+        React.createElement(Header, {
+          session: makeSession({
+            sessionId: uuid,
+            title: "Auth refactor",
+            entries: [
+              {
+                id: "u-1",
+                role: "user",
+                text: "Refactor the authentication middleware for sessions",
+                toolCalls: [],
+              },
+            ],
+          }),
+          showMascot: false,
+        }),
+      );
+    });
+    const titledFrame = titledInst.lastFrame() ?? "";
+    expect(titledFrame).not.toContain(uuid);
+    expect(titledFrame).toContain("Auth refactor");
+    expect(titledFrame).not.toContain("Refactor the authentication");
   });
 });

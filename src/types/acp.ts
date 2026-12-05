@@ -160,6 +160,7 @@ export type SessionBadge =
 export interface BadgeSummary {
   sessionId: string;
   title?: string;
+  firstPrompt?: string;
   cwd: string;
   status: SessionStatus;
   badge: SessionBadge;
