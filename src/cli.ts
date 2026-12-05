@@ -7,11 +7,65 @@ import { AcpClient, checkAgyAvailability } from "./acp/client.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import { SessionStore } from "./store/session-store.js";
-import { App } from "./ui/App.js";
+import { App, type AcpClientLike } from "./ui/App.js";
 
 export interface CliFlags {
   isolated: boolean;
   debug: boolean;
+}
+
+export interface MainDeps {
+  checkAgyAvailability?: typeof checkAgyAvailability;
+  resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
+  createClient?: (
+    options: ConstructorParameters<typeof AcpClient>[0],
+  ) => AcpClientLike & Pick<AcpClient, "start" | "stop">;
+  stderr?: (message: string) => void;
+}
+
+const AUTH_ERROR_RE =
+  /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|sign\s*in/i;
+
+function extractErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof (error as { message: unknown }).message === "string"
+  ) {
+    return (error as { message: string }).message;
+  }
+  return String(error);
+}
+
+function isAuthStartupError(error: unknown, detail: string): boolean {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code: unknown }).code === -32000
+  ) {
+    return true;
+  }
+  return AUTH_ERROR_RE.test(detail);
+}
+
+/**
+ * Format startup errors for stderr, ensuring auth failures (including `-32000`
+ * from `session/new`) always include actionable `agy acp --login` instructions.
+ */
+export function formatCliStartupError(error: unknown): string {
+  const detail = extractErrorMessage(error);
+  if (/agy\s+acp\s+--login/i.test(detail)) {
+    return detail;
+  }
+  if (isAuthStartupError(error, detail)) {
+    return `Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (${detail})`;
+  }
+  return detail;
 }
 
 /**
@@ -31,22 +85,30 @@ export function parseCliFlags(argv: string[]): CliFlags {
 export async function main(
   argv: string[] = process.argv.slice(2),
   env: NodeJS.ProcessEnv = process.env,
+  deps: MainDeps = {},
 ): Promise<void> {
   const flags = parseCliFlags(argv);
+  const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
+  const resolveRoot = deps.resolveWorkspaceRoot ?? resolveWorkspaceRoot;
+  const createClient =
+    deps.createClient ??
+    ((options: ConstructorParameters<typeof AcpClient>[0]) =>
+      new AcpClient(options));
+  const logError = deps.stderr ?? ((msg: string) => console.error(msg));
 
-  const availability = await checkAgyAvailability();
+  const availability = await checkAvailability();
   if (!availability.ok) {
-    console.error(availability.error);
+    logError(availability.error);
     process.exitCode = 1;
     return;
   }
 
-  const workspaceRoot = await resolveWorkspaceRoot(process.cwd());
+  const workspaceRoot = await resolveRoot(process.cwd());
   const debugLogger = createDebugLogger({
     enabled: flags.debug || isDebugEnabled(argv, env),
   });
   const store = new SessionStore();
-  const client = new AcpClient({
+  const client = createClient({
     store,
     debugLogger,
     isolated: flags.isolated,
@@ -105,7 +167,7 @@ export async function main(
 
     await inkInstance.waitUntilExit();
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    logError(formatCliStartupError(error));
     process.exitCode = 1;
   } finally {
     process.off("SIGINT", handleSignal);
@@ -131,7 +193,7 @@ function isMainModule(): boolean {
 
 if (isMainModule()) {
   void main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(formatCliStartupError(error));
     process.exitCode = 1;
   });
 }

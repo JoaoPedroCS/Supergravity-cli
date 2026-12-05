@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
-import { parseCliFlags } from "../../src/cli.js";
+import { main, parseCliFlags } from "../../src/cli.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -97,6 +97,111 @@ describe("parseCliFlags", () => {
       isolated: false,
       debug: false,
     });
+  });
+});
+
+describe("main() startup fail-fast", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("exits with code 1 and v1.5.0+ error when agy acp is unavailable", async () => {
+    const stderr = vi.fn();
+    const createClient = vi.fn();
+
+    await main([], {}, {
+      checkAgyAvailability: async () => ({
+        ok: false,
+        error:
+          "Antigravity CLI ('agy') could not be executed (ENOENT). Install Antigravity CLI v1.5.0+ and ensure 'agy' is on your PATH.",
+      }),
+      createClient,
+      stderr,
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderr.mock.calls[0]?.[0]).toContain("v1.5.0+");
+    expect(createClient).not.toHaveBeenCalled();
+  });
+
+  it("exits with code 1 and agy acp --login instructions when session/new fails with -32000", async () => {
+    const stderr = vi.fn();
+    const stop = vi.fn(async () => {});
+    const mockClient = {
+      ...makeMockClient({
+        createSession: vi.fn(async () => {
+          throw Object.assign(new Error("Authentication required"), {
+            code: -32000,
+          });
+        }),
+      }),
+      start: vi.fn(async () => {}),
+      stop,
+    };
+
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      stderr,
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderr.mock.calls[0]?.[0]).toContain("agy acp --login");
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("exits with code 1 and agy acp --login instructions when session/new fails with an auth message", async () => {
+    const stderr = vi.fn();
+    const stop = vi.fn(async () => {});
+    const mockClient = {
+      ...makeMockClient({
+        createSession: vi.fn(async () => {
+          throw new Error("Unauthenticated: please sign in");
+        }),
+      }),
+      start: vi.fn(async () => {}),
+      stop,
+    };
+
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      stderr,
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderr.mock.calls[0]?.[0]).toContain("agy acp --login");
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves already-formatted agy acp --login errors from client.start() without double-wrapping", async () => {
+    const stderr = vi.fn();
+    const stop = vi.fn(async () => {});
+    const alreadyFormatted =
+      "Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (Unauthorized)";
+    const mockClient = {
+      ...makeMockClient(),
+      start: vi.fn(async () => {
+        throw new Error(alreadyFormatted);
+      }),
+      stop,
+    };
+
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      stderr,
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(alreadyFormatted);
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 });
 
