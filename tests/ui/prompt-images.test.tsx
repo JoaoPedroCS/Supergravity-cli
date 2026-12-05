@@ -83,7 +83,7 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
     expect(instance.lastFrame()).toContain("[Image #1]");
   });
 
-  it("removes the whole chip and its image with one Backspace", async () => {
+  it("Backspace on the chip removes the whole chip and its image", async () => {
     const readClipboardImage = vi.fn(async () => PNG_A);
     const { instance, props, type } = await renderInput({ readClipboardImage });
 
@@ -96,6 +96,42 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
 
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith("look ");
+  });
+
+  it("moves the cursor over a chip as one unit so text can't be typed inside it", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("look ");
+    await type(CTRL_V);
+    await type("\u001b[D"); // over the trailing space
+    await type("\u001b[D"); // over the whole chip
+    await type("x");
+    expect(instance.lastFrame()).toContain("look x[Image #1]");
+    await type("\u001b[C"); // over the whole chip again
+    await type("y");
+    expect(instance.lastFrame()).toContain("look x[Image #1]y");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("look xy", {
+      images: [PNG_A],
+      displayText: "look x[Image #1]y ",
+    });
+  });
+
+  it("treats typed [Image #N] text as plain text, never as the attached chip", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { props, type } = await renderInput({ readClipboardImage });
+
+    await type(CTRL_V);
+    await type("vs [Image #1]");
+    await type("\u007f"); // deletes the typed "]" only, not the attached image
+    await type("]");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("vs [Image #1]", {
+      images: [PNG_A],
+      displayText: "[Image #1] vs [Image #1]",
+    });
   });
 
   it("does not attach anything when agy lacks image support", async () => {

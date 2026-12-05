@@ -171,36 +171,79 @@ function insertAt(state: InputState, text: string): InputState {
   };
 }
 
-function chipText(id: number): string {
-  return `[Image #${id}]`;
+/*
+ * An image chip is stored in `value` as ONE private-use character (U+E000 + id), so the
+ * cursor, Backspace and edits treat it as a unit and typed "[Image #1]" text can never be
+ * mistaken for it. It is only expanded to `[Image #N]` for display and the transcript.
+ */
+const CHIP_BASE = 0xe000;
+const PRIVATE_USE_REGEX = /[\ue000-\uf8ff]/g;
+
+function chipChar(id: number): string {
+  return String.fromCharCode(CHIP_BASE + id);
 }
 
-const CHIP_REGEX = /\[Image #(\d+)\] ?/g;
-const CHIP_BEFORE_CURSOR_REGEX = /\[Image #(\d+)\]$/;
+function chipId(char: string | undefined): number | null {
+  if (char === undefined || char.length !== 1) {
+    return null;
+  }
+  const code = char.charCodeAt(0);
+  return code > CHIP_BASE && code <= 0xf8ff ? code - CHIP_BASE : null;
+}
+
+/** Drop private-use characters from typed or pasted text so they can't pose as chips. */
+function sanitizeInput(text: string): string {
+  return text.replace(PRIVATE_USE_REGEX, "");
+}
+
+/** Expand chip characters to the `[Image #N]` text the user sees. */
+function expandChips(text: string): string {
+  return text.replace(PRIVATE_USE_REGEX, (char) => `[Image #${chipId(char) ?? "?"}]`);
+}
 
 /** Insert an `[Image #N] ` chip at the cursor, numbering from 1 per prompt. */
 function attachImage(state: InputState, image: PromptImage): InputState {
   const id = state.images.reduce((max, item) => Math.max(max, item.id), 0) + 1;
   return {
-    ...insertAt(state, `${chipText(id)} `),
+    ...insertAt(state, `${chipChar(id)} `),
     images: [...state.images, { id, image }],
   };
 }
 
+/** Remove one character; removing a chip also drops its image. */
+function deleteCharAt(state: InputState, index: number): InputState {
+  const removedId = chipId(state.value[index]);
+  return {
+    ...state,
+    value: state.value.slice(0, index) + state.value.slice(index + 1),
+    cursor: index,
+    suggestionIndex: 0,
+    windowStart: 0,
+    images:
+      removedId === null ? state.images : state.images.filter((item) => item.id !== removedId),
+  };
+}
+
 /** Split the input into the text sent to agy (chips removed) and the attached images. */
-function collectAttachments(state: InputState): { text: string; images: PromptImage[] } {
+function collectAttachments(state: InputState): {
+  text: string;
+  images: PromptImage[];
+  displayText: string;
+} {
   const byId = new Map(state.images.map((item) => [item.id, item.image]));
   const images: PromptImage[] = [];
-  const stripped = state.value.replace(CHIP_REGEX, (chip, id: string) => {
-    const image = byId.get(Number(id));
-    if (!image) {
-      return chip;
+  const stripped = state.value.replace(/[\ue000-\uf8ff] ?/g, (match) => {
+    const image = byId.get(chipId(match[0]) ?? -1);
+    if (image) {
+      images.push(image);
     }
-    byId.delete(Number(id));
-    images.push(image);
     return "";
   });
-  return { text: images.length > 0 ? stripped.trim() : state.value, images };
+  return {
+    text: images.length > 0 ? stripped.trim() : stripped,
+    images,
+    displayText: expandChips(state.value),
+  };
 }
 
 /**
@@ -257,7 +300,7 @@ export function PromptInput({
    * file (pasted or dragged in). Without image support the path stays as text.
    */
   const insertPastedText = (raw: string): void => {
-    const text = normalizeNewlines(raw);
+    const text = sanitizeInput(normalizeNewlines(raw));
     if (text.length === 0) {
       return;
     }
@@ -365,12 +408,12 @@ export function PromptInput({
         }
 
         if (current.value.trim().length > 0) {
-          const { text, images } = collectAttachments(current);
+          const { text, images, displayText } = collectAttachments(current);
           commitState(EMPTY_STATE);
           if (images.length > 0) {
-            onSubmit(text, { images, displayText: current.value });
+            onSubmit(text, { images, displayText });
           } else {
-            onSubmit(current.value);
+            onSubmit(text);
           }
         }
         return;
@@ -444,32 +487,9 @@ export function PromptInput({
       }
 
       if (key.backspace || key.delete) {
-        const beforeCursor = current.value.slice(0, current.cursor);
-        const chip = CHIP_BEFORE_CURSOR_REGEX.exec(beforeCursor);
-        const chipId = chip ? Number(chip[1]) : null;
-        if (chip && current.images.some((item) => item.id === chipId)) {
-          // Backspace right after a chip removes the whole chip and its image.
-          commitState({
-            ...current,
-            value: beforeCursor.slice(0, chip.index) + current.value.slice(current.cursor),
-            cursor: chip.index,
-            suggestionIndex: 0,
-            windowStart: 0,
-            images: current.images.filter((item) => item.id !== chipId),
-          });
-          return;
-        }
         if (current.cursor > 0) {
-          const nextValue =
-            current.value.slice(0, current.cursor - 1) +
-            current.value.slice(current.cursor);
-          commitState({
-            ...current,
-            value: nextValue,
-            cursor: current.cursor - 1,
-            suggestionIndex: 0,
-            windowStart: 0,
-          });
+          // A chip is one character: Backspace removes the whole chip and its image.
+          commitState(deleteCharAt(current, current.cursor - 1));
         }
         return;
       }
@@ -515,7 +535,7 @@ export function PromptInput({
         insertPastedText(input);
         return;
       }
-      commitState(insertAt(current, input));
+      commitState(insertAt(current, sanitizeInput(input)));
     },
     { isActive: !disabled },
   );
@@ -550,14 +570,16 @@ export function PromptInput({
   );
   const descIndent = " ".repeat(widths.descIndentWidth);
 
-  const beforeCursor = state.value.slice(0, state.cursor);
+  const beforeCursor = expandChips(state.value.slice(0, state.cursor));
   const charAtCursor = state.value[state.cursor];
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
-  const cursorChar = charAtCursor === undefined || charAtCursor === "\n" ? " " : charAtCursor;
-  const afterCursor =
+  const cursorChar =
+    charAtCursor === undefined || charAtCursor === "\n" ? " " : expandChips(charAtCursor);
+  const afterCursor = expandChips(
     charAtCursor === "\n"
       ? state.value.slice(state.cursor)
-      : state.value.slice(state.cursor + 1);
+      : state.value.slice(state.cursor + 1),
+  );
 
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
