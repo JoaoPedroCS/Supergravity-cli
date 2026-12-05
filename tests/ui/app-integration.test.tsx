@@ -269,6 +269,57 @@ describe("full-screen terminal handling", () => {
   });
 });
 
+describe("exit codes", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("Ctrl+C in <App /> exits Ink with 130, and main() turns it into the process exit code", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 });
+    stdout.resume();
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    const instance = inkRender(
+      React.createElement(App, { store, client: makeMockClient(), workspaceRoot: "/workspace/app" }),
+      {
+        ...INK_RENDER_OPTIONS,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stdin.write("\u0003");
+    await expect(instance.waitUntilExit()).resolves.toBe(130);
+
+    const mockClient = { ...makeMockClient(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      stderr: vi.fn(),
+      render: (() => ({
+        unmount: vi.fn(),
+        waitUntilExit: async () => 130,
+        rerender: vi.fn(),
+        cleanup: vi.fn(),
+        clear: vi.fn(),
+        waitUntilRenderFlush: async () => {},
+      })) as never,
+    });
+    expect(process.exitCode).toBe(130);
+    expect(mockClient.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("<App /> integration", () => {
   afterEach(async () => {
     await act(async () => {

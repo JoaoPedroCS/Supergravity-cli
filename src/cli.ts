@@ -20,7 +20,9 @@ export interface MainDeps {
   resolveWorkspaceRoot?: typeof resolveWorkspaceRoot;
   createClient?: (
     options: ConstructorParameters<typeof AcpClient>[0],
-  ) => AcpClientLike & Pick<AcpClient, "start" | "stop">;
+  ) => AcpClientLike &
+    Pick<AcpClient, "start" | "stop"> &
+    Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
 }
@@ -31,7 +33,13 @@ export interface MainDeps {
  */
 export const INK_RENDER_OPTIONS: RenderOptions = {
   alternateScreen: true,
+  // Ctrl+C is handled by <App /> so it can exit with code 130.
+  exitOnCtrlC: false,
 };
+
+/** Conventional exit codes for termination by SIGINT (Ctrl+C) and SIGTERM. */
+export const EXIT_CODE_SIGINT = 130;
+export const EXIT_CODE_SIGTERM = 143;
 
 const AUTH_ERROR_RE =
   /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|sign\s*in/i;
@@ -137,7 +145,7 @@ export async function main(
       return;
     }
     cleanedUp = true;
-    void client.stop().catch(() => {});
+    client.stopSync?.();
     debugLogger.close();
     store.dispose();
   };
@@ -166,10 +174,11 @@ export async function main(
     }
   };
 
-  const handleSignal = (): void => {
+  const handleSignal = (signal: NodeJS.Signals): void => {
     restoreTerminal();
+    const code = signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM;
     void cleanupAsync().finally(() => {
-      process.exit(0);
+      process.exit(code);
     });
   };
 
@@ -207,7 +216,10 @@ export async function main(
     const disposeResizeClear = installResizeClear(process.stdout, inkInstance);
 
     try {
-      await inkInstance.waitUntilExit();
+      const exitResult = await inkInstance.waitUntilExit();
+      if (typeof exitResult === "number") {
+        process.exitCode = exitResult;
+      }
     } finally {
       disposeResizeClear();
     }

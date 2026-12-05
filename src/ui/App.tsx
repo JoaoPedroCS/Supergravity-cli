@@ -5,7 +5,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Box, Text, useWindowSize } from "ink";
+import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
@@ -228,6 +228,14 @@ export function App({
     getActiveSnapshot,
     getActiveSnapshot,
   );
+
+  // Ctrl+C quits from anywhere; the CLI turns this result into exit code 130.
+  const { exit } = useApp();
+  useInput((input, key) => {
+    if (key.ctrl && input === "c") {
+      exit(130);
+    }
+  });
 
   // The root layout always spans the full terminal and is recomputed on resize.
   const { columns, rows } = useWindowSize();

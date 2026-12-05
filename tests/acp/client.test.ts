@@ -82,9 +82,19 @@ class FakeChildProcess extends EventEmitter {
     this.emit("exit", code, null);
   }
 
+  /** When true, SIGTERM is ignored, like a hung process. */
+  ignoreSigterm = false;
+
   kill(signal?: NodeJS.Signals | number): boolean {
     this.killed = true;
     this.killCalls.push(signal);
+    if (signal === "SIGTERM" && this.ignoreSigterm) {
+      return true;
+    }
+    if (this.exitCode === null && this.signalCode === null) {
+      this.signalCode = typeof signal === "string" ? signal : "SIGTERM";
+      setImmediate(() => this.emit("exit", null, this.signalCode));
+    }
     return true;
   }
 }
@@ -732,6 +742,63 @@ describe("AcpClient", () => {
     await client.stop();
     expect(child2.killed).toBe(true);
     expect(spawnCount).toBe(2);
+  });
+
+  it("stop() cancels in-flight turns, sends SIGTERM, and falls back to SIGKILL", async () => {
+    const child = new FakeChildProcess();
+    child.ignoreSigterm = true;
+    const methodsSeen: Array<[string, unknown]> = [];
+    child.onClientMessage((msg) => {
+      if (msg.method) {
+        methodsSeen.push([msg.method, msg.params?.sessionId]);
+      }
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, { sessionId: "s1" });
+      }
+      // session/prompt is left unanswered: the turn stays in flight.
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+      killGraceMs: 30,
+    });
+    await client.start();
+    await client.createSession("/proj");
+    const prompt = client.sendPrompt("s1", "long task");
+    await vi.waitFor(() => {
+      expect(methodsSeen.some(([m]) => m === "session/prompt")).toBe(true);
+    });
+
+    const started = Date.now();
+    await client.stop();
+    await prompt;
+
+    expect(methodsSeen).toContainEqual(["session/cancel", "s1"]);
+    expect(child.killCalls).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(25);
+  });
+
+  it("stop() does not SIGKILL a child that exits after SIGTERM", async () => {
+    const child = new FakeChildProcess();
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      }
+    });
+    const client = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+      killGraceMs: 5000,
+    });
+    await client.start();
+    await client.stop();
+    expect(child.killCalls).toEqual(["SIGTERM"]);
   });
 
   it("never reloads a closed session during crash recovery", async () => {

@@ -40,6 +40,8 @@ export interface AcpClientOptions {
   debugLogger: DebugLogger;
   isolated?: boolean;
   spawnFn?: typeof spawn;
+  /** How long `stop()` waits after SIGTERM before sending SIGKILL (default 2000ms). */
+  killGraceMs?: number;
 }
 
 export interface ListedSession {
@@ -96,6 +98,48 @@ const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
 const MINIMUM_AGY_VERSION = "1.5.0";
 const SESSION_UPDATE_INTERNAL_METHOD = "_anti_friction/session_update";
+const DEFAULT_KILL_GRACE_MS = 2000;
+/** Upper bound on flushing `session/cancel` notifications during shutdown. */
+const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref?.();
+  });
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+/**
+ * Send SIGTERM, then SIGKILL if the process is still alive after `graceMs`.
+ * Resolves once the process has exited (or right after SIGKILL).
+ */
+async function terminateChild(child: ChildProcess, graceMs: number): Promise<void> {
+  if (hasExited(child)) {
+    return;
+  }
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+  });
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  const result = await Promise.race([
+    exited.then(() => "exited" as const),
+    delay(graceMs).then(() => "timeout" as const),
+  ]);
+  if (result === "timeout" && !hasExited(child)) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
 
 const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
   "thinking",
@@ -536,6 +580,7 @@ export class AcpClient {
   private readonly debugLogger: DebugLogger;
   private readonly isolated: boolean;
   private readonly spawnFn: typeof spawn;
+  private readonly killGraceMs: number;
 
   private child: ChildProcess | null = null;
   private connection: ClientConnection | null = null;
@@ -556,6 +601,7 @@ export class AcpClient {
     this.debugLogger = options.debugLogger;
     this.isolated = options.isolated ?? false;
     this.spawnFn = options.spawnFn ?? spawn;
+    this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   }
 
   async start(): Promise<void> {
@@ -578,8 +624,37 @@ export class AcpClient {
     }
   }
 
+  /**
+   * Shut down cleanly: send `session/cancel` for every in-flight turn, close the
+   * connection, SIGTERM `agy acp`, and SIGKILL it if it is still alive after the
+   * grace period.
+   */
   async stop(): Promise<void> {
+    if (this.intentionallyStopped && this.connection === null && this.child === null) {
+      return;
+    }
     this.intentionallyStopped = true;
+
+    const cancelConn = this.connection;
+    if (cancelConn && !cancelConn.signal.aborted) {
+      const inFlight = new Set<string>(this.activeTurns.keys());
+      for (const session of this.store.listSessions()) {
+        if (IN_FLIGHT_STATUSES.has(session.status)) {
+          inFlight.add(session.sessionId);
+        }
+      }
+      if (inFlight.size > 0) {
+        await Promise.race([
+          Promise.allSettled(
+            [...inFlight].map((sessionId) =>
+              cancelConn.agent.notify(methods.agent.session.cancel, { sessionId }),
+            ),
+          ),
+          delay(SHUTDOWN_CANCEL_TIMEOUT_MS),
+        ]);
+      }
+    }
+
     this.resolveAllPendingPermissionsCancelled();
 
     for (const turn of this.activeTurns.values()) {
@@ -593,11 +668,26 @@ export class AcpClient {
     this.connection = null;
     this.child = null;
 
-    this.teardownChildAndConnection(child, conn);
+    this.teardownChildAndConnection(child, conn, { kill: false });
+    const terminated = child ? terminateChild(child, this.killGraceMs) : Promise.resolve();
 
     if (this.recoveryPromise) {
       await this.recoveryPromise.catch(() => {});
     }
+    await terminated;
+  }
+
+  /**
+   * Synchronous last-resort teardown for the process `exit` handler, where no
+   * asynchronous work can run: SIGTERM the child right away.
+   */
+  stopSync(): void {
+    this.intentionallyStopped = true;
+    const conn = this.connection;
+    const child = this.child;
+    this.connection = null;
+    this.child = null;
+    this.teardownChildAndConnection(child, conn);
   }
 
   async createSession(cwd: string): Promise<string> {
@@ -1181,6 +1271,7 @@ export class AcpClient {
   private teardownChildAndConnection(
     child: ChildProcess | null,
     conn: ClientConnection | null,
+    { kill = true }: { kill?: boolean } = {},
   ): void {
     try {
       conn?.close();
@@ -1195,7 +1286,7 @@ export class AcpClient {
     } catch {
       // Ignore stdin close errors during teardown.
     }
-    if (!child.killed && child.exitCode === null && child.signalCode === null) {
+    if (kill && !child.killed && child.exitCode === null && child.signalCode === null) {
       try {
         child.kill("SIGTERM");
       } catch {
