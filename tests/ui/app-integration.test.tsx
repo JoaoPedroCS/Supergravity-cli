@@ -2,7 +2,9 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
-import { main, parseCliFlags } from "../../src/cli.js";
+import { INK_RENDER_OPTIONS, main, parseCliFlags } from "../../src/cli.js";
+import { PassThrough } from "node:stream";
+import { render as inkRender, Text } from "ink";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -202,6 +204,68 @@ describe("main() startup fail-fast", () => {
     expect(process.exitCode).toBe(1);
     expect(stderr).toHaveBeenCalledWith(alreadyFormatted);
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("full-screen terminal handling", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("renders in the alternate screen and restores the terminal when the app exits", async () => {
+    const unmount = vi.fn();
+    const renderSpy = vi.fn(() => ({
+      unmount,
+      waitUntilExit: async () => {},
+      rerender: vi.fn(),
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+      waitUntilRenderFlush: async () => {},
+    }));
+    const mockClient = {
+      ...makeMockClient(),
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+    };
+
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      stderr: vi.fn(),
+      render: renderSpy as never,
+    });
+
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect((renderSpy.mock.calls[0] as unknown[])[1]).toMatchObject({ alternateScreen: true });
+    expect(unmount).toHaveBeenCalled();
+    expect(mockClient.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("enters the alternate screen with a hidden cursor and leaves it with the cursor shown", async () => {
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 24,
+    });
+    let written = "";
+    stdout.on("data", (chunk: Buffer) => {
+      written += chunk.toString();
+    });
+
+    const instance = inkRender(React.createElement(Text, null, "hi"), {
+      ...INK_RENDER_OPTIONS,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      interactive: true,
+      patchConsole: false,
+    });
+    expect(written).toContain("\u001b[?1049h");
+    expect(written).toContain("\u001b[?25l");
+
+    instance.unmount();
+    await instance.waitUntilExit();
+    expect(written).toContain("\u001b[?1049l");
+    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
   });
 });
 

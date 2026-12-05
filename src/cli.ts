@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import React from "react";
-import { render, type Instance } from "ink";
+import { render, type Instance, type RenderOptions } from "ink";
 import { AcpClient, checkAgyAvailability } from "./acp/client.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
@@ -21,7 +21,16 @@ export interface MainDeps {
     options: ConstructorParameters<typeof AcpClient>[0],
   ) => AcpClientLike & Pick<AcpClient, "start" | "stop">;
   stderr?: (message: string) => void;
+  render?: (node: React.ReactElement, options: RenderOptions) => Instance;
 }
+
+/**
+ * Ink render options: full-screen in the terminal's alternate screen buffer with the
+ * cursor hidden. Ink restores the primary screen and the cursor whenever it unmounts.
+ */
+export const INK_RENDER_OPTIONS: RenderOptions = {
+  alternateScreen: true,
+};
 
 const AUTH_ERROR_RE =
   /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|sign\s*in/i;
@@ -95,6 +104,7 @@ export async function main(
     ((options: ConstructorParameters<typeof AcpClient>[0]) =>
       new AcpClient(options));
   const logError = deps.stderr ?? ((msg: string) => console.error(msg));
+  const renderApp = deps.render ?? render;
 
   const availability = await checkAvailability();
   if (!availability.ok) {
@@ -141,28 +151,53 @@ export async function main(
     store.dispose();
   };
 
+  // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
+  // safe to call more than once.
+  const restoreTerminal = (): void => {
+    try {
+      inkInstance?.unmount();
+    } catch {
+      // Ignore teardown errors; the terminal state is restored best-effort.
+    }
+  };
+
   const handleSignal = (): void => {
-    inkInstance?.unmount();
+    restoreTerminal();
     void cleanupAsync().finally(() => {
       process.exit(0);
     });
   };
 
+  const handleFatal = (error: unknown): void => {
+    restoreTerminal();
+    logError(`Anti-Friction crashed: ${formatCliStartupError(error)}`);
+    cleanupSync();
+    process.exit(1);
+  };
+
+  const handleExit = (): void => {
+    restoreTerminal();
+    cleanupSync();
+  };
+
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
-  process.on("exit", cleanupSync);
+  process.on("uncaughtException", handleFatal);
+  process.on("unhandledRejection", handleFatal);
+  process.on("exit", handleExit);
 
   try {
     await client.start();
     const sessionId = await client.createSession(workspaceRoot);
     store.setActiveSession(sessionId);
 
-    inkInstance = render(
+    inkInstance = renderApp(
       React.createElement(App, {
         store,
         client,
         workspaceRoot,
       }),
+      INK_RENDER_OPTIONS,
     );
 
     await inkInstance.waitUntilExit();
@@ -170,9 +205,12 @@ export async function main(
     logError(formatCliStartupError(error));
     process.exitCode = 1;
   } finally {
+    restoreTerminal();
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
-    process.off("exit", cleanupSync);
+    process.off("uncaughtException", handleFatal);
+    process.off("unhandledRejection", handleFatal);
+    process.off("exit", handleExit);
     await cleanupAsync();
   }
 }
