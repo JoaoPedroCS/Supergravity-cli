@@ -5,7 +5,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
@@ -229,6 +229,9 @@ export function App({
     getActiveSnapshot,
   );
 
+  // The root layout always spans the full terminal and is recomputed on resize.
+  const { columns, rows } = useWindowSize();
+
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
   const [switcherError, setSwitcherError] = useState<string | null>(null);
@@ -373,7 +376,7 @@ export function App({
 
   if (!activeSession) {
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" width={columns} height={rows}>
         {switcherError ? (
           <Box borderStyle="round" borderColor="red" paddingX={1}>
             <Text color="red">Error: {switcherError}</Text>
@@ -424,7 +427,7 @@ export function App({
     pendingAskQuestions !== null;
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" width={columns} height={rows}>
       <Header session={activeSession} />
 
       {switcherError ? (
@@ -433,12 +436,14 @@ export function App({
         </Box>
       ) : null}
 
-      <ChatStream
-        key={activeSession.sessionId}
-        entries={activeSession.entries}
-        activeTurn={activeSession.activeTurn}
-        hideTrailingChoices={pendingAskQuestions !== null}
-      />
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
+        <ChatStream
+          key={activeSession.sessionId}
+          entries={activeSession.entries}
+          activeTurn={activeSession.activeTurn}
+          hideTrailingChoices={pendingAskQuestions !== null}
+        />
+      </Box>
 
       {switcherOpen ? (
         <SessionSwitcherOverlay

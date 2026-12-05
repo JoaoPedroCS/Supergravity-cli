@@ -8,6 +8,7 @@ import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import { SessionStore } from "./store/session-store.js";
 import { App, type AcpClientLike } from "./ui/App.js";
+import { installResizeClear } from "./ui/terminal.js";
 
 export interface CliFlags {
   isolated: boolean;
@@ -199,8 +200,13 @@ export async function main(
       }),
       INK_RENDER_OPTIONS,
     );
+    const disposeResizeClear = installResizeClear(process.stdout, inkInstance);
 
-    await inkInstance.waitUntilExit();
+    try {
+      await inkInstance.waitUntilExit();
+    } finally {
+      disposeResizeClear();
+    }
   } catch (error) {
     logError(formatCliStartupError(error));
     process.exitCode = 1;
