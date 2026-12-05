@@ -23,6 +23,7 @@ import {
 import { StatusLine } from "./StatusLine.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
+import { isAdvertisedCommand, parseSlashCommand } from "./slash-commands.js";
 
 /** Below this width the mascot is hidden everywhere. */
 export const MASCOT_MIN_COLUMNS = 70;
@@ -277,15 +278,30 @@ export function App({
 
   const handleSubmitPrompt = useCallback(
     (text: string) => {
-      if (!activeSessionId || isTurnRunning) {
+      if (!activeSessionId || !activeSession) {
         return;
       }
       setBannerError(null);
+
+      const slash = parseSlashCommand(text);
+      if (slash !== null) {
+        if (!isAdvertisedCommand(slash.name, activeSession.availableCommands)) {
+          store.appendSystemMessage(
+            activeSessionId,
+            `Unknown command: /${slash.name}`,
+          );
+          return;
+        }
+      }
+
+      if (isTurnRunning) {
+        return;
+      }
       void client.sendPrompt(activeSessionId, text).catch((error) => {
         setBannerError(`Failed to send prompt: ${formatError(error)}`);
       });
     },
-    [client, activeSessionId, isTurnRunning],
+    [client, store, activeSession, activeSessionId, isTurnRunning],
   );
 
   const handleCancelTurn = useCallback(() => {

@@ -765,6 +765,23 @@ export class SessionStore {
     return interruptedIds;
   }
 
+  appendSystemMessage(sessionId: string, text: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    const noticeEntry: TranscriptEntry = {
+      id: this.nextEntryId(),
+      role: "system",
+      text,
+      toolCalls: [],
+    };
+    this.commitSession(session, {
+      ...session,
+      entries: [...session.entries, noticeEntry],
+    });
+  }
+
   setSessionError(sessionId: string, message: string): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
