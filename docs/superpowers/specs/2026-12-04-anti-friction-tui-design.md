@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04  
 **Project Name:** Anti-Friction  
-**Status:** Draft (Pending User Approval)  
+**Status:** Approved  
 **Source Scope:** [`Project_Scope_Custom_Antigravity_TUI.md`](../../../Project_Scope_Custom_Antigravity_TUI.md)
 
 ---
@@ -102,7 +102,7 @@ All protocol behaviors below were directly observed against `agy acp` v1.5.20:
 - **Startup Check:** Run `agy acp --help` on launch. If `agy` is missing or `acp` is unsupported (< v1.5.0), exit with a clear error message. If `agy` is unauthenticated, fail fast with clear instructions to run `agy acp --login` (or sign in via `agy`) rather than implementing an in-TUI login/API-key screen. **[User Decision]**
 - **Spawn:** Spawn `agy acp` (or `agy acp --process-per-session` when `--isolated` is passed) over `stdio`. Connect via `@agentclientprotocol/sdk` `ClientSideConnection`. **[User Decision]**
 - **Client Capabilities:** Advertise `{}` (no `fs`, no `terminal`). **[User Decision]**
-- **Debug Traffic Log [Call]:** Log raw JSON-RPC messages (direction, timestamp, payload) to a debug log file (e.g., under OS temp or XDG state dir, configurable/toggleable) to aid diagnosing `agy` protocol quirks.
+- **Debug Traffic Log:** Off by default. Enable only with `--debug` CLI flag or `ANTI_FRICTION_DEBUG=1` environment variable. When enabled, log raw JSON-RPC messages (direction, timestamp, payload) to a debug log file created with `0600` (`0o600`) permissions, since it contains prompts and code. **[User Decision]**
 - **Shutdown:** Trap `SIGINT`, `SIGTERM`, and `exit` to cancel/close cleanly and terminate the `agy acp` child process (no orphaned processes). **[User Decision]**
 - **Shared-Process Crash Recovery:** **[User Decision]**
   1. If the `agy acp` child process exits unexpectedly while the TUI is running:
@@ -158,7 +158,7 @@ All protocol behaviors below were directly observed against `agy acp` v1.5.20:
 - **Submission:**
   - Send **just the chosen option text** (one line per question if multiple; comma-separated or exact chosen labels if multi-select, with **no wrapper text**) as the next `session/prompt`. **[User Decision]**
   - Mark the pending `ask_question` tool call `"answered"` in the session's tool-call state and transition out of `waiting_input`. **[User Decision]**
-  - If the user dismisses the picker (`Esc`) to type a manual reply instead, unhide/keep transcript readable and return to `idle`. **[Call]**
+  - If the user dismisses the picker (`Esc`) to type a manual reply instead, dismiss the picker, re-show `agy`'s hidden plain-text numbered choices in the transcript, and return the session to `idle`. **[User Decision]**
 
 ### 5.7 Multi-Session Switcher (`←` Menu)
 - **Trigger:** Pressing `←` when the prompt input is empty opens the session switcher overlay. **[User Decision]**
