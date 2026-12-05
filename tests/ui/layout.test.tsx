@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 
@@ -99,5 +100,43 @@ describe("fixed chrome layout (#31c)", () => {
     expect(promptMiddle).toContain("> ");
     expect(promptMiddle).toContain("Type a message");
     expect(promptBottom).toMatch(/^╰─+╯$/);
+  });
+});
+
+describe("StatusLine rotating hint (#43)", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders left usage, right context, and a short rotating hint", async () => {
+    vi.useFakeTimers();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(StatusLine, {
+          turnUsage: { inputTokens: 1200, outputTokens: 300 },
+          contextUsage: { used: 10000, size: 100000 },
+        }),
+        { columns: 120 },
+      );
+    });
+
+    const first = instance.lastFrame() ?? "";
+    expect(first).toContain("Turn: 1.2k in / 300 out");
+    expect(first).toContain("Ctx: 10k / 100k (10%)");
+    expect(first).toContain("← sessions");
+    expect(first).toContain("/help");
+
+    await act(async () => {
+      vi.advanceTimersByTime(STATUS_HINT_INTERVAL_MS);
+    });
+
+    const second = instance.lastFrame() ?? "";
+    expect(second).not.toBe(first);
+    expect(second).toContain("Turn: 1.2k in / 300 out");
+    expect(second).toContain("Ctx: 10k / 100k (10%)");
   });
 });
