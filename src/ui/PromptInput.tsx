@@ -5,6 +5,7 @@ import {
   LOCAL_SLASH_COMMANDS,
   type PickerKind,
 } from "./slash-commands.js";
+import { resolveValidSessionColor } from "./session-colors.js";
 import {
   adjustScrollWindow,
   COLUMN_GAP,
@@ -24,6 +25,8 @@ export interface PromptInputProps {
   disabled?: boolean;
   isTurnRunning: boolean;
   availableCommands: AvailableCommand[];
+  /** Optional local session accent color for the prompt border. */
+  accentColor?: string;
   /** Optional terminal column override (defaults to `useWindowSize().columns`). */
   columns?: number;
   onSubmit: (text: string) => void;
@@ -147,12 +150,16 @@ export function PromptInput({
   disabled = false,
   isTurnRunning,
   availableCommands,
+  accentColor,
   columns,
   onSubmit,
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
 }: PromptInputProps): React.JSX.Element {
+  const effectiveBorderColor = disabled
+    ? "gray"
+    : (resolveValidSessionColor(accentColor) ?? "cyan");
   const { columns: windowColumns } = useWindowSize();
   const terminalColumns = columns ?? windowColumns;
 
@@ -465,10 +472,10 @@ export function PromptInput({
         flexDirection="row"
         flexShrink={0}
         borderStyle="round"
-        borderColor={disabled ? "gray" : "cyan"}
+        borderColor={effectiveBorderColor}
         paddingX={1}
       >
-        <Text color={disabled ? "gray" : "cyan"} bold>
+        <Text color={effectiveBorderColor} bold>
           {"> "}
         </Text>
         <Text>

@@ -1,9 +1,21 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { PromptInput } from "../../src/ui/PromptInput.js";
-import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import type { AvailableCommand, SessionState } from "../../src/types/acp.js";
+
+const renderedBoxProps: Array<{ borderColor?: string }> = [];
+
+vi.mock("ink", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("ink")>();
+  const TrackedBox: typeof actual.Box = (props) => {
+    renderedBoxProps.push({ borderColor: props.borderColor });
+    return React.createElement(actual.Box, props);
+  };
+  return { ...actual, Box: TrackedBox };
+});
+
+const { PromptInput } = await import("../../src/ui/PromptInput.js");
+const { ConfigPicker } = await import("../../src/ui/ConfigPicker.js");
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -161,7 +173,7 @@ describe("PromptInput", () => {
     expect(frame).toContain("/mode");
     expect(frame).toContain("/thought");
     expect(frame).toContain("/context");
-    expect(frame).toContain("↓ 4 more");
+    expect(frame).toContain("↓ 5 more");
 
     await act(async () => {
       instance.stdin.write("go");
@@ -742,6 +754,83 @@ describe("ConfigPicker", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(onSelectConfig).not.toHaveBeenCalled();
+  });
+
+  it("opens local color picker for /color without calling onSubmit and applies accentColor to prompt border (#38)", async () => {
+    renderedBoxProps.length = 0;
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          accentColor: "magenta",
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    expect(renderedBoxProps.some((b) => b.borderColor === "magenta")).toBe(true);
+
+    await act(async () => {
+      instance.stdin.write("/color");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onOpenPicker).toHaveBeenCalledWith("color");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("renders ConfigPicker for kind='color' with default and palette options and calls onSelectColor (#38)", async () => {
+    const session = makeSession();
+    const onSelectColor = vi.fn();
+    const onSelectModel = vi.fn();
+    const onSelectConfig = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "color",
+          session,
+          currentColor: "cyan",
+          onSelectModel,
+          onSelectConfig,
+          onSelectColor,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Select session color");
+    expect(frame).toContain("default");
+    expect(frame).toContain("cyan");
+    expect(frame).toContain("magenta");
+    expect(frame).toContain("(current)");
+
+    // Current is cyan (index 1); press Down twice -> green -> yellow, press Enter.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelectColor).toHaveBeenCalledWith("yellow");
     expect(onSelectModel).not.toHaveBeenCalled();
     expect(onSelectConfig).not.toHaveBeenCalled();
   });

@@ -498,6 +498,57 @@ export class SessionStore {
     this.scheduleBadgeEmit();
   }
 
+  setSessionLocalColor(sessionId: string, color: string | undefined): void {
+    if (color === undefined) {
+      const existing = this.localMeta[sessionId];
+      if (!existing || existing.color === undefined) {
+        return;
+      }
+      if (this.localMetaStore) {
+        this.localMeta = this.localMetaStore.setSessionColorOverride(
+          sessionId,
+          undefined,
+        );
+      } else {
+        const { color: _removed, ...restEntry } = existing;
+        if (restEntry.title !== undefined) {
+          this.localMeta = {
+            ...this.localMeta,
+            [sessionId]: restEntry,
+          };
+        } else {
+          const { [sessionId]: _deleted, ...restMap } = this.localMeta;
+          this.localMeta = restMap;
+        }
+      }
+    } else {
+      const trimmed = color.trim();
+      if (!trimmed) {
+        return;
+      }
+      if (this.localMetaStore) {
+        this.localMeta = this.localMetaStore.setSessionColorOverride(
+          sessionId,
+          trimmed,
+        );
+      } else {
+        this.localMeta = {
+          ...this.localMeta,
+          [sessionId]: {
+            ...this.localMeta[sessionId],
+            color: trimmed,
+          },
+        };
+      }
+    }
+    this.invalidateBadges();
+    this.emitLocalMeta();
+    if (sessionId === this.activeSessionId) {
+      this.emitActive();
+    }
+    this.scheduleBadgeEmit();
+  }
+
   getActiveSession(): SessionState | null {
     if (this.activeSessionId === null) {
       return null;

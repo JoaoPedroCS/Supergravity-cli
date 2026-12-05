@@ -8,6 +8,7 @@ import {
   resolveSessionDisplayTitle,
 } from "../store/session-title.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
+import { resolveValidSessionColor } from "./session-colors.js";
 
 /** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
@@ -18,6 +19,8 @@ export interface HeaderProps {
   session: SessionState;
   /** Local title override (e.g. from `/rename`), taking precedence over ACP/prompt titles. */
   overrideTitle?: string;
+  /** Local accent color override (e.g. from `/color`) applied to the session title. */
+  accentColor?: string;
   /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
   /** Render a compact 2-line text-only header when vertical space is tight. */
@@ -54,9 +57,11 @@ export function computeFullHeaderRows(
 export function Header({
   session,
   overrideTitle,
+  accentColor,
   showMascot = true,
   compact = false,
 }: HeaderProps): React.JSX.Element {
+  const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
@@ -92,7 +97,9 @@ export function Header({
                 Anti-Friction
               </Text>
               <Text dimColor> · </Text>
-              <Text dimColor={displayTitle.isPlaceholder}>{displayTitle.text}</Text>
+              <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>
+                {displayTitle.text}
+              </Text>
             </Text>
           </Box>
           <Box flexShrink={0}>
@@ -145,7 +152,9 @@ export function Header({
                 Anti-Friction
               </Text>
               <Text dimColor> · </Text>
-              <Text dimColor={displayTitle.isPlaceholder}>{displayTitle.text}</Text>
+              <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>
+                {displayTitle.text}
+              </Text>
             </Text>
           </Box>
           <Box flexShrink={0}>

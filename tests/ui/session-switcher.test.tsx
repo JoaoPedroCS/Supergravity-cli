@@ -7,13 +7,18 @@ import type { BadgeSummary } from "../../src/types/acp.js";
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const renderedTextProps: Array<{ dimColor?: boolean; children: unknown }> = [];
+const renderedTextProps: Array<{
+  dimColor?: boolean;
+  color?: string;
+  children: unknown;
+}> = [];
 
 vi.mock("ink", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ink")>();
   const TrackedText: typeof actual.Text = (props) => {
     renderedTextProps.push({
       dimColor: props.dimColor,
+      color: props.color,
       children: props.children,
     });
     return React.createElement(actual.Text, props);
@@ -777,5 +782,95 @@ describe("SessionSwitcher", () => {
     expect(frame).not.toContain("filter:");
     expect(frame).toContain("› Previous refactor");
     expect(frame).toContain("Earlier investigation");
+  });
+
+  it("styles open session badges and past session indicators with validated localMeta accent color (#38)", async () => {
+    renderedTextProps.length = 0;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: [
+            {
+              sessionId: "s-colored",
+              title: "Colored Open",
+              cwd: "/repo",
+              status: "idle",
+              badge: "Idle",
+              isActive: true,
+            },
+            {
+              sessionId: "s-invalid",
+              title: "Invalid Color Open",
+              cwd: "/repo",
+              status: "idle",
+              badge: "Idle",
+              isActive: false,
+            },
+          ],
+          activeSessionId: "s-colored",
+          pastSessions: [
+            {
+              sessionId: "past-colored",
+              cwd: "/repo",
+              title: "Colored Past",
+              updatedAt: "2026-12-05T01:00:00Z",
+            },
+          ],
+          localMeta: {
+            "s-colored": { color: "magenta" },
+            "s-invalid": { color: "not-valid" },
+            "past-colored": { color: "yellow" },
+          },
+          columns: 100,
+          rows: 35,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onResumeSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Colored Open");
+    expect(frame).toContain("Colored Past");
+    expect(frame).toContain("●");
+
+    // Open session badge [Idle] and indicator dot use magenta; invalid color falls back to default ("green" for Idle).
+    expect(
+      renderedTextProps.some(
+        (t) =>
+          Array.isArray(t.children) &&
+          t.children.join("") === "[Idle]" &&
+          t.color === "magenta",
+      ),
+    ).toBe(true);
+    expect(
+      renderedTextProps.some(
+        (t) => t.children === "●" && t.color === "magenta",
+      ),
+    ).toBe(true);
+    expect(
+      renderedTextProps.some(
+        (t) =>
+          Array.isArray(t.children) &&
+          t.children.join("") === "[Idle]" &&
+          t.color === "green",
+      ),
+    ).toBe(true);
+    // Past session shows yellow indicator dot and yellow title.
+    expect(
+      renderedTextProps.some(
+        (t) => t.children === "●" && t.color === "yellow",
+      ),
+    ).toBe(true);
+    expect(
+      renderedTextProps.some(
+        (t) => t.children === "Colored Past" && t.color === "yellow",
+      ),
+    ).toBe(true);
   });
 });

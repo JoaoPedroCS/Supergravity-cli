@@ -1,7 +1,7 @@
 import type { AvailableCommand, SessionState } from "../types/acp.js";
 import { formatTokenCount } from "./StatusLine.js";
 
-export type PickerKind = "model" | "mode" | "thought_level";
+export type PickerKind = "model" | "mode" | "thought_level" | "color";
 
 export interface LocalCommandDef {
   name: string;
@@ -23,6 +23,11 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
   { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
+  {
+    name: "color",
+    description: "Set the session accent color (optional: /color <name>)",
+    pickerKind: "color",
+  },
 ];
 
 /**

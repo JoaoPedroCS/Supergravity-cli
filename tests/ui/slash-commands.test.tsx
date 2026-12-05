@@ -245,6 +245,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/thought");
     expect(helpText).toContain("/rename <name>");
     expect(helpText).toContain("/resume");
+    expect(helpText).toContain("/color");
     expect(helpText).toContain("/usage");
     expect(helpText).toContain("/context");
     expect(helpText).toContain("/help");
@@ -965,5 +966,209 @@ describe("/context (#37)", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("25,000 / 100,000 tokens (25%)");
+  });
+});
+
+describe("/color (#38)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("sets color locally via /color magenta, persists to sessions.json, updates Header/PromptInput/SessionSwitcher, and survives reload", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-app-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store.upsertSession(makeSession({ sessionId: "s-1", title: "Color Test" }));
+      store.setActiveSession("s-1");
+      store.setSessionLocalTitle("s-1", "Renamed Colored");
+
+      const client = makeMockClient();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/color magenta");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(client.setModel).not.toHaveBeenCalled();
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+      expect(store.getSessionLocalMeta("s-1")).toEqual({
+        title: "Renamed Colored",
+        color: "magenta",
+      });
+      expect(instance.lastFrame() ?? "").toContain("Set session color to magenta.");
+
+      // Open SessionSwitcher and confirm colored indicator renders in Open Sessions.
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(instance.lastFrame() ?? "").toContain("●");
+
+      await act(async () => {
+        instance.unmount();
+      });
+
+      // Reload into a fresh SessionStore from the same sessions.json.
+      const store2 = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      expect(store2.getSessionLocalMeta("s-1")).toEqual({
+        title: "Renamed Colored",
+        color: "magenta",
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens color picker with bare /color and applies chosen color on Enter without ACP RPCs", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-picker-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store.upsertSession(makeSession({ sessionId: "s-1" }));
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/color");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      const pickerFrame = instance.lastFrame() ?? "";
+      expect(pickerFrame).toContain("Select session color");
+      expect(pickerFrame).toContain("default");
+      expect(pickerFrame).toContain("green");
+
+      // Move down twice: default (0) -> cyan (1) -> green (2), then Enter.
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(client.setModel).not.toHaveBeenCalled();
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+      expect(store.getSessionLocalMeta("s-1")).toEqual({ color: "green" });
+      expect(instance.lastFrame() ?? "").not.toContain("Select session color");
+
+      const reloaded = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      expect(reloaded.getSessionLocalMeta("s-1")).toEqual({ color: "green" });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resets color with /color default while preserving title, and lists available colors on invalid input", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-reset-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store.upsertSession(makeSession({ sessionId: "s-1" }));
+      store.setActiveSession("s-1");
+      store.setSessionLocalTitle("s-1", "Keep Title");
+      store.setSessionLocalColor("s-1", "blue");
+      const client = makeMockClient();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      // Invalid color prints available colors without mutating state or calling sendPrompt.
+      await act(async () => {
+        instance.stdin.write("/color nope");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(store.getSessionLocalMeta("s-1")).toEqual({
+        title: "Keep Title",
+        color: "blue",
+      });
+      const invalidFrame = instance.lastFrame() ?? "";
+      expect(invalidFrame).toContain('Unknown color "nope"');
+      expect(invalidFrame).toContain("default, cyan, green, yellow, magenta, blue, red, white");
+
+      // /color default resets color while keeping title.
+      await act(async () => {
+        instance.stdin.write("/color default");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(store.getSessionLocalMeta("s-1")).toEqual({
+        title: "Keep Title",
+      });
+      expect(instance.lastFrame() ?? "").toContain("Reset session color to default.");
+
+      const reloaded = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      expect(reloaded.getSessionLocalMeta("s-1")).toEqual({
+        title: "Keep Title",
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -41,6 +41,12 @@ import {
   isAdvertisedCommand,
   parseSlashCommand,
 } from "./slash-commands.js";
+import {
+  normalizeSessionColor,
+  resolveValidSessionColor,
+  SESSION_ACCENT_COLORS,
+  type SessionAccentColor,
+} from "./session-colors.js";
 
 export { MASCOT_MIN_COLUMNS };
 /** Prompt input box (3) + status line (1). */
@@ -464,6 +470,40 @@ export function App({
           }
           return;
         }
+        if (slash.name === "color") {
+          const rawArg = slash.args.trim();
+          if (!rawArg) {
+            setActivePicker("color");
+            return;
+          }
+          const normalized = normalizeSessionColor(rawArg);
+          if (normalized === null) {
+            const available = ["default", ...SESSION_ACCENT_COLORS].join(", ");
+            store.appendSystemMessage(
+              activeSessionId,
+              `Unknown color "${rawArg}". Available: ${available}.`,
+            );
+            return;
+          }
+          try {
+            if (normalized === "default") {
+              store.setSessionLocalColor(activeSessionId, undefined);
+              store.appendSystemMessage(
+                activeSessionId,
+                "Reset session color to default.",
+              );
+            } else {
+              store.setSessionLocalColor(activeSessionId, normalized);
+              store.appendSystemMessage(
+                activeSessionId,
+                `Set session color to ${normalized}.`,
+              );
+            }
+          } catch (error) {
+            setBannerError(`Failed to save session color: ${formatError(error)}`);
+          }
+          return;
+        }
         if (!isAdvertisedCommand(slash.name, activeSession.availableCommands)) {
           store.appendSystemMessage(
             activeSessionId,
@@ -549,6 +589,25 @@ export function App({
         });
     },
     [client, activeSessionId],
+  );
+
+  const handleSelectColor = useCallback(
+    (color: SessionAccentColor | "default") => {
+      setBannerError(null);
+      setActivePicker(null);
+      if (!activeSessionId) {
+        return;
+      }
+      try {
+        store.setSessionLocalColor(
+          activeSessionId,
+          color === "default" ? undefined : color,
+        );
+      } catch (error) {
+        setBannerError(`Failed to save session color: ${formatError(error)}`);
+      }
+    },
+    [store, activeSessionId],
   );
 
   const handlePermissionSelect = useCallback(
@@ -691,12 +750,16 @@ export function App({
     activePicker !== null ||
     pendingPermission !== null ||
     pendingAskQuestions !== null;
+  const activeAccentColor = resolveValidSessionColor(
+    localMeta[activeSession.sessionId]?.color,
+  );
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
       <Header
         session={activeSession}
         overrideTitle={localMeta[activeSession.sessionId]?.title}
+        accentColor={activeAccentColor}
         showMascot={showHeaderMascot}
         compact={compactHeader}
       />
@@ -729,8 +792,10 @@ export function App({
           key={activePicker}
           kind={activePicker}
           session={activeSession}
+          currentColor={activeAccentColor}
           onSelectModel={handleSelectModel}
           onSelectConfig={handleSelectConfig}
+          onSelectColor={handleSelectColor}
           onClose={handleClosePicker}
         />
       ) : pendingPermission !== null ? (
@@ -753,6 +818,7 @@ export function App({
         disabled={hasOverlay}
         isTurnRunning={isTurnRunning}
         availableCommands={activeSession.availableCommands}
+        accentColor={activeAccentColor}
         onSubmit={handleSubmitPrompt}
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}

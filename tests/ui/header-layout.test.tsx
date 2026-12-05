@@ -9,13 +9,18 @@ import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const windowSize = { columns: 100, rows: 50 };
-const renderedTextProps: Array<{ dimColor?: boolean; children: unknown }> = [];
+const renderedTextProps: Array<{
+  dimColor?: boolean;
+  color?: string;
+  children: unknown;
+}> = [];
 
 vi.mock("ink", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ink")>();
   const TrackedText: typeof actual.Text = (props) => {
     renderedTextProps.push({
       dimColor: props.dimColor,
+      color: props.color,
       children: props.children,
     });
     return React.createElement(actual.Text, props);
@@ -416,5 +421,52 @@ describe("header mascot protection and compact fallback (#42)", () => {
         inst.unmount();
       });
     }
+  });
+
+  it("applies accentColor to the session title in both full and compact headers and ignores invalid values (#38)", async () => {
+    const { Header } = await import("../../src/ui/Header.js");
+    for (const compact of [false, true]) {
+      renderedTextProps.length = 0;
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(Header, {
+            session: makeSession({ sessionId: "s-1", title: "Color Session" }),
+            accentColor: "magenta",
+            showMascot: false,
+            compact,
+          }),
+        );
+      });
+      expect(
+        renderedTextProps.some(
+          (t) => t.children === "Color Session" && t.color === "magenta",
+        ),
+      ).toBe(true);
+      await act(async () => {
+        inst.unmount();
+      });
+    }
+
+    // Invalid accentColor safely falls back to undefined.
+    renderedTextProps.length = 0;
+    let invalidInst!: ReturnType<typeof render>;
+    await act(async () => {
+      invalidInst = render(
+        React.createElement(Header, {
+          session: makeSession({ sessionId: "s-1", title: "Fallback Session" }),
+          accentColor: "not-a-color",
+          showMascot: false,
+        }),
+      );
+    });
+    expect(
+      renderedTextProps.some(
+        (t) => t.children === "Fallback Session" && t.color === undefined,
+      ),
+    ).toBe(true);
+    await act(async () => {
+      invalidInst.unmount();
+    });
   });
 });

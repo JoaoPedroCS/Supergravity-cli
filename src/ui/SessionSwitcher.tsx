@@ -12,6 +12,7 @@ import {
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
+import { resolveValidSessionColor } from "./session-colors.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -346,6 +347,9 @@ export function SessionSwitcher({
               });
               const isPendingRemove =
                 pendingRemoveSessionId === badge.sessionId;
+              const accentColor = resolveValidSessionColor(
+                localMeta?.[badge.sessionId]?.color,
+              );
 
               return (
                 <Box key={badge.sessionId} flexDirection="column">
@@ -355,14 +359,15 @@ export function SessionSwitcher({
                     </Text>
                     <Text
                       bold={isSelected}
-                      color={isSelected ? "cyan" : undefined}
+                      color={accentColor ?? (isSelected ? "cyan" : undefined)}
                       dimColor={displayTitle.isPlaceholder}
                     >
                       {displayTitle.text}
                     </Text>
-                    <Text color={BADGE_COLORS[badge.badge]}>
+                    <Text color={accentColor ?? BADGE_COLORS[badge.badge]}>
                       [{badge.badge}]
                     </Text>
+                    {accentColor ? <Text color={accentColor}>●</Text> : null}
                     {isActive && <Text color="green">(active)</Text>}
                   </Box>
                   {isPendingRemove && (
@@ -416,6 +421,9 @@ export function SessionSwitcher({
                     localMeta?.[session.sessionId]?.title ??
                     session.overrideTitle,
                 });
+                const accentColor = resolveValidSessionColor(
+                  localMeta?.[session.sessionId]?.color,
+                );
 
                 return (
                   <Box key={session.sessionId} flexDirection="row" gap={1}>
@@ -424,11 +432,12 @@ export function SessionSwitcher({
                     </Text>
                     <Text
                       bold={isSelected}
-                      color={isSelected ? "cyan" : undefined}
+                      color={accentColor ?? (isSelected ? "cyan" : undefined)}
                       dimColor={displayTitle.isPlaceholder}
                     >
                       {displayTitle.text}
                     </Text>
+                    {accentColor ? <Text color={accentColor}>●</Text> : null}
                     <Text dimColor>{session.cwd}</Text>
                   </Box>
                 );

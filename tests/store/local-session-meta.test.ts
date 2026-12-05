@@ -158,6 +158,23 @@ describe("local-session-meta", () => {
         color: "magenta",
         title: "API redesign",
       });
+
+      // Clearing color preserves title override and persists removal.
+      store2.setSessionColorOverride("s-1", undefined);
+      expect(store2.getSessionMeta("s-1")).toEqual({
+        title: "API redesign",
+      });
+
+      const store3 = createLocalSessionMetaStore(file);
+      expect(store3.getSessionMeta("s-1")).toEqual({
+        title: "API redesign",
+      });
+
+      // Clearing color on a color-only entry removes the entry completely.
+      store3.setSessionColorOverride("s-color-only", "green");
+      expect(store3.getSessionMeta("s-color-only")).toEqual({ color: "green" });
+      store3.setSessionColorOverride("s-color-only", undefined);
+      expect(store3.getSessionMeta("s-color-only")).toBeUndefined();
     });
   });
 });

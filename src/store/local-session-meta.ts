@@ -13,7 +13,10 @@ export interface LocalSessionMetaStore {
   getAll(): SessionLocalMetaMap;
   getSessionMeta(sessionId: string): SessionLocalMeta | undefined;
   setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap;
-  setSessionColorOverride(sessionId: string, color: string): SessionLocalMetaMap;
+  setSessionColorOverride(
+    sessionId: string,
+    color: string | undefined,
+  ): SessionLocalMetaMap;
 }
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -166,7 +169,26 @@ export function createLocalSessionMetaStore(
       }
       return updateEntry(sessionId, { title: trimmed });
     },
-    setSessionColorOverride(sessionId: string, color: string): SessionLocalMetaMap {
+    setSessionColorOverride(
+      sessionId: string,
+      color: string | undefined,
+    ): SessionLocalMetaMap {
+      if (color === undefined) {
+        const existing = currentMap[sessionId];
+        if (!existing || existing.color === undefined) {
+          return currentMap;
+        }
+        const { color: _removed, ...restEntry } = existing;
+        const nextMap: SessionLocalMetaMap = { ...currentMap };
+        if (restEntry.title !== undefined) {
+          nextMap[sessionId] = restEntry;
+        } else {
+          delete nextMap[sessionId];
+        }
+        saveSessionMeta(nextMap, filePath);
+        currentMap = nextMap;
+        return currentMap;
+      }
       const trimmed = color.trim();
       if (!trimmed) {
         return currentMap;

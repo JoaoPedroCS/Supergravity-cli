@@ -688,4 +688,71 @@ describe("SessionStore", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("sets and clears local session colors while preserving title overrides and persisting to sessions.json (#38)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-store-color-"));
+    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    try {
+      const store = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      store.upsertSession(makeSession("s-1", { title: "Original" }));
+      store.upsertSession(makeSession("s-2", { title: "Background" }));
+      store.setActiveSession("s-1");
+
+      store.setSessionLocalTitle("s-1", "Auth Work");
+
+      const activeListener = vi.fn();
+      const localMetaListener = vi.fn();
+      store.subscribeActive(activeListener);
+      store.subscribeLocalMeta(localMetaListener);
+
+      store.setSessionLocalColor("s-1", "magenta");
+      expect(localMetaListener).toHaveBeenCalledTimes(1);
+      expect(activeListener).toHaveBeenCalledTimes(1);
+      expect(store.getSessionLocalMeta("s-1")).toEqual({
+        title: "Auth Work",
+        color: "magenta",
+      });
+
+      // Background color update notifies localMetaListener without firing activeListener.
+      store.setSessionLocalColor("s-2", "green");
+      expect(localMetaListener).toHaveBeenCalledTimes(2);
+      expect(activeListener).toHaveBeenCalledTimes(1);
+
+      // Clearing active color preserves title and persists to disk.
+      store.setSessionLocalColor("s-1", undefined);
+      expect(localMetaListener).toHaveBeenCalledTimes(3);
+      expect(activeListener).toHaveBeenCalledTimes(2);
+      expect(store.getSessionLocalMeta("s-1")).toEqual({
+        title: "Auth Work",
+      });
+
+      const reloadedStore = new SessionStore({
+        localMetaStore: createLocalSessionMetaStore(metaPath),
+      });
+      expect(reloadedStore.getSessionLocalMeta("s-1")).toEqual({
+        title: "Auth Work",
+      });
+      expect(reloadedStore.getSessionLocalMeta("s-2")).toEqual({
+        color: "green",
+      });
+
+      // In-memory store without localMetaStore also clears cleanly while preserving title.
+      const memStore = new SessionStore();
+      memStore.upsertSession(makeSession("m-1"));
+      memStore.setSessionLocalTitle("m-1", "Mem Title");
+      memStore.setSessionLocalColor("m-1", "yellow");
+      expect(memStore.getSessionLocalMeta("m-1")).toEqual({
+        title: "Mem Title",
+        color: "yellow",
+      });
+      memStore.setSessionLocalColor("m-1", undefined);
+      expect(memStore.getSessionLocalMeta("m-1")).toEqual({
+        title: "Mem Title",
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
