@@ -390,25 +390,25 @@ git commit -m "feat: add Header, Static ChatStream, and usage StatusLine"
   - `PromptInput({ disabled, isTurnRunning, availableCommands, onSubmit, onCancel, onOpenSwitcher, onOpenPicker }: ...)`
   - `ConfigPicker({ kind, session, onSelectModel, onSelectConfig, onClose }: { kind: "model" | "mode" | "thought_level"; session: SessionState; onSelectModel: (modelId: string) => void; onSelectConfig: (configId: string, value: string) => void; onClose: () => void })`
 
-- [ ] **Step 1: Write the failing test in `tests/ui/config-picker.test.tsx`**
+- [x] **Step 1: Write the failing test in `tests/ui/config-picker.test.tsx`**
   - Test typing `/model`, `/mode`, or `/thought` in `PromptInput` invokes `onOpenPicker(...)` locally and **never** calls `onSubmit`.
   - Test typing `/goal fix bug` invokes `onSubmit("/goal fix bug")` verbatim.
   - Test pressing `←` when input is empty invokes `onOpenSwitcher()`, while pressing `←` when input has text moves the cursor without opening the switcher.
   - Test pressing `Esc` when `isTurnRunning` is true invokes `onCancel()`.
   - Test `<ConfigPicker />` navigates with `↓` + `Enter` and calls `onSelectModel` (for `"model"`) or `onSelectConfig` (for `"mode"` / `"thought_level"`).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/ui/config-picker.test.tsx`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/ui/PromptInput.tsx` and `src/ui/ConfigPicker.tsx`**
+- [x] **Step 3: Implement `src/ui/PromptInput.tsx` and `src/ui/ConfigPicker.tsx`**
   - Render `/` autocomplete suggestions from `availableCommands` plus local `/model`, `/mode`, `/thought` entries.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/ui/config-picker.test.tsx`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/ui/PromptInput.tsx src/ui/ConfigPicker.tsx tests/ui/config-picker.test.tsx
@@ -431,7 +431,7 @@ git commit -m "feat: add PromptInput with slash commands and ACP ConfigPicker"
   - `PermissionModal({ permission, onSelect, onCancel }: { permission: PendingPermission; onSelect: (optionId: string) => void; onCancel: () => void })`
   - `AskQuestionPicker({ questions, onSubmit, onDismiss }: { questions: AskQuestionItem[]; onSubmit: (answerText: string) => void; onDismiss: () => void })`
 
-- [ ] **Step 1: Write the failing tests in `tests/ui/permission-modal.test.tsx` and `tests/ui/ask-question-picker.test.tsx`**
+- [x] **Step 1: Write the failing tests in `tests/ui/permission-modal.test.tsx` and `tests/ui/ask-question-picker.test.tsx`**
   - In `permission-modal.test.tsx`:
     - Render dynamic options from `permission.options` (e.g., 4 options: Allow once, Allow always, Reject once, Reject always).
     - Arrow down + `Enter` calls `onSelect(options[1].optionId)`.
@@ -442,17 +442,17 @@ git commit -m "feat: add PromptInput with slash commands and ACP ConfigPicker"
     - Free-text fallback ("Other") accepts typed input and submits verbatim.
     - Pressing `Esc` calls `onDismiss()`.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
   - Run: `npx vitest run tests/ui/permission-modal.test.tsx tests/ui/ask-question-picker.test.tsx`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/ui/PermissionModal.tsx` and `src/ui/AskQuestionPicker.tsx`**
+- [x] **Step 3: Implement `src/ui/PermissionModal.tsx` and `src/ui/AskQuestionPicker.tsx`**
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   - Run: `npx vitest run tests/ui/permission-modal.test.tsx tests/ui/ask-question-picker.test.tsx`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/ui/PermissionModal.tsx src/ui/AskQuestionPicker.tsx tests/ui/permission-modal.test.tsx tests/ui/ask-question-picker.test.tsx
@@ -472,23 +472,23 @@ git commit -m "feat: add dynamic PermissionModal and AskQuestionPicker"
 - Produces:
   - `SessionSwitcher({ badges, activeSessionId, pastSessions, onSelectSession, onNewSession, onResumeSession, onStopSession, onRemoveSession, onClose }: ...)`
 
-- [ ] **Step 1: Write the failing test in `tests/ui/session-switcher.test.tsx`**
+- [x] **Step 1: Write the failing test in `tests/ui/session-switcher.test.tsx`**
   - Render badges including *Working*, *Needs Approval*, *Needs Input*, *Idle*, *Interrupted*, *Error*.
   - Test `Ctrl+X` first press calls `onStopSession(id)` and shows 2s removal confirmation; second `Ctrl+X` within 2s calls `onRemoveSession(id)`.
   - Test `Esc` during pending `Ctrl+X` confirmation cancels the confirmation without closing the switcher; `Esc` normally calls `onClose()`.
   - Test selecting **New Session** calls `onNewSession()`, and selecting a past session from `pastSessions` calls `onResumeSession(sessionId, cwd)`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   - Run: `npx vitest run tests/ui/session-switcher.test.tsx`
   - Expected: FAIL with module not found.
 
-- [ ] **Step 3: Implement `src/ui/SessionSwitcher.tsx`**
+- [x] **Step 3: Implement `src/ui/SessionSwitcher.tsx`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   - Run: `npx vitest run tests/ui/session-switcher.test.tsx`
   - Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/ui/SessionSwitcher.tsx tests/ui/session-switcher.test.tsx
