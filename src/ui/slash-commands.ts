@@ -24,6 +24,11 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
+  {
+    name: "effort",
+    description: "Switch reasoning effort level (alias for /thought)",
+    pickerKind: "thought_level",
+  },
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Show context window and last-turn token breakdown" },
   { name: "help", description: "Show available commands and shortcuts" },

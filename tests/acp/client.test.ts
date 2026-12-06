@@ -1291,3 +1291,143 @@ describe("AcpClient image prompts", () => {
     await client.stop();
   });
 });
+
+describe("AcpClient modelThoughtLevels", () => {
+  it("populates modelThoughtLevels on session/new from models.availableModels and configOptions[id='model']", async () => {
+    const child = new FakeChildProcess();
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, {
+          sessionId: "s-effort-map",
+          models: {
+            currentModelId: "gemini-4-neon-medium",
+            availableModels: [
+              { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+              { modelId: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+              { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+              { modelId: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium)" },
+              { modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
+              { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              name: "Model",
+              type: "select",
+              currentValue: "gemini-4-neon",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+                { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+              ],
+            },
+            {
+              id: "thought_level",
+              category: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+                { value: "xhigh", name: "XHigh" },
+              ],
+            },
+          ],
+        });
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+      killGraceMs: 30,
+    });
+    await client.start();
+    try {
+      const sid = await client.createSession("/proj");
+      const session = store.getSession(sid)!;
+      expect(session.modelId).toBe("gemini-4-neon");
+      expect(session.availableModels.map((m) => m.modelId)).toEqual([
+        "gemini-4-neon",
+        "claude-opus-5-5",
+        "gemini-pro-orchestrator-neon",
+      ]);
+      expect(session.modelThoughtLevels).toEqual({
+        "gemini-4-neon": ["low", "high", "xhigh"],
+        "claude-opus-5-5": ["low", "medium"],
+        "gemini-pro-orchestrator-neon": [],
+      });
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it("clears thoughtLevel and availableThoughtLevels when session/load returns configOptions with model but no thought_level", async () => {
+    const child = new FakeChildProcess();
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        child.respond(msg.id, {
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              name: "Model",
+              type: "select",
+              currentValue: "gemini-pro-orchestrator-neon",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+              ],
+            },
+          ],
+        });
+      }
+    });
+
+    const store = new SessionStore();
+    store.upsertSession({
+      sessionId: "s-existing",
+      cwd: "/proj",
+      status: "idle",
+      modelId: "gemini-4-neon",
+      availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+      modeId: "default",
+      availableModes: [{ id: "default", name: "Default" }],
+      thoughtLevel: "high",
+      availableThoughtLevels: [{ value: "high", name: "High" }],
+      availableCommands: [],
+      entries: [],
+      activeTurn: null,
+      pendingPermission: null,
+      turnUsage: null,
+      contextUsage: null,
+    });
+
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+      killGraceMs: 30,
+    });
+    await client.start();
+    try {
+      await client.loadSession("s-existing", "/proj");
+      const loaded = store.getSession("s-existing")!;
+      expect(loaded.modelId).toBe("gemini-pro-orchestrator-neon");
+      expect(loaded.thoughtLevel).toBe("");
+      expect(loaded.availableThoughtLevels).toEqual([]);
+    } finally {
+      await client.stop();
+    }
+  });
+});

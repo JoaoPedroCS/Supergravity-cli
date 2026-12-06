@@ -851,3 +851,77 @@ describe("user_message_chunk image replay", () => {
     expect(user?.text).toBe("[Image #1]");
   });
 });
+
+describe("config_option_update orchestrator thought_level clearing", () => {
+  it("clears thoughtLevel and availableThoughtLevels when configOptions contains model without thought_level", () => {
+    const store = new SessionStore();
+    store.upsertSession(
+      makeSession("s-orch", {
+        modelId: "gemini-4-neon",
+        thoughtLevel: "high",
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      }),
+    );
+
+    store.applySessionUpdate("s-orch", {
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "gemini-pro-orchestrator-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          ],
+        },
+        {
+          id: "mode",
+          category: "mode",
+          name: "Mode",
+          type: "select",
+          currentValue: "default",
+          options: [{ value: "default", name: "Default" }],
+        },
+      ],
+    });
+
+    const updated = store.getSession("s-orch")!;
+    expect(updated.modelId).toBe("gemini-pro-orchestrator-neon");
+    expect(updated.thoughtLevel).toBe("");
+    expect(updated.availableThoughtLevels).toEqual([]);
+  });
+
+  it("does NOT wipe availableThoughtLevels on a single-option configId/value model patch", () => {
+    const store = new SessionStore();
+    const initialLevels = [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ];
+    store.upsertSession(
+      makeSession("s-single", {
+        modelId: "gemini-4-neon",
+        thoughtLevel: "medium",
+        availableThoughtLevels: initialLevels,
+      }),
+    );
+
+    store.applySessionUpdate("s-single", {
+      sessionUpdate: "config_option_update",
+      configId: "model",
+      value: "gemini-4-carbon",
+    });
+
+    const updated = store.getSession("s-single")!;
+    expect(updated.modelId).toBe("gemini-4-carbon");
+    expect(updated.thoughtLevel).toBe("medium");
+    expect(updated.availableThoughtLevels).toEqual(initialLevels);
+  });
+});

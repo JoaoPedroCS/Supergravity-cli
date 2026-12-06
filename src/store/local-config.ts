@@ -2,13 +2,32 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
 
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+export const VALID_EFFORT_LEVELS: readonly EffortLevel[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+const VALID_EFFORT_SET: ReadonlySet<string> = new Set(VALID_EFFORT_LEVELS);
+
+/** Return true when `value` is one of the supported discrete effort levels. */
+export function isValidEffortLevel(value: unknown): value is EffortLevel {
+  return typeof value === "string" && VALID_EFFORT_SET.has(value);
+}
+
 export interface LocalConfig {
   quotaEnabled: boolean;
+  defaultEffort?: EffortLevel;
 }
 
 export interface LocalConfigStore {
   get(): LocalConfig;
   setQuotaEnabled(enabled: boolean): LocalConfig;
+  setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
 }
 
 /** `<stateHome>/supergravity/config.json`. */
@@ -29,9 +48,12 @@ export function loadLocalConfig(filePath: string = resolveConfigPath()): LocalCo
     return config;
   }
   if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-    const value = (parsed as Record<string, unknown>).quotaEnabled;
-    if (typeof value === "boolean") {
-      config.quotaEnabled = value;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.quotaEnabled === "boolean") {
+      config.quotaEnabled = record.quotaEnabled;
+    }
+    if (isValidEffortLevel(record.defaultEffort)) {
+      config.defaultEffort = record.defaultEffort;
     }
   }
   return config;
@@ -48,7 +70,13 @@ export function saveLocalConfig(
   const tmpName = `.config.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
-  const payload = `${JSON.stringify({ quotaEnabled: config.quotaEnabled }, null, 2)}\n`;
+  const serialized: LocalConfig = {
+    quotaEnabled: config.quotaEnabled,
+    ...(isValidEffortLevel(config.defaultEffort)
+      ? { defaultEffort: config.defaultEffort }
+      : {}),
+  };
+  const payload = `${JSON.stringify(serialized, null, 2)}\n`;
 
   let fd: number | null = null;
   try {
@@ -78,13 +106,30 @@ export function createLocalConfigStore(
   filePath: string = resolveConfigPath(),
 ): LocalConfigStore {
   let current = loadLocalConfig(filePath);
+  const update = (buildNext: (latest: LocalConfig) => LocalConfig): LocalConfig => {
+    const next = buildNext(loadLocalConfig(filePath));
+    saveLocalConfig(next, filePath);
+    current = next;
+    return current;
+  };
   return {
     get: () => current,
     setQuotaEnabled(enabled: boolean): LocalConfig {
-      const next = { ...current, quotaEnabled: enabled };
-      saveLocalConfig(next, filePath);
-      current = next;
-      return current;
+      return update((latest) => ({
+        quotaEnabled: enabled,
+        ...(latest.defaultEffort ? { defaultEffort: latest.defaultEffort } : {}),
+      }));
+    },
+    setDefaultEffort(effort: EffortLevel | undefined): LocalConfig {
+      return update((latest) => {
+        if (effort === undefined) {
+          return { quotaEnabled: latest.quotaEnabled };
+        }
+        if (!isValidEffortLevel(effort)) {
+          return latest;
+        }
+        return { quotaEnabled: latest.quotaEnabled, defaultEffort: effort };
+      });
     },
   };
 }

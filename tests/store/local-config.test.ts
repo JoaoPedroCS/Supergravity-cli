@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  VALID_EFFORT_LEVELS,
   createLocalConfigStore,
   loadLocalConfig,
   resolveConfigPath,
   saveLocalConfig,
+  type EffortLevel,
 } from "../../src/store/local-config.js";
 
 describe("local-config", () => {
@@ -55,6 +57,43 @@ describe("local-config", () => {
     expect(store.setQuotaEnabled(false)).toEqual({ quotaEnabled: false });
     expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: false });
     store.setQuotaEnabled(true);
+    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true });
+  });
+
+  it("loads valid defaultEffort values and ignores invalid strings/numbers", () => {
+    const f = path.join(mk(), "config.json");
+    for (const effort of VALID_EFFORT_LEVELS) {
+      fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true, defaultEffort: effort }));
+      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, defaultEffort: effort });
+    }
+    for (const invalid of ["turbo", "", "HIGH", 42, null, true, {}]) {
+      fs.writeFileSync(f, JSON.stringify({ quotaEnabled: false, defaultEffort: invalid }));
+      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false });
+    }
+  });
+
+  it("setDefaultEffort preserves quotaEnabled, setQuotaEnabled preserves defaultEffort, and undefined removes defaultEffort", () => {
+    const f = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(f);
+
+    expect(store.setDefaultEffort("high" as EffortLevel)).toEqual({
+      quotaEnabled: true,
+      defaultEffort: "high",
+    });
+    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, defaultEffort: "high" });
+
+    expect(store.setQuotaEnabled(false)).toEqual({
+      quotaEnabled: false,
+      defaultEffort: "high",
+    });
+    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, defaultEffort: "high" });
+
+    // Simulate an external sibling update before calling setDefaultEffort.
+    saveLocalConfig({ quotaEnabled: true, defaultEffort: "high" }, f);
+    expect(store.setDefaultEffort(undefined)).toEqual({ quotaEnabled: true });
+    const rawOnDisk = JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
+    expect(rawOnDisk).toEqual({ quotaEnabled: true });
+    expect("defaultEffort" in rawOnDisk).toBe(false);
     expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true });
   });
 });

@@ -243,6 +243,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/model");
     expect(helpText).toContain("/mode");
     expect(helpText).toContain("/thought");
+    expect(helpText).toContain("/effort");
     expect(helpText).toContain("/rename <name>");
     expect(helpText).toContain("/resume");
     expect(helpText).toContain("/color");

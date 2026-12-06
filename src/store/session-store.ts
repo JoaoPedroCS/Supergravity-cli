@@ -270,6 +270,8 @@ function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionSt
   const patch: Partial<SessionState> = {};
 
   if (Array.isArray(u.configOptions)) {
+    let sawModel = false;
+    let sawThoughtLevel = false;
     for (const rawOpt of u.configOptions) {
       if (!isRecord(rawOpt) || typeof rawOpt.currentValue !== "string") {
         continue;
@@ -278,7 +280,16 @@ function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionSt
       if (key === "") {
         continue;
       }
+      if (key === "model") {
+        sawModel = true;
+      } else if (key === "thought_level") {
+        sawThoughtLevel = true;
+      }
       applyConfigValue(patch, key, rawOpt.currentValue, flattenSelectOptions(rawOpt.options));
+    }
+    if (sawModel && !sawThoughtLevel) {
+      patch.thoughtLevel = "";
+      patch.availableThoughtLevels = [];
     }
   }
 

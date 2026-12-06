@@ -105,6 +105,7 @@ describe("PromptInput", () => {
       ["/model", "model"],
       ["/mode", "mode"],
       ["/thought", "thought_level"],
+      ["/effort", "thought_level"],
     ] as const) {
       await act(async () => {
         instance.stdin.write(cmd);
@@ -172,8 +173,9 @@ describe("PromptInput", () => {
     expect(frame).toContain("/model");
     expect(frame).toContain("/mode");
     expect(frame).toContain("/thought");
+    expect(frame).toContain("/effort");
     expect(frame).toContain("/context");
-    expect(frame).toContain("↓ 6 more");
+    expect(frame).toContain("↓ 7 more");
 
     await act(async () => {
       instance.stdin.write("go");

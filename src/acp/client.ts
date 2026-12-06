@@ -26,6 +26,7 @@ import {
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
+import { extractModelThoughtLevels } from "../ui/effort-catalog.js";
 import type {
   AvailableMode,
   AvailableModel,
@@ -84,6 +85,7 @@ interface SessionMetadata {
   availableModes: AvailableMode[];
   thoughtLevel: string;
   availableThoughtLevels: AvailableThoughtLevel[];
+  modelThoughtLevels?: Record<string, string[]>;
 }
 
 interface PendingPermissionEntry {
@@ -304,6 +306,7 @@ function extractSessionMetadata(
     availableModes: base?.availableModes ?? [],
     thoughtLevel: base?.thoughtLevel ?? "",
     availableThoughtLevels: base?.availableThoughtLevels ?? [],
+    ...(base?.modelThoughtLevels ? { modelThoughtLevels: base.modelThoughtLevels } : {}),
   };
 
   if (response.modes) {
@@ -319,11 +322,13 @@ function extractSessionMetadata(
     }
   }
 
+  let rawAvailableModels: Array<{ modelId: string }> | null = null;
   if (response.models) {
     if (typeof response.models.currentModelId === "string") {
       metadata.modelId = response.models.currentModelId;
     }
     if (Array.isArray(response.models.availableModels)) {
+      rawAvailableModels = response.models.availableModels;
       metadata.availableModels = response.models.availableModels.map((model) => ({
         modelId: model.modelId,
         name: model.name,
@@ -331,6 +336,10 @@ function extractSessionMetadata(
       }));
     }
   }
+
+  let baseModelIds: string[] = [];
+  let hasModelOption = false;
+  let hasThoughtOption = false;
 
   if (Array.isArray(response.configOptions)) {
     for (const opt of response.configOptions) {
@@ -349,8 +358,10 @@ function extractSessionMetadata(
           }));
         }
       } else if (key === "model") {
+        hasModelOption = true;
         metadata.modelId = opt.currentValue;
         if (options.length > 0) {
+          baseModelIds = options.map((o) => o.value);
           metadata.availableModels = options.map((o) => ({
             modelId: o.value,
             name: o.name,
@@ -358,6 +369,7 @@ function extractSessionMetadata(
           }));
         }
       } else if (key === "thought_level") {
+        hasThoughtOption = true;
         metadata.thoughtLevel = opt.currentValue;
         if (options.length > 0) {
           metadata.availableThoughtLevels = options.map((o) => ({
@@ -368,6 +380,14 @@ function extractSessionMetadata(
         }
       }
     }
+    if (hasModelOption && !hasThoughtOption) {
+      metadata.thoughtLevel = "";
+      metadata.availableThoughtLevels = [];
+    }
+  }
+
+  if (rawAvailableModels && baseModelIds.length > 0) {
+    metadata.modelThoughtLevels = extractModelThoughtLevels(rawAvailableModels, baseModelIds);
   }
 
   return metadata;

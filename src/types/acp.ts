@@ -155,6 +155,8 @@ export interface SessionState {
   availableModes: AvailableMode[];
   thoughtLevel: string;
   availableThoughtLevels: AvailableThoughtLevel[];
+  /** Per-model supported thought levels derived from ACP `models` and `configOptions`. */
+  modelThoughtLevels?: Record<string, string[]>;
   availableCommands: AvailableCommand[];
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;

@@ -105,8 +105,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    // Scroll down 12 times to bring /finishing-a-development-branch into view alongside /usage.
-    for (let i = 0; i < 12; i += 1) {
+    // Scroll down 13 times to bring /finishing-a-development-branch into view alongside /usage.
+    for (let i = 0; i < 13; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -169,8 +169,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(newRows[0]).toContain("…");
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
-    // Navigate down 4 more times (past /resume, /color and /quota) to highlight /finishing-a-development-branch.
-    for (let i = 0; i < 4; i += 1) {
+    // Navigate down 5 more times (past /rename, /resume, /color and /quota) to highlight /finishing-a-development-branch.
+    for (let i = 0; i < 5; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -204,10 +204,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 12 local + 5 test commands = 17 total -> 8 visible, 9 below.
+    // 13 local + 5 test commands = 18 total -> 8 visible, 10 below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 9 more");
+    expect(boxLines.join("\n")).toContain("↓ 10 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -219,16 +219,16 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 9 more");
+    expect(boxLines.join("\n")).toContain("↓ 10 more");
 
-    // Move down once more to index 8 (/rename): window scrolls by 1 row.
+    // Move down once more to index 8 (/help): window scrolls by 1 row.
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 8 more");
-    expect(boxLines.join("\n")).toContain("❯ /rename");
+    expect(boxLines.join("\n")).toContain("↓ 9 more");
+    expect(boxLines.join("\n")).toContain("❯ /help");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up once to index 7: window stays at [1..8] without jumping back.
@@ -237,7 +237,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 8 more");
+    expect(boxLines.join("\n")).toContain("↓ 9 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -248,7 +248,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 9 more");
+    expect(boxLines.join("\n")).toContain("↓ 10 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -256,7 +256,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 9 more");
+    expect(boxLines.join("\n")).toContain("↑ 10 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -286,7 +286,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 13; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -297,7 +297,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 5 more                                                                     │
+      │ ↑ 6 more                                                                     │
       │   /usage                    Show session token totals and context usage      │
       │   /context                  Show context window and last-turn token breakdo… │
       │   /help                     Show available commands and shortcuts            │
@@ -320,7 +320,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 5 more                                                                                                             │
+      │ ↑ 6 more                                                                                                             │
       │   /usage                           Show session token totals and context usage                                       │
       │   /context                         Show context window and last-turn token breakdown                                 │
       │   /help                            Show available commands and shortcuts                                             │
