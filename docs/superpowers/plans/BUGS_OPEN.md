@@ -26,6 +26,10 @@ These come from the final review of follow-up batch 2 (`f0f4ce6..6bd984b`) plus 
 14. **Cleanup:**
     - `IMAGES_UNSUPPORTED_MESSAGE` (`client.ts`) and `IMAGES_UNSUPPORTED_NOTICE` (`PromptInput.tsx`) duplicate the same string.
     - The doc comment above `PromptImage` in `src/types/acp.ts` belongs to `PermissionContent`.
+15. **`ConfigPicker` overflows short terminals.** It has no height-aware windowing or scrolling, and its root box uses `flexShrink={0}` (`src/ui/ConfigPicker.tsx`).
+    - With many options (for example `/model` with about 10+ models) at 24 rows, the prompt box and status line are pushed off-screen while the picker is open. The frame is clipped, not garbled, and the prompt is disabled under the picker anyway.
+    - Below about 18 rows even `/color` clips the prompt and status line, and at 12–15 rows the picker itself is cut.
+    - Fix: window the option list to the available height, scroll with ↑/↓, and show "N more" indicators like the slash menu.
 
 ## Not yet verified
 - Nothing has been smoke-tested against a real `agy acp` in a real terminal. That includes the alternate screen, resize, mascot rendering, Ctrl+V on Wayland/X11, dragging files in, and the mouse wheel.
