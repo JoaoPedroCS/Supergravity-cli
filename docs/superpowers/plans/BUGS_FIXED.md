@@ -57,3 +57,16 @@ Each item has its commit, with one commit per fix. Open bugs are in `BUGS_OPEN.m
 Investigated only: **#28.** ACP session IDs match `agy --conversation <id>`, so `/native` is planned for v1.1.
 
 Reported only: **#21**, the command inventory. The table is not in the repo (see `PROJECT_SCOPE.md` → Deferred).
+
+## Batch 3 — Rename, Quota Used %, Mode Bar (`b301660`..`b385ff8`)
+| # | Task / fix | Commit |
+|---|---|---|
+| T1 | State directory migration (`anti-friction/` → `supergravity/`, non-destructive on conflict) and `config.json` store (`quotaEnabled`) | `b301660` |
+| T2 | Renamed project to Supergravity (`supergravity-cli` / `sgy`), ACP client identity, UI titles, and added `--help` / `--version` flags | `f988daf` |
+| T3 | Policy-safe `agy usage --json` quota prober with `% used` inversion, single-flight throttling, timeout/size caps, and `too_old`/`auth` handling | `c4891a8`, `94a6af3` |
+| T4 | Quota UI in `/quota [refresh\|on\|off]`, `/usage`, and `StatusLine` (`Gem N% · Claude N%`), plus probe disposal before `client.stop()` | `87caeac`, `a4c4b66` |
+| T5 | Permissions `<ModeBar />` below prompt input with `Shift+Tab` cycling via `session/set_config_option`; hidden while overlays are open | `e4346a2`, `4d4a3e9` |
+| T6 | Added `README.md`, synced `AGENTS.md` and `PROJECT_SCOPE.md`, and logged `ConfigPicker` short-terminal overflow in `BUGS_OPEN.md` (#15) | `25e7239`, `fced3bb`, `b385ff8` |
+
+Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see `PROJECT_SCOPE.md` → Deferred).
+Pending outside git: rename the GitHub repo `JoaoPedroCS/Anti-friction` → `Supergravity-cli` and update `git remote set-url origin`.
