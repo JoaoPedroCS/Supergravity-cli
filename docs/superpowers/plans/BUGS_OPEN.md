@@ -1,4 +1,4 @@
-# Anti-Friction — Open Bugs (to fix)
+# Supergravity — Open Bugs (to fix)
 
 These come from the final review of follow-up batch 2 (`f0f4ce6..6bd984b`) plus known gaps. Scope and decisions are in `PROJECT_SCOPE.md`; fixed bugs are in `BUGS_FIXED.md`.
 

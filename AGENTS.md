@@ -1,6 +1,6 @@
-# AGENTS.md — Anti-Friction
+# AGENTS.md — Supergravity
 
-A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI. It is an ACP client for Google's **unmodified** `agy acp`, talking over stdin/stdout JSON-RPC.
+A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli`, binaries `sgy` and `supergravity-cli`, formerly Anti-Friction). It is an ACP client for Google's **unmodified** `agy acp`, talking over stdin/stdout JSON-RPC.
 
 ## Read first
 - `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, decisions and the roadmap.
@@ -22,14 +22,19 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - **`src/cli.ts`:** flags, the agy version/auth gate, signal and exit handling, terminal restore.
 - **`src/acp/`:**
   - `client.ts`: `AcpClient` (parallel turns, crash recovery, shutdown, image capability).
+  - `quota.ts`: `QuotaManager`, runs `agy usage --json`.
   - `debug-log.ts`, `workspace.ts`.
 - **`src/store/`:**
   - `session-store.ts`: external store, turn timeline, badges.
   - `local-session-meta.ts`: `sessions.json`.
   - `session-title.ts`.
+  - `state-dir.ts`: `supergravity/` state dir, one-time migration from `anti-friction/`.
+  - `local-config.ts`: `config.json` (e.g. `/quota off`).
 - **`src/ui/`:**
   - `App.tsx` (root, layout, Ctrl+C) and `PromptInput.tsx` (editing, slash menu, image chips).
   - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`.
+  - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
+  - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.
   - `slash-commands.ts`, `terminal.ts`.
 - **`src/input/`:** `clipboard.ts` (wl-paste/xclip), `image-path.ts` (pasted paths).
 - **`src/mascot/`:** `Mascot.tsx` and the generated sprites.
@@ -44,7 +49,8 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - **History:**
   - Never delete agy's disk history.
   - Crash recovery never reloads closed sessions.
-- **Debug log:** off by default. When on, it goes in the XDG state dir, created 0600 with `O_EXCL`.
+- **Quota is policy-safe:** use only `agy usage --json` (agy 1.5.22+) with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`. Never read agy tokens, the keyring or `~/.gemini/antigravity*`. 30 s timeout, 1 MiB cap, one in-flight probe, 5-min background cadence (1-min floor after a turn), `/quota off` opt-out.
+- **Debug log:** off by default. When on, it goes in the XDG state dir `supergravity/` (`SUPERGRAVITY_DEBUG=1`; `ANTI_FRICTION_DEBUG` is a legacy fallback), created 0600 with `O_EXCL`.
 - **Terminal restore:** every exit path restores the terminal:
   - primary screen
   - cursor

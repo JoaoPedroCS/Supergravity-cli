@@ -1,9 +1,9 @@
-# Anti-Friction — Scope & Decisions
+# Supergravity — Scope & Decisions
 
 This is the source of truth for what the app is and why it behaves the way it does. It merges the original scope, the design spec (2026-12-04), the implementation plan (2026-12-05) and the follow-up batches. When an older decision was later changed, only the current behavior is listed here. The previous files are in git history.
 
 ## What it is
-Anti-Friction is a Claude Code-style TUI that talks to Google's **unmodified** `agy acp` (Antigravity CLI v1.5.0 or later) over stdin/stdout JSON-RPC.
+Supergravity (npm `supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerly Anti-Friction) is a Claude Code-style TUI that talks to Google's **unmodified** `agy acp` (Antigravity CLI v1.5.0 or later) over stdin/stdout JSON-RPC.
 - **What it adds:** keyboard-first pickers and approvals, a reactive pixel genie, parallel background sessions, token and context visibility, and images.
 - **What it leaves alone:** agy's agent loop, prompts, auth, tools and token usage.
 
@@ -31,7 +31,7 @@ Anti-Friction is a Claude Code-style TUI that talks to Google's **unmodified** `
   - Mutate agy's disk history.
   - Serialize parallel sessions behind a global lock.
 
-## Verified agy acp baseline (v1.5.20)
+## Verified agy acp baseline (v1.5.25)
 - **`initialize` capabilities:**
   - `loadSession`.
   - `sessionCapabilities` covering resume, close, load, list and additionalDirectories.
@@ -54,7 +54,7 @@ Anti-Friction is a Claude Code-style TUI that talks to Google's **unmodified** `
   3. It streams the numbered choices as plain text.
   4. It ends the turn with `end_turn`.
 - **ACP session IDs match `agy --conversation <id>`** (checked for #28).
-- **Native-TUI-only commands:** `/model` and `/mode` are not advertised over ACP. Account quota is not exposed over ACP or the CLI.
+- **Native-TUI-only commands:** `/model` and `/mode` are not advertised over ACP. Account quota is not exposed over ACP, but agy 1.5.22+ has the first-party `agy usage --json` (verified on v1.5.25), which the quota feature uses.
 
 ## Architecture decision
 **Approach A** is used: one `agy acp` process shared by all sessions, multiplexed by `sessionId`, with an external `SessionStore` (a `Map`) kept outside React.
@@ -80,9 +80,15 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Clearing the input does not count toward exiting.
   - Esc cancels a running turn.
 - **Debug log:**
-  - Off by default; turned on with `--debug` or `ANTI_FRICTION_DEBUG=1`.
-  - Written to `$XDG_STATE_HOME/anti-friction/`, falling back to `~/.local/state/anti-friction/`. The directory is 0700 and each file is created 0600 with `O_EXCL`, with no chmod afterwards and no reuse of an existing file.
+  - Off by default; turned on with `--debug` or `SUPERGRAVITY_DEBUG=1` (`ANTI_FRICTION_DEBUG=1` still read as a fallback for one release).
+  - Written to `$XDG_STATE_HOME/supergravity/`, falling back to `~/.local/state/supergravity/`. The old `anti-friction/` directory is migrated once automatically and never deleted; if both exist, `supergravity/` is left untouched. The directory is 0700 and each file is created 0600 with `O_EXCL`, with no chmod afterwards and no reuse of an existing file.
   - The log path is printed to stderr at startup.
+- **Quota (`% used`):**
+  - Runs only `agy usage --json` (agy 1.5.22+), never reading agy tokens or files. Env `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `BROWSER=false`; 30 s timeout, 1 MiB cap, one in-flight probe, 5-min background cadence (1-min floor after a turn).
+  - Shows `% used` (= 100 - remaining) for Gemini and Claude/GPT in `/quota [refresh|on|off]`, the `/usage` quota block and the StatusLine segment `Gem N% · Claude N%`. Unused buckets show `0% used (not started)`; invalid fractions are rejected.
+  - StatusLine colors: yellow at >= 80% used, red at >= 95%, dim when older than 10 min. agy older than 1.5.22 is classified `too_old`: `/quota` says to run `agy update`, polling stops and the StatusLine shows nothing.
+  - `/quota off` disables probing (stored in `config.json`).
+- **Mode bar:** `<ModeBar />` sits under the prompt input; `Shift+Tab` cycles agy's permission modes via `session/set_config_option` (no prompt overhead, guarded against overlapping requests). It is hidden while a picker, modal or switcher is open, so bottom chrome is 5 rows normally and 4 with an overlay.
 - **Statuses and badges:**
 
   | Status | Badge |
@@ -137,7 +143,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - agy's disk history is never deleted.
 - **Session names and colors:**
   - The title comes from agy; otherwise it is the first ~40 characters of the first prompt, otherwise a dim "New session". Raw UUIDs are never shown.
-  - `/rename` and `/color` are stored only locally, in `$XDG_STATE_HOME/anti-friction/sessions.json` (0700 directory, 0600 file, written atomically).
+  - `/rename` and `/color` are stored only locally, in `$XDG_STATE_HOME/supergravity/sessions.json` (0700 directory, 0600 file, written atomically).
 - **Images:**
   - Ctrl+V reads a PNG with `wl-paste`, or with `xclip` on X11.
   - A paste that is a single path to a `.png`, `.jpg`, `.jpeg` or `.webp` file is attached too. The path can be absolute or start with `~/`, `./`, `../` or `file://`, and may be quoted or backslash-escaped.
@@ -155,6 +161,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
 | A typed command with no arguments (e.g. `/compact`) is sent on the first Enter | Avoids pressing Enter twice | — |
 
 ## Deferred / roadmap
+- #57: scan agy's local `conversations/` files for quota or usage data. Deferred on purpose; it would mean reading agy's private files, which the policy-safe quota invariant forbids.
 - `@` file mentions (`embeddedContext`), "show all projects" and a custom-directory picker for sessions.
 - `/native` (v1.1):
   1. `session/close` the active session.

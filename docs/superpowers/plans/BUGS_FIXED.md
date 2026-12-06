@@ -1,4 +1,4 @@
-# Anti-Friction — Bugs We Fixed (history)
+# Supergravity — Bugs We Fixed (history)
 
 Each item has its commit, with one commit per fix. Open bugs are in `BUGS_OPEN.md`.
 
