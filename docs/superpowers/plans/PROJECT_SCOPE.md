@@ -39,7 +39,7 @@ Supergravity (npm `supergravity-cli`, binaries `sgy` and `supergravity-cli`; for
 - **`session/new` returns:**
   - models (`availableModels`, `currentModelId`).
   - modes (`default`, `accept-edits`, `auto`, `plan`).
-  - configOptions (`model`, `thought_level` from low to xhigh, `mode`).
+  - configOptions (`model`, `thought_level` from low to xhigh, `mode`). On `agy v1.5.25`, `configOptions[id="model"]` lists 8 clean base models (including 3 Orchestrator presets: Neon, Carbon, Argon) while `models.availableModels` lists the expanded `(model, effort)` combinations; switching to an Orchestrator preset omits `thought_level` from `configOptions` (no separate Planner/Executor controls are exposed over ACP).
   - It then emits `available_commands_update` and `usage_update`.
 - **Parallel turns stream in parallel in one shared process.**
 
@@ -129,10 +129,14 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - ← on an empty input opens the Home screen.
 - **Slash commands never leak to the model:**
   - Text starting with `/` goes to agy only if agy advertised that command.
-  - Local commands: `/clear` (same as `/new`), `/model`, `/mode`, `/thought`, `/usage`, `/context`, `/help`, `/rename <name>`, `/resume [text]` and `/color [name]`.
+  - Local commands: `/clear` (same as `/new`), `/model`, `/mode`, `/thought`, `/effort` (alias for `/thought`), `/usage`, `/context`, `/help`, `/rename <name>`, `/resume [text]`, `/color [name]`, and `/quota`.
   - Anything else shows "Unknown command: /x".
   - In the slash menu, Enter on a no-argument command runs it, Enter on a command with arguments inserts `/cmd `, and Tab completes. The menu has fixed columns and shows at most 8 rows.
-- **Pickers:** `/model` uses `session/set_model`. `/mode` and `/thought` use `session/set_config_option`. If a change fails, a banner shows the error and the session is not marked as an error.
+- **Pickers:**
+  - `/model` opens `<ModelPicker />`: a height-aware windowed vertical model list (`↑`/`↓`, `↑ N more` / `↓ N more`, condensed chrome on short 12–16 row terminals) with concise official model use-cases, an inline horizontal `<EffortBar />` (`←`/`→` for models supporting effort, `"Effort: fixed by model"` for Orchestrator presets), and an inline cache-invalidation confirmation (`Enter`/`y` confirm, `Esc`/`n` back) when switching models in a session with history. Uses `session/set_model` and `session/set_config_option`.
+  - `/effort` and `/thought` open the horizontal `<EffortPicker />`: shows the active model name, model-supported levels only (with sourced Gemini/Claude descriptions and default markers), `←`/`→` painted `<EffortBar />`, `Enter` to apply to the current session only, and `s` to apply and save `defaultEffort` in `config.json` (applied at startup to the initial session when supported by its model). For fixed-effort models such as Orchestrator, explains that effort cannot be changed and points to `/model`.
+  - `/mode` and `/color` open `<ConfigPicker />` with height-aware windowing (`↑`/`↓`, `↑ N more` / `↓ N more`, condensed chrome on short terminals). `/mode` uses `session/set_config_option`.
+  - If a model or config change fails, a banner shows the error and the session is not marked as an error.
 - **Permission modal:**
   - Shows agy's own options.
   - Shows the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable. Nothing is truncated.
