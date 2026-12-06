@@ -69,9 +69,8 @@ Reported only: **#21**, the command inventory. The table is not in the repo (see
 | T6 | Added `README.md`, synced `AGENTS.md` and `PROJECT_SCOPE.md`, and logged `ConfigPicker` short-terminal overflow in `BUGS_OPEN.md` (then #15, now #2) | `25e7239`, `fced3bb`, `b385ff8` |
 
 Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see `PROJECT_SCOPE.md` → Deferred).
-Pending outside git: rename the GitHub repo `JoaoPedroCS/Anti-friction` → `Supergravity-cli` and update `git remote set-url origin`.
 
-## Batch 4 — Speed, Clean Status Bar & Open Bugs (`f0ad599`..`bcdab63`)
+## Batch 4 — Speed, Clean Status Bar & Open Bugs (`f0ad599`..`0d7045d`)
 | # | Task / fix | Commit |
 |---|---|---|
 | T1 | Faster startup and rendering: parallel startup checks, `QuotaManager` started alongside `client.start()` and hydrated from `quota-cache.json`, `ChatStream` link options memoized so streaming no longer re-renders the whole transcript, and no badge timers when badges did not change | `f0ad599` |
@@ -91,5 +90,6 @@ Pending outside git: rename the GitHub repo `JoaoPedroCS/Anti-friction` → `Sup
 | old #12 | Two instances overwrote each other's `sessions.json`; it is now read-merge-write | `e6b3db1` |
 | old #13 | A failed close could leave Home stuck on `loadingPast`; it is now reset and past sessions refreshed | `e6b3db1` |
 | review | Final-review follow-ups: `/context` and `/usage` show an `Auto-compact (<window>K): N%` line matching the status bar; a late clipboard read after Ctrl+C on an empty input is dropped; a failed close refreshes past sessions; submitting with no session shows "No active session"; Forward Delete in the AskQuestion "Other" field is a no-op | `bcdab63` |
+| review | Post-push review fixes: `/usage` now reads fresh quota state after parallel startup probe; tighter `quota-cache.json` validation (`buckets.length > 0` and `[0, 1]` fractions); omit `Auto-compact (0K)` in `/usage` when `size <= 0`; dead fallback removed in `PromptInput`; no trailing space on empty text chunk after image; `redactDebugPayload(undefined)` safe | `0d7045d` |
 
 "old #N" is the number in the former `BUGS_OPEN.md` list. Roadmap items 4.1–4.3 are covered by the rows above.

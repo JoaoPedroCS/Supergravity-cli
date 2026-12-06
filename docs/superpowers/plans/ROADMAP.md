@@ -21,7 +21,7 @@ Single source of truth for upcoming work, reconciling the previous `Next_Improve
 
 ### Batch 3
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-3--rename-quota-used--mode-bar-b301660b385ff8):
-- **Rename to Supergravity:** npm `supergravity-cli`, binaries `sgy` + `supergravity-cli`, UI title `Supergravity`, state dir `$XDG_STATE_HOME/supergravity/` with one-time non-destructive migration from `anti-friction/`, `SUPERGRAVITY_DEBUG=1` (with `ANTI_FRICTION_DEBUG=1` fallback), README & docs. *(Outside git: rename GitHub repo `JoaoPedroCS/Anti-friction` → `Supergravity-cli` and update `git remote set-url origin`.)*
+- **Rename to Supergravity:** npm `supergravity-cli`, GitHub repo `JoaoPedroCS/Supergravity-cli`, binaries `sgy` + `supergravity-cli`, UI title `Supergravity`, state dir `$XDG_STATE_HOME/supergravity/` with one-time non-destructive migration from `anti-friction/`, `SUPERGRAVITY_DEBUG=1` (with `ANTI_FRICTION_DEBUG=1` fallback), README & docs.
 - **Account quota core:** Policy-safe `agy usage --json` prober showing `% used` for both Gemini and Claude/GPT models in `/quota`, `/usage`, and `StatusLine`.
 - **Permissions mode bar:** `<ModeBar />` directly below the prompt box with `Shift+Tab` cycling.
 
@@ -53,6 +53,10 @@ All interactive overlay panels and model/effort configuration surfaces, built wi
 | `xhigh` ("Extra") | Extra-high reasoning, only on models that offer it | Deeper reasoning at higher token spend; long-running agentic and coding work |
 | `max` | Highest reasoning budget, only on models that offer it | Hardest problems; diminishing returns and prone to overthinking |
 
+- **Token-use indicator per level:** show how much each level changes token spend, from two labeled sources only:
+  - **Official wording**, always shown when published. Claude API docs: `low` "Significant token savings with some capability reduction", `medium` "moderate token savings", `high` "Spends as many tokens as the task needs", `max` "no constraints on token spending". agy publishes no token wording per level.
+  - **Measured multiplier from your own sessions**, e.g. `≈1.9× vs medium · your last 12 turns`. It is computed from Supergravity's own `stats.json` (see 5.4), so every turn record must store the effort level alongside the model and its ACP-reported tokens. Compare the same model only. Show it only once both levels have ≥ 5 recorded turns; otherwise show `not enough data yet`. Always label it as measured, never as official.
+  - **Why it's measured locally:** research on 2026-12-06 found **no official numeric multiplier** in the Claude effort docs, the Claude Code model-config docs, the agy `/effort` docs, or the Antigravity models page. Claude Code's `/model` slider shows level names only. The `2–3×` / `5–8×` figures online come from third-party blogs and disagree with each other, so we never show them. If Anthropic or Google publish figures later, show them as the official value next to the measured one.
 - **Defaults:** agy Gemini 4 Neon defaults to `medium`; Claude Opus 5.5 and Haiku 5.5 default to `medium`, other Claude models to `high`.
 - **Official sources:** [agy /effort](https://antigravity.google/docs/cli/commands/effort/) · [Antigravity models](https://antigravity.google/docs/models) · [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort) · [Claude Code model config](https://code.claude.com/docs/en/model-config)
 
@@ -77,7 +81,7 @@ All interactive overlay panels and model/effort configuration surfaces, built wi
     - Saved default effort.
     - **Session header placement (`stickyHeader`):** choose between **pinned** at the top above the chat (current behavior) or **scroll with chat** (rendered at the top of the scrollable transcript so the mascot/path/model header scrolls up behind the conversation text and gives the full terminal height to messages).
   - **Usage:** full Gemini + Claude/GPT `% used` quota view with refresh (`r`), replacing chat-spam `[system]` messages for `/usage` and `/quota`.
-  - **Stats:** year activity heatmap, favorite model, total tokens, sessions, active days, streaks, input/output/cache tokens, and a "tokens per day" chart per model (All time / 7d / 30d), powered by Supergravity's own policy-safe `$XDG_STATE_HOME/supergravity/stats.json`.
+  - **Stats:** year activity heatmap, favorite model, total tokens, sessions, active days, streaks, input/output/cache tokens, and a "tokens per day" chart per model (All time / 7d / 30d), powered by Supergravity's own policy-safe `$XDG_STATE_HOME/supergravity/stats.json`. Each turn record stores model, effort and ACP-reported tokens, which also feeds the measured effort multiplier in 5.1.
 
 ---
 
@@ -127,3 +131,10 @@ Cohesive visual identity applied once across all finished views and panels.
 
 ### 7.3 Themed thinking animations *(Look & Feel #7)*
 - Replace the static `"◆ Thinking..."` line with subtle, lively thinking animations tinted with the active model's theme color.
+
+### 7.4 Highlighted user messages *(user request, 2026-12-06)*
+- Make your own messages stand out from agy's replies, like messaging apps do. Today a user entry is only a bold green `>` followed by plain text (`ChatStream.tsx`, `entry.role === "user"`).
+- **Left accent bar:** a solid vertical bar (`▌` or an Ink left-only border) in the highlight color, running down **every wrapped line** of the message, including image chips and multi-line pastes. It replaces the `>` marker.
+- **Text emphasis:** brighter or bold message text, optionally with a subtle background tint behind the message block. The tint must stay readable in both light and dark terminals, and no tint when color is unsupported or `NO_COLOR` is set.
+- **Color:** the active model's theme color from 7.1, falling back to agy blue for unknown models.
+- **Constraints:** no extra horizontal overflow (the bar counts toward the wrap width); agy's replies, `[system]` lines and tool output keep their current look, so the contrast comes from your messages only. Applies to resumed history as well as live turns.
