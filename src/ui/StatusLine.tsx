@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useStdout } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import { formatStatusLineQuota } from "./quota-format.js";
-import type { ContextUsage, TurnUsage } from "../types/acp.js";
+import type { ContextUsage } from "../types/acp.js";
 
 export const STATUS_HINT_INTERVAL_MS = 6000;
 
@@ -13,8 +13,6 @@ export const STATUS_HINTS: readonly string[] = [
 ];
 
 export interface StatusLineProps {
-  /** Accepted for caller compatibility; no longer rendered. */
-  turnUsage?: TurnUsage | null;
   contextUsage: ContextUsage | null;
   /** Active model id, used to pick the quota pool to show. */
   modelId?: string;

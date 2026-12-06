@@ -325,8 +325,9 @@ function SessionSwitcherOverlay({
         })
         .catch((error) => {
           if (mountedRef.current) {
-            // The seq bump above may have orphaned an in-flight list; settle the spinner.
-            setLoadingPast(false);
+            // The seq bump above may have orphaned an in-flight list; reconcile it
+            // (refreshPastSessions also settles loadingPast).
+            void refreshPastSessions();
           }
           onError(`Failed to close session: ${formatError(error)}`);
         });
@@ -536,6 +537,7 @@ export function App({
       }
 
       if (!activeSessionId || !activeSession) {
+        setBannerError("No active session");
         return;
       }
       setBannerError(null);

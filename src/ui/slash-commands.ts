@@ -1,6 +1,10 @@
 import type { AvailableCommand, SessionState } from "../types/acp.js";
 import type { QuotaViewState } from "../acp/quota.js";
-import { formatTokenCount } from "./StatusLine.js";
+import {
+  AUTO_COMPACT_WINDOW_TOKENS,
+  computeAutoCompactPercent,
+  formatTokenCount,
+} from "./StatusLine.js";
 import { formatQuotaReport } from "./quota-format.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
@@ -67,6 +71,7 @@ export function formatUsageText(
     lines.push(
       `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`,
     );
+    lines.push(formatAutoCompactLine(session.contextUsage));
   } else {
     lines.push("Context window: —");
   }
@@ -77,6 +82,12 @@ export function formatUsageText(
     lines.push("Account quota: not available (run /quota for details).");
   }
   return lines.join("\n");
+}
+
+/** Auto-compact line matching the status bar `Ctx:` percentage. */
+function formatAutoCompactLine(contextUsage: { used: number; size: number }): string {
+  const window = Math.min(contextUsage.size, AUTO_COMPACT_WINDOW_TOKENS);
+  return `Auto-compact (${Math.round(window / 1000)}K): ${computeAutoCompactPercent(contextUsage)}%`;
 }
 
 function formatExactTokens(count: number): string {
@@ -97,6 +108,7 @@ export function formatContextText(session: SessionState): string {
     lines.push(
       `Context window: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${pct}%)`,
     );
+    lines.push(formatAutoCompactLine(session.contextUsage));
   } else {
     lines.push("Context window: not yet reported by agent");
   }

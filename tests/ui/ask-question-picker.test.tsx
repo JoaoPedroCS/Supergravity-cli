@@ -160,6 +160,32 @@ describe("AskQuestionPicker", () => {
     expect(onSubmit).toHaveBeenCalledWith("Purple");
   });
 
+  it("treats forward Delete as a no-op in the Other field while Backspace deletes", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question: "Pick", options: ["Red", "Blue"] }],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    const write = async (s: string) => {
+      await act(async () => {
+        instance.stdin.write(s);
+      });
+    };
+    await write("\u001b[B");
+    await write("\u001b[B");
+    await write("\r");
+    await write("Purple");
+    await write("\u001b[3~"); // forward Delete
+    await write("\r");
+    expect(onSubmit).toHaveBeenCalledWith("Purple");
+  });
+
   it("calls onDismiss when Esc is pressed", async () => {
     const questions: AskQuestionItem[] = [
       {

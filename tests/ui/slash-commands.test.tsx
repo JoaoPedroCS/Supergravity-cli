@@ -326,6 +326,7 @@ describe("/usage (#20)", () => {
     expect(text).toContain("1.2k cached");
     expect(text).toContain("150 thought");
     expect(text).toContain("25k / 100k (25%)");
+    expect(text).toContain("Auto-compact (100K): 25%");
     expect(text.toLowerCase()).toContain("quota");
   });
 });
@@ -805,6 +806,16 @@ describe("/resume (#35)", () => {
   });
 });
 
+describe("formatContextText auto-compact line", () => {
+  it("uses the 400K window for large model windows", () => {
+    const text = formatContextText(
+      makeSession({ contextUsage: { used: 40000, size: 1048576 } }),
+    );
+    expect(text).toContain("40,000 / 1,048,576 tokens (3.8%)");
+    expect(text).toContain("Auto-compact (400K): 10%");
+  });
+});
+
 describe("formatContextText (#37)", () => {
   it("formats context window tokens/% and full last-turn in/out/thought/cached breakdown including cached read/write", () => {
     const session = makeSession({
@@ -821,6 +832,7 @@ describe("formatContextText (#37)", () => {
 
     const text = formatContextText(session);
     expect(text).toContain("Context window: 12,500 / 200,000 tokens (6.3%)");
+    expect(text).toContain("Auto-compact (200K): 6%");
     expect(text).toContain("Last turn:");
     expect(text).toContain("1,500 in");
     expect(text).toContain("350 out");

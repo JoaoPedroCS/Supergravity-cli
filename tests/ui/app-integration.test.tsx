@@ -1311,6 +1311,21 @@ describe("App image attachments with slash-looking text", () => {
     expect(readClipboardImage).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("Images aren't supported by this agy version");
   });
+
+  it("shows an error instead of silently dropping a plain submit on the no-session screen", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const client = makeMockClient();
+    const instance = await renderApp(store, client);
+    await act(async () => {
+      instance.stdin.write("hello");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("No active session");
+  });
+
 });
 
 describe("double Ctrl+C to exit", () => {
@@ -1514,7 +1529,10 @@ describe("failed close recovery (#13)", () => {
     store.setActiveSession("s-1");
     const listSessions = vi
       .fn<AcpClientLike["listSessions"]>()
-      .mockImplementation(() => new Promise(() => {})); // initial list never settles
+      .mockImplementationOnce(() => new Promise(() => {})) // initial list never settles
+      .mockResolvedValue([
+        { sessionId: "p-1", cwd: "/workspace/app", title: "Zzz past one" },
+      ] as Awaited<ReturnType<AcpClientLike["listSessions"]>>);
     const closeSession = vi
       .fn<AcpClientLike["closeSession"]>()
       .mockRejectedValue(new Error("boom"));
@@ -1552,6 +1570,7 @@ describe("failed close recovery (#13)", () => {
     // A filter with no matches shows the loading placeholder only while loadingPast is true.
     const frame = instance.lastFrame() ?? "";
     expect(frame).not.toContain("Loading past sessions");
-    expect(frame).toContain("No past sessions matching");
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    expect(frame).toContain("Zzz past one");
   });
 });

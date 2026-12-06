@@ -269,6 +269,24 @@ describe("PromptInput clipboard races and empty paste", () => {
     expect(instance.lastFrame()).not.toContain("[Image #1]");
   });
 
+  it("drops a late clipboard read when clear() is called on an empty input", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, type } = await renderInput({ readClipboardImage, ref });
+    await type(CTRL_V);
+    let cleared = true;
+    await act(async () => {
+      cleared = ref.current!.clear();
+    });
+    expect(cleared).toBe(false);
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
   it("drops a late clipboard read after the prompt was submitted", async () => {
     const d = deferred();
     const readClipboardImage = vi.fn(() => d.promise);

@@ -111,7 +111,12 @@ export function AskQuestionPicker({
         return;
       }
 
-      if (key.backspace || key.delete) {
+      if (key.delete) {
+        // No cursor in this field: forward Delete has nothing to delete.
+        return;
+      }
+
+      if (key.backspace) {
         setOtherText((prev) => prev.slice(0, -1));
         return;
       }

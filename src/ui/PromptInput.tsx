@@ -311,6 +311,8 @@ export function PromptInput({
     ref,
     () => ({
       clear: () => {
+        // Invalidate any in-flight clipboard read even when there is nothing to clear.
+        clipboardGenRef.current += 1;
         const current = stateRef.current;
         if (current.value.length === 0 && current.images.length === 0) {
           return false;
