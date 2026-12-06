@@ -95,5 +95,6 @@ describe("debug-log", () => {
     expect(redactDebugPayload(payload)).toEqual({
       prompt: [{ type: "image", mimeType: "image/png", data: "[4000 chars base64 omitted]" }],
     });
+    expect(redactDebugPayload(undefined)).toBeUndefined();
   });
 });

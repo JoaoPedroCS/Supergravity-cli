@@ -410,6 +410,31 @@ describe("quota cache", () => {
         ],
       }),
     ],
+    [
+      "empty group buckets",
+      JSON.stringify({
+        fetchedAt: 1,
+        groups: [{ name: "Gemini", buckets: [] }],
+      }),
+    ],
+    [
+      "out-of-range remainingFraction",
+      JSON.stringify({
+        fetchedAt: 1,
+        groups: [
+          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], remainingFraction: 1.5 }] },
+        ],
+      }),
+    ],
+    [
+      "negative usedFraction",
+      JSON.stringify({
+        fetchedAt: 1,
+        groups: [
+          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedFraction: -0.1 }] },
+        ],
+      }),
+    ],
   ])("loads null for %s", (_name, content) => {
     if (content !== null) {
       fs.mkdirSync(path.dirname(file), { recursive: true });

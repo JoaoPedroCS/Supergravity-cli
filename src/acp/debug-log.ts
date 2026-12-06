@@ -45,7 +45,8 @@ function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {
  * logs stay small and never hold image bytes. The input is not mutated.
  */
 export function redactDebugPayload(payload: unknown): unknown {
-  return JSON.parse(JSON.stringify(payload, imageDataReplacer)) as unknown;
+  const serialized = JSON.stringify(payload, imageDataReplacer);
+  return serialized === undefined ? undefined : (JSON.parse(serialized) as unknown);
 }
 
 function imageDataReplacer(_key: string, value: unknown): unknown {

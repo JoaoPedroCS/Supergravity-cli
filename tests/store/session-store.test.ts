@@ -830,4 +830,24 @@ describe("user_message_chunk image replay", () => {
     const user = store.getSession("s-img2")!.entries.find((e) => e.role === "user");
     expect(user?.text).toBe("[Image #1] explain this");
   });
+
+  it("does not append a trailing space for an empty text chunk after an image", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-img3"));
+    store.setActiveSession("s-img3");
+    store.applySessionUpdate("s-img3", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "image", data: "AAAA", mimeType: "image/png" },
+    });
+    store.applySessionUpdate("s-img3", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "" },
+    });
+    store.applySessionUpdate("s-img3", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "ok" },
+    });
+    const user = store.getSession("s-img3")!.entries.find((e) => e.role === "user");
+    expect(user?.text).toBe("[Image #1]");
+  });
 });

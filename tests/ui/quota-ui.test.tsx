@@ -358,6 +358,16 @@ describe("App quota commands", () => {
     expect(old.lastSystem()).toContain("agy 1.5.22");
   });
 
+  it("/usage shows the fresh snapshot after quota resolves post-mount without session changes", async () => {
+    const t = await setup(makeState({ snapshot: null, loading: true }));
+    await act(async () => {
+      t.fake.set(makeState({}, Date.now()));
+    });
+    await t.run("/usage");
+    expect(t.lastSystem()).toContain("5h: 2% used");
+    expect(t.lastSystem()).not.toContain("Checking account quota");
+  });
+
   it("notifies the manager when a turn completes", async () => {
     const t = await setup(makeState({}, Date.now()));
     await act(async () => {

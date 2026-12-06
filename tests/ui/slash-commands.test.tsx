@@ -7,7 +7,7 @@ import { cleanup, render } from "ink-testing-library";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
-import { formatContextText } from "../../src/ui/slash-commands.js";
+import { formatContextText, formatUsageText } from "../../src/ui/slash-commands.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 (
@@ -813,6 +813,13 @@ describe("formatContextText auto-compact line", () => {
     );
     expect(text).toContain("40,000 / 1,048,576 tokens (3.8%)");
     expect(text).toContain("Auto-compact (400K): 10%");
+  });
+
+  it("omits the Auto-compact line in formatUsageText when contextUsage.size <= 0", () => {
+    const text = formatUsageText(
+      makeSession({ contextUsage: { used: 100, size: 0 } }),
+    );
+    expect(text).not.toContain("Auto-compact");
   });
 });
 

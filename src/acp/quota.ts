@@ -240,8 +240,12 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   return { promise, abort: () => stop({ ok: false, error: "error" }) };
 }
 
-function isFraction(value: unknown): value is number {
+function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function isUnitFraction(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 1;
 }
 
 function isValidCachedBucket(value: unknown): value is QuotaBucket {
@@ -250,9 +254,9 @@ function isValidCachedBucket(value: unknown): value is QuotaBucket {
     typeof value.id === "string" &&
     typeof value.window === "string" &&
     (value.name === undefined || typeof value.name === "string") &&
-    isFraction(value.remainingFraction) &&
-    isFraction(value.usedFraction) &&
-    isFraction(value.usedPercent) &&
+    isUnitFraction(value.remainingFraction) &&
+    isUnitFraction(value.usedFraction) &&
+    isFiniteNumber(value.usedPercent) &&
     value.usedPercent >= 0 &&
     value.usedPercent <= 100 &&
     (value.resetTime === null || typeof value.resetTime === "string")
@@ -269,11 +273,15 @@ export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null 
   }
   if (!isRecord(parsed)) return null;
   const { fetchedAt, groups } = parsed;
-  if (!isFraction(fetchedAt) || fetchedAt <= 0) return null;
+  if (!isFiniteNumber(fetchedAt) || fetchedAt <= 0) return null;
   if (!Array.isArray(groups) || groups.length === 0) return null;
   for (const group of groups) {
     if (!isRecord(group) || typeof group.name !== "string") return null;
-    if (!Array.isArray(group.buckets) || !group.buckets.every(isValidCachedBucket)) {
+    if (
+      !Array.isArray(group.buckets) ||
+      group.buckets.length === 0 ||
+      !group.buckets.every(isValidCachedBucket)
+    ) {
       return null;
     }
   }

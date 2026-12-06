@@ -565,7 +565,7 @@ export function App({
         if (slash.name === "usage") {
           store.appendSystemMessage(
             activeSessionId,
-            formatUsageText(activeSession, quotaState),
+            formatUsageText(activeSession, quotaManager?.getState() ?? quotaState),
           );
           return;
         }
@@ -681,7 +681,16 @@ export function App({
         setBannerError(`Failed to send prompt: ${formatError(error)}`);
       });
     },
-    [client, store, activeSession, activeSessionId, isTurnRunning, workspaceRoot],
+    [
+      client,
+      store,
+      activeSession,
+      activeSessionId,
+      isTurnRunning,
+      workspaceRoot,
+      quotaManager,
+      quotaState,
+    ],
   );
 
   const handleCancelTurn = useCallback(() => {

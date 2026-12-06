@@ -71,7 +71,9 @@ export function formatUsageText(
     lines.push(
       `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`,
     );
-    lines.push(formatAutoCompactLine(session.contextUsage));
+    if (size > 0) {
+      lines.push(formatAutoCompactLine(session.contextUsage));
+    }
   } else {
     lines.push("Context window: —");
   }

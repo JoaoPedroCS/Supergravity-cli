@@ -362,12 +362,9 @@ export function PromptInput({
     } catch (error) {
       onAttachError?.(error instanceof Error ? error.message : String(error));
     }
-    if (image && imagesSupported) {
+    if (image) {
       commitState(attachImage(stateRef.current, image));
       return;
-    }
-    if (image) {
-      onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
     }
     commitState(insertAt(stateRef.current, text));
   };

@@ -674,7 +674,12 @@ export class SessionStore {
       }
       const { entries, turn } = this.prepareActiveTurn(session, "user");
       let appended = chunkText ?? "";
-      if (!isImage && /\[Image #\d+\]$/.test(turn.text) && !/^\s/.test(appended)) {
+      if (
+        !isImage &&
+        appended.length > 0 &&
+        /\[Image #\d+\]$/.test(turn.text) &&
+        !/^\s/.test(appended)
+      ) {
         appended = ` ${appended}`;
       }
       if (isImage) {
