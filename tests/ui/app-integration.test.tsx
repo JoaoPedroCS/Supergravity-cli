@@ -2135,4 +2135,336 @@ describe("<ModelPicker /> integration", () => {
     expect(client.setModel).not.toHaveBeenCalled();
     expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
   });
+
+  it("keeps PromptInput and StatusLine visible inside a 12-row terminal for /model (list, scroll, and confirmation)", async () => {
+    const availableModels = Array.from({ length: 12 }, (_, i) => ({
+      modelId: `model-${i}`,
+      name: `Model ${String(i).padStart(2, "0")}`,
+    }));
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "model-0",
+        availableModels,
+        modelThoughtLevels: Object.fromEntries(
+          availableModels.map((m) => [m.modelId, ["low", "medium", "high"]]),
+        ),
+        entries: [{ id: "u-1", role: "user", text: "Existing message", toolCalls: [] }],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 100,
+      rows: 12,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      lastFrame = stripVTControlCharacters(chunk.toString());
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          debug: true,
+          exitOnCtrlC: false,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      await act(async () => {
+        stdin.write("/model");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+
+      const openLines = lastFrame.split("\n");
+      expect(openLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toContain("Select Model");
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(lastFrame).toContain("Effort:");
+      expect(openLines[openLines.length - 1]).toContain("Ctx:");
+      expect(openLines[openLines.length - 2]).toMatch(/^╰─+╯$/);
+      expect(openLines[openLines.length - 3]).toContain("> ");
+
+      // Scroll down into the middle so both ↑ and ↓ appear inside 12 rows
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          stdin.write("\u001b[B");
+        });
+      }
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      const scrolledLines = lastFrame.split("\n");
+      expect(scrolledLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toMatch(/↑ \d+ more/);
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(scrolledLines[scrolledLines.length - 1]).toContain("Ctx:");
+      expect(scrolledLines[scrolledLines.length - 3]).toContain("> ");
+
+      // Enter mid-session confirmation on model-04 — still fits inside 12 rows
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      const confirmLines = lastFrame.split("\n");
+      expect(confirmLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame.toLowerCase()).toContain("uncached");
+      expect(confirmLines[confirmLines.length - 1]).toContain("Ctx:");
+      expect(confirmLines[confirmLines.length - 3]).toContain("> ");
+    } finally {
+      await act(async () => {
+        instance.unmount();
+        await instance.waitUntilExit().catch(() => {});
+      });
+    }
+  });
+
+  it("keeps PromptInput and StatusLine visible inside a 12-row terminal for /color and /mode", async () => {
+    const manyModes = Array.from({ length: 12 }, (_, i) => ({
+      id: `mode-${i}`,
+      name: `Mode ${String(i).padStart(2, "0")}`,
+    }));
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ modeId: "mode-0", availableModes: manyModes }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 100,
+      rows: 12,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      lastFrame = stripVTControlCharacters(chunk.toString());
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          debug: true,
+          exitOnCtrlC: false,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      await act(async () => {
+        stdin.write("/color");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+      const colorLines = lastFrame.split("\n");
+      expect(colorLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toContain("Select session color");
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(colorLines[colorLines.length - 1]).toContain("Ctx:");
+      expect(colorLines[colorLines.length - 3]).toContain("> ");
+
+      // Close /color, then open /mode with 12 options and scroll to middle
+      await act(async () => {
+        stdin.write("\u001b");
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      await act(async () => {
+        stdin.write("/mode");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+      await act(async () => {
+        stdin.write("\u001b[B");
+        stdin.write("\u001b[B");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      const modeLines = lastFrame.split("\n");
+      expect(modeLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toContain("Select Mode");
+      expect(lastFrame).toMatch(/↑ \d+ more/);
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(modeLines[modeLines.length - 1]).toContain("Ctx:");
+      expect(modeLines[modeLines.length - 3]).toContain("> ");
+    } finally {
+      await act(async () => {
+        instance.unmount();
+        await instance.waitUntilExit().catch(() => {});
+      });
+    }
+  });
+
+  it("surfaces setConfigOption error in banner when setModel succeeds but effort change rejects", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ],
+        thoughtLevel: "medium",
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+        modelThoughtLevels: {
+          "gemini-4-neon": ["low", "medium", "high"],
+          "claude-opus-5-5": ["low", "medium", "high"],
+        },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      setConfigOption: vi.fn(async () => {
+        throw new Error("effort rejected");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(client.setModel).toHaveBeenCalledWith("s-1", "claude-opus-5-5");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
+    expect(instance.lastFrame() ?? "").toContain("Failed to change thought_level: effort rejected");
+    expect(store.getSession("s-1")?.status).toBe("idle");
+  });
+
+  it("triggers mid-session guard when activeTurn is non-null (entries empty) and backs out cleanly on n and Esc", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ],
+        entries: [],
+        activeTurn: { id: "t-1", role: "user", text: "In flight prompt", toolCalls: [] },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
+
+    // Back out with 'n' -> stays in picker list
+    await act(async () => {
+      instance.stdin.write("n");
+    });
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+
+    // Re-enter confirmation and back out with Esc -> stays in picker list
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+
+    // Second Esc closes the picker without calling setModel
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("Select Model");
+  });
 });

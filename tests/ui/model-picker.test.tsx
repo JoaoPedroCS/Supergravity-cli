@@ -351,4 +351,37 @@ describe("ModelPicker", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it("collapses newlines in model descriptions so each model occupies strictly one row", async () => {
+    const session = makeSession({
+      modelId: "custom-multiline",
+      availableModels: [
+        {
+          modelId: "custom-multiline",
+          name: "Custom Multiline",
+          description: "First line\nSecond line\r\nThird line",
+        },
+        {
+          modelId: "bare-model",
+          name: "Bare Model",
+        },
+      ],
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toMatch(/^│ .*Custom Multiline.*First line Second line Third line.*│$/m);
+    expect(frame.split("\n")).toHaveLength(8);
+  });
 });

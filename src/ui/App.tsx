@@ -74,18 +74,6 @@ const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Minimum rows reserved for overlay pickers before falling back to compact header. */
 const MIN_OVERLAY_ROWS = 9;
 
-function computeMaxVisiblePickerItems(
-  itemCount: number,
-  budgetRows: number,
-  baseChromeRows: number,
-): number {
-  const unwindowedCap = Math.max(1, budgetRows - baseChromeRows);
-  if (itemCount <= unwindowedCap) {
-    return unwindowedCap;
-  }
-  return Math.max(1, budgetRows - baseChromeRows - 2);
-}
-
 export type AcpClientLike = Pick<
   AcpClient,
   | "createSession"
@@ -1021,26 +1009,8 @@ export function App({
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
   const overlayBudgetRows = Math.max(
-    0,
+    1,
     rows - headerRows - bottomChromeRows - bannerRows - exitNoticeRows,
-  );
-  const configPickerOptionCount =
-    activePicker === "mode"
-      ? activeSession.availableModes.length
-      : activePicker === "color"
-        ? SESSION_ACCENT_COLORS.length + 1
-        : activePicker === "thought_level"
-          ? activeSession.availableThoughtLevels.length
-          : activeSession.availableModels.length;
-  const maxVisibleModels = computeMaxVisiblePickerItems(
-    activeSession.availableModels.length,
-    overlayBudgetRows,
-    6,
-  );
-  const maxVisibleConfigOptions = computeMaxVisiblePickerItems(
-    configPickerOptionCount,
-    overlayBudgetRows,
-    4,
   );
   const permissionDetailRows = Math.max(
     3,
@@ -1102,7 +1072,7 @@ export function App({
           key="model"
           session={activeSession}
           hasHistory={hasMessages}
-          maxVisibleModels={maxVisibleModels}
+          maxHeightRows={overlayBudgetRows}
           onSelect={handleSelectModelAndEffort}
           onClose={handleClosePicker}
         />
@@ -1112,7 +1082,7 @@ export function App({
           kind={activePicker}
           session={activeSession}
           currentColor={activeAccentColor}
-          maxVisibleOptions={maxVisibleConfigOptions}
+          maxHeightRows={overlayBudgetRows}
           onSelectModel={handleSelectModelAndEffort}
           onSelectConfig={handleSelectConfig}
           onSelectColor={handleSelectColor}

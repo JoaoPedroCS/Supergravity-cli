@@ -8,7 +8,11 @@ import {
   getEffortLevelsForModel,
   getModelUseCase,
 } from "./effort-catalog.js";
-import { adjustScrollWindow } from "./slash-menu-layout.js";
+import {
+  adjustScrollWindow,
+  collapseWhitespace,
+  resolvePickerChromeLayout,
+} from "./slash-menu-layout.js";
 
 export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 
@@ -16,6 +20,8 @@ export interface ModelPickerProps {
   session: SessionState;
   hasHistory: boolean;
   maxVisibleModels?: number;
+  /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
+  maxHeightRows?: number;
   onSelect: (modelId: string, effort?: string) => void;
   onClose: () => void;
 }
@@ -52,11 +58,18 @@ export function ModelPicker({
   session,
   hasHistory,
   maxVisibleModels = DEFAULT_MAX_VISIBLE_MODELS,
+  maxHeightRows,
   onSelect,
   onClose,
 }: ModelPickerProps): React.JSX.Element {
   const models = session.availableModels;
-  const effectiveMaxVisible = Math.max(1, Math.floor(maxVisibleModels));
+  const layout = resolvePickerChromeLayout({
+    itemCount: models.length,
+    fallbackMaxVisible: maxVisibleModels,
+    maxHeightRows,
+    hasFooter: true,
+  });
+  const effectiveMaxVisible = layout.maxVisibleItems;
 
   const initialModelIndex = useMemo(() => {
     const idx = models.findIndex((m) => m.modelId === session.modelId);
@@ -196,61 +209,91 @@ export function ModelPicker({
       ? getEffortDescription(chosenEffort, focusedModel.modelId).label
       : null;
 
+  const confirmBudget =
+    maxHeightRows === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(maxHeightRows));
+  const showConfirmBorder = confirmBudget >= 6;
+  const showConfirmTitle = confirmBudget >= 4;
+  const showConfirmSpacers = confirmBudget >= 8;
+
+  const showOuterBorder = confirming ? showConfirmBorder : layout.showBorder;
+  const showHeaderRow = confirming ? showConfirmTitle : layout.showTitle;
+
+  const combinedIndicatorText = [
+    aboveCount > 0 ? `↑ ${aboveCount} more` : null,
+    belowCount > 0 ? `↓ ${belowCount} more` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
-      borderStyle="round"
-      borderColor={confirming ? "yellow" : "cyan"}
+      {...(showOuterBorder
+        ? { borderStyle: "round" as const, borderColor: confirming ? "yellow" : "cyan" }
+        : {})}
       paddingX={1}
       paddingY={0}
     >
-      <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Box flexShrink={0}>
-          <Text bold color={confirming ? "yellow" : "cyan"}>
-            {confirming ? "Switch Model?" : "Select Model"}
-          </Text>
+      {showHeaderRow ? (
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexShrink={0}>
+            <Text bold color={confirming ? "yellow" : "cyan"}>
+              {confirming ? "Switch Model?" : "Select Model"}
+            </Text>
+          </Box>
+          <Box flexShrink={1}>
+            <Text dimColor wrap="truncate">
+              {confirming
+                ? "Enter / y Confirm · Esc / n Back"
+                : "↑/↓ Model · ←/→ Effort · Enter Select · Esc Close"}
+            </Text>
+          </Box>
         </Box>
-        <Box flexShrink={1}>
-          <Text dimColor wrap="truncate">
-            {confirming
-              ? "Enter / y Confirm · Esc / n Back"
-              : "↑/↓ Model · ←/→ Effort · Enter Select · Esc Close"}
-          </Text>
-        </Box>
-      </Box>
+      ) : null}
 
       {confirming && focusedModel ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text color="yellow" bold wrap="truncate">
-            Switch to {focusedModel.name}
-            {chosenEffortLabel ? ` (${chosenEffortLabel} effort)` : ""}?
-          </Text>
-          <Text wrap="truncate">
-            Next reply re-reads history uncached and may consume more quota.
-          </Text>
-          <Box marginTop={1}>
-            <Text dimColor>Enter / y Confirm · Esc / n Back</Text>
+        <Box flexDirection="column" marginTop={showConfirmSpacers ? 1 : 0}>
+          {confirmBudget >= 3 ? (
+            <Text color="yellow" bold wrap="truncate">
+              Switch to {collapseWhitespace(focusedModel.name) || focusedModel.modelId}
+              {chosenEffortLabel ? ` (${chosenEffortLabel} effort)` : ""}?
+            </Text>
+          ) : null}
+          {confirmBudget >= 2 ? (
+            <Text wrap="truncate">
+              Next reply re-reads history uncached and may consume more quota.
+            </Text>
+          ) : null}
+          <Box marginTop={showConfirmSpacers ? 1 : 0}>
+            <Text dimColor wrap="truncate">
+              Enter / y Confirm · Esc / n Back
+            </Text>
           </Box>
         </Box>
       ) : models.length === 0 ? (
-        <Text dimColor>No models available.</Text>
+        <Text dimColor wrap="truncate">
+          No models available.
+        </Text>
       ) : (
         <>
-          <Box flexDirection="column" marginTop={1}>
-            {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
+          <Box flexDirection="column" marginTop={layout.showListSpacer ? 1 : 0}>
+            {layout.showIndicators && !layout.combineIndicators && aboveCount > 0 ? (
+              <Text dimColor wrap="truncate">{`↑ ${aboveCount} more`}</Text>
+            ) : null}
             {visibleModels.map((model, index) => {
               const actualIndex = effectiveWindowStart + index;
               const isSelected = actualIndex === clampedModelIndex;
               const isCurrent = model.modelId === session.modelId;
-              const useCase =
-                getModelUseCase(model.modelId) ?? (model.description?.trim() || null);
+              const modelName = collapseWhitespace(model.name) || model.modelId;
+              const rawUseCase = getModelUseCase(model.modelId) ?? model.description;
+              const useCase = rawUseCase ? collapseWhitespace(rawUseCase) : "";
 
               return (
                 <Box key={model.modelId} flexDirection="row" gap={1}>
                   <Box flexShrink={0}>
                     <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
-                      {isSelected ? "❯" : " "} {model.name}
+                      {isSelected ? "❯" : " "} {modelName}
                     </Text>
                   </Box>
                   {isCurrent ? (
@@ -268,12 +311,24 @@ export function ModelPicker({
                 </Box>
               );
             })}
-            {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
+            {layout.showIndicators && !layout.combineIndicators && belowCount > 0 ? (
+              <Text dimColor wrap="truncate">{`↓ ${belowCount} more`}</Text>
+            ) : null}
+            {layout.showIndicators && layout.combineIndicators && combinedIndicatorText ? (
+              <Text dimColor wrap="truncate">
+                {combinedIndicatorText}
+              </Text>
+            ) : null}
           </Box>
 
-          {focusedModel ? (
+          {layout.showFooter && focusedModel ? (
             levels.length > 0 ? (
-              <Box marginTop={1} flexDirection="row" gap={1}>
+              <Box
+                marginTop={layout.showFooterSpacer ? 1 : 0}
+                flexDirection="row"
+                gap={1}
+                overflow="hidden"
+              >
                 <Box flexShrink={0}>
                   <Text dimColor>Effort:</Text>
                 </Box>
@@ -290,8 +345,10 @@ export function ModelPicker({
                 />
               </Box>
             ) : (
-              <Box marginTop={1}>
-                <Text dimColor>Effort: fixed by model</Text>
+              <Box marginTop={layout.showFooterSpacer ? 1 : 0}>
+                <Text dimColor wrap="truncate">
+                  Effort: fixed by model
+                </Text>
               </Box>
             )
           ) : null}

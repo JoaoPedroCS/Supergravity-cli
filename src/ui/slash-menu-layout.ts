@@ -92,14 +92,20 @@ export function computeSlashMenuWidths(
 }
 
 /**
+ * Collapse newlines and repeated whitespace into single spaces and trim ends.
+ */
+export function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
  * Collapse an unselected item's description into a single truncated line.
  */
 export function formatSingleLineDescription(
   description: string,
   width: number,
 ): string {
-  const collapsed = description.replace(/\s+/g, " ").trim();
-  return truncateText(collapsed, width);
+  return truncateText(collapseWhitespace(description), width);
 }
 
 function wrapParagraph(text: string, width: number): string[] {
@@ -187,4 +193,157 @@ export function adjustScrollWindow(
     start = activeIndex - maxVisible + 1;
   }
   return Math.max(0, Math.min(start, maxStart));
+}
+
+export interface PickerChromeLayout {
+  showBorder: boolean;
+  showTitle: boolean;
+  showListSpacer: boolean;
+  showFooterSpacer: boolean;
+  showFooter: boolean;
+  combineIndicators: boolean;
+  showIndicators: boolean;
+  maxVisibleItems: number;
+}
+
+function pickWindowCapacity(
+  itemCount: number,
+  budget: number,
+  baseChrome: number,
+  flags: Omit<PickerChromeLayout, "maxVisibleItems">,
+): PickerChromeLayout {
+  const unwindowedCap = Math.max(1, budget - baseChrome);
+  if (itemCount <= unwindowedCap) {
+    return { ...flags, maxVisibleItems: unwindowedCap };
+  }
+  return { ...flags, maxVisibleItems: Math.max(1, budget - baseChrome - 2) };
+}
+
+/**
+ * Condense vertical picker chrome progressively when `maxHeightRows` is tight
+ * so the picker plus surrounding app chrome stays inside short terminals (12–24 rows).
+ */
+export function resolvePickerChromeLayout(options: {
+  itemCount: number;
+  fallbackMaxVisible: number;
+  maxHeightRows?: number;
+  hasFooter?: boolean;
+}): PickerChromeLayout {
+  const {
+    itemCount,
+    fallbackMaxVisible,
+    maxHeightRows,
+    hasFooter = false,
+  } = options;
+  const fallback = Math.max(1, Math.floor(fallbackMaxVisible));
+  if (maxHeightRows === undefined) {
+    return {
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: true,
+      showFooterSpacer: hasFooter,
+      showFooter: hasFooter,
+      combineIndicators: false,
+      showIndicators: true,
+      maxVisibleItems: fallback,
+    };
+  }
+
+  const budget = Math.max(1, Math.floor(maxHeightRows));
+  const footerRows = hasFooter ? 1 : 0;
+
+  // Tier 1: full chrome (border + title + list spacer + optional footer spacer + footer).
+  const fullBaseChrome = 4 + (hasFooter ? 2 : 0);
+  if (budget >= fullBaseChrome + 3) {
+    return pickWindowCapacity(itemCount, budget, fullBaseChrome, {
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: true,
+      showFooterSpacer: hasFooter,
+      showFooter: hasFooter,
+      combineIndicators: false,
+      showIndicators: true,
+    });
+  }
+
+  // Tier 2: drop marginTop spacers while keeping outer border, title, and footer.
+  const noSpacerBaseChrome = 3 + footerRows;
+  if (budget >= noSpacerBaseChrome + 3) {
+    return pickWindowCapacity(itemCount, budget, noSpacerBaseChrome, {
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      showFooter: hasFooter,
+      combineIndicators: false,
+      showIndicators: true,
+    });
+  }
+
+  // Tier 3: borderless and spacerless, keeping title, footer, and separate ↑/↓ lines.
+  const borderlessBaseChrome = 1 + footerRows;
+  if (budget >= borderlessBaseChrome + 3) {
+    return pickWindowCapacity(itemCount, budget, borderlessBaseChrome, {
+      showBorder: false,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      showFooter: hasFooter,
+      combineIndicators: false,
+      showIndicators: true,
+    });
+  }
+
+  // Tier 4: combine ↑/↓ into a single indicator row when budget allows item + indicator + title/footer.
+  if (budget >= borderlessBaseChrome + 2) {
+    const unwindowedCap = budget - borderlessBaseChrome;
+    const needsWindow = itemCount > unwindowedCap;
+    return {
+      showBorder: false,
+      showTitle: true,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      showFooter: hasFooter,
+      combineIndicators: needsWindow,
+      showIndicators: needsWindow,
+      maxVisibleItems: needsWindow ? Math.max(1, unwindowedCap - 1) : unwindowedCap,
+    };
+  }
+
+  // Tier 5: ultra-tight (< 4 rows with footer, < 3 rows without footer).
+  if (budget === 3 && hasFooter) {
+    const needsWindow = itemCount > 2;
+    return {
+      showBorder: false,
+      showTitle: false,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      showFooter: true,
+      combineIndicators: needsWindow,
+      showIndicators: needsWindow,
+      maxVisibleItems: needsWindow ? 1 : 2,
+    };
+  }
+  if (budget === 2) {
+    return {
+      showBorder: false,
+      showTitle: !hasFooter,
+      showListSpacer: false,
+      showFooterSpacer: false,
+      showFooter: hasFooter,
+      combineIndicators: false,
+      showIndicators: false,
+      maxVisibleItems: 1,
+    };
+  }
+  return {
+    showBorder: false,
+    showTitle: false,
+    showListSpacer: false,
+    showFooterSpacer: false,
+    showFooter: false,
+    combineIndicators: false,
+    showIndicators: false,
+    maxVisibleItems: 1,
+  };
 }

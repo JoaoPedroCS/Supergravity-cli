@@ -7,7 +7,11 @@ import {
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
 } from "./session-colors.js";
-import { adjustScrollWindow } from "./slash-menu-layout.js";
+import {
+  adjustScrollWindow,
+  collapseWhitespace,
+  resolvePickerChromeLayout,
+} from "./slash-menu-layout.js";
 
 export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
 
@@ -18,6 +22,8 @@ export interface ConfigPickerProps {
   currentColor?: string;
   /** Maximum option rows visible at once before scrolling (defaults to 8). */
   maxVisibleOptions?: number;
+  /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
+  maxHeightRows?: number;
   onSelectModel: (modelId: string) => void;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor?: (color: SessionAccentColor | "default") => void;
@@ -95,6 +101,7 @@ export function ConfigPicker({
   session,
   currentColor,
   maxVisibleOptions = DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS,
+  maxHeightRows,
   onSelectModel,
   onSelectConfig,
   onSelectColor,
@@ -105,7 +112,13 @@ export function ConfigPicker({
     [kind, session, currentColor],
   );
 
-  const effectiveMaxVisible = Math.max(1, Math.floor(maxVisibleOptions));
+  const layout = resolvePickerChromeLayout({
+    itemCount: options.length,
+    fallbackMaxVisible: maxVisibleOptions,
+    maxHeightRows,
+    hasFooter: false,
+  });
+  const effectiveMaxVisible = layout.maxVisibleItems;
 
   const initialIndex = useMemo(() => {
     const idx = options.findIndex((opt) => opt.id === currentValue);
@@ -193,42 +206,58 @@ export function ConfigPicker({
     }
   });
 
+  const combinedIndicatorText = [
+    aboveCount > 0 ? `↑ ${aboveCount} more` : null,
+    belowCount > 0 ? `↓ ${belowCount} more` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
-      borderStyle="round"
-      borderColor="cyan"
+      {...(layout.showBorder
+        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        : {})}
       paddingX={1}
       paddingY={0}
     >
-      <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Box flexShrink={0}>
-          <Text bold color="cyan">
-            {title}
-          </Text>
+      {layout.showTitle ? (
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexShrink={0}>
+            <Text bold color="cyan">
+              {title}
+            </Text>
+          </Box>
+          <Box flexShrink={1}>
+            <Text dimColor wrap="truncate">
+              ↑/↓ Navigate · Enter Select · Esc Close
+            </Text>
+          </Box>
         </Box>
-        <Box flexShrink={1}>
-          <Text dimColor wrap="truncate">
-            ↑/↓ Navigate · Enter Select · Esc Close
-          </Text>
-        </Box>
-      </Box>
+      ) : null}
 
       {options.length === 0 ? (
-        <Text dimColor>No options available.</Text>
+        <Text dimColor wrap="truncate">
+          No options available.
+        </Text>
       ) : (
-        <Box flexDirection="column" marginTop={1}>
-          {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
+        <Box flexDirection="column" marginTop={layout.showListSpacer ? 1 : 0}>
+          {layout.showIndicators && !layout.combineIndicators && aboveCount > 0 ? (
+            <Text dimColor wrap="truncate">{`↑ ${aboveCount} more`}</Text>
+          ) : null}
           {visibleOptions.map((opt, index) => {
             const actualIndex = effectiveWindowStart + index;
             const isSelected = actualIndex === clampedIndex;
             const isCurrent = opt.id === currentValue;
+            const label = collapseWhitespace(opt.label) || opt.id;
+            const desc = opt.description ? collapseWhitespace(opt.description) : "";
             return (
               <Box key={opt.id} flexDirection="row" gap={1}>
                 <Box flexShrink={0}>
                   <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
-                    {isSelected ? "❯" : " "} {opt.label}
+                    {isSelected ? "❯" : " "} {label}
                   </Text>
                 </Box>
                 {opt.swatchColor ? (
@@ -241,17 +270,24 @@ export function ConfigPicker({
                     <Text color="green">(current)</Text>
                   </Box>
                 ) : null}
-                {opt.description ? (
+                {desc ? (
                   <Box flexShrink={1} overflow="hidden">
                     <Text dimColor wrap="truncate">
-                      — {opt.description}
+                      — {desc}
                     </Text>
                   </Box>
                 ) : null}
               </Box>
             );
           })}
-          {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
+          {layout.showIndicators && !layout.combineIndicators && belowCount > 0 ? (
+            <Text dimColor wrap="truncate">{`↓ ${belowCount} more`}</Text>
+          ) : null}
+          {layout.showIndicators && layout.combineIndicators && combinedIndicatorText ? (
+            <Text dimColor wrap="truncate">
+              {combinedIndicatorText}
+            </Text>
+          ) : null}
         </Box>
       )}
     </Box>

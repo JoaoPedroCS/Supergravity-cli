@@ -958,4 +958,31 @@ describe("ConfigPicker", () => {
     expect(frame).toContain("↓ 2 more");
     expect(frame.split("\n").length).toBeLessThanOrEqual(11);
   });
+
+  it("collapses newlines in option descriptions so each item stays on a single row", async () => {
+    const session = makeSession({
+      modeId: "m-0",
+      availableModes: [
+        { id: "m-0", name: "Mode 00", description: "Line one\nLine two\r\nLine three" },
+        { id: "m-1", name: "Mode 01", description: "Second option" },
+      ],
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session,
+          onSelectModel: vi.fn(),
+          onSelectConfig: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toMatch(/^│ .*Mode 00.*Line one Line two Line three.*│$/m);
+    expect(frame.split("\n")).toHaveLength(6);
+  });
 });
