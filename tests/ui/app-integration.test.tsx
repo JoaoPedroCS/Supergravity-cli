@@ -14,6 +14,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { render as inkRender, Text } from "ink";
+import {
+  createLocalConfigStore,
+  type LocalConfigStore,
+} from "../../src/store/local-config.js";
 import { saveSessionMeta } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -1572,5 +1576,259 @@ describe("failed close recovery (#13)", () => {
     expect(frame).not.toContain("Loading past sessions");
     expect(listSessions).toHaveBeenCalledTimes(2);
     expect(frame).toContain("Zzz past one");
+  });
+});
+
+describe("<EffortPicker /> integration", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens EffortPicker on /effort and applies effort session-only on Enter without saving default", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-effort-enter-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      const setDefaultSpy = vi.spyOn(localConfigStore, "setDefaultEffort");
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          modelId: "gemini-4-neon",
+          availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          thoughtLevel: "medium",
+          availableThoughtLevels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "XHigh" },
+          ],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+          }),
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/effort");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      const pickerFrame = instance.lastFrame() ?? "";
+      expect(pickerFrame).toContain("Effort — Gemini 4 Neon");
+      expect(pickerFrame).toContain("● Medium");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+
+      // Move right from Medium -> High and press Enter (session-only)
+      await act(async () => {
+        instance.stdin.write("\u001b[C");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
+      expect(setDefaultSpy).not.toHaveBeenCalled();
+      expect(localConfigStore.get().defaultEffort).toBeUndefined();
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens EffortPicker on /thought and saves defaultEffort on s alongside setConfigOption", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-effort-save-"));
+    try {
+      const localConfigStore: LocalConfigStore = createLocalConfigStore(
+        path.join(tmpDir, "config.json"),
+      );
+      const setDefaultSpy = vi.spyOn(localConfigStore, "setDefaultEffort");
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          modelId: "gemini-4-neon",
+          availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          thoughtLevel: "medium",
+          availableThoughtLevels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "XHigh" },
+          ],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+          }),
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/thought");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+
+      expect(instance.lastFrame() ?? "").toContain("Effort — Gemini 4 Neon");
+
+      // Move right from Medium -> High and press s to apply and save as default
+      await act(async () => {
+        instance.stdin.write("\u001b[C");
+      });
+      await act(async () => {
+        instance.stdin.write("s");
+      });
+
+      expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
+      expect(setDefaultSpy).toHaveBeenCalledWith("high");
+      expect(localConfigStore.get().defaultEffort).toBe("high");
+
+      // Re-opening /effort displays the saved default indicator
+      await act(async () => {
+        instance.stdin.write("/effort");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(instance.lastFrame() ?? "").toContain("Saved default: high");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows Orchestrator fixed-effort notice on /effort without calling setConfigOption", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-pro-orchestrator-neon",
+        availableModels: [
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+        thoughtLevel: "",
+        availableThoughtLevels: [],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/effort");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(instance.lastFrame() ?? "").toContain(
+      "Effort can't be changed for Orchestrator (Neon). Use /model to switch models.",
+    );
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.setConfigOption).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("Effort can't be changed for");
+  });
+
+  it("surfaces setConfigOption and setDefaultEffort failures in the banner without crashing", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        thoughtLevel: "medium",
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const setConfigOption = vi
+      .fn<AcpClientLike["setConfigOption"]>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("effort rejected"));
+    const client = makeMockClient({ setConfigOption });
+    const brokenConfigStore: LocalConfigStore = {
+      get: () => ({ quotaEnabled: true }),
+      setQuotaEnabled: () => ({ quotaEnabled: true }),
+      setDefaultEffort: () => {
+        throw new Error("disk read-only");
+      },
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          localConfigStore: brokenConfigStore,
+        }),
+      );
+    });
+
+    // 1. setDefaultEffort failure surfaces in banner when saving default
+    await act(async () => {
+      instance.stdin.write("/effort");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("s");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Failed to save default effort: disk read-only");
+
+    // 2. setConfigOption failure surfaces in banner without erroring session
+    await act(async () => {
+      instance.stdin.write("/effort");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Failed to change thought_level: effort rejected");
+    expect(store.getSession("s-1")?.status).toBe("idle");
   });
 });

@@ -14,7 +14,11 @@ import {
 import { migrateLegacyStateDir, resolveQuotaCachePath } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
-import { createLocalConfigStore, resolveConfigPath } from "./store/local-config.js";
+import {
+  createLocalConfigStore,
+  resolveConfigPath,
+  type LocalConfigStore,
+} from "./store/local-config.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
   DISABLE_AUTOWRAP,
@@ -45,6 +49,7 @@ export interface MainDeps {
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   quotaManager?: QuotaManager;
+  localConfigStore?: LocalConfigStore;
 }
 
 /**
@@ -209,10 +214,12 @@ export async function main(
     deps.localMetaStore ??
     createLocalSessionMetaStore(resolveSessionsMetaPath(env));
   const store = new SessionStore({ localMetaStore });
+  const localConfigStore =
+    deps.localConfigStore ?? createLocalConfigStore(resolveConfigPath(env));
   const quotaManager =
     deps.quotaManager ??
     new QuotaManager({
-      configStore: createLocalConfigStore(resolveConfigPath(env)),
+      configStore: localConfigStore,
       cacheFilePath: resolveQuotaCachePath(env),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
@@ -312,6 +319,19 @@ export async function main(
   try {
     await client.start();
     const sessionId = await client.createSession(workspaceRoot);
+    const savedDefault = localConfigStore.get().defaultEffort;
+    if (savedDefault) {
+      const createdSession = store.getSession(sessionId);
+      const supportsSavedDefault =
+        createdSession?.availableThoughtLevels.some(
+          (level) => level.value === savedDefault,
+        ) ?? false;
+      if (supportsSavedDefault && createdSession?.thoughtLevel !== savedDefault) {
+        await client
+          .setConfigOption(sessionId, "thought_level", savedDefault)
+          .catch(() => {});
+      }
+    }
     store.setActiveSession(sessionId);
 
     const makeAppElement = () =>
@@ -321,6 +341,7 @@ export async function main(
         workspaceRoot,
         mouseEnabled,
         quotaManager,
+        localConfigStore,
       });
 
     inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);

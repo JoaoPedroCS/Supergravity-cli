@@ -11,6 +11,10 @@ import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
 import {
+  isValidEffortLevel,
+  type LocalConfigStore,
+} from "../store/local-config.js";
+import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
 } from "../store/session-title.js";
@@ -25,6 +29,7 @@ import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
+import { EffortPicker } from "./EffortPicker.js";
 import {
   computeFullHeaderRows,
   Header,
@@ -92,6 +97,8 @@ export interface AppProps {
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
   quotaManager?: QuotaManager;
+  /** Local persistent preferences (`config.json`), e.g. saved default effort. */
+  localConfigStore?: LocalConfigStore;
 }
 
 export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
@@ -368,6 +375,7 @@ export function App({
   readClipboardImage,
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
   quotaManager,
+  localConfigStore,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -761,6 +769,29 @@ export function App({
     [client, activeSessionId],
   );
 
+  const handleSelectEffort = useCallback(
+    (level: string, options: { saveAsDefault: boolean }) => {
+      setBannerError(null);
+      setActivePicker(null);
+      if (!activeSessionId) {
+        return;
+      }
+      void client
+        .setConfigOption(activeSessionId, "thought_level", level)
+        .catch((error) => {
+          setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+        });
+      if (options.saveAsDefault && localConfigStore && isValidEffortLevel(level)) {
+        try {
+          localConfigStore.setDefaultEffort(level);
+        } catch (error) {
+          setBannerError(`Failed to save default effort: ${formatError(error)}`);
+        }
+      }
+    },
+    [client, activeSessionId, localConfigStore],
+  );
+
   const modeCyclingRef = useRef(false);
   const handleCycleMode = useCallback(() => {
     if (
@@ -993,7 +1024,15 @@ export function App({
         />
       )}
 
-      {activePicker !== null ? (
+      {activePicker === "thought_level" ? (
+        <EffortPicker
+          key="thought_level"
+          session={activeSession}
+          savedDefaultEffort={localConfigStore?.get().defaultEffort}
+          onSelect={handleSelectEffort}
+          onClose={handleClosePicker}
+        />
+      ) : activePicker !== null ? (
         <ConfigPicker
           key={activePicker}
           kind={activePicker}

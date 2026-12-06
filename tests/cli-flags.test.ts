@@ -1,8 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, parseCliFlags } from "../src/cli.js";
+import { saveLocalConfig } from "../src/store/local-config.js";
+import type { SessionStore } from "../src/store/session-store.js";
+import type { AppProps } from "../src/ui/App.js";
 
 const pkg = JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -142,5 +146,250 @@ describe("cli flags", () => {
     expect(events).toEqual(["check", "resolve", "quota.start", "client.start"]);
     releaseClient();
     await done;
+  });
+
+  it("applies saved defaultEffort on startup when supported by initial session, and passes localConfigStore to App", async () => {
+    saveLocalConfig(
+      { quotaEnabled: true, defaultEffort: "high" },
+      path.join(tmpDir, "supergravity", "config.json"),
+    );
+
+    const setConfigOption = vi.fn(async () => {});
+    let capturedProps: AppProps | null = null;
+    const renderSpy = vi.fn((node: React.ReactElement) => {
+      capturedProps = node.props as AppProps;
+      return {
+        unmount: vi.fn(),
+        waitUntilExit: async () => {},
+        rerender: vi.fn(),
+        cleanup: vi.fn(),
+        clear: vi.fn(),
+        waitUntilRenderFlush: async () => {},
+      };
+    });
+
+    await main(
+      [],
+      { XDG_STATE_HOME: tmpDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: ({ store }: { store: SessionStore }) =>
+          ({
+            start: vi.fn(async () => {}),
+            stop: vi.fn(async () => {}),
+            createSession: vi.fn(async (cwd: string) => {
+              store.upsertSession({
+                sessionId: "s-init",
+                cwd,
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+                modeId: "default",
+                availableModes: [{ id: "default", name: "Default" }],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                  { value: "xhigh", name: "XHigh" },
+                ],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return "s-init";
+            }),
+            listSessions: vi.fn(async () => []),
+            loadSession: vi.fn(async () => {}),
+            sendPrompt: vi.fn(async () => {}),
+            cancelTurn: vi.fn(async () => {}),
+            closeSession: vi.fn(async () => {}),
+            setModel: vi.fn(async () => {}),
+            setConfigOption,
+            resolvePermission: vi.fn(),
+          }) as never,
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(),
+          getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as never,
+        stderr: vi.fn(),
+        stdout: makeStdout().stream,
+        render: renderSpy as never,
+      },
+    );
+
+    expect(setConfigOption).toHaveBeenCalledTimes(1);
+    expect(setConfigOption).toHaveBeenCalledWith("s-init", "thought_level", "high");
+    expect(capturedProps).not.toBeNull();
+    expect(capturedProps!.localConfigStore?.get().defaultEffort).toBe("high");
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("skips saved defaultEffort on startup cleanly when unsupported by initial session", async () => {
+    saveLocalConfig(
+      { quotaEnabled: true, defaultEffort: "xhigh" },
+      path.join(tmpDir, "supergravity", "config.json"),
+    );
+
+    const setConfigOption = vi.fn(async () => {});
+    const renderSpy = vi.fn(() => ({
+      unmount: vi.fn(),
+      waitUntilExit: async () => {},
+      rerender: vi.fn(),
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+      waitUntilRenderFlush: async () => {},
+    }));
+
+    await main(
+      [],
+      { XDG_STATE_HOME: tmpDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: ({ store }: { store: SessionStore }) =>
+          ({
+            start: vi.fn(async () => {}),
+            stop: vi.fn(async () => {}),
+            createSession: vi.fn(async (cwd: string) => {
+              store.upsertSession({
+                sessionId: "s-opus",
+                cwd,
+                status: "idle",
+                modelId: "claude-opus-5-5",
+                availableModels: [{ modelId: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+                modeId: "default",
+                availableModes: [{ id: "default", name: "Default" }],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return "s-opus";
+            }),
+            listSessions: vi.fn(async () => []),
+            loadSession: vi.fn(async () => {}),
+            sendPrompt: vi.fn(async () => {}),
+            cancelTurn: vi.fn(async () => {}),
+            closeSession: vi.fn(async () => {}),
+            setModel: vi.fn(async () => {}),
+            setConfigOption,
+            resolvePermission: vi.fn(),
+          }) as never,
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(),
+          getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as never,
+        stderr: vi.fn(),
+        stdout: makeStdout().stream,
+        render: renderSpy as never,
+      },
+    );
+
+    expect(setConfigOption).not.toHaveBeenCalled();
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("skips redundant setConfigOption when defaultEffort already matches initial session and survives setConfigOption failure", async () => {
+    saveLocalConfig(
+      { quotaEnabled: true, defaultEffort: "high" },
+      path.join(tmpDir, "supergravity", "config.json"),
+    );
+
+    const setConfigOption = vi.fn(async () => {
+      throw new Error("RPC failed");
+    });
+    const renderSpy = vi.fn(() => ({
+      unmount: vi.fn(),
+      waitUntilExit: async () => {},
+      rerender: vi.fn(),
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+      waitUntilRenderFlush: async () => {},
+    }));
+
+    const runWithInitialThought = async (thoughtLevel: string) =>
+      main(
+        [],
+        { XDG_STATE_HOME: tmpDir },
+        {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          createClient: ({ store }: { store: SessionStore }) =>
+            ({
+              start: vi.fn(async () => {}),
+              stop: vi.fn(async () => {}),
+              createSession: vi.fn(async (cwd: string) => {
+                store.upsertSession({
+                  sessionId: "s-init",
+                  cwd,
+                  status: "idle",
+                  modelId: "gemini-4-neon",
+                  availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+                  modeId: "default",
+                  availableModes: [{ id: "default", name: "Default" }],
+                  thoughtLevel,
+                  availableThoughtLevels: [
+                    { value: "low", name: "Low" },
+                    { value: "medium", name: "Medium" },
+                    { value: "high", name: "High" },
+                  ],
+                  availableCommands: [],
+                  entries: [],
+                  activeTurn: null,
+                  pendingPermission: null,
+                  turnUsage: null,
+                  contextUsage: null,
+                });
+                return "s-init";
+              }),
+              listSessions: vi.fn(async () => []),
+              loadSession: vi.fn(async () => {}),
+              sendPrompt: vi.fn(async () => {}),
+              cancelTurn: vi.fn(async () => {}),
+              closeSession: vi.fn(async () => {}),
+              setModel: vi.fn(async () => {}),
+              setConfigOption,
+              resolvePermission: vi.fn(),
+            }) as never,
+          quotaManager: {
+            start: vi.fn(),
+            dispose: vi.fn(),
+            getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+            subscribe: () => () => {},
+          } as never,
+          stderr: vi.fn(),
+          stdout: makeStdout().stream,
+          render: renderSpy as never,
+        },
+      );
+
+    // Already matching -> skips redundant call
+    await runWithInitialThought("high");
+    expect(setConfigOption).not.toHaveBeenCalled();
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    // Mismatching & setConfigOption rejects -> startup still succeeds cleanly
+    await runWithInitialThought("medium");
+    expect(setConfigOption).toHaveBeenCalledTimes(1);
+    expect(renderSpy).toHaveBeenCalledTimes(2);
+    expect(process.exitCode).toBeUndefined();
   });
 });
