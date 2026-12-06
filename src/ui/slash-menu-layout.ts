@@ -235,8 +235,10 @@ export function resolvePickerChromeLayout(options: {
     maxHeightRows,
     hasFooter = false,
   } = options;
-  const fallback = Math.max(1, Math.floor(fallbackMaxVisible));
-  if (maxHeightRows === undefined) {
+  const fallback = Number.isFinite(fallbackMaxVisible)
+    ? Math.max(1, Math.floor(fallbackMaxVisible))
+    : MAX_VISIBLE_SUGGESTIONS;
+  if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
     return {
       showBorder: true,
       showTitle: true,

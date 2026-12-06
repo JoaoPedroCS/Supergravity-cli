@@ -993,7 +993,6 @@ export function App({
     wantsHeaderMascot,
     Boolean(activeSession.errorMessage),
   );
-  const exitNoticeRows = exitNotice ? 1 : 0;
   // Switch to a compact text-only header whenever the full header would leave
   // fewer than MIN_CHAT_ROWS for the chat viewport or squeeze an overlay.
   const compactHeader =
@@ -1004,13 +1003,12 @@ export function App({
         fullHeaderRows +
           bottomChromeRows +
           bannerRows +
-          exitNoticeRows +
           MIN_OVERLAY_ROWS);
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
   const overlayBudgetRows = Math.max(
     1,
-    rows - headerRows - bottomChromeRows - bannerRows - exitNoticeRows,
+    rows - headerRows - bottomChromeRows - bannerRows,
   );
   const permissionDetailRows = Math.max(
     3,
@@ -1064,6 +1062,7 @@ export function App({
           key="thought_level"
           session={activeSession}
           savedDefaultEffort={localConfigStore?.get().defaultEffort}
+          maxHeightRows={overlayBudgetRows}
           onSelect={handleSelectEffort}
           onClose={handleClosePicker}
         />

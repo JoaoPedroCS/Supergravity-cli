@@ -384,4 +384,71 @@ describe("ModelPicker", () => {
     expect(frame).toMatch(/^│ .*Custom Multiline.*First line Second line Third line.*│$/m);
     expect(frame.split("\n")).toHaveLength(8);
   });
+
+  it("shows 'Effort: configured after selecting' for non-Orchestrator models without mapped levels and 'Effort: fixed by model' only for Orchestrator", async () => {
+    const session = makeSession({ modelId: "gemini-4-neon" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Move down twice to Orchestrator (index 2)
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+      instance.stdin.write("\u001b[B");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Effort: fixed by model");
+
+    // Move down twice more to Bare Model (index 4, non-Orchestrator with no entry in modelThoughtLevels)
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+      instance.stdin.write("\u001b[B");
+    });
+    const bareFrame = instance.lastFrame() ?? "";
+    expect(bareFrame).toContain("❯ Bare Model");
+    expect(bareFrame).toContain("Effort: configured after selecting");
+    expect(bareFrame).not.toContain("Effort: fixed by model");
+  });
+
+  it("falls back safely when maxVisibleModels or maxHeightRows is NaN", async () => {
+    const session = makeSession({ modelId: "gemini-4-neon" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: true,
+          maxVisibleModels: Number.NaN,
+          maxHeightRows: Number.NaN,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const listFrame = instance.lastFrame() ?? "";
+    expect(listFrame).toContain("Select Model");
+    expect(listFrame).toContain("❯ Gemini 4 Neon");
+    expect(listFrame).toContain("Claude Opus 5.5");
+    expect(listFrame).toContain("Effort:");
+
+    // Confirm screen should also stay intact with NaN maxHeightRows
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    const confirmFrame = instance.lastFrame() ?? "";
+    expect(confirmFrame).toContain("Switch Model?");
+    expect(confirmFrame.toLowerCase()).toContain("uncached");
+    expect(confirmFrame).toContain("Enter / y Confirm · Esc / n Back");
+  });
 });

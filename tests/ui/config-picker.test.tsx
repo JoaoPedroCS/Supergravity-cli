@@ -985,4 +985,27 @@ describe("ConfigPicker", () => {
     expect(frame).toMatch(/^│ .*Mode 00.*Line one Line two Line three.*│$/m);
     expect(frame.split("\n")).toHaveLength(6);
   });
+
+  it("falls back safely when maxVisibleOptions or maxHeightRows is NaN", async () => {
+    const session = makeSession({ modeId: "default" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session,
+          maxVisibleOptions: Number.NaN,
+          maxHeightRows: Number.NaN,
+          onSelectModel: vi.fn(),
+          onSelectConfig: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Select Mode");
+    expect(frame).toContain("❯ Default");
+    expect(frame).toContain("Accept Edits");
+  });
 });

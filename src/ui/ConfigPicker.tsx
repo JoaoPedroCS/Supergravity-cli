@@ -112,9 +112,12 @@ export function ConfigPicker({
     [kind, session, currentColor],
   );
 
+  const safeMaxVisibleOptions = Number.isFinite(maxVisibleOptions)
+    ? Math.max(1, Math.floor(maxVisibleOptions))
+    : DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS;
   const layout = resolvePickerChromeLayout({
     itemCount: options.length,
-    fallbackMaxVisible: maxVisibleOptions,
+    fallbackMaxVisible: safeMaxVisibleOptions,
     maxHeightRows,
     hasFooter: false,
   });

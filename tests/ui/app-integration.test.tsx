@@ -1832,6 +1832,113 @@ describe("<EffortPicker /> integration", () => {
     expect(instance.lastFrame() ?? "").toContain("Failed to change thought_level: effort rejected");
     expect(store.getSession("s-1")?.status).toBe("idle");
   });
+
+  it("keeps PromptInput and StatusLine visible on a 12-row (80-col) terminal when /effort opens with savedDefaultEffort on both Welcome and chat screens", async () => {
+    for (const hasHistory of [false, true]) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-effort-12row-"));
+      try {
+        const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+        localConfigStore.setDefaultEffort("high");
+
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(
+          makeSession({
+            modelId: "gemini-4-neon",
+            availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+            thoughtLevel: "low",
+            availableThoughtLevels: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+              { value: "xhigh", name: "XHigh" },
+            ],
+            entries: hasHistory
+              ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }]
+              : [],
+          }),
+        );
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+
+        const stdout = Object.assign(new PassThrough(), {
+          isTTY: true,
+          columns: 80,
+          rows: 12,
+        });
+        let lastFrame = "";
+        stdout.on("data", (chunk: Buffer) => {
+          const text = stripVTControlCharacters(chunk.toString());
+          if (text.trim().length > 0) {
+            lastFrame = text;
+          }
+        });
+        const stdin = Object.assign(new PassThrough(), {
+          isTTY: true,
+          setRawMode: () => stdin,
+          ref: () => stdin,
+          unref: () => stdin,
+        });
+
+        let instance!: ReturnType<typeof inkRender>;
+        await act(async () => {
+          instance = inkRender(
+            React.createElement(App, {
+              store,
+              client,
+              workspaceRoot: "/workspace/app",
+              localConfigStore,
+            }),
+            {
+              stdout: stdout as unknown as NodeJS.WriteStream,
+              stdin: stdin as unknown as NodeJS.ReadStream,
+              debug: true,
+              exitOnCtrlC: false,
+              patchConsole: false,
+            },
+          );
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+
+        try {
+          await act(async () => {
+            stdin.write("/effort");
+          });
+          await act(async () => {
+            stdin.write("\r");
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          });
+
+          const openLines = lastFrame.split("\n");
+          expect(openLines.length).toBeLessThanOrEqual(12);
+          expect(lastFrame).toContain("Effort — Gemini 4 Neon");
+          expect(lastFrame).toContain("● Low");
+          expect(lastFrame).toContain("Saved default: high");
+          expect(openLines[openLines.length - 1]).toContain("Ctx:");
+          expect(openLines[openLines.length - 2]).toMatch(/^╰─+╯$/);
+          expect(openLines[openLines.length - 3]).toContain("> ");
+
+          // Triggering exitNotice (Ctrl+C once) inside StatusLine must not double-subtract from overlayBudgetRows
+          await act(async () => {
+            stdin.write("\x03");
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          });
+          const noticeLines = lastFrame.split("\n");
+          expect(noticeLines.length).toBeLessThanOrEqual(12);
+          expect(noticeLines[noticeLines.length - 1]).toContain("Press Ctrl+C again to exit");
+          expect(noticeLines[noticeLines.length - 1]).toContain("Ctx:");
+          expect(noticeLines[noticeLines.length - 3]).toContain("> ");
+          expect(lastFrame).toContain("Saved default: high");
+        } finally {
+          await act(async () => {
+            instance.unmount();
+            await instance.waitUntilExit().catch(() => {});
+          });
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 describe("<ModelPicker /> integration", () => {

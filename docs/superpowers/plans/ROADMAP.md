@@ -33,7 +33,7 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-4--speed-clean-st
 - **Open bugs cleanup:** images (late clipboard, empty paste, post-recovery capability check, magic-byte MIME, fail-fast, resume, debug redaction, slash+image), Forward Delete, Ctrl+C behind overlays, hyperlink detection, `sessions.json` merge, failed-close recovery. Still open: input loss when `sendPrompt` throws (`BUGS_OPEN.md` #1); `ConfigPicker` overflow (`BUGS_OPEN.md` #2) was fixed in Batch 5A.
 
 ### Batch 5A — `/effort`, Model Picker & Overflow Fix
-Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5a--effort-model-picker--overflow-fix-67bfa539d8853):
+Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5a--effort-model-picker--overflow-fix-67bfa539d88553):
 - **5.1 `/effort` alias & horizontal effort picker:** `/effort` and `/thought` open `<EffortPicker />` with shared painted `<EffortBar />` (`←`/`→`, Claude palette vs. Gemini blue-to-gold), model-aware supported levels, sourced Gemini/Claude descriptions with default markers, fixed-effort Orchestrator guidance pointing to `/model`, session-only `Enter` apply, and explicit `s` save of `defaultEffort` to `config.json` (applied at startup when supported by the initial session's model). *(Note: measured per-level token multipliers from `stats.json` remain deferred to Batch 5B's Stats work in 5.4.)*
 - **5.2 Windowed `/model` picker, inline effort & mid-session guard:** `<ModelPicker />` renders a height-aware windowed model list (`↑`/`↓`, condensed chrome on 12–16 row terminals) with official model use-cases, inline `<EffortBar />` (`←`/`→`), and inline cache-invalidation confirmation when switching models in a session with history. Verified `agy v1.5.25` ACP exposes 8 base models in `configOptions[id="model"]` (including 3 Orchestrator presets) and omits `thought_level` for Orchestrator without Planner/Executor sub-controls. `<ConfigPicker />` (`/mode`, `/color`) gained the same height-aware windowing and short-terminal chrome, closing `BUGS_OPEN.md` #2.
 
@@ -79,6 +79,12 @@ Remaining interactive overlay panels and session diagnostics, built with height-
 - **Implementation rule:** build only on a documented ACP path, either agy advertising `rewind` or `session/fork` gaining a documented fork point. Rewind = fork at the chosen turn, then switch to the new session. The original session stays untouched in agy's history (never delete agy history), and the fork appears as a new session titled `<title> (rewind)`.
 - **Files:** a conversation rewind does **not** undo file edits. Say so in the picker. Restore files only if agy exposes file revert over ACP; Supergravity never rewrites workspace files itself.
 - **Until then:** re-check on every agy update with the ACP probe (`initialize` → `session/new` → read `available_commands_update` and `sessionCapabilities`). Keep this item out of any batch plan until the probe shows support.
+
+### 5.6 Orchestrator preset sub-view in `/model` *(user request, 2026-12-06)*
+- **Context (live-verified on `agy v1.5.25`):** `agy acp` exposes 3 fixed Orchestrator presets (`gemini-pro-orchestrator-neon` / `Orchestrator (Neon)`, `gemini-pro-orchestrator` / `Orchestrator (Carbon)`, `gemini-pro-orchestrator-argon` / `Orchestrator (Argon)`) and omits `thought_level` with no Planner/Executor config options over ACP.
+- **Grouped entry & preset selector:** in `<ModelPicker />`, group the Orchestrator presets under a single `Orchestrator` item. Navigating into `Orchestrator` opens the preset selector to choose among the 3 ACP-exposed presets (`Neon`, `Carbon`, `Argon`) and apply the chosen preset via `session/set_config_option` (keeping the mid-session cache-invalidation confirmation when the session has history).
+- **Read-only Planner & Executor breakdown:** for whichever preset is highlighted, display its **Planner** (model + effort) and **Executor** (model + effort) underneath, styled consistently with `<ModelPicker />` and `<EffortBar />` (same painted effort track/level colors and model styling, clearly marked read-only since ACP fixes them per preset).
+- **Accuracy rule:** populate the Planner/Executor model and effort levels only from officially published Antigravity docs/changelog (never invent effort levels; if a preset's exact effort level isn't published, label it `preset`).
 
 ---
 

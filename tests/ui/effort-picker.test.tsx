@@ -412,4 +412,179 @@ describe("EffortPicker", () => {
     });
     expect(withoutDefault.lastFrame() ?? "").not.toContain("Saved default:");
   });
+
+  it("uses getEffortLevelsForModel so an Orchestrator model ignores stale availableThoughtLevels", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const session = makeSession({
+      modelId: "gemini-pro-orchestrator-neon",
+      thoughtLevel: "medium",
+      availableThoughtLevels: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+      ],
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, { session, onSelect, onClose }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain(
+      "Effort can't be changed for Orchestrator (Neon). Use /model to switch models.",
+    );
+    expect(frame).not.toContain("● Low");
+    expect(frame).not.toContain("● Medium");
+
+    await act(async () => {
+      instance.stdin.write("s");
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("progressively condenses chrome across tight maxHeightRows and handles NaN safely", async () => {
+    const variableSession = makeSession({ thoughtLevel: "medium" });
+    for (const budget of [8, 6, 5, 4, 3, 2, 1]) {
+      for (const savedDefaultEffort of ["high", undefined] as const) {
+        let inst!: ReturnType<typeof render>;
+        await act(async () => {
+          inst = render(
+            React.createElement(EffortPicker, {
+              session: variableSession,
+              savedDefaultEffort,
+              maxHeightRows: budget,
+              onSelect: vi.fn(),
+              onClose: vi.fn(),
+            } as React.ComponentProps<typeof EffortPicker>),
+          );
+        });
+        const frame = inst.lastFrame() ?? "";
+        const lines = frame.split("\n");
+        expect(lines.length).toBeLessThanOrEqual(budget);
+        expect(frame).toContain("● Medium");
+        if (budget >= 4 && savedDefaultEffort) {
+          expect(frame).toContain("Saved default: high");
+        }
+        if (budget >= 2) {
+          expect(frame).toContain("Balanced speed and reasoning");
+        }
+        if (budget === 1) {
+          expect(frame).not.toContain("Effort —");
+          expect(frame).not.toContain("Balanced speed and reasoning");
+        }
+        await act(async () => {
+          inst.unmount();
+        });
+      }
+    }
+
+    const fixedSession = makeSession({
+      modelId: "gemini-pro-orchestrator-neon",
+      thoughtLevel: "",
+      availableThoughtLevels: [],
+    });
+    for (const budget of [7, 5, 4, 3, 2, 1]) {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(EffortPicker, {
+            session: fixedSession,
+            savedDefaultEffort: "high",
+            maxHeightRows: budget,
+            onSelect: vi.fn(),
+            onClose: vi.fn(),
+          } as React.ComponentProps<typeof EffortPicker>),
+        );
+      });
+      const frame = inst.lastFrame() ?? "";
+      expect(frame.split("\n").length).toBeLessThanOrEqual(budget);
+      expect(frame).toContain("Effort can't be changed");
+      await act(async () => {
+        inst.unmount();
+      });
+    }
+
+    let nanInst!: ReturnType<typeof render>;
+    await act(async () => {
+      nanInst = render(
+        React.createElement(EffortPicker, {
+          session: variableSession,
+          savedDefaultEffort: "high",
+          maxHeightRows: Number.NaN,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        } as React.ComponentProps<typeof EffortPicker>),
+      );
+    });
+    const nanFrame = nanInst.lastFrame() ?? "";
+    expect(nanFrame).toContain("Effort — Gemini 4 Neon");
+    expect(nanFrame).toContain("Balanced speed and reasoning");
+    expect(nanFrame).toContain("Saved default: high");
+  });
+
+  it("truncates long descriptions and fixed-effort notices to one line and clips EffortBar on 80 and 35 cols", async () => {
+    const variableSession = makeSession({ thoughtLevel: "low" });
+    let inst80!: ReturnType<typeof render>;
+    await act(async () => {
+      inst80 = render(
+        React.createElement(EffortPicker, {
+          session: variableSession,
+          savedDefaultEffort: "high",
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+        { columns: 80 },
+      );
+    });
+    const frame80 = inst80.lastFrame() ?? "";
+    // Full uncondensed height must stay 8 rows at 80 cols (no wrapped description line)
+    expect(frame80.split("\n")).toHaveLength(8);
+    expect(frame80).toContain("Faster responses, lighter reasoning");
+    expect(frame80).toContain("…");
+    await act(async () => {
+      inst80.unmount();
+    });
+
+    // Narrow 35-col render clips EffortBar horizontally without wrapping
+    let inst35!: ReturnType<typeof render>;
+    await act(async () => {
+      inst35 = render(
+        React.createElement(EffortPicker, {
+          session: variableSession,
+          savedDefaultEffort: "high",
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+        { columns: 35 },
+      );
+    });
+    expect((inst35.lastFrame() ?? "").split("\n")).toHaveLength(8);
+    await act(async () => {
+      inst35.unmount();
+    });
+
+    // Fixed-effort message at 80 cols stays 1 line instead of wrapping "models."
+    const fixedSession = makeSession({
+      modelId: "gemini-pro-orchestrator-neon",
+      thoughtLevel: "",
+      availableThoughtLevels: [],
+    });
+    let fixed80!: ReturnType<typeof render>;
+    await act(async () => {
+      fixed80 = render(
+        React.createElement(EffortPicker, {
+          session: fixedSession,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+        { columns: 80 },
+      );
+    });
+    expect((fixed80.lastFrame() ?? "").split("\n")).toHaveLength(5);
+  });
 });

@@ -5,6 +5,7 @@ import { PromptInput } from "../../src/ui/PromptInput.js";
 import {
   computeSlashMenuWidths,
   formatSingleLineDescription,
+  resolvePickerChromeLayout,
   wrapDescriptionText,
 } from "../../src/ui/slash-menu-layout.js";
 import type { AvailableCommand } from "../../src/types/acp.js";
@@ -334,5 +335,41 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       │ ↓ 4 more                                                                                                             │
       ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
     `);
+  });
+
+  it("guards NaN and non-finite inputs in resolvePickerChromeLayout", () => {
+    const nanFallback = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: Number.NaN,
+    });
+    expect(Number.isFinite(nanFallback.maxVisibleItems)).toBe(true);
+    expect(nanFallback.maxVisibleItems).toBeGreaterThanOrEqual(1);
+    expect(nanFallback.showBorder).toBe(true);
+
+    const nanBudget = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: 6,
+      maxHeightRows: Number.NaN,
+      hasFooter: true,
+    });
+    expect(nanBudget).toEqual({
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: true,
+      showFooterSpacer: true,
+      showFooter: true,
+      combineIndicators: false,
+      showIndicators: true,
+      maxVisibleItems: 6,
+    });
+
+    const infBudget = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: Number.POSITIVE_INFINITY,
+      maxHeightRows: Number.POSITIVE_INFINITY,
+    });
+    expect(Number.isFinite(infBudget.maxVisibleItems)).toBe(true);
+    expect(infBudget.maxVisibleItems).toBeGreaterThanOrEqual(1);
+    expect(infBudget.showBorder).toBe(true);
   });
 });

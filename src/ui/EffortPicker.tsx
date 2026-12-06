@@ -9,7 +9,9 @@ import {
   getDefaultEffortForModel,
   getEffortDescription,
   getEffortLevelColor,
+  getEffortLevelsForModel,
 } from "./effort-catalog.js";
+import { collapseWhitespace } from "./slash-menu-layout.js";
 
 export interface EffortBarProps {
   levels: readonly AvailableThoughtLevel[];
@@ -22,8 +24,104 @@ export interface EffortBarProps {
 export interface EffortPickerProps {
   session: SessionState;
   savedDefaultEffort?: EffortLevel;
+  /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
+  maxHeightRows?: number;
   onSelect: (level: string, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
+}
+
+interface EffortPickerLayout {
+  showBorder: boolean;
+  showTitle: boolean;
+  showSpacers: boolean;
+  showDescription: boolean;
+  showSavedDefault: boolean;
+}
+
+function resolveEffortPickerLayout(options: {
+  isFixedEffort: boolean;
+  hasSavedDefault: boolean;
+  maxHeightRows?: number;
+}): EffortPickerLayout {
+  const { isFixedEffort, hasSavedDefault, maxHeightRows } = options;
+  if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
+    return {
+      showBorder: true,
+      showTitle: true,
+      showSpacers: true,
+      showDescription: !isFixedEffort,
+      showSavedDefault: hasSavedDefault,
+    };
+  }
+
+  const budget = Math.max(1, Math.floor(maxHeightRows));
+  const savedRows = hasSavedDefault ? 1 : 0;
+  const contentRows = isFixedEffort ? 1 : 2;
+  const fullSpacerRows = isFixedEffort ? 1 + savedRows : 2;
+
+  const tiers: Array<{ minBudget: number; layout: EffortPickerLayout }> = [
+    {
+      minBudget: 3 + fullSpacerRows + contentRows + savedRows,
+      layout: {
+        showBorder: true,
+        showTitle: true,
+        showSpacers: true,
+        showDescription: !isFixedEffort,
+        showSavedDefault: hasSavedDefault,
+      },
+    },
+    {
+      minBudget: 3 + contentRows + savedRows,
+      layout: {
+        showBorder: true,
+        showTitle: true,
+        showSpacers: false,
+        showDescription: !isFixedEffort,
+        showSavedDefault: hasSavedDefault,
+      },
+    },
+    {
+      minBudget: 1 + contentRows + savedRows,
+      layout: {
+        showBorder: false,
+        showTitle: true,
+        showSpacers: false,
+        showDescription: !isFixedEffort,
+        showSavedDefault: hasSavedDefault,
+      },
+    },
+    {
+      minBudget: 1 + contentRows,
+      layout: {
+        showBorder: false,
+        showTitle: true,
+        showSpacers: false,
+        showDescription: !isFixedEffort,
+        showSavedDefault: false,
+      },
+    },
+    {
+      minBudget: 2,
+      layout: {
+        showBorder: false,
+        showTitle: false,
+        showSpacers: false,
+        showDescription: !isFixedEffort,
+        showSavedDefault: false,
+      },
+    },
+  ];
+
+  const matched = tiers.find((tier) => budget >= tier.minBudget);
+  return (
+    matched?.layout ?? {
+      showBorder: false,
+      showTitle: false,
+      showSpacers: false,
+      showDescription: false,
+      showSavedDefault: false,
+    }
+  );
 }
 
 function resolveEffortLabel(
@@ -94,13 +192,18 @@ export function EffortBar({
 export function EffortPicker({
   session,
   savedDefaultEffort,
+  maxHeightRows,
   onSelect,
   onClose,
 }: EffortPickerProps): React.JSX.Element {
-  const levels = session.availableThoughtLevels;
-  const modelName =
+  const levels = useMemo(
+    () => getEffortLevelsForModel(session, session.modelId),
+    [session],
+  );
+  const rawModelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
+  const modelName = collapseWhitespace(rawModelName) || session.modelId || "default";
 
   const initialIndex = useMemo(() => {
     const currentIdx = levels.findIndex((l) => l.value === session.thoughtLevel);
@@ -180,44 +283,52 @@ export function EffortPicker({
   const selectedColor = selectedLevel
     ? getEffortLevelColor(selectedLevel.value, session.modelId)
     : undefined;
-  const descriptionText =
-    info?.description || selectedLevel?.description || "";
+  const rawDescription = info?.description || selectedLevel?.description || "";
+  const descriptionText = rawDescription ? collapseWhitespace(rawDescription) : "";
   const isCurrentSelected =
     selectedLevel !== undefined && selectedLevel.value === session.thoughtLevel;
+  const layout = resolveEffortPickerLayout({
+    isFixedEffort,
+    hasSavedDefault: Boolean(savedDefaultEffort),
+    maxHeightRows,
+  });
 
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
-      borderStyle="round"
-      borderColor="cyan"
+      {...(layout.showBorder
+        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        : {})}
       paddingX={1}
       paddingY={0}
     >
-      <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Box flexShrink={0}>
-          <Text bold color="cyan">
-            Effort — {modelName}
-          </Text>
+      {layout.showTitle ? (
+        <Box flexDirection="row" justifyContent="space-between" gap={2} overflow="hidden">
+          <Box flexShrink={0}>
+            <Text bold color="cyan" wrap="truncate">
+              Effort — {modelName}
+            </Text>
+          </Box>
+          <Box flexShrink={1}>
+            <Text dimColor wrap="truncate">
+              {isFixedEffort
+                ? "Enter / Esc Close"
+                : "←/→ · Enter Apply · s Save default · Esc Close"}
+            </Text>
+          </Box>
         </Box>
-        <Box flexShrink={1}>
-          <Text dimColor wrap="truncate">
-            {isFixedEffort
-              ? "Enter / Esc Close"
-              : "←/→ · Enter Apply · s Save default · Esc Close"}
-          </Text>
-        </Box>
-      </Box>
+      ) : null}
 
       {isFixedEffort ? (
-        <Box marginTop={1}>
-          <Text>
+        <Box marginTop={layout.showSpacers ? 1 : 0}>
+          <Text wrap="truncate">
             Effort can't be changed for {modelName}. Use /model to switch models.
           </Text>
         </Box>
       ) : (
         <>
-          <Box marginTop={1}>
+          <Box marginTop={layout.showSpacers ? 1 : 0} overflow="hidden">
             <EffortBar
               levels={levels}
               selectedIndex={clampedIndex}
@@ -226,22 +337,26 @@ export function EffortPicker({
             />
           </Box>
 
-          <Box marginTop={1}>
-            <Text>
-              <Text bold color={selectedColor}>
-                {selectedLabel}
+          {layout.showDescription ? (
+            <Box marginTop={layout.showSpacers ? 1 : 0}>
+              <Text wrap="truncate">
+                <Text bold color={selectedColor}>
+                  {selectedLabel}
+                </Text>
+                {info?.isDefault ? <Text dimColor> (default)</Text> : null}
+                {isCurrentSelected ? <Text color="green"> (current)</Text> : null}
+                {descriptionText ? <Text> — {descriptionText}</Text> : null}
               </Text>
-              {info?.isDefault ? <Text dimColor> (default)</Text> : null}
-              {isCurrentSelected ? <Text color="green"> (current)</Text> : null}
-              {descriptionText ? <Text> — {descriptionText}</Text> : null}
-            </Text>
-          </Box>
+            </Box>
+          ) : null}
         </>
       )}
 
-      {savedDefaultEffort ? (
-        <Box marginTop={isFixedEffort ? 1 : 0}>
-          <Text dimColor>Saved default: {savedDefaultEffort}</Text>
+      {savedDefaultEffort && layout.showSavedDefault ? (
+        <Box marginTop={isFixedEffort && layout.showSpacers ? 1 : 0}>
+          <Text dimColor wrap="truncate">
+            Saved default: {savedDefaultEffort}
+          </Text>
         </Box>
       ) : null}
     </Box>

@@ -7,6 +7,7 @@ import {
   getEffortDescription,
   getEffortLevelsForModel,
   getModelUseCase,
+  isOrchestratorModel,
 } from "./effort-catalog.js";
 import {
   adjustScrollWindow,
@@ -63,9 +64,12 @@ export function ModelPicker({
   onClose,
 }: ModelPickerProps): React.JSX.Element {
   const models = session.availableModels;
+  const safeMaxVisibleModels = Number.isFinite(maxVisibleModels)
+    ? Math.max(1, Math.floor(maxVisibleModels))
+    : DEFAULT_MAX_VISIBLE_MODELS;
   const layout = resolvePickerChromeLayout({
     itemCount: models.length,
-    fallbackMaxVisible: maxVisibleModels,
+    fallbackMaxVisible: safeMaxVisibleModels,
     maxHeightRows,
     hasFooter: true,
   });
@@ -210,7 +214,9 @@ export function ModelPicker({
       : null;
 
   const confirmBudget =
-    maxHeightRows === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(maxHeightRows));
+    maxHeightRows === undefined || !Number.isFinite(maxHeightRows)
+      ? Number.POSITIVE_INFINITY
+      : Math.max(1, Math.floor(maxHeightRows));
   const showConfirmBorder = confirmBudget >= 6;
   const showConfirmTitle = confirmBudget >= 4;
   const showConfirmSpacers = confirmBudget >= 8;
@@ -347,7 +353,9 @@ export function ModelPicker({
             ) : (
               <Box marginTop={layout.showFooterSpacer ? 1 : 0}>
                 <Text dimColor wrap="truncate">
-                  Effort: fixed by model
+                  {isOrchestratorModel(focusedModel.modelId)
+                    ? "Effort: fixed by model"
+                    : "Effort: configured after selecting"}
                 </Text>
               </Box>
             )
