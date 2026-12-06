@@ -16,6 +16,7 @@ import path from "node:path";
 import { render as inkRender, Text } from "ink";
 import { saveSessionMeta } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
+import type { QuotaManager } from "../../src/acp/quota.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 (
@@ -69,6 +70,18 @@ function makeMockClient(overrides: Partial<AcpClientLike> = {}): AcpClientLike {
   };
 }
 
+function stubQuotaManager(): QuotaManager {
+  return {
+    start: vi.fn(),
+    dispose: vi.fn(),
+    getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+    subscribe: () => () => {},
+    refresh: vi.fn(async () => ({ enabled: false, loading: false, snapshot: null, error: null })),
+    setEnabled: vi.fn(),
+    notifyTurnCompleted: vi.fn(),
+  } as unknown as QuotaManager;
+}
+
 function seedPendingAskQuestion(store: SessionStore, sessionId = "s-1"): void {
   store.upsertSession(makeSession({ sessionId }));
   store.setActiveSession(sessionId);
@@ -118,6 +131,39 @@ describe("parseCliFlags", () => {
   });
 });
 
+describe("main() quota cleanup ordering", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("disposes the quota manager before awaiting client.stop()", async () => {
+    const order: string[] = [];
+    const quotaManager = stubQuotaManager();
+    (quotaManager.dispose as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      order.push("dispose");
+    });
+    const mockClient = {
+      ...makeMockClient({
+        createSession: vi.fn(async () => {
+          throw new Error("boom");
+        }),
+      }),
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {
+        order.push("stop");
+      }),
+    };
+    await main([], {}, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: () => mockClient,
+      quotaManager,
+      stderr: vi.fn(),
+    });
+    expect(order).toEqual(["dispose", "stop"]);
+  });
+});
+
 describe("main() startup fail-fast", () => {
   afterEach(() => {
     process.exitCode = undefined;
@@ -128,6 +174,7 @@ describe("main() startup fail-fast", () => {
     const createClient = vi.fn();
 
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({
         ok: false,
         error:
@@ -159,6 +206,7 @@ describe("main() startup fail-fast", () => {
     };
 
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: () => mockClient,
@@ -185,6 +233,7 @@ describe("main() startup fail-fast", () => {
     };
 
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: () => mockClient,
@@ -211,6 +260,7 @@ describe("main() startup fail-fast", () => {
     };
 
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: () => mockClient,
@@ -245,6 +295,7 @@ describe("full-screen terminal handling", () => {
     };
 
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: () => mockClient,
@@ -285,6 +336,7 @@ describe("full-screen terminal handling", () => {
       };
 
       await main([], { XDG_STATE_HOME: tmpState }, {
+      quotaManager: stubQuotaManager(),
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
         resolveWorkspaceRoot: async () => "/workspace/app",
         createClient: () => mockClient,
@@ -363,6 +415,7 @@ describe("exit codes", () => {
 
     const mockClient = { ...makeMockClient(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
     await main([], {}, {
+      quotaManager: stubQuotaManager(),
       checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
       resolveWorkspaceRoot: async () => "/workspace/app",
       createClient: () => mockClient,
@@ -1080,6 +1133,7 @@ describe("<App /> integration", () => {
         stop: vi.fn(async () => {}),
       };
       await main(argv, {}, {
+      quotaManager: stubQuotaManager(),
         checkAgyAvailability: async () => ({ ok: true, version: "1.5.20" }),
         resolveWorkspaceRoot: async () => "/workspace/app",
         createClient: () => mockClient,

@@ -273,6 +273,17 @@ describe("App quota commands", () => {
     expect(t.client.sendPrompt).not.toHaveBeenCalled();
   });
 
+  it("bare /quota with no snapshot waits for the refresh and reports the result", async () => {
+    const t = await setup(makeState({ snapshot: null }));
+    t.fake.manager.refresh.mockImplementationOnce(async () => {
+      t.fake.set(makeState({}, Date.now()));
+      return t.fake.manager.getState();
+    });
+    await t.run("/quota");
+    expect(t.fake.manager.refresh).toHaveBeenCalledWith();
+    expect(t.lastSystem()).toContain("5h: 2% used");
+  });
+
   it("/quota refresh forces a refresh and appends the report", async () => {
     const t = await setup(makeState({}, Date.now()));
     await t.run("/quota refresh");

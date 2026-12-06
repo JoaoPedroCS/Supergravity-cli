@@ -240,12 +240,13 @@ export async function main(
       return;
     }
     cleanedUp = true;
+    // Dispose first so a hanging client.stop() cannot keep the quota probe alive.
+    quotaManager.dispose();
     try {
       await client.stop();
     } catch {
       // Ignore shutdown errors during teardown.
     }
-    quotaManager.dispose();
     debugLogger.close();
     store.dispose();
   };

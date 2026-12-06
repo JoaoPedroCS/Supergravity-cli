@@ -553,9 +553,10 @@ export function App({
           if (sub === "") {
             const current = quotaManager.getState();
             if (current.enabled && !current.snapshot) {
-              void quotaManager.refresh();
+              void quotaManager.refresh().then(report, report);
+            } else {
+              report();
             }
-            report();
           } else if (sub === "refresh") {
             void quotaManager.refresh({ force: true }).then(report, report);
           } else if (sub === "on") {
