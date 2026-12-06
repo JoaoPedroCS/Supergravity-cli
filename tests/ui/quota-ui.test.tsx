@@ -8,6 +8,7 @@ import {
   QUOTA_STALE_MS,
   formatQuotaReport,
   formatResetTime,
+  formatQuotaRing,
   formatStatusLineQuota,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
@@ -106,30 +107,60 @@ describe("quota-format", () => {
     expect(withErr).toContain("Timed out");
   });
 
-  it("formatStatusLineQuota compact text, colors, staleness", () => {
-    expect(formatStatusLineQuota(makeState(), NOW)).toEqual({
-      text: "Gem 2% · Claude 0%",
+  it("formatQuotaRing maps percent to glyph", () => {
+    const cases: Array<[number, string]> = [
+      [0, "○"], [1, "◔"], [37, "◔"], [38, "◑"], [62, "◑"],
+      [63, "◕"], [94, "◕"], [95, "●"], [100, "●"],
+    ];
+    for (const [pct, glyph] of cases) expect(formatQuotaRing(pct)).toBe(glyph);
+  });
+
+  it("formatStatusLineQuota shows only the active pool", () => {
+    expect(formatStatusLineQuota(makeState(), { modelId: "gemini-4-neon-high", now: NOW })).toEqual({
+      text: "◔ Gem 2%",
       dim: false,
     });
+    expect(
+      formatStatusLineQuota(makeState(), { modelId: "gemini-pro-orchestrator-neon", now: NOW })?.text,
+    ).toBe("◔ Gem 2%");
+    expect(
+      formatStatusLineQuota(makeState(), { modelId: "claude-opus-5-5-medium", now: NOW }),
+    ).toEqual({ text: "○ Claude 0%", dim: false });
+  });
+
+  it("formatStatusLineQuota falls back to the highest-used pool", () => {
+    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("◔ Gem 2%");
+    expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
+      "◔ Gem 2%",
+    );
+    const s = makeState();
+    s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
+    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("◑ Claude 50%");
+    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
+  });
+
+  it("formatStatusLineQuota weekly, colors, staleness", () => {
     const weekly = makeState();
     weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
-    expect(formatStatusLineQuota(weekly, NOW)).toEqual({
-      text: "Gem 85% (wk) · Claude 0%",
+    expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
+      text: "◕ Gem 85% (wk)",
       color: "yellow",
       dim: false,
     });
     weekly.snapshot!.groups[1]!.buckets[0] = bucket("5h", 95, iso(MIN));
-    expect(formatStatusLineQuota(weekly, NOW)?.color).toBe("red");
+    const red = formatStatusLineQuota(weekly, { modelId: "claude-x", now: NOW });
+    expect(red?.color).toBe("red");
+    expect(red?.text).toBe("● Claude 95%");
     expect(
-      formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), NOW)?.dim,
+      formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), { now: NOW })?.dim,
     ).toBe(true);
   });
 
   it("formatStatusLineQuota returns null when unavailable", () => {
-    expect(formatStatusLineQuota(makeState({ enabled: false }), NOW)).toBeNull();
-    expect(formatStatusLineQuota(makeState({ error: "too_old" }), NOW)).toBeNull();
-    expect(formatStatusLineQuota(makeState({ snapshot: null }), NOW)).toBeNull();
-    expect(formatStatusLineQuota(null, NOW)).toBeNull();
+    expect(formatStatusLineQuota(makeState({ enabled: false }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(makeState({ error: "too_old" }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(makeState({ snapshot: null }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(null, { now: NOW })).toBeNull();
   });
 });
 
@@ -138,12 +169,12 @@ describe("StatusLine quota segment", () => {
 
   it("renders the segment, and omits it when null state", () => {
     const withQ = render(
-      <StatusLine turnUsage={null} contextUsage={null} quotaState={makeState({}, Date.now())} />,
+      <StatusLine contextUsage={null} modelId="gemini-4" quotaState={makeState({}, Date.now())} />,
     );
-    expect(withQ.lastFrame()).toContain("Gem 2% · Claude 0%");
+    expect(withQ.lastFrame()).toContain("◔ Gem 2%");
     expect(withQ.lastFrame()).toContain("Ctx:");
     const off = render(
-      <StatusLine turnUsage={null} contextUsage={null} quotaState={makeState({ enabled: false })} />,
+      <StatusLine contextUsage={null} quotaState={makeState({ enabled: false })} />,
     );
     expect(off.lastFrame()).not.toContain("Gem");
   });
@@ -155,7 +186,7 @@ describe("StatusLine narrow width", () => {
   it("drops the quota segment before Ctx on a narrow terminal", () => {
     const make = (): React.JSX.Element => (
       <StatusLine
-        turnUsage={null}
+        modelId="gemini-4"
         contextUsage={{ used: 1000, size: 2000 }}
         quotaState={makeState({}, Date.now())}
       />

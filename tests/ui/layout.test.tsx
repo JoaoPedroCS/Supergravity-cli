@@ -2,7 +2,11 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
-import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
+import {
+  StatusLine,
+  STATUS_HINT_INTERVAL_MS,
+  computeAutoCompactPercent,
+} from "../../src/ui/StatusLine.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 
@@ -93,8 +97,9 @@ describe("fixed chrome layout (#31c)", () => {
     const promptBottom = lines[n - 3] ?? "";
     const promptMiddle = lines[n - 4] ?? "";
     const promptTop = lines[n - 5] ?? "";
-    expect(statusLine).toContain("Turn:");
+    expect(statusLine).not.toContain("Turn:");
     expect(statusLine).toContain("Ctx:");
+    expect(statusLine).toContain("← sessions");
     expect(modeBar).toContain("default permissions");
     expect(promptTop).toMatch(/^╭─+╮$/);
     expect(promptMiddle).toContain("> ");
@@ -111,22 +116,21 @@ describe("StatusLine rotating hint (#43)", () => {
     });
   });
 
-  it("renders left usage, right context, and a short rotating hint", async () => {
+  it("renders a short rotating hint on the left and auto-compact context on the right", async () => {
     vi.useFakeTimers();
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
         React.createElement(StatusLine, {
-          turnUsage: { inputTokens: 1200, outputTokens: 300 },
-          contextUsage: { used: 10000, size: 100000 },
+          contextUsage: { used: 40_000, size: 1_048_576 },
         }),
         { columns: 120 },
       );
     });
 
     const first = instance.lastFrame() ?? "";
-    expect(first).toContain("Turn: 1.2k in / 300 out");
-    expect(first).toContain("Ctx: 10k / 100k (10%)");
+    expect(first).not.toContain("Turn:");
+    expect(first).toContain("Ctx: 10%");
     expect(first).toContain("← sessions");
     expect(first).toContain("/help");
 
@@ -136,7 +140,28 @@ describe("StatusLine rotating hint (#43)", () => {
 
     const second = instance.lastFrame() ?? "";
     expect(second).not.toBe(first);
-    expect(second).toContain("Turn: 1.2k in / 300 out");
-    expect(second).toContain("Ctx: 10k / 100k (10%)");
+    expect(second).toContain("Ctx: 10%");
+  });
+
+  it("shows Ctx: — without context usage and prefers a notice", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(StatusLine, { contextUsage: null, notice: "Press Ctrl+C again to exit" }),
+        { columns: 100 },
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Ctx: —");
+    expect(frame).toContain("Press Ctrl+C again to exit");
+    expect(frame).not.toContain("← sessions");
+  });
+});
+
+describe("computeAutoCompactPercent", () => {
+  it("uses a 400k window, respects smaller windows, guards zero", () => {
+    expect(computeAutoCompactPercent({ used: 40_000, size: 1_048_576 })).toBe(10);
+    expect(computeAutoCompactPercent({ used: 50_000, size: 200_000 })).toBe(25);
+    expect(computeAutoCompactPercent({ used: 100, size: 0 })).toBe(0);
   });
 });

@@ -461,8 +461,8 @@ describe("quota cache", () => {
       const now = valid.fetchedAt + 10 * 60 * 1000 + 1;
       saveCachedQuotaSnapshot(valid, file);
       const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
-      expect(formatStatusLineQuota(m.getState(), now)).toMatchObject({ dim: true });
-      expect(formatStatusLineQuota(m.getState(), valid.fetchedAt + 1000)).toMatchObject({
+      expect(formatStatusLineQuota(m.getState(), { now })).toMatchObject({ dim: true });
+      expect(formatStatusLineQuota(m.getState(), { now: valid.fetchedAt + 1000 })).toMatchObject({
         dim: false,
       });
       m.dispose();

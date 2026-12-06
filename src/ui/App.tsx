@@ -1002,8 +1002,8 @@ export function App({
       )}
 
       <StatusLine
-        turnUsage={activeSession.turnUsage}
         contextUsage={activeSession.contextUsage}
+        modelId={activeSession.modelId}
         notice={exitNotice}
         quotaState={quotaState}
       />

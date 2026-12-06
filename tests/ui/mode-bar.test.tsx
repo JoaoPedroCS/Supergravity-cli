@@ -315,7 +315,7 @@ describe("ModeBar hidden under overlays (24-row terminal)", () => {
       expect(frame).toMatch(new RegExp(`^│ .*${name}.*│$`, "m"));
     }
     expect(frame).not.toContain("default permissions");
-    expect(lines[lines.length - 1]).toContain("Turn:");
+    expect(lines[lines.length - 1]).toContain("Ctx:");
     expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
   });
 
@@ -351,7 +351,7 @@ describe("ModeBar hidden under overlays (24-row terminal)", () => {
     const { instance } = await mountApp(store, makeMockClient(store));
     const lines = (instance.lastFrame() ?? "").split("\n");
     const n = lines.length;
-    expect(lines[n - 1]).toContain("Turn:");
+    expect(lines[n - 1]).toContain("Ctx:");
     expect(lines[n - 2]).toMatch(/^╰─+╯$/);
     expect(lines[n - 3]).toContain("> ");
     expect(lines[n - 4]).toMatch(/^╭─+╮$/);

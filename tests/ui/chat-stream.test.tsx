@@ -658,7 +658,7 @@ describe("StatusLine", () => {
     });
   });
 
-  it("formats turn usage and context window usage cleanly", async () => {
+  it("formats token counts and renders auto-compact context percent", async () => {
     expect(formatTokenCount(340)).toBe("340");
     expect(formatTokenCount(1200)).toBe("1.2k");
     expect(formatTokenCount(14200)).toBe("14.2k");
@@ -669,41 +669,24 @@ describe("StatusLine", () => {
     await act(async () => {
       instance = render(
         React.createElement(StatusLine, {
-          turnUsage: {
-            inputTokens: 1200,
-            outputTokens: 340,
-            cachedReadTokens: 500,
-            thoughtTokens: 1500,
-          },
-          contextUsage: {
-            used: 14200,
-            size: 1048576,
-          },
+          contextUsage: { used: 14200, size: 1048576 },
         }),
       );
     });
     const frame = instance.lastFrame() ?? "";
-
-    expect(frame).toContain("Turn: 1.2k in / 340 out");
-    expect(frame).toContain("500 cached");
-    expect(frame).toContain("1.5k thought");
-    expect(frame).toContain("Ctx: 14.2k / 1048k (1%)");
+    expect(frame).not.toContain("Turn:");
+    expect(frame).toContain("Ctx: 4%");
   });
 
-  it("handles null usages and zero context size without NaN", async () => {
+  it("handles zero context size without NaN", async () => {
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
-        React.createElement(StatusLine, {
-          turnUsage: null,
-          contextUsage: { used: 0, size: 0 },
-        }),
+        React.createElement(StatusLine, { contextUsage: { used: 0, size: 0 } }),
       );
     });
     const frame = instance.lastFrame() ?? "";
-
-    expect(frame).toContain("Turn: —");
-    expect(frame).toContain("Ctx: 0 / 0 (0%)");
+    expect(frame).toContain("Ctx: 0%");
     expect(frame).not.toContain("NaN");
   });
 });

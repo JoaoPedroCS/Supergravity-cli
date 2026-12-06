@@ -780,7 +780,7 @@ describe("<App /> integration", () => {
     // Full-screen Home Screen replaces Header, PromptInput, and StatusLine
     expect(frame).not.toContain("Type a message to start");
     expect(frame).not.toContain("Model: Gemini 2.5 Pro");
-    expect(frame).not.toContain("Turn: —");
+    expect(frame).not.toContain("Ctx: —");
     expect(frame).toContain("↑/↓ navigate");
 
     // Pressing Esc returns to the active session view
@@ -792,7 +792,7 @@ describe("<App /> integration", () => {
     expect(returnedFrame).not.toContain("Open Sessions");
     expect(returnedFrame).toContain("Type a message to start");
     expect(returnedFrame).toContain("Model: Gemini 2.5 Pro");
-    expect(returnedFrame).toContain("Turn: —");
+    expect(returnedFrame).toContain("Ctx: —");
   });
 
   it("Ctrl+X in the switcher cancels the turn first, then closes and removes the session on a second press", async () => {

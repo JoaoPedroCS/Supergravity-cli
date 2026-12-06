@@ -91,30 +91,50 @@ function pickBucket(group: QuotaGroup): { bucket: QuotaBucket; weekly: boolean }
   return { bucket: base, weekly: base.window === "weekly" };
 }
 
+export function formatQuotaRing(usedPercent: number): "○" | "◔" | "◑" | "◕" | "●" {
+  const pct = Math.min(100, Math.max(0, usedPercent));
+  if (pct <= 0) return "○";
+  if (pct <= 37) return "◔";
+  if (pct <= 62) return "◑";
+  if (pct <= 94) return "◕";
+  return "●";
+}
+
 export function formatStatusLineQuota(
   state: QuotaViewState | null | undefined,
-  now: number = Date.now(),
+  options: { modelId?: string; now?: number } = {},
 ): { text: string; color?: "yellow" | "red"; dim: boolean } | null {
   if (!state || !state.enabled || state.error === "too_old" || !state.snapshot) {
     return null;
   }
-  const parts: string[] = [];
-  let max = 0;
-  for (const group of state.snapshot.groups) {
-    const picked = pickBucket(group);
-    if (!picked) continue;
-    max = Math.max(max, picked.bucket.usedPercent);
-    parts.push(
-      `${shortGroupName(group.name)} ${picked.bucket.usedPercent}%${picked.weekly ? " (wk)" : ""}`,
-    );
+  const now = options.now ?? Date.now();
+  const modelId = options.modelId ?? "";
+  const groups = state.snapshot.groups;
+  let target: QuotaGroup | undefined;
+  if (/claude|opus|sonnet|haiku|fable|gpt/i.test(modelId)) {
+    target = groups.find((g) => /claude|gpt|3p/i.test(g.name));
+  } else if (/gemini|orchestrator/i.test(modelId)) {
+    target = groups.find((g) => /gemini/i.test(g.name));
   }
-  if (parts.length === 0) return null;
-  const dim = now - state.snapshot.fetchedAt > QUOTA_STALE_MS;
+  let picked = target ? pickBucket(target) : null;
+  let group = target;
+  if (!picked) {
+    group = undefined;
+    for (const g of groups) {
+      const p = pickBucket(g);
+      if (p && (!picked || p.bucket.usedPercent > picked.bucket.usedPercent)) {
+        picked = p;
+        group = g;
+      }
+    }
+  }
+  if (!picked || !group) return null;
+  const pct = picked.bucket.usedPercent;
   const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
-    text: parts.join(" · "),
-    dim,
+    text: `${formatQuotaRing(pct)} ${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
+    dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  if (max >= 95) result.color = "red";
-  else if (max >= 80) result.color = "yellow";
+  if (pct >= 95) result.color = "red";
+  else if (pct >= 80) result.color = "yellow";
   return result;
 }

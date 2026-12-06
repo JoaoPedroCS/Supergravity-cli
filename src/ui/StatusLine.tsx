@@ -7,14 +7,17 @@ import type { ContextUsage, TurnUsage } from "../types/acp.js";
 export const STATUS_HINT_INTERVAL_MS = 6000;
 
 export const STATUS_HINTS: readonly string[] = [
-  "← sessions · /help · Ctrl+C×2 exit · PgUp/PgDn scroll",
-  "/clear · /usage · /quota · /context · /resume · /rename",
+  "← sessions · /help · Ctrl+C×2 exit",
   "/model · /mode · /thought · Esc cancel",
+  "/usage · /quota · /context · /clear",
 ];
 
 export interface StatusLineProps {
-  turnUsage: TurnUsage | null;
+  /** Accepted for caller compatibility; no longer rendered. */
+  turnUsage?: TurnUsage | null;
   contextUsage: ContextUsage | null;
+  /** Active model id, used to pick the quota pool to show. */
+  modelId?: string;
   /** Optional transient status notice (e.g. "Press Ctrl+C again to exit"). */
   notice?: string | null;
   /** Account quota state; the compact segment is hidden when unavailable. */
@@ -35,41 +38,21 @@ export function formatTokenCount(count: number): string {
   return `${Math.floor(n / 1000)}k`;
 }
 
-function formatTurnUsage(turnUsage: TurnUsage | null): string {
-  if (!turnUsage) {
-    return "Turn: —";
-  }
+export const AUTO_COMPACT_WINDOW_TOKENS = 400_000;
 
-  if (
-    turnUsage.inputTokens !== undefined ||
-    turnUsage.outputTokens !== undefined
-  ) {
-    const parts = [
-      `Turn: ${formatTokenCount(turnUsage.inputTokens ?? 0)} in / ${formatTokenCount(turnUsage.outputTokens ?? 0)} out`,
-    ];
-    if ((turnUsage.cachedReadTokens ?? 0) > 0) {
-      parts.push(`${formatTokenCount(turnUsage.cachedReadTokens!)} cached`);
-    }
-    if ((turnUsage.thoughtTokens ?? 0) > 0) {
-      parts.push(`${formatTokenCount(turnUsage.thoughtTokens!)} thought`);
-    }
-    return parts.join(" · ");
-  }
-
-  if (turnUsage.totalTokens !== undefined) {
-    return `Turn: ${formatTokenCount(turnUsage.totalTokens)} total`;
-  }
-
-  return "Turn: —";
+/** Context usage as a percent of the auto-compact window (min of model window and 400k). */
+export function computeAutoCompactPercent(contextUsage: ContextUsage): number {
+  if (contextUsage.size <= 0) return 0;
+  const window = Math.min(contextUsage.size, AUTO_COMPACT_WINDOW_TOKENS);
+  return Math.round((contextUsage.used / window) * 100);
 }
 
 /**
- * Render the persistent 1-row bottom status line showing per-turn token usage,
- * a rotating hint (or transient notice), and context window occupancy.
+ * Render the persistent 1-row bottom status line showing a rotating hint (or transient notice), and context window occupancy.
  */
 export function StatusLine({
-  turnUsage,
   contextUsage,
+  modelId,
   notice = null,
   quotaState = null,
 }: StatusLineProps): React.JSX.Element {
@@ -85,16 +68,11 @@ export function StatusLine({
     };
   }, []);
 
-  const turnText = formatTurnUsage(turnUsage);
-
   let ctxText = "Ctx: —";
   let ctxColor: string | undefined;
   if (contextUsage) {
-    const pct =
-      contextUsage.size > 0
-        ? Math.round((contextUsage.used / contextUsage.size) * 100)
-        : 0;
-    ctxText = `Ctx: ${formatTokenCount(contextUsage.used)} / ${formatTokenCount(contextUsage.size)} (${pct}%)`;
+    const pct = computeAutoCompactPercent(contextUsage);
+    ctxText = `Ctx: ${pct}%`;
     if (pct >= 95) {
       ctxColor = "red";
     } else if (pct >= 80) {
@@ -105,16 +83,16 @@ export function StatusLine({
   // Drop the quota segment first when the row is too narrow, so `Ctx:` never gets pushed off.
   const { stdout } = useStdout();
   const columns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
-  let quota = formatStatusLineQuota(quotaState);
+  let quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   if (quota) {
-    // padding (2) + two gaps (4) + " · " separator (3)
-    const needed = turnText.length + ctxText.length + quota.text.length + 9;
+    // padding (2) + gap (2) + " · " separator (3) + room for a hint (20)
+    const needed = ctxText.length + quota.text.length + 27;
     if (needed > columns) {
       quota = null;
     }
   }
 
-  const centerText = notice ?? STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? "";
+  const leftText = notice ?? STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? "";
 
   return (
     <Box
@@ -125,14 +103,9 @@ export function StatusLine({
       gap={2}
       paddingX={1}
     >
-      <Box flexShrink={0}>
-        <Text dimColor wrap="truncate">
-          {turnText}
-        </Text>
-      </Box>
       <Box flexShrink={1} overflow="hidden">
         <Text dimColor wrap="truncate">
-          {centerText}
+          {leftText}
         </Text>
       </Box>
       <Box flexShrink={0}>
