@@ -7,12 +7,17 @@ import {
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
 } from "./session-colors.js";
+import { adjustScrollWindow } from "./slash-menu-layout.js";
+
+export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
 
 export interface ConfigPickerProps {
   kind: PickerKind;
   session: SessionState;
   /** Currently active session accent color override (used when `kind === "color"`). */
   currentColor?: string;
+  /** Maximum option rows visible at once before scrolling (defaults to 8). */
+  maxVisibleOptions?: number;
   onSelectModel: (modelId: string) => void;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor?: (color: SessionAccentColor | "default") => void;
@@ -89,6 +94,7 @@ export function ConfigPicker({
   kind,
   session,
   currentColor,
+  maxVisibleOptions = DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS,
   onSelectModel,
   onSelectConfig,
   onSelectColor,
@@ -99,21 +105,44 @@ export function ConfigPicker({
     [kind, session, currentColor],
   );
 
+  const effectiveMaxVisible = Math.max(1, Math.floor(maxVisibleOptions));
+
   const initialIndex = useMemo(() => {
     const idx = options.findIndex((opt) => opt.id === currentValue);
     return idx >= 0 ? idx : 0;
   }, [options, currentValue]);
 
-  const [selectedIndex, setSelectedIndex] = useState<number>(initialIndex);
+  const [nav, setNav] = useState<{ selectedIndex: number; windowStart: number }>(() => ({
+    selectedIndex: initialIndex,
+    windowStart: adjustScrollWindow(0, initialIndex, options.length, effectiveMaxVisible),
+  }));
 
   useEffect(() => {
-    setSelectedIndex(initialIndex);
+    setNav({
+      selectedIndex: initialIndex,
+      windowStart: adjustScrollWindow(0, initialIndex, options.length, effectiveMaxVisible),
+    });
   }, [kind, initialIndex]);
 
   const clampedIndex =
     options.length > 0
-      ? ((selectedIndex % options.length) + options.length) % options.length
+      ? ((nav.selectedIndex % options.length) + options.length) % options.length
       : 0;
+  const effectiveWindowStart = adjustScrollWindow(
+    nav.windowStart,
+    clampedIndex,
+    options.length,
+    effectiveMaxVisible,
+  );
+  const visibleOptions = options.slice(
+    effectiveWindowStart,
+    effectiveWindowStart + effectiveMaxVisible,
+  );
+  const aboveCount = effectiveWindowStart;
+  const belowCount = Math.max(
+    0,
+    options.length - (effectiveWindowStart + visibleOptions.length),
+  );
 
   useInput((_input, key) => {
     if (key.escape) {
@@ -125,13 +154,27 @@ export function ConfigPicker({
       return;
     }
 
-    if (key.upArrow) {
-      setSelectedIndex((prev) => (prev - 1 + options.length) % options.length);
-      return;
-    }
-
-    if (key.downArrow) {
-      setSelectedIndex((prev) => (prev + 1) % options.length);
+    if (key.upArrow || key.downArrow) {
+      const delta = key.upArrow ? -1 : 1;
+      setNav((prev) => {
+        const clampedPrev = ((prev.selectedIndex % options.length) + options.length) % options.length;
+        const nextIndex = (clampedPrev + delta + options.length) % options.length;
+        const currentStart = adjustScrollWindow(
+          prev.windowStart,
+          clampedPrev,
+          options.length,
+          effectiveMaxVisible,
+        );
+        return {
+          selectedIndex: nextIndex,
+          windowStart: adjustScrollWindow(
+            currentStart,
+            nextIndex,
+            options.length,
+            effectiveMaxVisible,
+          ),
+        };
+      });
       return;
     }
 
@@ -160,34 +203,55 @@ export function ConfigPicker({
       paddingY={0}
     >
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Text bold color="cyan">
-          {title}
-        </Text>
-        <Text dimColor>↑/↓ Navigate · Enter Select · Esc Close</Text>
+        <Box flexShrink={0}>
+          <Text bold color="cyan">
+            {title}
+          </Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text dimColor wrap="truncate">
+            ↑/↓ Navigate · Enter Select · Esc Close
+          </Text>
+        </Box>
       </Box>
 
       {options.length === 0 ? (
         <Text dimColor>No options available.</Text>
       ) : (
         <Box flexDirection="column" marginTop={1}>
-          {options.map((opt, index) => {
-            const isSelected = index === clampedIndex;
+          {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
+          {visibleOptions.map((opt, index) => {
+            const actualIndex = effectiveWindowStart + index;
+            const isSelected = actualIndex === clampedIndex;
             const isCurrent = opt.id === currentValue;
             return (
               <Box key={opt.id} flexDirection="row" gap={1}>
-                <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
-                  {isSelected ? "❯" : " "} {opt.label}
-                </Text>
+                <Box flexShrink={0}>
+                  <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                    {isSelected ? "❯" : " "} {opt.label}
+                  </Text>
+                </Box>
                 {opt.swatchColor ? (
-                  <Text color={opt.swatchColor}>●</Text>
+                  <Box flexShrink={0}>
+                    <Text color={opt.swatchColor}>●</Text>
+                  </Box>
                 ) : null}
-                {isCurrent ? <Text color="green">(current)</Text> : null}
+                {isCurrent ? (
+                  <Box flexShrink={0}>
+                    <Text color="green">(current)</Text>
+                  </Box>
+                ) : null}
                 {opt.description ? (
-                  <Text dimColor>— {opt.description}</Text>
+                  <Box flexShrink={1} overflow="hidden">
+                    <Text dimColor wrap="truncate">
+                      — {opt.description}
+                    </Text>
+                  </Box>
                 ) : null}
               </Box>
             );
           })}
+          {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
         </Box>
       )}
     </Box>

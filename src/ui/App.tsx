@@ -30,6 +30,7 @@ import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPi
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
 import { EffortPicker } from "./EffortPicker.js";
+import { ModelPicker } from "./ModelPicker.js";
 import {
   computeFullHeaderRows,
   Header,
@@ -70,6 +71,20 @@ const BOTTOM_CHROME_ROWS = 5;
 const BOTTOM_CHROME_ROWS_OVERLAY = BOTTOM_CHROME_ROWS - 1;
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
+/** Minimum rows reserved for overlay pickers before falling back to compact header. */
+const MIN_OVERLAY_ROWS = 9;
+
+function computeMaxVisiblePickerItems(
+  itemCount: number,
+  budgetRows: number,
+  baseChromeRows: number,
+): number {
+  const unwindowedCap = Math.max(1, budgetRows - baseChromeRows);
+  if (itemCount <= unwindowedCap) {
+    return unwindowedCap;
+  }
+  return Math.max(1, budgetRows - baseChromeRows - 2);
+}
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -737,20 +752,40 @@ export function App({
     setActivePicker(null);
   }, []);
 
-  const handleSelectModel = useCallback(
-    (modelId: string) => {
+  const handleSelectModelAndEffort = useCallback(
+    async (modelId: string, effort?: string) => {
       setBannerError(null);
       setActivePicker(null);
-      if (!activeSessionId) {
+      if (!activeSessionId || !activeSession) {
         return;
       }
       // A failed switch is reported in the banner only: the session keeps its
       // state, so a pending permission stays on screen and can still be answered.
-      void client.setModel(activeSessionId, modelId).catch((error) => {
-        setBannerError(`Failed to change model: ${formatError(error)}`);
-      });
+      if (modelId !== activeSession.modelId) {
+        try {
+          await client.setModel(activeSessionId, modelId);
+        } catch (error) {
+          setBannerError(`Failed to change model: ${formatError(error)}`);
+          return;
+        }
+        if (effort && effort.length > 0) {
+          try {
+            await client.setConfigOption(activeSessionId, "thought_level", effort);
+          } catch (error) {
+            setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+          }
+        }
+        return;
+      }
+      if (effort && effort.length > 0 && effort !== activeSession.thoughtLevel) {
+        try {
+          await client.setConfigOption(activeSessionId, "thought_level", effort);
+        } catch (error) {
+          setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+        }
+      }
     },
-    [client, activeSessionId],
+    [client, activeSessionId, activeSession],
   );
 
   const handleSelectConfig = useCallback(
@@ -970,13 +1005,43 @@ export function App({
     wantsHeaderMascot,
     Boolean(activeSession.errorMessage),
   );
+  const exitNoticeRows = exitNotice ? 1 : 0;
   // Switch to a compact text-only header whenever the full header would leave
-  // fewer than MIN_CHAT_ROWS for the chat viewport.
+  // fewer than MIN_CHAT_ROWS for the chat viewport or squeeze an overlay.
   const compactHeader =
-    hasMessages &&
-    rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows;
+    (hasMessages &&
+      rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
+    (hasOverlay &&
+      rows <
+        fullHeaderRows +
+          bottomChromeRows +
+          bannerRows +
+          exitNoticeRows +
+          MIN_OVERLAY_ROWS);
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
+  const overlayBudgetRows = Math.max(
+    0,
+    rows - headerRows - bottomChromeRows - bannerRows - exitNoticeRows,
+  );
+  const configPickerOptionCount =
+    activePicker === "mode"
+      ? activeSession.availableModes.length
+      : activePicker === "color"
+        ? SESSION_ACCENT_COLORS.length + 1
+        : activePicker === "thought_level"
+          ? activeSession.availableThoughtLevels.length
+          : activeSession.availableModels.length;
+  const maxVisibleModels = computeMaxVisiblePickerItems(
+    activeSession.availableModels.length,
+    overlayBudgetRows,
+    6,
+  );
+  const maxVisibleConfigOptions = computeMaxVisiblePickerItems(
+    configPickerOptionCount,
+    overlayBudgetRows,
+    4,
+  );
   const permissionDetailRows = Math.max(
     3,
     rows -
@@ -1032,13 +1097,23 @@ export function App({
           onSelect={handleSelectEffort}
           onClose={handleClosePicker}
         />
+      ) : activePicker === "model" ? (
+        <ModelPicker
+          key="model"
+          session={activeSession}
+          hasHistory={hasMessages}
+          maxVisibleModels={maxVisibleModels}
+          onSelect={handleSelectModelAndEffort}
+          onClose={handleClosePicker}
+        />
       ) : activePicker !== null ? (
         <ConfigPicker
           key={activePicker}
           kind={activePicker}
           session={activeSession}
           currentColor={activeAccentColor}
-          onSelectModel={handleSelectModel}
+          maxVisibleOptions={maxVisibleConfigOptions}
+          onSelectModel={handleSelectModelAndEffort}
           onSelectConfig={handleSelectConfig}
           onSelectColor={handleSelectColor}
           onClose={handleClosePicker}

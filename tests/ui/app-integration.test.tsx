@@ -10,6 +10,7 @@ import {
   ENABLE_SGR_MOUSE,
 } from "../../src/ui/terminal.js";
 import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1830,5 +1831,308 @@ describe("<EffortPicker /> integration", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("Failed to change thought_level: effort rejected");
     expect(store.getSession("s-1")?.status).toBe("idle");
+  });
+});
+
+describe("<ModelPicker /> integration", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("keeps PromptInput and StatusLine visible inside a 20-row terminal when /model has 12 models", async () => {
+    const availableModels = Array.from({ length: 12 }, (_, i) => ({
+      modelId: `model-${i}`,
+      name: `Model ${String(i).padStart(2, "0")}`,
+    }));
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "model-0",
+        availableModels,
+        modelThoughtLevels: Object.fromEntries(
+          availableModels.map((m) => [m.modelId, ["low", "medium", "high"]]),
+        ),
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 100,
+      rows: 20,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      lastFrame = stripVTControlCharacters(chunk.toString());
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          debug: true,
+          exitOnCtrlC: false,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      await act(async () => {
+        stdin.write("/model");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+
+      const openLines = lastFrame.split("\n");
+      expect(openLines.length).toBeLessThanOrEqual(20);
+      expect(lastFrame).toContain("Select Model");
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(lastFrame).toContain("> ");
+      expect(lastFrame).toContain("Ctx:");
+
+      // Scroll down to the middle so both ↑ and ↓ indicators are visible — still <= 20 rows
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          stdin.write("\u001b[B");
+        });
+      }
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      const scrolledLines = lastFrame.split("\n");
+      expect(scrolledLines.length).toBeLessThanOrEqual(20);
+      expect(lastFrame).toMatch(/↑ \d+ more/);
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(scrolledLines[scrolledLines.length - 1]).toContain("Ctx:");
+      expect(scrolledLines[scrolledLines.length - 2]).toMatch(/^╰─+╯$/);
+      expect(scrolledLines[scrolledLines.length - 3]).toContain("> ");
+    } finally {
+      await act(async () => {
+        instance.unmount();
+        await instance.waitUntilExit().catch(() => {});
+      });
+    }
+  });
+
+  it("windows ConfigPicker /color in an 18-row terminal without clipping PromptInput or StatusLine (BUGS_OPEN #2)", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 100,
+      rows: 18,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      lastFrame = stripVTControlCharacters(chunk.toString());
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          debug: true,
+          exitOnCtrlC: false,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      await act(async () => {
+        stdin.write("/color");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+
+      const lines = lastFrame.split("\n");
+      expect(lines.length).toBeLessThanOrEqual(18);
+      expect(lastFrame).toContain("Select session color");
+      expect(lastFrame).toMatch(/↓ \d+ more/);
+      expect(lines[lines.length - 1]).toContain("Ctx:");
+      expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
+      expect(lines[lines.length - 3]).toContain("> ");
+    } finally {
+      await act(async () => {
+        instance.unmount();
+        await instance.waitUntilExit().catch(() => {});
+      });
+    }
+  });
+
+  it("confirms mid-session model switch with new effort and calls setModel then setConfigOption", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ],
+        thoughtLevel: "medium",
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "XHigh" },
+        ],
+        modelThoughtLevels: {
+          "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+          "claude-opus-5-5": ["low", "medium", "high"],
+        },
+        entries: [
+          { id: "u-1", role: "user", text: "Existing message", toolCalls: [] },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const callOrder: string[] = [];
+    const client = makeMockClient({
+      setModel: vi.fn(async () => {
+        callOrder.push("setModel");
+      }),
+      setConfigOption: vi.fn(async () => {
+        callOrder.push("setConfigOption");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    // Move to Claude Opus 5.5, change effort from medium default -> high, press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(client.setConfigOption).not.toHaveBeenCalled();
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
+
+    // Confirm with 'y'
+    await act(async () => {
+      instance.stdin.write("y");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(client.setModel).toHaveBeenCalledWith("s-1", "claude-opus-5-5");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
+    expect(callOrder).toEqual(["setModel", "setConfigOption"]);
+  });
+
+  it("changes only effort inside /model on the current model without calling setModel or confirming", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ],
+        thoughtLevel: "medium",
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "XHigh" },
+        ],
+        entries: [
+          { id: "u-1", role: "user", text: "Existing message", toolCalls: [] },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    // Change effort on current model from medium -> high, press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+      await Promise.resolve();
+    });
+
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "thought_level", "high");
   });
 });

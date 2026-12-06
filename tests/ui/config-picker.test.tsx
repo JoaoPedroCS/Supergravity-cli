@@ -836,4 +836,126 @@ describe("ConfigPicker", () => {
     expect(onSelectModel).not.toHaveBeenCalled();
     expect(onSelectConfig).not.toHaveBeenCalled();
   });
+
+  it("windows options to maxVisibleOptions and scrolls smoothly with ↑/↓ indicators (BUGS_OPEN #2)", async () => {
+    const manyModes = Array.from({ length: 12 }, (_, i) => ({
+      id: `mode-${i}`,
+      name: `Mode ${String(i).padStart(2, "0")}`,
+      description: `Description ${i}`,
+    }));
+    const session = makeSession({
+      modeId: "mode-0",
+      availableModes: manyModes,
+    });
+    const onSelectConfig = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session,
+          maxVisibleOptions: 5,
+          onSelectModel: vi.fn(),
+          onSelectConfig,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Initial window: first 5 options + "↓ 7 more", height <= 4 chrome + 5 options + 1 indicator = 10
+    const initialFrame = instance.lastFrame() ?? "";
+    expect(initialFrame).toContain("Mode 00");
+    expect(initialFrame).toContain("Mode 04");
+    expect(initialFrame).not.toContain("Mode 05");
+    expect(initialFrame).not.toMatch(/↑ \d+ more/);
+    expect(initialFrame).toContain("↓ 7 more");
+    expect(initialFrame.split("\n").length).toBeLessThanOrEqual(10);
+
+    // Move down 4 times to Mode 04 (still inside initial window)
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    const edgeFrame = instance.lastFrame() ?? "";
+    expect(edgeFrame).toContain("❯ Mode 04");
+    expect(edgeFrame).toContain("↓ 7 more");
+    expect(edgeFrame).not.toMatch(/↑ \d+ more/);
+
+    // Move down 1 more to Mode 05 -> window shifts to [1..5] with both indicators
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    const middleFrame = instance.lastFrame() ?? "";
+    expect(middleFrame).not.toContain("Mode 00");
+    expect(middleFrame).toContain("Mode 01");
+    expect(middleFrame).toContain("❯ Mode 05");
+    expect(middleFrame).not.toContain("Mode 06");
+    expect(middleFrame).toContain("↑ 1 more");
+    expect(middleFrame).toContain("↓ 6 more");
+    expect(middleFrame.split("\n").length).toBeLessThanOrEqual(11);
+
+    // Move down to the bottom (Mode 11)
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    const bottomFrame = instance.lastFrame() ?? "";
+    expect(bottomFrame).toContain("Mode 07");
+    expect(bottomFrame).toContain("❯ Mode 11");
+    expect(bottomFrame).not.toContain("Mode 06");
+    expect(bottomFrame).toContain("↑ 7 more");
+    expect(bottomFrame).not.toMatch(/↓ \d+ more/);
+
+    // Move up 5 times back to Mode 06 -> window shifts to [6..10]
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[A");
+      });
+    }
+    const scrolledUpFrame = instance.lastFrame() ?? "";
+    expect(scrolledUpFrame).toContain("❯ Mode 06");
+    expect(scrolledUpFrame).toContain("Mode 10");
+    expect(scrolledUpFrame).not.toContain("Mode 11");
+    expect(scrolledUpFrame).toContain("↑ 6 more");
+    expect(scrolledUpFrame).toContain("↓ 1 more");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectConfig).toHaveBeenCalledWith("mode", "mode-6");
+  });
+
+  it("initializes scroll window around a non-zero active option", async () => {
+    const manyModes = Array.from({ length: 12 }, (_, i) => ({
+      id: `mode-${i}`,
+      name: `Mode ${String(i).padStart(2, "0")}`,
+    }));
+    const session = makeSession({
+      modeId: "mode-9",
+      availableModes: manyModes,
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session,
+          maxVisibleOptions: 5,
+          onSelectModel: vi.fn(),
+          onSelectConfig: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("❯ Mode 09");
+    expect(frame).toContain("↑ 5 more");
+    expect(frame).toContain("↓ 2 more");
+    expect(frame.split("\n").length).toBeLessThanOrEqual(11);
+  });
 });
