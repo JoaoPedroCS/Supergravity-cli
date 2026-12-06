@@ -1,8 +1,14 @@
-import React, { useState } from "react";
+import React, { useImperativeHandle, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 
+export interface AskQuestionPickerHandle {
+  /** Clear the typed "Other" text; returns true when there was text to clear. */
+  clearOther(): boolean;
+}
+
 export interface AskQuestionPickerProps {
+  ref?: React.Ref<AskQuestionPickerHandle>;
   questions: AskQuestionItem[];
   onSubmit: (answerText: string) => void;
   onDismiss: () => void;
@@ -12,6 +18,7 @@ export interface AskQuestionPickerProps {
  * Render an interactive single/multi-select picker for `ask_question` tool calls.
  */
 export function AskQuestionPicker({
+  ref,
   questions,
   onSubmit,
   onDismiss,
@@ -22,7 +29,28 @@ export function AskQuestionPicker({
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
     () => new Set(),
   );
-  const [otherText, setOtherText] = useState("");
+  const [otherText, setOtherTextState] = useState("");
+  const otherTextRef = useRef("");
+  const setOtherText = (update: string | ((prev: string) => string)): void => {
+    const next =
+      typeof update === "function" ? update(otherTextRef.current) : update;
+    otherTextRef.current = next;
+    setOtherTextState(next);
+  };
+  useImperativeHandle(
+    ref,
+    () => ({
+      clearOther: () => {
+        if (otherTextRef.current.length === 0) {
+          return false;
+        }
+        otherTextRef.current = "";
+        setOtherTextState("");
+        return true;
+      },
+    }),
+    [],
+  );
   const [isEditingOther, setIsEditingOther] = useState(false);
 
   const currentQuestion = questions[questionIndex];

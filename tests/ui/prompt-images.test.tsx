@@ -341,3 +341,37 @@ describe("PromptInput clipboard races and empty paste", () => {
     expect(props.onAttachError).toHaveBeenCalledWith(IMAGES_UNSUPPORTED_MESSAGE);
   });
 });
+
+describe("PromptInput Forward Delete (#9)", () => {
+  const FWD_DELETE = "\u001b[3~";
+  const LEFT = "\u001b[D";
+
+  it("deletes the character at the cursor and is a no-op at the end", async () => {
+    const { instance, props, type } = await renderInput();
+    await type("abc");
+    await type(FWD_DELETE);
+    await type(LEFT);
+    await type(LEFT);
+    await type(FWD_DELETE); // deletes "b"
+    await type("X"); // cursor stayed at index 1
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("aXc");
+    expect(instance.lastFrame()).not.toContain("aXc");
+  });
+
+  it("removes a chip and its image only when the cursor sits on it", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+    await type(CTRL_V);
+    await type("x");
+    await type(LEFT); // before "x"
+    await type(LEFT); // between the chip and its trailing space
+    await type(FWD_DELETE); // removes the space (not the chip just before the cursor)
+    expect(instance.lastFrame()).toContain("[Image #1]");
+    await type(LEFT); // onto the chip
+    await type(FWD_DELETE);
+    expect(instance.lastFrame()).not.toContain("[Image");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("x");
+  });
+});

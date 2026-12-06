@@ -137,10 +137,12 @@ export function createLocalSessionMetaStore(
     sessionId: string,
     patch: SessionLocalMeta,
   ): SessionLocalMetaMap => {
+    // Re-read so edits written by another instance are not clobbered.
+    const latest = loadSessionMeta(filePath);
     const nextMap: SessionLocalMetaMap = {
-      ...currentMap,
+      ...latest,
       [sessionId]: {
-        ...currentMap[sessionId],
+        ...latest[sessionId],
         ...patch,
       },
     };
@@ -168,12 +170,14 @@ export function createLocalSessionMetaStore(
       color: string | undefined,
     ): SessionLocalMetaMap {
       if (color === undefined) {
-        const existing = currentMap[sessionId];
+        const latest = loadSessionMeta(filePath);
+        const existing = latest[sessionId];
         if (!existing || existing.color === undefined) {
+          currentMap = latest;
           return currentMap;
         }
         const { color: _removed, ...restEntry } = existing;
-        const nextMap: SessionLocalMetaMap = { ...currentMap };
+        const nextMap: SessionLocalMetaMap = { ...latest };
         if (restEntry.title !== undefined) {
           nextMap[sessionId] = restEntry;
         } else {

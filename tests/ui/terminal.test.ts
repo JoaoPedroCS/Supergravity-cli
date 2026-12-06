@@ -10,6 +10,7 @@ import {
   installResizeClear,
   isSgrMouseSequence,
   parseSgrMouseWheel,
+  supportsHyperlinks,
 } from "../../src/ui/terminal.js";
 
 class FakeStdout extends EventEmitter {
@@ -91,5 +92,25 @@ describe("SGR mouse reporting helpers (#45)", () => {
     expect(isSgrMouseSequence("[<0;10;5M")).toBe(true);
     expect(isSgrMouseSequence("[<64;10;5M")).toBe(true);
     expect(isSgrMouseSequence("abc")).toBe(false);
+  });
+});
+
+describe("supportsHyperlinks (#11)", () => {
+  it("does not assume OSC 8 from truecolor alone", () => {
+    expect(supportsHyperlinks({ COLORTERM: "truecolor" })).toBe(false);
+    expect(supportsHyperlinks({ COLORTERM: "24bit" })).toBe(false);
+  });
+
+  it("detects known hyperlink-capable terminals", () => {
+    expect(supportsHyperlinks({ WT_SESSION: "1" })).toBe(true);
+    expect(supportsHyperlinks({ KITTY_WINDOW_ID: "1" })).toBe(true);
+    expect(supportsHyperlinks({ VTE_VERSION: "5000" })).toBe(true);
+    expect(supportsHyperlinks({ TERM_PROGRAM: "WezTerm" })).toBe(true);
+    expect(supportsHyperlinks({ FORCE_HYPERLINK: "1" })).toBe(true);
+  });
+
+  it("honours opt-outs", () => {
+    expect(supportsHyperlinks({ NO_HYPERLINKS: "1", WT_SESSION: "1" })).toBe(false);
+    expect(supportsHyperlinks({ TERM: "dumb", WT_SESSION: "1" })).toBe(false);
   });
 });

@@ -178,3 +178,24 @@ describe("local-session-meta", () => {
     });
   });
 });
+
+describe("local-session-meta concurrent instances (#12)", () => {
+  it("keeps edits from another instance when writing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-"));
+    try {
+      const file = path.join(dir, "sessions.json");
+      const storeA = createLocalSessionMetaStore(file);
+      const storeB = createLocalSessionMetaStore(file);
+      storeA.setSessionTitleOverride("s-1", "Alpha");
+      storeB.setSessionColorOverride("s-2", "green");
+      expect(loadSessionMeta(file)).toEqual({
+        "s-1": { title: "Alpha" },
+        "s-2": { color: "green" },
+      });
+      storeB.setSessionColorOverride("s-2", undefined);
+      expect(loadSessionMeta(file)).toEqual({ "s-1": { title: "Alpha" } });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

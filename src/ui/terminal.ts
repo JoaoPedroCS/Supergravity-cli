@@ -92,10 +92,6 @@ export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolea
   if (env.TERM_PROGRAM && OSC8_TERM_PROGRAMS.test(env.TERM_PROGRAM)) {
     return true;
   }
-  const colorterm = env.COLORTERM?.trim().toLowerCase();
-  if (colorterm === "truecolor" || colorterm === "24bit") {
-    return true;
-  }
   return false;
 }
 

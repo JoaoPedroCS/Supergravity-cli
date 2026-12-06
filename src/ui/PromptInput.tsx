@@ -541,10 +541,18 @@ export function PromptInput({
         return;
       }
 
-      if (key.backspace || key.delete) {
+      if (key.backspace) {
         if (current.cursor > 0) {
           // A chip is one character: Backspace removes the whole chip and its image.
           commitState(deleteCharAt(current, current.cursor - 1));
+        }
+        return;
+      }
+
+      if (key.delete) {
+        if (current.cursor < current.value.length) {
+          // Forward Delete removes the character (or chip + image) under the cursor.
+          commitState(deleteCharAt(current, current.cursor));
         }
         return;
       }

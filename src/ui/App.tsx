@@ -22,7 +22,7 @@ import type {
   SessionState,
 } from "../types/acp.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
-import { AskQuestionPicker } from "./AskQuestionPicker.js";
+import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
 import {
@@ -324,6 +324,10 @@ function SessionSwitcherOverlay({
           }
         })
         .catch((error) => {
+          if (mountedRef.current) {
+            // The seq bump above may have orphaned an in-flight list; settle the spinner.
+            setLoadingPast(false);
+          }
           onError(`Failed to close session: ${formatError(error)}`);
         });
     },
@@ -429,6 +433,9 @@ export function App({
   // window exits through the normal cleanup path (the CLI turns 130 into the exit code).
   const { exit } = useApp();
   const promptInputRef = useRef<PromptInputHandle>(null);
+  const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
+  // Updated every render (below, once overlay state is known) for the Ctrl+C handler.
+  const ctrlCContextRef = useRef({ overlayOpen: false, askOpen: false });
   const [exitNoticeVisible, setExitNoticeVisible] = useState(false);
   const exitArmedUntilRef = useRef(0);
   const exitNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -445,7 +452,13 @@ export function App({
     if (!(key.ctrl && input === "c")) {
       return;
     }
-    if (promptInputRef.current?.clear()) {
+    const { overlayOpen, askOpen } = ctrlCContextRef.current;
+    if (askOpen) {
+      if (askQuestionRef.current?.clearOther()) {
+        disarmExit();
+        return;
+      }
+    } else if (!overlayOpen && promptInputRef.current?.clear()) {
       disarmExit();
       return;
     }
@@ -479,6 +492,15 @@ export function App({
     () => findPendingAskQuestions(activeSession),
     [activeSession],
   );
+
+  ctrlCContextRef.current = {
+    overlayOpen:
+      switcherOptions !== null ||
+      activePicker !== null ||
+      (activeSession?.pendingPermission ?? null) !== null ||
+      pendingAskQuestions !== null,
+    askOpen: pendingAskQuestions !== null,
+  };
 
   const activeSessionId = activeSession?.sessionId ?? null;
   const isTurnRunning =
@@ -980,6 +1002,7 @@ export function App({
         />
       ) : pendingAskQuestions !== null ? (
         <AskQuestionPicker
+          ref={askQuestionRef}
           key={`ask-${activeSession.sessionId}`}
           questions={pendingAskQuestions}
           onSubmit={handleAskQuestionSubmit}

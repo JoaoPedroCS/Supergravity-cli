@@ -1,7 +1,10 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { AskQuestionPicker } from "../../src/ui/AskQuestionPicker.js";
+import {
+  AskQuestionPicker,
+  type AskQuestionPickerHandle,
+} from "../../src/ui/AskQuestionPicker.js";
 import type { AskQuestionItem } from "../../src/types/acp.js";
 
 (
@@ -185,5 +188,43 @@ describe("AskQuestionPicker", () => {
 
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("AskQuestionPicker clearOther (#10)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("clears typed Other text via the handle and reports whether it did", async () => {
+    const ref = React.createRef<AskQuestionPickerHandle>();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          ref,
+          questions: [{ question: "Pick", options: ["Red"] }],
+          onSubmit: vi.fn(),
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    expect(ref.current?.clearOther()).toBe(false);
+    await act(async () => {
+      instance.stdin.write("\u001b[B"); // focus Other
+    });
+    await act(async () => {
+      instance.stdin.write("hello");
+    });
+    expect(instance.lastFrame()).toContain("hello");
+    let cleared = false;
+    await act(async () => {
+      cleared = ref.current!.clearOther();
+    });
+    expect(cleared).toBe(true);
+    expect(instance.lastFrame()).not.toContain("hello");
+    expect(ref.current?.clearOther()).toBe(false);
   });
 });

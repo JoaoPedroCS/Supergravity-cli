@@ -1419,3 +1419,139 @@ describe("double Ctrl+C to exit", () => {
     expect(exitCode).toBe(130);
   });
 });
+
+describe("Ctrl+C with overlays open (#10)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("keeps the draft behind a permission modal and arms exit instead", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client: makeMockClient(),
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("my draft");
+    });
+    await act(async () => {
+      store.setPendingPermission("s-1", {
+        sessionId: "s-1",
+        toolCallId: "tc-perm-1",
+        title: "Run shell command",
+        name: "bash",
+        rawInput: { command: "ls" },
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      });
+    });
+    expect(instance.lastFrame() ?? "").toContain("Allow once");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("my draft");
+    expect(frame).toContain("Press Ctrl+C again to exit");
+  });
+
+  it("clears AskQuestion Other first, then arms exit, without touching the prompt draft", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    seedPendingAskQuestion(store);
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client: makeMockClient(),
+          workspaceRoot: "/workspace/app",
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B"); // focus Other
+    });
+    await act(async () => {
+      instance.stdin.write("custom");
+    });
+    expect(instance.lastFrame() ?? "").toContain("custom");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("custom");
+    expect(frame).not.toContain("Press Ctrl+C again to exit");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Press Ctrl+C again to exit");
+  });
+});
+
+describe("failed close recovery (#13)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("does not leave Home stuck on 'Loading past sessions…' when closeSession rejects", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ sessionId: "s-1", title: "First" }));
+    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
+    store.setActiveSession("s-1");
+    const listSessions = vi
+      .fn<AcpClientLike["listSessions"]>()
+      .mockImplementation(() => new Promise(() => {})); // initial list never settles
+    const closeSession = vi
+      .fn<AcpClientLike["closeSession"]>()
+      .mockRejectedValue(new Error("boom"));
+    const client = makeMockClient({ listSessions, closeSession });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("/resume zzz");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    for (const k of ["\u001b[A", "\u001b[A"]) {
+      await act(async () => {
+        instance.stdin.write(k); // move focus up to the first open session
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(closeSession).toHaveBeenCalledWith("s-1");
+    // A filter with no matches shows the loading placeholder only while loadingPast is true.
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("Loading past sessions");
+    expect(frame).toContain("No past sessions matching");
+  });
+});
