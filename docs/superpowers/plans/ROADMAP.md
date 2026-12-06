@@ -1,6 +1,6 @@
 # Supergravity — Consolidated Roadmap
 
-Single source of truth for upcoming work, reconciling the previous `Next_Improvements.md`, `Look_And_Feel.md`, and `BUGS_OPEN.md` against what shipped in Batches 1–3. Current implemented behavior stays in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md); completed history stays in [BUGS_FIXED.md](./BUGS_FIXED.md).
+Single source of truth for upcoming work, reconciling the previous `Next_Improvements.md`, `Look_And_Feel.md`, and `BUGS_OPEN.md` against what shipped in Batches 1–4. Current implemented behavior stays in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md); completed history stays in [BUGS_FIXED.md](./BUGS_FIXED.md).
 
 ---
 
@@ -17,41 +17,25 @@ Single source of truth for upcoming work, reconciling the previous `Next_Improve
 
 ---
 
-## Already Done (Shipped in Batch 3)
+## Already Done (Shipped in Batches 3 and 4)
 
+### Batch 3
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-3--rename-quota-used--mode-bar-b301660b385ff8):
 - **Rename to Supergravity:** npm `supergravity-cli`, binaries `sgy` + `supergravity-cli`, UI title `Supergravity`, state dir `$XDG_STATE_HOME/supergravity/` with one-time non-destructive migration from `anti-friction/`, `SUPERGRAVITY_DEBUG=1` (with `ANTI_FRICTION_DEBUG=1` fallback), README & docs. *(Outside git: rename GitHub repo `JoaoPedroCS/Anti-friction` → `Supergravity-cli` and update `git remote set-url origin`.)*
 - **Account quota core:** Policy-safe `agy usage --json` prober showing `% used` for both Gemini and Claude/GPT models in `/quota`, `/usage`, and `StatusLine`.
 - **Permissions mode bar:** `<ModeBar />` directly below the prompt box with `Shift+Tab` cycling.
 
----
-
-## Batch 4 — Speed, Open Bugs & Clean Status Bar *(Next — Plan: [BATCH_4_PLAN.md](./BATCH_4_PLAN.md))*
-
-Foundational responsiveness, bug cleanup, and uncluttered bottom chrome before building new panels.
-
-### 4.1 Faster and more responsive *(Look & Feel #1 + Quota feedback)*
-- Speed up startup, typing, scrolling, streaming, and session switching without risking lost messages, sessions, or in-flight turns:
-  - Parallelize startup subprocess checks (`checkAgyAvailability` + `resolveWorkspaceRoot`).
-  - Start `QuotaManager` in parallel with `client.start()` + `createSession()` and hydrate from a `0o600` local cache (`quota-cache.json`) so the very first `/usage` and `StatusLine` after launch feel instant.
-  - Fix render hot paths (memoize `linkOptions` in `ChatStream` so `React.memo(TranscriptEntryView)` stops re-rendering the entire transcript on every streaming chunk; skip scheduling badge timers when badges did not change).
-
-### 4.2 Cleaner status bar under the prompt box *(Next Improvements #10)*
-- Drop the `"Turn: … in / … out / … thought"` field.
-- Keep concise shortcuts (or transient notice) on the left and compact info on the right.
-- **Context:** keep it, shown as a `%` of the **auto-compact window (`400K`)** rather than the full model context window (`effectiveWindow = Math.min(size, 400_000)`; verified on `agy v1.5.25` that `usage_update` reports full model size `1048576` with no separate auto-compact field).
-- **Quota:** show a small circular progress ring (`○ ◔ ◑ ◕ ●`) with `% used` for the **active model's pool only** (Gemini when a Gemini/Orchestrator model is active, Claude/GPT when a Claude/GPT model is active), keeping yellow at `>= 80%`, red at `>= 95%`, and dim when stale (`> 10 min`).
-
-### 4.3 Open bugs cleanup *(BUGS_OPEN #1–#14)*
-- Fix image attachment bugs (#1 late clipboard generation guard, #2 empty bracketed paste as Ctrl+V attempt, #3 `sendPrompt` capability check after `waitForRecovery()`, #4 check `imagesSupported` before reading + magic-byte MIME verification, #5 parse slash commands against `displayText` / warn on slash+image, #6 pass image props to no-session `PromptInput`, #7 preserve resumed image user chunks, #8 elide base64 payloads in `--debug` logs, #14 deduplicate `IMAGES_UNSUPPORTED_MESSAGE` & fix `PromptImage` JSDoc).
-- Fix input/UI/store bugs (#9 Forward Delete vs Backspace, #10 Ctrl+C behind modals + clearing AskQuestion "Other", #11 remove `COLORTERM` heuristic from `supportsHyperlinks()`, #12 read-merge-write `sessions.json` across concurrent instances, #13 reset `loadingPast` on failed `closeSession`).
-- *(`BUGS_OPEN` #15 `ConfigPicker` short-terminal overflow is resolved directly by Batch 5's picker overhaul.)*
+### Batch 4 — Speed, Clean Status Bar & Open Bugs
+Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-4--speed-clean-status-bar--open-bugs-f0ad599bcdab63):
+- **4.1 Faster startup and rendering:** parallel startup checks, quota probe in parallel with agy startup and hydrated from `quota-cache.json`, `ChatStream` memoization fix, no needless badge timers.
+- **4.2 / 4.3 Clean status bar:** no `Turn:` field, active-pool circular quota ring with `% used`, context `%` against the 400K auto-compact window (also shown in `/context` and `/usage`).
+- **Open bugs cleanup:** images (late clipboard, empty paste, post-recovery capability check, magic-byte MIME, fail-fast, resume, debug redaction, slash+image), Forward Delete, Ctrl+C behind overlays, hyperlink detection, `sessions.json` merge, failed-close recovery. Still open: input loss when `sendPrompt` throws (`BUGS_OPEN.md` #1) and `ConfigPicker` overflow (`BUGS_OPEN.md` #2, solved by Batch 5).
 
 ---
 
 ## Batch 5 — Pickers, `/context` Pop-up & Tabbed `/config` Window
 
-All interactive overlay panels and model/effort configuration surfaces, built with height-aware layout (solving `BUGS_OPEN` #15).
+All interactive overlay panels and model/effort configuration surfaces, built with height-aware layout (solving `BUGS_OPEN` #2).
 
 ### 5.1 `/effort` alias & horizontal effort picker *(Next Improvements #3, #4)*
 - `/effort` works identically to `/thought`; both open the same picker.
@@ -73,7 +57,7 @@ All interactive overlay panels and model/effort configuration surfaces, built wi
 - **Official sources:** [agy /effort](https://antigravity.google/docs/cli/commands/effort/) · [Antigravity models](https://antigravity.google/docs/models) · [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort) · [Claude Code model config](https://code.claude.com/docs/en/model-config)
 
 ### 5.2 Model picker (`/model`) & mid-session switch confirmation *(Next Improvements #5, #6)*
-- Vertical model list (`↑`/`↓`) with height-aware windowing/scrolling (fixes `BUGS_OPEN` #15) and an inline horizontal effort row underneath (`←`/`→`, matching 5.1).
+- Vertical model list (`↑`/`↓`) with height-aware windowing/scrolling (fixes `BUGS_OPEN` #2) and an inline horizontal effort row underneath (`←`/`→`, matching 5.1).
 - Show a short use-case line per model taken from official docs only (blank if none published). Omit agy's search bar and context line.
 - **Verified `agy v1.5.25` ACP note:** `session/new` returns 8 clean base models in `configOptions[id="model"]` (including 3 Orchestrator presets: `Orchestrator (Neon)`, `Orchestrator (Carbon)`, `Orchestrator (Argon)`) vs 20 expanded model×effort entries in `availableModels`. Before planning Batch 5, verify whether selecting an Orchestrator preset over ACP exposes Planner/Executor sub-model/effort config options; if agy exposes them, support Tab-cycled Planner model/effort + Executor model/effort fields (otherwise show the ACP-exposed Orchestrator presets cleanly without faking unsupported controls).
   - Source: [Antigravity models](https://antigravity.google/docs/models)

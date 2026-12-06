@@ -66,7 +66,30 @@ Reported only: **#21**, the command inventory. The table is not in the repo (see
 | T3 | Policy-safe `agy usage --json` quota prober with `% used` inversion, single-flight throttling, timeout/size caps, and `too_old`/`auth` handling | `c4891a8`, `94a6af3` |
 | T4 | Quota UI in `/quota [refresh\|on\|off]`, `/usage`, and `StatusLine` (`Gem N% · Claude N%`), plus probe disposal before `client.stop()` | `87caeac`, `a4c4b66` |
 | T5 | Permissions `<ModeBar />` below prompt input with `Shift+Tab` cycling via `session/set_config_option`; hidden while overlays are open | `e4346a2`, `4d4a3e9` |
-| T6 | Added `README.md`, synced `AGENTS.md` and `PROJECT_SCOPE.md`, and logged `ConfigPicker` short-terminal overflow in `BUGS_OPEN.md` (#15) | `25e7239`, `fced3bb`, `b385ff8` |
+| T6 | Added `README.md`, synced `AGENTS.md` and `PROJECT_SCOPE.md`, and logged `ConfigPicker` short-terminal overflow in `BUGS_OPEN.md` (then #15, now #2) | `25e7239`, `fced3bb`, `b385ff8` |
 
 Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see `PROJECT_SCOPE.md` → Deferred).
 Pending outside git: rename the GitHub repo `JoaoPedroCS/Anti-friction` → `Supergravity-cli` and update `git remote set-url origin`.
+
+## Batch 4 — Speed, Clean Status Bar & Open Bugs (`f0ad599`..`bcdab63`)
+| # | Task / fix | Commit |
+|---|---|---|
+| T1 | Faster startup and rendering: parallel startup checks, `QuotaManager` started alongside `client.start()` and hydrated from `quota-cache.json`, `ChatStream` link options memoized so streaming no longer re-renders the whole transcript, and no badge timers when badges did not change | `f0ad599` |
+| T2 | Cleaner status bar: no `Turn:` field, circular quota ring (`○ ◔ ◑ ◕ ●`) with `% used` for the active model's pool only, and context shown as `%` of the 400K auto-compact window | `13dae31` |
+| old #1 | A late clipboard read revived a chip after Enter or Ctrl+C; stale results are now dropped (generation counter) | `a4653e5` |
+| old #2 | An empty bracketed paste (terminal-mapped Ctrl+V) is treated as a Ctrl+V image attempt | `a4653e5` |
+| old #3 (half) | The `sendPrompt` image check ran before `waitForRecovery()` and could be stale; it now runs after recovery. The other half (input already cleared when it throws) is still open, see `BUGS_OPEN.md` #1 | `a4653e5` |
+| old #4 | Pasted image files were read even when images are unsupported, and the MIME type came from the extension; now fail-fast on `imagesSupported` and detected from magic bytes | `a4653e5` |
+| old #5 | Images were dropped when the text looked like a command; slash parsing now uses the display text (with chips), so `[Image #1] /etc/hosts` is a normal prompt, and a real slash command with an image shows "Images can't be attached to slash commands." | `a4653e5` |
+| old #6 | Ctrl+V on the no-session screen gave no feedback; it now gets the image props | `a4653e5` |
+| old #7 | Images vanished when a session was resumed; resumed user image chunks are kept | `a4653e5` |
+| old #8 | `--debug` log held full base64 image payloads; the `data` field is now redacted | `a4653e5` |
+| old #14 | Duplicate images-unsupported message and misplaced `PromptImage` doc comment | `a4653e5` |
+| old #9 | Forward Delete acted like Backspace; it now deletes at the cursor | `e6b3db1` |
+| old #10 | Ctrl+C with an overlay open cleared the hidden draft; it now leaves the draft alone (AskQuestion "Other" is cleared first if non-empty) | `e6b3db1` |
+| old #11 | Links lost their URL on truecolor terminals without OSC 8; `supportsHyperlinks()` no longer uses `COLORTERM` | `e6b3db1` |
+| old #12 | Two instances overwrote each other's `sessions.json`; it is now read-merge-write | `e6b3db1` |
+| old #13 | A failed close could leave Home stuck on `loadingPast`; it is now reset and past sessions refreshed | `e6b3db1` |
+| review | Final-review follow-ups: `/context` and `/usage` show an `Auto-compact (<window>K): N%` line matching the status bar; a late clipboard read after Ctrl+C on an empty input is dropped; a failed close refreshes past sessions; submitting with no session shows "No active session"; Forward Delete in the AskQuestion "Other" field is a no-op | `bcdab63` |
+
+"old #N" is the number in the former `BUGS_OPEN.md` list. Roadmap items 4.1–4.3 are covered by the rows above.

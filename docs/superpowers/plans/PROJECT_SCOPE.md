@@ -83,9 +83,11 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Off by default; turned on with `--debug` or `SUPERGRAVITY_DEBUG=1` (`ANTI_FRICTION_DEBUG=1` still read as a fallback for one release).
   - Written to `$XDG_STATE_HOME/supergravity/`, falling back to `~/.local/state/supergravity/`. The old `anti-friction/` directory is migrated once automatically and never deleted; if both exist, `supergravity/` is left untouched. The directory is 0700 and each file is created 0600 with `O_EXCL`, with no chmod afterwards and no reuse of an existing file.
   - The log path is printed to stderr at startup.
+  - Base64 image `data` payloads are redacted so the log stays small.
 - **Quota (`% used`):**
   - Runs only `agy usage --json` (agy 1.5.22+), never reading agy tokens or files. Env `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `BROWSER=false`; 30 s timeout, 1 MiB cap, one in-flight probe, 5-min background cadence (1-min floor after a turn).
-  - Shows `% used` (= 100 - remaining) for Gemini and Claude/GPT in `/quota [refresh|on|off]`, the `/usage` quota block and the StatusLine segment `Gem N% · Claude N%`. Unused buckets show `0% used (not started)`; invalid fractions are rejected.
+  - Shows `% used` (= 100 - remaining) for Gemini and Claude/GPT in `/quota [refresh|on|off]` and the `/usage` quota block. The StatusLine shows only the active model's pool as a ring plus `% used`. Unused buckets show `0% used (not started)`; invalid fractions are rejected.
+  - The last successful snapshot is cached in `quota-cache.json` in the state dir (0600), and the probe starts in parallel with agy startup, so the first `/usage` and StatusLine after launch are instant.
   - StatusLine colors: yellow at >= 80% used, red at >= 95%, dim when older than 10 min. agy older than 1.5.22 is classified `too_old`: `/quota` says to run `agy update`, polling stops and the StatusLine shows nothing.
   - `/quota off` disables probing (stored in `config.json`).
 - **Mode bar:** `<ModeBar />` sits under the prompt input; `Shift+Tab` cycles agy's permission modes via `session/set_config_option` (no prompt overhead, guarded against overlapping requests). It is hidden while a picker, modal or switcher is open, so bottom chrome is 5 rows normally and 4 with an overlay.
@@ -105,11 +107,12 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - The root is terminal columns × rows. The header, prompt box and status line never shrink; only the message viewport does. Resize is debounced by 50 ms, then the screen is cleared and redrawn.
   - The transcript scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Each turn is drawn in arrival order: thought, then text, then tool calls. Thoughts appear as a dimmed "Thinking…" block.
-  - Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. `file://` links show paths relative to the workspace.
+  - Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. `supportsHyperlinks()` no longer treats `COLORTERM=truecolor` as OSC 8 support. `file://` links show paths relative to the workspace.
 - **Status line:**
-  - Left: the last turn's usage.
-  - Right: context `used / size (%)`.
-  - Center: a rotating hint, or a transient notice.
+  - Left: a rotating hint, or a transient notice. There is no `Turn:` usage field any more.
+  - Right: `Ctx: N%` and the quota ring.
+  - `Ctx:` measures against min(model window, 400K), the auto-compact window, so it can read above 100% on large-window models past 400K. `/context` and `/usage` show both the full-window line and an `Auto-compact (<window>K): N%` line that matches the status bar.
+  - The quota segment is a circular ring (`○ ◔ ◑ ◕ ●`) with `% used` for the active model's pool only (Gemini or Claude/GPT).
 - **Mascot:**
   - Shown on the welcome screen (an empty session) as the big genie, 34×24 cells from `genie_34x48.png`, only if it fits.
   - Shown in the header as the small genie, 18×13 cells from `genie_18x26.png`. It is never cropped; if the full header would leave fewer than about 8 chat rows, the header becomes compact with no mascot.
@@ -118,6 +121,9 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Rendering: each vertical pixel pair becomes one `▀` cell, with no resizing. Frames exist in truecolor and 256 colors, chosen by `COLORTERM`. All states use the same frames for now.
 - **Input:**
   - Text, `/` commands and images.
+  - Forward Delete deletes the character at the cursor.
+  - Ctrl+C with an overlay open never clears the prompt draft (an AskQuestion "Other" field is cleared first if non-empty).
+  - Submitting with no active session (the no-session screen) shows a "No active session" banner.
   - Line breaks: `\`+Enter or Alt+Enter.
   - Pastes use bracketed paste, with newlines normalized to `\n`.
   - ← on an empty input opens the Home screen.
@@ -143,14 +149,16 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - agy's disk history is never deleted.
 - **Session names and colors:**
   - The title comes from agy; otherwise it is the first ~40 characters of the first prompt, otherwise a dim "New session". Raw UUIDs are never shown.
-  - `/rename` and `/color` are stored only locally, in `$XDG_STATE_HOME/supergravity/sessions.json` (0700 directory, 0600 file, written atomically).
+  - `/rename` and `/color` are stored only locally, in `$XDG_STATE_HOME/supergravity/sessions.json` (0700 directory, 0600 file, written atomically). Saves read-merge-write, so concurrent instances keep each other's renames and colors.
 - **Images:**
   - Ctrl+V reads a PNG with `wl-paste`, or with `xclip` on X11.
   - A paste that is a single path to a `.png`, `.jpg`, `.jpeg` or `.webp` file is attached too. The path can be absolute or start with `~/`, `./`, `../` or `file://`, and may be quoted or backslash-escaped.
   - Each image shows as an atomic `[Image #N]` chip: one private-use character in the input value, so it can't be broken by editing or faked by typed text.
-  - Images are sent as ACP `image` blocks after the text, with the chips removed from the text. The transcript still shows the chips.
+  - Images are sent as ACP `image` blocks after the text, with the chips removed from the text. The transcript still shows the chips. If the prompt starts with an image chip (`[Image #1] /etc/hosts …`), the image blocks go first so the first block is never text starting with `/`. Whether agy would parse a `/command` from a later text block is not verified.
+  - Pasted image paths are checked by magic bytes (not the extension) for the MIME type, and are not read at all when agy doesn't support images (fail-fast).
+  - Slash parsing uses the display text (with chips); a real slash command with an image shows "Images can't be attached to slash commands."
   - This only works when agy advertises `promptCapabilities.image`; otherwise a banner says "Images aren't supported by this agy version".
-- **`/usage` and `/context`:** run locally from per-turn `usage` and `usage_update`. `/usage` also shows the quota block (see Quota): `% used` per group, or "Quota is off. Run /quota on to turn it on." when off, or the `agy update` hint when agy is too old.
+- **`/usage` and `/context`:** run locally from per-turn `usage` and `usage_update`, showing the full-window line plus the `Auto-compact (<window>K): N%` line. `/usage` also shows the quota block (see Quota): `% used` per group, or "Quota is off. Run /quota on to turn it on." when off, or the `agy update` hint when agy is too old.
 
 ## Rulings made during implementation
 | Ruling | Why | Cost if wrong |
