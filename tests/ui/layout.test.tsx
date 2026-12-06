@@ -87,15 +87,15 @@ describe("fixed chrome layout (#31c)", () => {
     const lines = frame.split("\n");
     expect(lines.length).toBeLessThanOrEqual(24);
 
-    // Status line must remain visible on the last line.
-    const lastLine = lines[lines.length - 1] ?? "";
-    expect(lastLine).toContain("Turn:");
-    expect(lastLine).toContain("Ctx:");
-
-    // Prompt box sits directly above the status line with intact top/middle/bottom rows.
-    const promptBottom = lines[lines.length - 2] ?? "";
-    const promptMiddle = lines[lines.length - 3] ?? "";
-    const promptTop = lines[lines.length - 4] ?? "";
+    const n = lines.length;
+    const statusLine = lines[n - 1] ?? "";
+    const modeBar = lines[n - 2] ?? "";
+    const promptBottom = lines[n - 3] ?? "";
+    const promptMiddle = lines[n - 4] ?? "";
+    const promptTop = lines[n - 5] ?? "";
+    expect(statusLine).toContain("Turn:");
+    expect(statusLine).toContain("Ctx:");
+    expect(modeBar).toContain("default permissions");
     expect(promptTop).toMatch(/^╭─+╮$/);
     expect(promptMiddle).toContain("> ");
     expect(promptMiddle).toContain("Type a message");

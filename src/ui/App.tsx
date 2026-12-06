@@ -38,6 +38,7 @@ import {
   type PastSessionSummary,
 } from "./SessionSwitcher.js";
 import type { QuotaManager, QuotaViewState } from "../acp/quota.js";
+import { ModeBar } from "./ModeBar.js";
 import { StatusLine } from "./StatusLine.js";
 import { formatQuotaReport } from "./quota-format.js";
 import { Welcome } from "./Welcome.js";
@@ -58,7 +59,8 @@ import {
 
 export { MASCOT_MIN_COLUMNS };
 /** Prompt input box (3) + status line (1). */
-const PROMPT_AND_STATUS_ROWS = 4;
+// PromptInput (3) + ModeBar (1) + StatusLine (1).
+const BOTTOM_CHROME_ROWS = 5;
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 
@@ -718,6 +720,33 @@ export function App({
     [client, activeSessionId],
   );
 
+  const modeCyclingRef = useRef(false);
+  const handleCycleMode = useCallback(() => {
+    if (
+      !activeSessionId ||
+      !activeSession ||
+      activeSession.availableModes.length <= 1 ||
+      modeCyclingRef.current
+    ) {
+      return;
+    }
+    const modes = activeSession.availableModes;
+    const currentIdx = modes.findIndex((m) => m.id === activeSession.modeId);
+    const nextMode = modes[(currentIdx + 1) % modes.length];
+    if (!nextMode) {
+      return;
+    }
+    modeCyclingRef.current = true;
+    client
+      .setConfigOption(activeSessionId, "mode", nextMode.id)
+      .catch((error) => {
+        setBannerError(`Failed to change mode: ${formatError(error)}`);
+      })
+      .finally(() => {
+        modeCyclingRef.current = false;
+      });
+  }, [client, activeSessionId, activeSession]);
+
   const handleSelectColor = useCallback(
     (color: SessionAccentColor | "default") => {
       setBannerError(null);
@@ -863,14 +892,14 @@ export function App({
   // fewer than MIN_CHAT_ROWS for the chat viewport.
   const compactHeader =
     hasMessages &&
-    rows < fullHeaderRows + MIN_CHAT_ROWS + PROMPT_AND_STATUS_ROWS + bannerRows;
+    rows < fullHeaderRows + MIN_CHAT_ROWS + BOTTOM_CHROME_ROWS + bannerRows;
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
   const permissionDetailRows = Math.max(
     3,
     rows -
       headerRows -
-      PROMPT_AND_STATUS_ROWS -
+      BOTTOM_CHROME_ROWS -
       bannerRows -
       PERMISSION_MODAL_CHROME_ROWS -
       (pendingPermission?.options.length ?? 0) -
@@ -954,9 +983,15 @@ export function App({
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}
         onOpenPicker={handleOpenPicker}
+        onCycleMode={handleCycleMode}
         imagesSupported={client.supportsImagePrompts?.() ?? false}
         onAttachError={setBannerError}
         {...(readClipboardImage ? { readClipboardImage } : {})}
+      />
+
+      <ModeBar
+        modeId={activeSession.modeId}
+        availableModes={activeSession.availableModes}
       />
 
       <StatusLine

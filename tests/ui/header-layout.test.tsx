@@ -152,14 +152,14 @@ describe("header mascot protection and compact fallback (#42)", () => {
     expect(MASCOT_SMALL_ROWS).toBe(13);
     expect(computeFullHeaderRows(true, false)).toBe(15);
 
-    const minFullTerminalRows = computeFullHeaderRows(true, false) + MIN_CHAT_ROWS + 4;
-    expect(minFullTerminalRows).toBe(27);
+    const minFullTerminalRows = computeFullHeaderRows(true, false) + MIN_CHAT_ROWS + 5;
+    expect(minFullTerminalRows).toBe(28);
 
     const store = new SessionStore();
     store.upsertSession(makeSession());
     store.setActiveSession("s-1");
 
-    // 1 row short of full header + 8 chat rows + 4 prompt/status rows => compact.
+    // 1 row short of full header + 8 chat rows + 5 prompt/mode/status rows => compact.
     windowSize.columns = 100;
     windowSize.rows = minFullTerminalRows - 1;
     let compactInstance!: ReturnType<typeof render>;
@@ -236,7 +236,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
 
   it("keeps the header pinned at the top while scrolling a long chat with PgUp/PgDn (#31b)", async () => {
     windowSize.columns = 100;
-    windowSize.rows = 30;
+    windowSize.rows = 31;
 
     const store = new SessionStore();
     store.upsertSession(makeSession());

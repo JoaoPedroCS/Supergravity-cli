@@ -46,6 +46,8 @@ export interface PromptInputProps {
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenPicker: (kind: PickerKind) => void;
+  /** Shift+Tab: cycle the permissions mode (handled by the parent). */
+  onCycleMode?: () => void;
   /** Whether `agy acp` accepts image content blocks (`promptCapabilities.image`). */
   imagesSupported?: boolean;
   /** Shows an attachment problem (no image, missing tool, unsupported) to the user. */
@@ -261,6 +263,7 @@ export function PromptInput({
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
+  onCycleMode,
   imagesSupported = false,
   onAttachError,
   readClipboardImage = readSystemClipboardImage,
@@ -416,6 +419,11 @@ export function PromptInput({
             onSubmit(text);
           }
         }
+        return;
+      }
+
+      if (key.tab && key.shift) {
+        onCycleMode?.();
         return;
       }
 
