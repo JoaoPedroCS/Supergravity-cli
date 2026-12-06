@@ -107,7 +107,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
     // Never draw a partial mascot; compact mode omits mascot entirely.
     expect(mascotRows).toBe(0);
     // Compact header still shows title, status, and Model info in 1–2 lines.
-    expect(frame).toContain("Anti-Friction");
+    expect(frame).toContain("Supergravity");
     expect(frame).toContain("Gemini 2.5 Pro");
     expect(frame).toContain("Done");
     // Compact header height (border + 2 lines) must be <= 4 rows.
@@ -259,7 +259,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
     const initialLines = (instance.lastFrame() ?? "").split("\n");
     const headerTop = initialLines[0];
     expect(headerTop).toMatch(/^╭/);
-    expect(initialLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(initialLines.slice(0, 15).join("\n")).toContain("Supergravity");
     expect(initialLines.slice(0, 15).join("\n")).toContain("Model: Gemini 2.5 Pro");
     expect(initialLines.join("\n")).toContain("Message 20");
     expect(initialLines.join("\n")).not.toContain("Message 1\n");
@@ -277,7 +277,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
 
     const scrolledUpLines = (instance.lastFrame() ?? "").split("\n");
     expect(scrolledUpLines[0]).toBe(headerTop);
-    expect(scrolledUpLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(scrolledUpLines.slice(0, 15).join("\n")).toContain("Supergravity");
     expect(scrolledUpLines.slice(0, 15).join("\n")).toContain("Model: Gemini 2.5 Pro");
     expect(scrolledUpLines.join("\n")).toContain("Message 1");
     expect(scrolledUpLines.join("\n")).toContain("PgDn to scroll");
@@ -295,7 +295,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
 
     const scrolledDownLines = (instance.lastFrame() ?? "").split("\n");
     expect(scrolledDownLines[0]).toBe(headerTop);
-    expect(scrolledDownLines.slice(0, 15).join("\n")).toContain("Anti-Friction");
+    expect(scrolledDownLines.slice(0, 15).join("\n")).toContain("Supergravity");
     expect(scrolledDownLines.join("\n")).toContain("Message 20");
   });
 

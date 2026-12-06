@@ -163,7 +163,7 @@ describe("<Mascot />", () => {
             Box,
             { flexDirection: "column", marginLeft: 1 },
             React.createElement(Text, null, "Model: gemini-2.5-pro-experimental"),
-            React.createElement(Text, null, "CWD: /workspace/anti-friction"),
+            React.createElement(Text, null, "CWD: /workspace/supergravity"),
           ),
         ),
       );

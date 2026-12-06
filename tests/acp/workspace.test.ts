@@ -22,13 +22,13 @@ describe("workspace root & filtering", () => {
   });
 
   it("matches exact root and nested paths while rejecting prefix collisions", () => {
-    const root = "/proj/Anti-friction";
-    expect(isUnderRoot("/proj/Anti-friction", root)).toBe(true);
-    expect(isUnderRoot("/proj/Anti-friction/src", root)).toBe(true);
-    expect(isUnderRoot("/proj/Anti-friction-other", root)).toBe(false);
+    const root = "/proj/Supergravity-cli";
+    expect(isUnderRoot("/proj/Supergravity-cli", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli/src", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli-other", root)).toBe(false);
     expect(isUnderRoot("/proj", root)).toBe(false);
     const filtered = filterSessionsByRoot(
-      [{ cwd: "/proj/Anti-friction" }, { cwd: "/proj/Anti-friction-other" }, { cwd: "/proj/Anti-friction/sub" }],
+      [{ cwd: "/proj/Supergravity-cli" }, { cwd: "/proj/Supergravity-cli-other" }, { cwd: "/proj/Supergravity-cli/sub" }],
       root
     );
     expect(filtered).toHaveLength(2);
@@ -36,15 +36,15 @@ describe("workspace root & filtering", () => {
 
   it("handles default cwd, trailing slashes, dot-prefixed subdirs, and preserves session fields", async () => {
     expect(await resolveWorkspaceRoot()).toBe(await resolveWorkspaceRoot(process.cwd()));
-    const root = "/proj/Anti-friction/";
-    expect(isUnderRoot("/proj/Anti-friction/..foo", root)).toBe(true);
-    expect(isUnderRoot("/proj/Anti-friction/", "/proj/Anti-friction")).toBe(true);
+    const root = "/proj/Supergravity-cli/";
+    expect(isUnderRoot("/proj/Supergravity-cli/..foo", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli/", "/proj/Supergravity-cli")).toBe(true);
     const sessions = [
-      { id: "s1", cwd: "/proj/Anti-friction", title: "Root" },
+      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
       { id: "s2", cwd: "/proj/other", title: "Other" },
     ];
     expect(filterSessionsByRoot(sessions, root)).toEqual([
-      { id: "s1", cwd: "/proj/Anti-friction", title: "Root" },
+      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
     ]);
   });
 });

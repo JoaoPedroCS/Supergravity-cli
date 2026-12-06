@@ -412,7 +412,7 @@ describe("/rename (#33)", () => {
 
   it("renames locally, persists to sessions.json, and renders everywhere across restarts", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-rename-app-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
@@ -681,7 +681,7 @@ describe("/resume (#35)", () => {
 
   it("filters past sessions case-insensitively with /resume <text> (including /rename overrides) and clears filter on Esc", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-resume-filter-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
@@ -978,7 +978,7 @@ describe("/color (#38)", () => {
 
   it("sets color locally via /color magenta, persists to sessions.json, updates Header/PromptInput/SessionSwitcher, and survives reload", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-app-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
@@ -1045,7 +1045,7 @@ describe("/color (#38)", () => {
 
   it("opens color picker with bare /color and applies chosen color on Enter without ACP RPCs", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-picker-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
@@ -1107,7 +1107,7 @@ describe("/color (#38)", () => {
 
   it("resets color with /color default while preserving title, and lists available colors on invalid input", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-color-reset-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),

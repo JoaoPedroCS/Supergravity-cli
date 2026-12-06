@@ -35,7 +35,7 @@ export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.El
       {showMascot && spriteFits ? <Mascot state={mascotState} variant="full" /> : null}
       <Box marginTop={showMascot && spriteFits ? 1 : 0}>
         <Text bold color="cyan">
-          Anti-Friction
+          Supergravity
         </Text>
       </Box>
       <Text dimColor wrap="truncate">

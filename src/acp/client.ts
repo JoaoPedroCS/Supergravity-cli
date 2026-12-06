@@ -99,7 +99,7 @@ const MAX_STDERR_CHARS = 4096;
 const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
 const MINIMUM_AGY_VERSION = "1.5.0";
-const SESSION_UPDATE_INTERNAL_METHOD = "_anti_friction/session_update";
+const SESSION_UPDATE_INTERNAL_METHOD = "_supergravity/session_update";
 const DEFAULT_KILL_GRACE_MS = 2000;
 /** Upper bound on flushing `session/cancel` notifications during shutdown. */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
@@ -178,7 +178,7 @@ function parseSemver(version: string): [number, number, number] | null {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-function compareSemver(a: string, b: string): number {
+export function compareSemver(a: string, b: string): number {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   if (!pa || !pb) {
@@ -529,7 +529,7 @@ export function checkAgyAvailability(
           (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
         finish({
           ok: false,
-          error: `'agy acp --help' failed (${reason}). Anti-Friction requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
+          error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
         });
         return;
       }
@@ -538,7 +538,7 @@ export function checkAgyAvailability(
       if (version && compareSemver(version, MINIMUM_AGY_VERSION) < 0) {
         finish({
           ok: false,
-          error: `Detected 'agy' v${version}, but Anti-Friction requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
+          error: `Detected 'agy' v${version}, but Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
         });
         return;
       }
@@ -979,7 +979,7 @@ export class AcpClient {
     );
     const stream = createLoggedStream(rawStream, this.debugLogger);
 
-    const app = client({ name: "anti-friction" })
+    const app = client({ name: "supergravity-cli" })
       .onNotification(
         SESSION_UPDATE_INTERNAL_METHOD,
         (raw) => raw as SessionNotification,
@@ -1033,7 +1033,7 @@ export class AcpClient {
       const initRequest: InitializeRequest = {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: {},
-        clientInfo: { name: "anti-friction", version: "0.1.0" },
+        clientInfo: { name: "supergravity-cli", version: "0.1.0" },
       };
       const initResponse = await conn.agent.request<InitializeResponse>(
         methods.agent.initialize,

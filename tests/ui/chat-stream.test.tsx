@@ -18,7 +18,7 @@ import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
-    cwd: "/workspace/anti-friction",
+    cwd: "/workspace/supergravity",
     title: "Refactor UI",
     status: "thinking",
     modelId: "gemini-2.5-pro",
@@ -61,12 +61,12 @@ describe("Header", () => {
     });
     const frame = instance.lastFrame() ?? "";
 
-    expect(frame).toContain("Anti-Friction");
+    expect(frame).toContain("Supergravity");
     expect(frame).toContain("Refactor UI");
     expect(frame).toContain("Gemini 2.5 Pro");
     expect(frame).toContain("Accept Edits");
     expect(frame).toContain("High");
-    expect(frame).toContain("/workspace/anti-friction");
+    expect(frame).toContain("/workspace/supergravity");
     expect(frame).toContain("Thinking...");
     expect(frame).toMatch(/[▀▄█]/);
   });

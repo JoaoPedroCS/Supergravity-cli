@@ -24,7 +24,7 @@ const { ConfigPicker } = await import("../../src/ui/ConfigPicker.js");
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
-    cwd: "/workspace/anti-friction",
+    cwd: "/workspace/supergravity",
     title: "Test Session",
     status: "idle",
     modelId: "gemini-2.5-pro",

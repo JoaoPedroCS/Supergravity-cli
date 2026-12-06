@@ -94,7 +94,7 @@ export function Header({
           <Box flexShrink={1}>
             <Text wrap="truncate">
               <Text bold color="cyan">
-                Anti-Friction
+                Supergravity
               </Text>
               <Text dimColor> · </Text>
               <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>
@@ -149,7 +149,7 @@ export function Header({
           <Box flexShrink={1}>
             <Text wrap="truncate">
               <Text bold color="cyan">
-                Anti-Friction
+                Supergravity
               </Text>
               <Text dimColor> · </Text>
               <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>

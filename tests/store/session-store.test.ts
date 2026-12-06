@@ -691,7 +691,7 @@ describe("SessionStore", () => {
 
   it("sets and clears local session colors while preserving title overrides and persisting to sessions.json (#38)", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-store-color-"));
-    const metaPath = path.join(tmpDir, "anti-friction", "sessions.json");
+    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
     try {
       const store = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),

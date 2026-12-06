@@ -345,7 +345,7 @@ function SessionSwitcherOverlay({
 }
 
 /**
- * Root Anti-Friction TUI application wiring `SessionStore`, `AcpClient`, and all UI views.
+ * Root Supergravity TUI application wiring `SessionStore`, `AcpClient`, and all UI views.
  */
 export function App({
   store,
@@ -755,7 +755,7 @@ export function App({
           paddingX={1}
         >
           <Text bold color="cyan">
-            Anti-Friction
+            Supergravity
           </Text>
           <Text dimColor>
             No active session. Press ← to open Sessions or create a new one.

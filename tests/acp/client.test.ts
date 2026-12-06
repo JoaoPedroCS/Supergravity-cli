@@ -945,7 +945,7 @@ describe("AcpClient", () => {
       .map((line) => (JSON.parse(line) as { payload: RpcMessage }).payload.method)
       .filter((m): m is string => typeof m === "string");
     expect(loggedMethods).toContain("session/update");
-    expect(loggedMethods).not.toContain("_anti_friction/session_update");
+    expect(loggedMethods).not.toContain("_supergravity/session_update");
   });
 
   it("handles a secondary crash mid-session/load recovery without falsely marking surviving sessions as error", async () => {

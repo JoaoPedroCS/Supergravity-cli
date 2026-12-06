@@ -1,10 +1,14 @@
 {
-  "name": "anti-friction",
+  "name": "supergravity-cli",
   "version": "0.1.0",
   "description": "Lightweight Claude Code-style React/Ink TUI wrapping unmodified agy acp over stdio",
   "type": "module",
+  "repository": { "type": "git", "url": "https://github.com/JoaoPedroCS/Supergravity-cli.git" },
+  "homepage": "https://github.com/JoaoPedroCS/Supergravity-cli#readme",
+  "bugs": { "url": "https://github.com/JoaoPedroCS/Supergravity-cli/issues" },
   "bin": {
-    "anti-friction": "dist/cli.js"
+    "sgy": "dist/cli.js",
+    "supergravity-cli": "dist/cli.js"
   },
   "scripts": {
     "build": "tsc",

@@ -11,6 +11,7 @@ import {
   resolveSessionsMetaPath,
   type LocalSessionMetaStore,
 } from "./store/local-session-meta.js";
+import { migrateLegacyStateDir } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
@@ -25,6 +26,8 @@ export interface CliFlags {
   isolated: boolean;
   debug: boolean;
   noMouse: boolean;
+  help: boolean;
+  version: boolean;
 }
 
 export interface MainDeps {
@@ -108,11 +111,39 @@ export function parseCliFlags(argv: string[]): CliFlags {
     isolated: argv.includes("--isolated"),
     debug: argv.includes("--debug"),
     noMouse: argv.includes("--no-mouse"),
+    help: argv.includes("--help") || argv.includes("-h"),
+    version: argv.includes("--version") || argv.includes("-v"),
   };
 }
 
+/** Usage text printed for `-h` / `--help`. */
+export function formatCliHelp(): string {
+  return [
+    "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
+    "",
+    "Usage: sgy [options]",
+    "",
+    "Options:",
+    "  --isolated, --process-per-session  Run each session in its own agy process",
+    "  --debug                            Write a JSON-RPC debug log (also SUPERGRAVITY_DEBUG=1)",
+    "  --no-mouse                         Disable mouse reporting",
+    "  -h, --help                         Show this help",
+    "  -v, --version                      Show the version",
+    "",
+  ].join("\n");
+}
+
+/** Version from `package.json`, resolved relative to this module (src/ or dist/). */
+export function getCliVersion(): string {
+  const raw = fs.readFileSync(
+    new URL("../package.json", import.meta.url),
+    "utf8",
+  );
+  return (JSON.parse(raw) as { version: string }).version;
+}
+
 /**
- * Launch the Anti-Friction TUI, verifying `agy acp` availability, starting the
+ * Launch the Supergravity TUI, verifying `agy acp` availability, starting the
  * ACP client, registering signal cleanup, and rendering `<App />`.
  */
 export async function main(
@@ -132,6 +163,15 @@ export async function main(
   const renderApp = deps.render ?? render;
   const mouseEnabled = !flags.noMouse;
 
+  if (flags.help) {
+    outStream.write(formatCliHelp());
+    return;
+  }
+  if (flags.version) {
+    outStream.write(`sgy ${getCliVersion()}\n`);
+    return;
+  }
+
   const availability = await checkAvailability();
   if (!availability.ok) {
     logError(availability.error);
@@ -140,12 +180,25 @@ export async function main(
   }
 
   const workspaceRoot = await resolveRoot(process.cwd());
+  // Migrate before the debug logger / meta store create `supergravity/`.
+  let migrationWarning: string | undefined;
+  try {
+    migrationWarning = migrateLegacyStateDir(env).warning;
+  } catch (error) {
+    migrationWarning = `State directory migration failed: ${extractErrorMessage(error)}`;
+  }
   const debugLogger = createDebugLogger({
     enabled: flags.debug || isDebugEnabled(argv, env),
     env,
   });
   if (debugLogger.filePath) {
-    logError(`Anti-Friction debug log: ${debugLogger.filePath}`);
+    logError(`Supergravity debug log: ${debugLogger.filePath}`);
+  }
+  if (migrationWarning) {
+    debugLogger.log("out", {
+      event: "state_migration_warning",
+      message: migrationWarning,
+    });
   }
   const localMetaStore =
     deps.localMetaStore ??
@@ -222,7 +275,7 @@ export async function main(
 
   const handleFatal = (error: unknown): void => {
     restoreTerminal();
-    logError(`Anti-Friction crashed: ${formatCliStartupError(error)}`);
+    logError(`Supergravity crashed: ${formatCliStartupError(error)}`);
     cleanupSync();
     process.exit(1);
   };

@@ -105,11 +105,15 @@ describe("parseCliFlags", () => {
       isolated: true,
       debug: true,
       noMouse: true,
+      help: false,
+      version: false,
     });
     expect(parseCliFlags([])).toEqual({
       isolated: false,
       debug: false,
       noMouse: false,
+      help: false,
+      version: false,
     });
   });
 });
