@@ -295,3 +295,66 @@ describe("Shift+Tab mode cycling in <App />", () => {
     expect(store.getSession("s-1")?.errorMessage).toBeUndefined();
   });
 });
+
+describe("ModeBar hidden under overlays (24-row terminal)", () => {
+  async function openPicker(cmd: string, overrides: Partial<SessionState> = {}) {
+    const store = seed(overrides);
+    const client = makeMockClient(store);
+    const { write, instance } = await mountApp(store, client);
+    await write(cmd);
+    await write("\r");
+    await new Promise((r) => setTimeout(r, 120));
+    return instance.lastFrame() ?? "";
+  }
+
+  it("keeps every /color option intact and drops the mode bar", async () => {
+    const frame = await openPicker("/color");
+    const lines = frame.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(24);
+    for (const name of ["default", "cyan", "yellow", "magenta", "blue", "red", "green", "white"]) {
+      expect(frame).toMatch(new RegExp(`^│ .*${name}.*│$`, "m"));
+    }
+    expect(frame).not.toContain("default permissions");
+    expect(lines[lines.length - 1]).toContain("Turn:");
+    expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
+  });
+
+  it("keeps the /mode picker options intact", async () => {
+    const frame = await openPicker("/mode");
+    for (const name of ["Default", "Accept Edits", "Auto", "Plan"]) {
+      expect(frame).toMatch(new RegExp(`^│ .*${name}.*│$`, "m"));
+    }
+    expect(frame).not.toContain("default permissions");
+  });
+
+  it("keeps a long /model picker intact", async () => {
+    const availableModels = Array.from({ length: 6 }, (_, i) => ({
+      modelId: `m-${i}`,
+      name: `Model Number ${i}`,
+    }));
+    const frame = await openPicker("/model", { availableModels, modelId: "m-0" });
+    for (let i = 0; i < 6; i += 1) {
+      expect(frame).toMatch(new RegExp(`^│ .*Model Number ${i}.*│$`, "m"));
+    }
+    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+  });
+
+  it("uses 4 bottom rows (no mode bar) while a permission is pending", async () => {
+    const store = seed();
+    store.setPendingPermission("s-1", {
+      sessionId: "s-1",
+      toolCallId: "tc-1",
+      title: "Run",
+      name: "bash",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+    });
+    const { instance } = await mountApp(store, makeMockClient(store));
+    const lines = (instance.lastFrame() ?? "").split("\n");
+    const n = lines.length;
+    expect(lines[n - 1]).toContain("Turn:");
+    expect(lines[n - 2]).toMatch(/^╰─+╯$/);
+    expect(lines[n - 3]).toContain("> ");
+    expect(lines[n - 4]).toMatch(/^╭─+╮$/);
+    expect(instance.lastFrame()).not.toContain("default permissions");
+  });
+});

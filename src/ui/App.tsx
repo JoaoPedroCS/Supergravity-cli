@@ -61,6 +61,8 @@ export { MASCOT_MIN_COLUMNS };
 /** Prompt input box (3) + status line (1). */
 // PromptInput (3) + ModeBar (1) + StatusLine (1).
 const BOTTOM_CHROME_ROWS = 5;
+// The ModeBar is hidden while an overlay is open to give pickers a spare row.
+const BOTTOM_CHROME_ROWS_OVERLAY = BOTTOM_CHROME_ROWS - 1;
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 
@@ -884,6 +886,13 @@ export function App({
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
+  const hasOverlay =
+    activePicker !== null ||
+    pendingPermission !== null ||
+    pendingAskQuestions !== null;
+  const bottomChromeRows = hasOverlay
+    ? BOTTOM_CHROME_ROWS_OVERLAY
+    : BOTTOM_CHROME_ROWS;
   const fullHeaderRows = computeFullHeaderRows(
     wantsHeaderMascot,
     Boolean(activeSession.errorMessage),
@@ -892,23 +901,19 @@ export function App({
   // fewer than MIN_CHAT_ROWS for the chat viewport.
   const compactHeader =
     hasMessages &&
-    rows < fullHeaderRows + MIN_CHAT_ROWS + BOTTOM_CHROME_ROWS + bannerRows;
+    rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows;
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
   const permissionDetailRows = Math.max(
     3,
     rows -
       headerRows -
-      BOTTOM_CHROME_ROWS -
+      bottomChromeRows -
       bannerRows -
       PERMISSION_MODAL_CHROME_ROWS -
       (pendingPermission?.options.length ?? 0) -
       1,
   );
-  const hasOverlay =
-    activePicker !== null ||
-    pendingPermission !== null ||
-    pendingAskQuestions !== null;
   const activeAccentColor = resolveValidSessionColor(
     localMeta[activeSession.sessionId]?.color,
   );
@@ -989,10 +994,12 @@ export function App({
         {...(readClipboardImage ? { readClipboardImage } : {})}
       />
 
-      <ModeBar
-        modeId={activeSession.modeId}
-        availableModes={activeSession.availableModes}
-      />
+      {hasOverlay ? null : (
+        <ModeBar
+          modeId={activeSession.modeId}
+          availableModes={activeSession.availableModes}
+        />
+      )}
 
       <StatusLine
         turnUsage={activeSession.turnUsage}

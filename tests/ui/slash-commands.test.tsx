@@ -1077,7 +1077,7 @@ describe("/color (#38)", () => {
       const pickerFrame = instance.lastFrame() ?? "";
       expect(pickerFrame).toContain("Select session color");
       expect(pickerFrame).toContain("default");
-      expect(pickerFrame).toContain("yellow");
+      expect(pickerFrame).toContain("green");
 
       // Move down twice: default (0) -> cyan (1) -> green (2), then Enter.
       await act(async () => {

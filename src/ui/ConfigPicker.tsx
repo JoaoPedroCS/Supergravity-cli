@@ -152,6 +152,7 @@ export function ConfigPicker({
 
   return (
     <Box
+      flexShrink={0}
       flexDirection="column"
       borderStyle="round"
       borderColor="cyan"
