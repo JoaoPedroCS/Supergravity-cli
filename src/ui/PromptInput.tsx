@@ -1,7 +1,10 @@
-import React, { useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
-import { readClipboardImage as readSystemClipboardImage } from "../input/clipboard.js";
+import {
+  IMAGES_UNSUPPORTED_MESSAGE,
+  readClipboardImage as readSystemClipboardImage,
+} from "../input/clipboard.js";
 import { imageFromPastedText } from "../input/image-path.js";
 import {
   LOCAL_SLASH_COMMANDS,
@@ -56,7 +59,7 @@ export interface PromptInputProps {
   readClipboardImage?: () => Promise<PromptImage>;
 }
 
-export const IMAGES_UNSUPPORTED_NOTICE = "Images aren't supported by this agy version";
+export const IMAGES_UNSUPPORTED_NOTICE = IMAGES_UNSUPPORTED_MESSAGE;
 
 interface ImageAttachment {
   id: number;
@@ -231,6 +234,8 @@ function collectAttachments(state: InputState): {
   text: string;
   images: PromptImage[];
   displayText: string;
+  /** True when a chip leads the input and text follows, so the image should lead the prompt. */
+  imagesFirst: boolean;
 } {
   const byId = new Map(state.images.map((item) => [item.id, item.image]));
   const images: PromptImage[] = [];
@@ -241,10 +246,14 @@ function collectAttachments(state: InputState): {
     }
     return "";
   });
+  const text = images.length > 0 ? stripped.trim() : stripped;
+  const first = state.value.trimStart()[0];
+  const leadingChip = first !== undefined && byId.has(chipId(first) ?? -1);
   return {
-    text: images.length > 0 ? stripped.trim() : stripped,
+    text,
     images,
     displayText: expandChips(state.value),
+    imagesFirst: leadingChip && text.length > 0,
   };
 }
 
@@ -277,10 +286,25 @@ export function PromptInput({
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
+  // A clipboard read that finishes after the input was cleared, submitted or unmounted
+  // must not revive a chip: reads are tagged with a generation and dropped when stale.
+  const clipboardGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const commitState = (next: InputState): void => {
     stateRef.current = next;
     setState(next);
+  };
+  /** Replace a draft that is being discarded (clear, submit, picker, completion). */
+  const resetInput = (next: InputState): void => {
+    clipboardGenRef.current += 1;
+    commitState(next);
   };
 
   useImperativeHandle(
@@ -291,12 +315,35 @@ export function PromptInput({
         if (current.value.length === 0 && current.images.length === 0) {
           return false;
         }
-        commitState(EMPTY_STATE);
+        resetInput(EMPTY_STATE);
         return true;
       },
     }),
     [],
   );
+
+  const triggerClipboardImageRead = (): void => {
+    if (!imagesSupported) {
+      onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
+      return;
+    }
+    const gen = clipboardGenRef.current;
+    const isStale = (): boolean => !mountedRef.current || gen !== clipboardGenRef.current;
+    void readClipboardImage().then(
+      (image) => {
+        if (isStale()) {
+          return;
+        }
+        commitState(attachImage(stateRef.current, image));
+      },
+      (error: unknown) => {
+        if (isStale()) {
+          return;
+        }
+        onAttachError?.(error instanceof Error ? error.message : String(error));
+      },
+    );
+  };
 
   /**
    * Insert pasted text, or attach it as an image when it is a path to a .png/.jpg/.webp
@@ -309,7 +356,7 @@ export function PromptInput({
     }
     let image: PromptImage | null = null;
     try {
-      image = imageFromPastedText(text);
+      image = imageFromPastedText(text, { imagesSupported });
     } catch (error) {
       onAttachError?.(error instanceof Error ? error.message : String(error));
     }
@@ -367,7 +414,7 @@ export function PromptInput({
         const trimmed = current.value.trim().toLowerCase();
         const localPicker = LOCAL_PICKER_MAP.get(trimmed);
         if (localPicker) {
-          commitState(EMPTY_STATE);
+          resetInput(EMPTY_STATE);
           onOpenPicker(localPicker);
           return;
         }
@@ -383,7 +430,7 @@ export function PromptInput({
             : undefined;
         if (highlighted) {
           if (highlighted.pickerKind) {
-            commitState(EMPTY_STATE);
+            resetInput(EMPTY_STATE);
             onOpenPicker(highlighted.pickerKind);
             return;
           }
@@ -391,12 +438,12 @@ export function PromptInput({
             if (isTurnRunning) {
               return;
             }
-            commitState(EMPTY_STATE);
+            resetInput(EMPTY_STATE);
             onSubmit(`/${highlighted.name}`);
             return;
           }
           const completed = completionFor(highlighted);
-          commitState({
+          resetInput({
             value: completed,
             cursor: completed.length,
             suggestionIndex: 0,
@@ -411,10 +458,10 @@ export function PromptInput({
         }
 
         if (current.value.trim().length > 0) {
-          const { text, images, displayText } = collectAttachments(current);
-          commitState(EMPTY_STATE);
+          const { text, images, displayText, imagesFirst } = collectAttachments(current);
+          resetInput(EMPTY_STATE);
           if (images.length > 0) {
-            onSubmit(text, { images, displayText });
+            onSubmit(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
           } else {
             onSubmit(text);
           }
@@ -435,7 +482,7 @@ export function PromptInput({
             ];
           if (chosen) {
             const completed = completionFor(chosen);
-            commitState({
+            resetInput({
               value: completed,
               cursor: completed.length,
               suggestionIndex: 0,
@@ -503,18 +550,7 @@ export function PromptInput({
       }
 
       if (key.ctrl && input === "v") {
-        if (!imagesSupported) {
-          onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
-          return;
-        }
-        void readClipboardImage().then(
-          (image) => {
-            commitState(attachImage(stateRef.current, image));
-          },
-          (error: unknown) => {
-            onAttachError?.(error instanceof Error ? error.message : String(error));
-          },
-        );
+        triggerClipboardImageRead();
         return;
       }
 
@@ -550,6 +586,11 @@ export function PromptInput({
 
   usePaste(
     (text) => {
+      // An empty bracketed paste is how terminals report a non-text (image) clipboard.
+      if (text.length === 0) {
+        triggerClipboardImageRead();
+        return;
+      }
       insertPastedText(text);
     },
     { isActive: !disabled },

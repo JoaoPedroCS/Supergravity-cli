@@ -9,6 +9,9 @@ export class ClipboardImageError extends Error {
   override name = "ClipboardImageError";
 }
 
+/** Shown when the user tries to attach an image but agy did not advertise image prompts. */
+export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";
+
 const CLIPBOARD_TIMEOUT_MS = 5000;
 /** Largest image we attach; bigger ones are refused instead of sent. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;

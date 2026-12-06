@@ -1232,6 +1232,87 @@ describe("App image attachments", () => {
   });
 });
 
+describe("App image attachments with slash-looking text", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  async function renderApp(store: SessionStore, client: AcpClientLike, readClipboardImage?: () => Promise<{ data: string; mimeType: string }>) {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          ...(readClipboardImage ? { readClipboardImage } : {}),
+        }),
+      );
+    });
+    return instance;
+  }
+
+  function seeded(): SessionStore {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    return store;
+  }
+
+  it("submits '[Image #1] /etc/hosts explain' as a prompt with its image", async () => {
+    const client = makeMockClient({ supportsImagePrompts: () => true });
+    const image = { data: "QUFB", mimeType: "image/png" };
+    const instance = await renderApp(seeded(), client, async () => image);
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    await act(async () => {
+      instance.stdin.write("/etc/hosts explain");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(client.sendPrompt).toHaveBeenCalledWith("s-1", "/etc/hosts explain", {
+      images: [image],
+      displayText: "[Image #1] /etc/hosts explain",
+      imagesFirst: true,
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("Unknown command");
+  });
+
+  it("warns instead of dropping the image on '/usage [Image #1]'", async () => {
+    const client = makeMockClient({ supportsImagePrompts: () => true });
+    const instance = await renderApp(seeded(), client, async () => ({
+      data: "QUFB",
+      mimeType: "image/png",
+    }));
+    await act(async () => {
+      instance.stdin.write("/usage ");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Images can't be attached to slash commands.");
+  });
+
+  it("reports unsupported images on Ctrl+V from the no-session screen", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const readClipboardImage = vi.fn(async () => ({ data: "QUFB", mimeType: "image/png" }));
+    const instance = await renderApp(store, makeMockClient(), readClipboardImage);
+    await act(async () => {
+      instance.stdin.write("\u0016");
+    });
+    expect(readClipboardImage).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Images aren't supported by this agy version");
+  });
+});
+
 describe("double Ctrl+C to exit", () => {
   afterEach(async () => {
     await act(async () => {

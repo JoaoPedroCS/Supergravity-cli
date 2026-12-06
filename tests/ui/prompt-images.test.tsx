@@ -4,8 +4,12 @@ import path from "node:path";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
-import { PromptInput, type PromptInputProps } from "../../src/ui/PromptInput.js";
-import { ClipboardImageError } from "../../src/input/clipboard.js";
+import {
+  PromptInput,
+  type PromptInputHandle,
+  type PromptInputProps,
+} from "../../src/ui/PromptInput.js";
+import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
 import type { PromptImage } from "../../src/types/acp.js";
 
 (
@@ -131,6 +135,7 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("vs [Image #1]", {
       images: [PNG_A],
       displayText: "[Image #1] vs [Image #1]",
+      imagesFirst: true,
     });
   });
 
@@ -166,7 +171,7 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
 describe("PromptInput pasted image paths", () => {
   let dir: string;
   let shot: string;
-  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -221,5 +226,118 @@ describe("PromptInput pasted image paths", () => {
     expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
     expect(instance.lastFrame()).toContain("my shot.png");
     expect(instance.lastFrame()).not.toContain("[Image");
+  });
+
+  it("does not read the file when agy lacks image support", async () => {
+    makeShot();
+    const spy = vi.spyOn(fs, "readFileSync");
+    try {
+      const { props, type } = await renderInput({ imagesSupported: false });
+      await type(paste(shot));
+      expect(props.onAttachError).toHaveBeenCalledWith(IMAGES_UNSUPPORTED_MESSAGE);
+      expect(spy.mock.calls.filter(([f]) => f === shot)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("PromptInput clipboard races and empty paste", () => {
+  function deferred() {
+    let resolve!: (image: PromptImage) => void;
+    const promise = new Promise<PromptImage>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 100));
+
+  it("drops a late clipboard read after the input was cleared", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, type } = await renderInput({ readClipboardImage, ref });
+    await type("draft ");
+    await type(CTRL_V);
+    await act(async () => {
+      ref.current?.clear();
+    });
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("drops a late clipboard read after the prompt was submitted", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const { instance, type } = await renderInput({ readClipboardImage });
+    await type("go");
+    await type(CTRL_V);
+    await type("\r");
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("drops a late clipboard read after unmount without error", async () => {
+    let reject!: (error: Error) => void;
+    const pending = new Promise<PromptImage>((_resolve, rej) => {
+      reject = rej;
+    });
+    const readClipboardImage = vi.fn(() => pending);
+    const { instance, type, props } = await renderInput({ readClipboardImage });
+    await type(CTRL_V);
+    await act(async () => {
+      instance.unmount();
+    });
+    await act(async () => {
+      reject(new ClipboardImageError("No image in the clipboard"));
+      await flush();
+    });
+    expect(props.onAttachError).not.toHaveBeenCalled();
+  });
+
+  it("drops a late clipboard read after Enter ran a no-arg slash command", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const { instance, props, type } = await renderInput({
+      readClipboardImage,
+      availableCommands: [{ name: "usage", description: "usage" }],
+    });
+    await type("/usage");
+    await type(CTRL_V);
+    await type("\r");
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(props.onSubmit).toHaveBeenCalled();
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("attaches the clipboard image on an empty bracketed paste", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, type } = await renderInput({ readClipboardImage });
+    await type("\u001b[200~\u001b[201~");
+    await act(async () => {
+      await flush();
+    });
+    expect(readClipboardImage).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame()).toContain("[Image #1]");
+  });
+
+  it("reports unsupported images on an empty bracketed paste", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { props, type } = await renderInput({ readClipboardImage, imagesSupported: false });
+    await type("\u001b[200~\u001b[201~");
+    await act(async () => {
+      await flush();
+    });
+    expect(readClipboardImage).not.toHaveBeenCalled();
+    expect(props.onAttachError).toHaveBeenCalledWith(IMAGES_UNSUPPORTED_MESSAGE);
   });
 });

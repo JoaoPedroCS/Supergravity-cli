@@ -24,6 +24,7 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
 import type { DebugLogger } from "./debug-log.js";
+import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import type {
   AvailableMode,
@@ -103,7 +104,7 @@ const SESSION_UPDATE_INTERNAL_METHOD = "_supergravity/session_update";
 const DEFAULT_KILL_GRACE_MS = 2000;
 /** Upper bound on flushing `session/cancel` notifications during shutdown. */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
-export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";
+export { IMAGES_UNSUPPORTED_MESSAGE };
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -771,10 +772,10 @@ export class AcpClient {
     attachments: PromptAttachments = {},
   ): Promise<void> {
     const images = attachments.images ?? [];
+    await this.waitForRecovery();
     if (images.length > 0 && !this.imagePromptsSupported) {
       throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
     }
-    await this.waitForRecovery();
     const conn = this.requireConnection();
 
     let resolveClosed!: () => void;
@@ -789,14 +790,18 @@ export class AcpClient {
     this.activeTurns.set(sessionId, turnToken);
     this.store.beginTurn(sessionId, attachments.displayText ?? text);
 
-    const prompt: ContentBlock[] = [
-      ...(text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : []),
-      ...images.map((image) => ({
-        type: "image" as const,
-        data: image.data,
-        mimeType: image.mimeType,
-      })),
-    ];
+    const textBlocks: ContentBlock[] =
+      text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
+    const imageBlocks: ContentBlock[] = images.map((image) => ({
+      type: "image" as const,
+      data: image.data,
+      mimeType: image.mimeType,
+    }));
+    // When the user led with the image, keep that order so text like "/x" is never
+    // the first block of a prompt that was not a command.
+    const prompt: ContentBlock[] = attachments.imagesFirst
+      ? [...imageBlocks, ...textBlocks]
+      : [...textBlocks, ...imageBlocks];
     const promptPromise = conn.agent.request<PromptResponse>(
       methods.agent.session.prompt,
       {

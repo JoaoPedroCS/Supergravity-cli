@@ -2,8 +2,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { imageFromPastedText, parsePastedPath } from "../../src/input/image-path.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  detectImageMimeType,
+  imageFromPastedText,
+  parsePastedPath,
+} from "../../src/input/image-path.js";
+import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
+
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+const WEBP_BYTES = Buffer.concat([
+  Buffer.from("RIFF"),
+  Buffer.from([4, 0, 0, 0]),
+  Buffer.from("WEBP"),
+  Buffer.from([1, 2]),
+]);
 
 let dir: string;
 beforeEach(() => {
@@ -37,20 +51,19 @@ describe("parsePastedPath", () => {
 
 describe("imageFromPastedText", () => {
   it("loads .png, .jpg/.jpeg and .webp files with the right MIME type", () => {
-    const bytes = Buffer.from([1, 2, 3, 4]);
-    const cases: Array<[string, string]> = [
-      ["a.png", "image/png"],
-      ["b.JPG", "image/jpeg"],
-      ["c.jpeg", "image/jpeg"],
-      ["d.webp", "image/webp"],
+    const cases: Array<[string, string, Buffer]> = [
+      ["a.png", "image/png", PNG_BYTES],
+      ["b.JPG", "image/jpeg", JPEG_BYTES],
+      ["c.jpeg", "image/jpeg", JPEG_BYTES],
+      ["d.webp", "image/webp", WEBP_BYTES],
     ];
-    for (const [name, mimeType] of cases) {
+    for (const [name, mimeType, bytes] of cases) {
       const file = path.join(dir, name);
       fs.writeFileSync(file, bytes);
       expect(imageFromPastedText(file)).toEqual({ data: bytes.toString("base64"), mimeType });
     }
     const spaced = path.join(dir, "my shot.png");
-    fs.writeFileSync(spaced, bytes);
+    fs.writeFileSync(spaced, PNG_BYTES);
     expect(imageFromPastedText(pathToFileURL(spaced).href)?.mimeType).toBe("image/png");
   });
 
@@ -61,5 +74,50 @@ describe("imageFromPastedText", () => {
     expect(imageFromPastedText(path.join(dir, "notes.txt"))).toBeNull();
     expect(imageFromPastedText(path.join(dir, "folder.png"))).toBeNull();
     expect(imageFromPastedText("hello world")).toBeNull();
+  });
+});
+
+describe("detectImageMimeType", () => {
+  it("identifies PNG, JPEG and WebP by magic bytes", () => {
+    expect(detectImageMimeType(PNG_BYTES)).toBe("image/png");
+    expect(detectImageMimeType(JPEG_BYTES)).toBe("image/jpeg");
+    expect(detectImageMimeType(WEBP_BYTES)).toBe("image/webp");
+  });
+
+  it("returns null for plain text and truncated headers", () => {
+    expect(detectImageMimeType(Buffer.from("hello world, not an image"))).toBeNull();
+    expect(detectImageMimeType(PNG_BYTES.subarray(0, 5))).toBeNull();
+    expect(detectImageMimeType(JPEG_BYTES.subarray(0, 2))).toBeNull();
+    expect(detectImageMimeType(WEBP_BYTES.subarray(0, 10))).toBeNull();
+    expect(detectImageMimeType(new Uint8Array())).toBeNull();
+  });
+});
+
+describe("imageFromPastedText magic bytes and unsupported agy", () => {
+  it("does not read the file when images are unsupported", () => {
+    const file = path.join(dir, "a.png");
+    fs.writeFileSync(file, PNG_BYTES);
+    const spy = vi.spyOn(fs, "readFileSync");
+    try {
+      expect(() => imageFromPastedText(file, { imagesSupported: false })).toThrow(
+        new ClipboardImageError(IMAGES_UNSUPPORTED_MESSAGE),
+      );
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("uses the detected MIME type instead of the extension", () => {
+    const file = path.join(dir, "really-jpeg.png");
+    fs.writeFileSync(file, JPEG_BYTES);
+    expect(imageFromPastedText(file)?.mimeType).toBe("image/jpeg");
+  });
+
+  it("rejects non-image bytes masquerading as an image", () => {
+    const file = path.join(dir, "fake.png");
+    fs.writeFileSync(file, "just some text");
+    expect(() => imageFromPastedText(file)).toThrow(ClipboardImageError);
+    expect(() => imageFromPastedText(file)).toThrow(/invalid image/i);
   });
 });

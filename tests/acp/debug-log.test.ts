@@ -6,6 +6,7 @@ import {
   createDebugLogger,
   debugLogDirectory,
   isDebugEnabled,
+  redactDebugPayload,
 } from "../../src/acp/debug-log.js";
 
 describe("debug-log", () => {
@@ -77,5 +78,22 @@ describe("debug-log", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("elides base64 image data in logged payloads without mutating the input", () => {
+    const target = path.join(os.tmpdir(), `af-redact-${Date.now()}.jsonl`);
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const data = "AAAA".repeat(1000);
+    const payload = { prompt: [{ type: "image", mimeType: "image/png", data }] };
+    logger.log("out", payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    fs.unlinkSync(target);
+    expect(written).toContain("[4000 chars base64 omitted]");
+    expect(written).not.toContain(data);
+    expect(payload.prompt[0]!.data).toBe(data);
+    expect(redactDebugPayload(payload)).toEqual({
+      prompt: [{ type: "image", mimeType: "image/png", data: "[4000 chars base64 omitted]" }],
+    });
   });
 });

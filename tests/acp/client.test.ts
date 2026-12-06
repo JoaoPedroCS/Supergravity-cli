@@ -1221,6 +1221,67 @@ describe("AcpClient image prompts", () => {
     await client.stop();
   });
 
+  it("checks image support after crash recovery, using the respawned agy capabilities", async () => {
+    const prompts: unknown[] = [];
+    const makeChild = (image: boolean) => {
+      const child = new FakeChildProcess();
+      child.onClientMessage((msg) => {
+        if (msg.method === "initialize" && msg.id != null) {
+          child.respond(msg.id, {
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true, promptCapabilities: { image } },
+          });
+        } else if (msg.method === "session/new" && msg.id != null) {
+          child.respond(msg.id, { sessionId: "s1" });
+        } else if (msg.method === "session/load" && msg.id != null) {
+          child.respond(msg.id, {});
+        } else if (msg.method === "session/prompt" && msg.id != null) {
+          prompts.push(msg.params?.prompt);
+          child.respond(msg.id, { stopReason: "end_turn" });
+        }
+      });
+      return child;
+    };
+    const child1 = makeChild(false);
+    const child2 = makeChild(true);
+    let spawnCount = 0;
+    const client = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => {
+        spawnCount += 1;
+        return (spawnCount === 1 ? child1 : child2) as unknown as ChildProcess;
+      }),
+      killGraceMs: 30,
+    });
+    await client.start();
+    await client.createSession("/proj");
+    expect(client.supportsImagePrompts()).toBe(false);
+
+    child1.crash(1);
+    await client.sendPrompt("s1", "", { images: [{ data: "AAAA", mimeType: "image/png" }] });
+    expect(prompts).toEqual([[{ type: "image", data: "AAAA", mimeType: "image/png" }]]);
+    await client.stop();
+  });
+
+  it("orders image blocks before the text only when the user led with the image", async () => {
+    const { client, prompts } = await startClient({ promptCapabilities: { image: true } });
+    const images = [{ data: "AAAA", mimeType: "image/png" }];
+    await client.sendPrompt("s1", "/etc/hosts explain", { images, imagesFirst: true });
+    await client.sendPrompt("s1", "explain", { images });
+    expect(prompts).toEqual([
+      [
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+        { type: "text", text: "/etc/hosts explain" },
+      ],
+      [
+        { type: "text", text: "explain" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+      ],
+    ]);
+    await client.stop();
+  });
+
   it("refuses to send images when agy does not support them", async () => {
     const { client, prompts } = await startClient(undefined);
     await expect(

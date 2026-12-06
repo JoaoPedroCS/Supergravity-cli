@@ -70,7 +70,6 @@ export interface PermissionOption {
   kind: string;
 }
 
-/** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
 /** An image attached to a prompt, sent as an ACP `image` content block. */
 export interface PromptImage {
   /** Base64-encoded image bytes. */
@@ -83,8 +82,11 @@ export interface PromptAttachments {
   images?: PromptImage[];
   /** What the transcript shows for the user turn (the input with its `[Image #N]` chips). */
   displayText?: string;
+  /** Send the image blocks before the text block (the user put the image first). */
+  imagesFirst?: boolean;
 }
 
+/** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
 export type PermissionContent =
   | { kind: "text"; text: string }
   | { kind: "diff"; path: string; oldText: string | null; newText: string };

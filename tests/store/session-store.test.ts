@@ -785,3 +785,49 @@ describe("SessionStore", () => {
     }
   });
 });
+
+describe("user_message_chunk image replay", () => {
+  it("shows [Image #N] chips for replayed image blocks, alone or with text", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-img"));
+    store.setActiveSession("s-img");
+    const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+    store.applySessionUpdate("s-img", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "look" },
+    });
+    store.applySessionUpdate("s-img", { sessionUpdate: "user_message_chunk", content: image });
+    store.applySessionUpdate("s-img", { sessionUpdate: "user_message_chunk", content: image });
+    store.applySessionUpdate("s-img", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "ok" },
+    });
+    store.applySessionUpdate("s-img", { sessionUpdate: "user_message_chunk", content: image });
+    store.applySessionUpdate("s-img", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "ok2" },
+    });
+    const entries = store.getSession("s-img")!.entries.filter((e) => e.role === "user");
+    expect(entries.map((e) => e.text)).toEqual(["look [Image #1] [Image #2]", "[Image #1]"]);
+  });
+
+  it("separates replayed text that follows an image with a space", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-img2"));
+    store.setActiveSession("s-img2");
+    store.applySessionUpdate("s-img2", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "image", data: "AAAA", mimeType: "image/png" },
+    });
+    store.applySessionUpdate("s-img2", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "explain this" },
+    });
+    store.applySessionUpdate("s-img2", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "ok" },
+    });
+    const user = store.getSession("s-img2")!.entries.find((e) => e.role === "user");
+    expect(user?.text).toBe("[Image #1] explain this");
+  });
+});

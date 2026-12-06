@@ -495,7 +495,13 @@ export function App({
 
   const handleSubmitPrompt = useCallback(
     (text: string, attachments?: PromptAttachments) => {
-      const slash = parseSlashCommand(text);
+      const hasImages = (attachments?.images?.length ?? 0) > 0;
+      // With images, classify by what the user saw (`[Image #1] /etc/hosts` is not a command).
+      const slash = parseSlashCommand(hasImages ? (attachments?.displayText ?? text) : text);
+      if (slash !== null && hasImages) {
+        setBannerError("Images can't be attached to slash commands.");
+        return;
+      }
       if (slash?.name === "resume") {
         const filter = slash.args.trim() || undefined;
         setBannerError(null);
@@ -874,6 +880,9 @@ export function App({
           onCancel={handleCancelTurn}
           onOpenSwitcher={handleOpenSwitcher}
           onOpenPicker={handleOpenPicker}
+          imagesSupported={client.supportsImagePrompts?.() ?? false}
+          onAttachError={setBannerError}
+          {...(readClipboardImage ? { readClipboardImage } : {})}
         />
         {exitNoticeLine}
       </Box>

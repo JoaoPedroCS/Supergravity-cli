@@ -656,16 +656,35 @@ export class SessionStore {
 
     const kind = u.sessionUpdate;
     if (kind === "user_message_chunk") {
-      if (!isRecord(u.content) || typeof u.content.text !== "string") {
+      if (!isRecord(u.content)) {
         return;
       }
-      if (u.content.type !== undefined && u.content.type !== "text") {
+      let chunkText: string | null = null;
+      let isImage = false;
+      if (u.content.type === "image") {
+        isImage = true;
+      } else if (
+        typeof u.content.text === "string" &&
+        (u.content.type === undefined || u.content.type === "text")
+      ) {
+        chunkText = u.content.text;
+      }
+      if (!isImage && chunkText === null) {
         return;
       }
       const { entries, turn } = this.prepareActiveTurn(session, "user");
+      let appended = chunkText ?? "";
+      if (!isImage && /\[Image #\d+\]$/.test(turn.text) && !/^\s/.test(appended)) {
+        appended = ` ${appended}`;
+      }
+      if (isImage) {
+        // Replayed image blocks have no text; show the same chip the user saw.
+        const chip = `[Image #${(turn.text.match(/\[Image #\d+\]/g) ?? []).length + 1}]`;
+        appended = turn.text.length > 0 && !/\s$/.test(turn.text) ? ` ${chip}` : chip;
+      }
       const nextTurn: TranscriptEntry = {
         ...turn,
-        text: `${turn.text}${u.content.text}`,
+        text: `${turn.text}${appended}`,
       };
       this.commitSession(session, {
         ...session,

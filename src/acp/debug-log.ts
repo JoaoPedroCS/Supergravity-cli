@@ -41,6 +41,29 @@ function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {
 }
 
 /**
+ * Copy of a payload with inline base64 image data replaced by a length marker, so debug
+ * logs stay small and never hold image bytes. The input is not mutated.
+ */
+export function redactDebugPayload(payload: unknown): unknown {
+  return JSON.parse(JSON.stringify(payload, imageDataReplacer)) as unknown;
+}
+
+function imageDataReplacer(_key: string, value: unknown): unknown {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { type?: unknown }).type === "image" &&
+    typeof (value as { data?: unknown }).data === "string"
+  ) {
+    return {
+      ...(value as Record<string, unknown>),
+      data: `[${(value as { data: string }).data.length} chars base64 omitted]`,
+    };
+  }
+  return value;
+}
+
+/**
  * Create an opt-in JSONL debug logger. The file is created atomically with mode
  * 0600 and `O_EXCL`, so an existing file or symlink at the path is never reused.
  */
@@ -68,7 +91,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
         ts: new Date().toISOString(),
         direction,
         payload,
-      });
+      }, imageDataReplacer);
       fs.writeSync(fd, `${line}\n`, null, "utf8");
     },
     close(): void {
