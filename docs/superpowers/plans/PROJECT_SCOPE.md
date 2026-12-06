@@ -150,7 +150,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Each image shows as an atomic `[Image #N]` chip: one private-use character in the input value, so it can't be broken by editing or faked by typed text.
   - Images are sent as ACP `image` blocks after the text, with the chips removed from the text. The transcript still shows the chips.
   - This only works when agy advertises `promptCapabilities.image`; otherwise a banner says "Images aren't supported by this agy version".
-- **`/usage` and `/context`:** run locally from per-turn `usage` and `usage_update`. Quota is shown as not available.
+- **`/usage` and `/context`:** run locally from per-turn `usage` and `usage_update`. `/usage` also shows the quota block (see Quota): `% used` per group, or "Quota is off. Run /quota on to turn it on." when off, or the `agy update` hint when agy is too old.
 
 ## Rulings made during implementation
 | Ruling | Why | Cost if wrong |
