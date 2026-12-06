@@ -127,6 +127,14 @@ describe("probeAgyQuota", () => {
     expect(await promise).toEqual({ ok: false, error: "auth" });
   });
 
+  it("does not treat words like author as auth errors", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[0]!.stderr.write("boom at /home/author/tmp");
+    f.children[0]!.exit(1);
+    expect(await promise).toEqual({ ok: false, error: "error" });
+  });
+
   it("returns error on spawn failure and bad output", async () => {
     const f = fakeSpawn();
     const p1 = probeAgyQuota({ spawnImpl: f.spawnImpl });
@@ -244,6 +252,36 @@ describe("QuotaManager", () => {
     expect(probe).toHaveBeenCalledTimes(3);
     pending[2]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await f;
+  });
+
+  it("tick respects the 1-minute floor after a post-turn probe", async () => {
+    const m = make();
+    m.start();
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await vi.advanceTimersByTimeAsync(0);
+    clock += 270_000; // 4:30
+    m.notifyTurnCompleted();
+    expect(probe).toHaveBeenCalledTimes(2);
+    pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await vi.advanceTimersByTimeAsync(0);
+    clock += 30_000; // 5:00 tick
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(probe).toHaveBeenCalledTimes(2);
+    m.dispose();
+  });
+
+  it("throttles plain refresh after an error without snapshot", async () => {
+    const m = make();
+    const p = m.refresh();
+    pending[0]!.resolve({ ok: false, error: "auth" });
+    await p;
+    await m.refresh();
+    expect(probe).toHaveBeenCalledTimes(1);
+    clock += 300_000;
+    const q = m.refresh();
+    expect(probe).toHaveBeenCalledTimes(2);
+    pending[1]!.resolve({ ok: false, error: "auth" });
+    await q;
   });
 
   it("keeps the old snapshot on error", async () => {

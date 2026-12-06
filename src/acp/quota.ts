@@ -119,7 +119,7 @@ export function parseAgyUsageOutput(rawJson: string, now: number = Date.now()): 
 const TOO_OLD_RE =
   /unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?/i;
 const AUTH_RE =
-  /not (?:logged|signed) in|unauthenticated|login required|please (?:log|sign) in|auth/i;
+  /not (?:logged|signed) in|unauthenticated|login required|please (?:log|sign) in|\bauth(?:entication|orization)?\b/i;
 
 export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   promise: Promise<QuotaProbeResult>;
@@ -288,7 +288,6 @@ export class QuotaManager {
     if (this.inFlight) return this.inFlight;
     if (
       !options.force &&
-      this.state.snapshot &&
       this.lastAttemptAt !== null &&
       this.now() - this.lastAttemptAt < QUOTA_AUTO_REFRESH_MS
     ) {
@@ -323,6 +322,11 @@ export class QuotaManager {
   }
 
   notifyTurnCompleted(): void {
+    this.refreshWithFloor();
+  }
+
+  /** Background probe: forced past the 5-min cache but never within 1 min of the last attempt. */
+  private refreshWithFloor(): void {
     if (this.blocked || this.inFlight) return;
     if (
       this.lastAttemptAt !== null &&
@@ -348,11 +352,9 @@ export class QuotaManager {
 
   start(): void {
     if (this.blocked || this.timer) return;
-    this.timer = setInterval(() => {
-      void this.refresh({ force: true });
-    }, QUOTA_AUTO_REFRESH_MS);
+    this.timer = setInterval(() => this.refreshWithFloor(), QUOTA_AUTO_REFRESH_MS);
     this.timer.unref?.();
-    void this.refresh({ force: true });
+    this.refreshWithFloor();
   }
 
   dispose(): void {
