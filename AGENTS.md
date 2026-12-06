@@ -3,9 +3,11 @@
 A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli`, binaries `sgy` and `supergravity-cli`, formerly Anti-Friction). It is an ACP client for Google's **unmodified** `agy acp`, talking over stdin/stdout JSON-RPC.
 
 ## Read first
-- `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, decisions and the roadmap.
+- `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, and decisions.
+- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap for upcoming work (Batch 5B, Batch 6, Batch 7).
 - `docs/superpowers/plans/BUGS_OPEN.md` lists known bugs to fix next.
 - `docs/superpowers/plans/BUGS_FIXED.md` is the history of fixes, with commits.
+- `docs/superpowers/plans/UNSUPPORTED_COMMANDS.md` lists commands intentionally unsupported due to ACP/policy boundaries.
 
 When you fix a bug, move it from OPEN to FIXED with its commit. When you change a behavior or decision, update PROJECT_SCOPE.md.
 

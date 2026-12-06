@@ -94,9 +94,10 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 
 "old #N" is the number in the former `BUGS_OPEN.md` list. Roadmap items 4.1–4.3 are covered by the rows above.
 
-## Batch 5A — /effort, Model Picker & Overflow Fix (`67bfa53`..`9d88553`)
+## Batch 5A — /effort, Model Picker & Overflow Fix (`67bfa53`..`f740b92`)
 | # | Task / fix | Commit |
 |---|---|---|
 | T1 | Added `src/ui/effort-catalog.ts` (sourced effort descriptions, defaults, palettes, official model use-cases, and `extractModelThoughtLevels`), `defaultEffort` in `config.json`, `/effort` alias for `/thought`, `modelThoughtLevels` extraction in `AcpClient`, and clearing stale `thoughtLevel` / `availableThoughtLevels` when switching to fixed-effort models like Orchestrator | `67bfa53` |
 | T2 | Added horizontal `<EffortPicker />` and shared `<EffortBar />` (`←`/`→`, `Enter` session-only apply, `s` apply + explicit `defaultEffort` save, fixed-effort Orchestrator state) and startup application of saved `defaultEffort` when supported by the initial session's model | `cd41a06` |
 | T3 / old #2 | Added windowed `<ModelPicker />` with inline `<EffortBar />`, official use-cases, and mid-session cache-invalidation confirmation; added height-aware windowing/scrolling in `<ConfigPicker />` and condensed short-terminal (12–16 row) picker chrome plus collapsed single-line descriptions (fixes `BUGS_OPEN.md` #2) | `ca3e343`, `9d88553` |
+| review | Final-review fixes: condensed `<EffortPicker />` down to 12-row terminals with `overflow="hidden"` and truncation; read effort levels via `getEffortLevelsForModel`; removed double-counted `exitNoticeRows` on active session screen; `Number.isFinite` guards on picker heights; differentiated unmapped non-Orchestrator effort label; committed `UNSUPPORTED_COMMANDS.md` | `f740b92` |
