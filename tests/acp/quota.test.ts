@@ -1,0 +1,309 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  QuotaManager,
+  parseAgyUsageOutput,
+  probeAgyQuota,
+  type QuotaProbeResult,
+} from "../../src/acp/quota.js";
+import type { LocalConfigStore } from "../../src/store/local-config.js";
+
+const fixture = fs.readFileSync(
+  path.join(import.meta.dirname, "../fixtures/agy-usage-sample.json"),
+  "utf8",
+);
+
+function usage(buckets: unknown[], overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [{ name: "G", buckets }] } },
+    ...overrides,
+  });
+}
+
+class FakeChild extends EventEmitter {
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  killed: string[] = [];
+  kill(signal: string = "SIGTERM"): boolean {
+    this.killed.push(signal);
+    return true;
+  }
+  exit(code: number): void {
+    this.emit("close", code, null);
+  }
+}
+
+function fakeSpawn() {
+  const children: FakeChild[] = [];
+  const calls: { cmd: string; args: string[]; opts: any }[] = [];
+  const spawnImpl = ((cmd: string, args: string[], opts: unknown) => {
+    const child = new FakeChild();
+    children.push(child);
+    calls.push({ cmd, args, opts });
+    return child;
+  }) as any;
+  return { children, calls, spawnImpl };
+}
+
+describe("parseAgyUsageOutput", () => {
+  it("inverts remaining into used percent and normalizes epoch resets", () => {
+    const snap = parseAgyUsageOutput(fixture, 123)!;
+    expect(snap.fetchedAt).toBe(123);
+    expect(snap.groups.map((g) => g.name)).toEqual(["Gemini Models", "Claude and GPT models"]);
+    const by = Object.fromEntries(snap.groups.flatMap((g) => g.buckets).map((b) => [b.id, b]));
+    expect(by["gemini-weekly"]).toMatchObject({ usedPercent: 1, resetTime: "2026-12-13T18:03:01Z", window: "weekly" });
+    expect(by["gemini-5h"]).toMatchObject({ usedPercent: 2, resetTime: "2026-12-06T23:03:01Z", window: "5h" });
+    expect(by["3p-weekly"]).toMatchObject({ usedPercent: 0, resetTime: null });
+    expect(by["3p-5h"]).toMatchObject({ usedPercent: 0, resetTime: null });
+  });
+
+  it("rejects invalid payloads", () => {
+    const ok = { id: "a-5h", remaining_fraction: 0.5 };
+    expect(parseAgyUsageOutput("not json")).toBeNull();
+    expect(parseAgyUsageOutput(usage([ok], { status: "ERROR" }))).toBeNull();
+    expect(
+      parseAgyUsageOutput(JSON.stringify({ status: "SUCCESS", command: { name: "x", data: { groups: [] } } })),
+    ).toBeNull();
+    expect(parseAgyUsageOutput(JSON.stringify({ status: "SUCCESS" }))).toBeNull();
+    expect(parseAgyUsageOutput(usage([]))).toBeNull();
+    expect(parseAgyUsageOutput(usage([{ id: "a", remaining_fraction: Number.NaN }]))).toBeNull();
+    expect(parseAgyUsageOutput(usage([{ id: "a", remaining_fraction: "0.5" }]))).toBeNull();
+    expect(parseAgyUsageOutput(usage([{ id: "a" }]))).toBeNull();
+  });
+
+  it("clamps overshoot and derives window from the id suffix", () => {
+    const snap = parseAgyUsageOutput(
+      usage([
+        { id: "x-5h", remaining_fraction: -0.001, name: "N" },
+        { id: "x-weekly", remaining_fraction: 1.001 },
+      ]),
+    )!;
+    const [a, b] = snap.groups[0]!.buckets;
+    expect(a).toMatchObject({ usedPercent: 100, usedFraction: 1, window: "5h", name: "N" });
+    expect(b).toMatchObject({ usedPercent: 0, usedFraction: 0, window: "weekly" });
+  });
+});
+
+describe("probeAgyQuota", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("spawns agy usage --json with safe env", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    expect(f.calls[0]!.cmd).toBe("agy");
+    expect(f.calls[0]!.args).toEqual(["usage", "--json"]);
+    expect(f.calls[0]!.opts.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(f.calls[0]!.opts.env.BROWSER).toBe("false");
+    f.children[0]!.stdout.write(fixture);
+    f.children[0]!.exit(0);
+    const result = await promise;
+    expect(result.ok).toBe(true);
+  });
+
+  it("short-circuits too_old by version without spawning", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, agyVersion: "1.5.20" });
+    expect(await promise).toEqual({ ok: false, error: "too_old" });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("classifies unknown-subcommand stderr as too_old", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[0]!.stderr.write('error: unexpected argument "usage" found');
+    f.children[0]!.exit(2);
+    expect(await promise).toEqual({ ok: false, error: "too_old" });
+  });
+
+  it("classifies auth errors", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[0]!.stderr.write("Error: not logged in. Please log in.");
+    f.children[0]!.exit(1);
+    expect(await promise).toEqual({ ok: false, error: "auth" });
+  });
+
+  it("returns error on spawn failure and bad output", async () => {
+    const f = fakeSpawn();
+    const p1 = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[0]!.emit("error", new Error("ENOENT"));
+    expect(await p1.promise).toEqual({ ok: false, error: "error" });
+    const p2 = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[1]!.stdout.write("garbage");
+    f.children[1]!.exit(0);
+    expect(await p2.promise).toEqual({ ok: false, error: "error" });
+  });
+
+  it("times out: SIGTERM then SIGKILL after grace", async () => {
+    vi.useFakeTimers();
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, timeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await promise).toEqual({ ok: false, error: "timeout" });
+    expect(f.children[0]!.killed).toEqual(["SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(f.children[0]!.killed).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+
+  it("does not SIGKILL if the child exits during grace", async () => {
+    vi.useFakeTimers();
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, timeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await promise;
+    f.children[0]!.exit(143);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.children[0]!.killed).toEqual(["SIGTERM"]);
+  });
+
+  it("kills the child when output exceeds the cap", async () => {
+    const f = fakeSpawn();
+    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, maxOutputBytes: 10 });
+    f.children[0]!.stdout.write("x".repeat(50));
+    expect(await promise).toEqual({ ok: false, error: "error" });
+    expect(f.children[0]!.killed[0]).toBe("SIGTERM");
+  });
+
+  it("abort() kills and resolves without rejecting", async () => {
+    const f = fakeSpawn();
+    const { promise, abort } = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    abort();
+    abort();
+    expect(await promise).toEqual({ ok: false, error: "error" });
+    expect(f.children[0]!.killed[0]).toBe("SIGTERM");
+  });
+});
+
+describe("QuotaManager", () => {
+  const snapshot = (at: number) => ({ groups: [], fetchedAt: at });
+  let clock = 0;
+  let enabled = true;
+  let store: LocalConfigStore;
+  let pending: { resolve: (r: QuotaProbeResult) => void; abort: ReturnType<typeof vi.fn> }[];
+  let probe: any;
+
+  const make = () => new QuotaManager({ configStore: store, probe, now: () => clock });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 1_000_000;
+    enabled = true;
+    pending = [];
+    store = {
+      get: () => ({ quotaEnabled: enabled }),
+      setQuotaEnabled: vi.fn((v: boolean) => {
+        enabled = v;
+        return { quotaEnabled: v };
+      }),
+    };
+    probe = vi.fn(() => {
+      let resolve!: (r: QuotaProbeResult) => void;
+      const promise = new Promise<QuotaProbeResult>((r) => (resolve = r));
+      const abort = vi.fn(() => resolve({ ok: false, error: "error" }));
+      pending.push({ resolve, abort });
+      return { promise, abort };
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("deduplicates concurrent refreshes", async () => {
+    const m = make();
+    const a = m.refresh();
+    const b = m.refresh();
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(m.getState().loading).toBe(true);
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    const [sa, sb] = await Promise.all([a, b]);
+    expect(sa).toBe(sb);
+    expect(m.getState()).toMatchObject({ loading: false, error: null });
+    expect(m.getState().snapshot).not.toBeNull();
+  });
+
+  it("honors the refresh windows and force", async () => {
+    const m = make();
+    const p = m.refresh();
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await p;
+    clock += 30_000;
+    m.notifyTurnCompleted();
+    await m.refresh();
+    expect(probe).toHaveBeenCalledTimes(1);
+    clock += 31_000; // 61 s
+    m.notifyTurnCompleted();
+    expect(probe).toHaveBeenCalledTimes(2);
+    pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await vi.advanceTimersByTimeAsync(0);
+    clock += 120_000;
+    await m.refresh(); // < 5 min: cached
+    expect(probe).toHaveBeenCalledTimes(2);
+    const f = m.refresh({ force: true });
+    expect(probe).toHaveBeenCalledTimes(3);
+    pending[2]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await f;
+  });
+
+  it("keeps the old snapshot on error", async () => {
+    const m = make();
+    const p = m.refresh();
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await p;
+    const f = m.refresh({ force: true });
+    pending[1]!.resolve({ ok: false, error: "timeout" });
+    await f;
+    expect(m.getState().snapshot).not.toBeNull();
+    expect(m.getState().error).toBe("timeout");
+  });
+
+  it("too_old is sticky: stops the timer and blocks force refresh", async () => {
+    const m = make();
+    m.start();
+    expect(probe).toHaveBeenCalledTimes(1);
+    pending[0]!.resolve({ ok: false, error: "too_old" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.getState().error).toBe("too_old");
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await m.refresh({ force: true });
+    expect(probe).toHaveBeenCalledTimes(1);
+    m.dispose();
+  });
+
+  it("start() polls every 5 minutes", async () => {
+    const m = make();
+    m.start();
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await vi.advanceTimersByTimeAsync(0);
+    clock += 300_000;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(probe).toHaveBeenCalledTimes(2);
+    m.dispose();
+  });
+
+  it("setEnabled(false) persists, aborts and clears loading", async () => {
+    const m = make();
+    m.start();
+    const listener = vi.fn();
+    m.subscribe(listener);
+    m.setEnabled(false);
+    expect(store.setQuotaEnabled).toHaveBeenCalledWith(false);
+    expect(pending[0]!.abort).toHaveBeenCalled();
+    expect(m.getState()).toMatchObject({ enabled: false, loading: false });
+    expect(listener).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(probe).toHaveBeenCalledTimes(1);
+    await m.refresh({ force: true });
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispose() aborts in-flight probes", async () => {
+    const m = make();
+    m.start();
+    m.dispose();
+    expect(pending[0]!.abort).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+});
