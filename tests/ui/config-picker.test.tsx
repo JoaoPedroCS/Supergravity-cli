@@ -173,7 +173,7 @@ describe("PromptInput", () => {
     expect(frame).toContain("/mode");
     expect(frame).toContain("/thought");
     expect(frame).toContain("/context");
-    expect(frame).toContain("↓ 5 more");
+    expect(frame).toContain("↓ 6 more");
 
     await act(async () => {
       instance.stdin.write("go");

@@ -37,7 +37,9 @@ import {
   SessionSwitcher,
   type PastSessionSummary,
 } from "./SessionSwitcher.js";
+import type { QuotaManager, QuotaViewState } from "../acp/quota.js";
 import { StatusLine } from "./StatusLine.js";
+import { formatQuotaReport } from "./quota-format.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
@@ -84,6 +86,8 @@ export interface AppProps {
   readClipboardImage?: () => Promise<PromptImage>;
   /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
   ctrlCExitWindowMs?: number;
+  /** Account quota manager (omitted in tests that do not exercise quota). */
+  quotaManager?: QuotaManager;
 }
 
 export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
@@ -354,6 +358,7 @@ export function App({
   mouseEnabled = true,
   readClipboardImage,
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
+  quotaManager,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -381,6 +386,39 @@ export function App({
     getLocalMetaSnapshot,
     getLocalMetaSnapshot,
   );
+
+  const subscribeQuota = useCallback(
+    (listener: () => void) => quotaManager?.subscribe(listener) ?? (() => {}),
+    [quotaManager],
+  );
+  const getQuotaSnapshot = useCallback(
+    (): QuotaViewState | null => quotaManager?.getState() ?? null,
+    [quotaManager],
+  );
+  const quotaState = useSyncExternalStore(
+    subscribeQuota,
+    getQuotaSnapshot,
+    getQuotaSnapshot,
+  );
+
+  // Refresh quota after the active session finishes a turn (the manager throttles).
+  const prevTurnRef = useRef<{ id: string | null; status: string | null }>({
+    id: null,
+    status: null,
+  });
+  useEffect(() => {
+    const id = activeSession?.sessionId ?? null;
+    const status = activeSession?.status ?? null;
+    const prev = prevTurnRef.current;
+    prevTurnRef.current = { id, status };
+    if (
+      prev.id === id &&
+      (prev.status === "thinking" || prev.status === "working") &&
+      (status === "done" || status === "idle")
+    ) {
+      quotaManager?.notifyTurnCompleted();
+    }
+  }, [activeSession?.sessionId, activeSession?.status, quotaManager]);
 
   // Double Ctrl+C quits from anywhere: the first press clears a non-empty input, or
   // arms the exit and shows a notice for `ctrlCExitWindowMs`; a second press inside that
@@ -493,8 +531,42 @@ export function App({
         if (slash.name === "usage") {
           store.appendSystemMessage(
             activeSessionId,
-            formatUsageText(activeSession),
+            formatUsageText(activeSession, quotaState),
           );
+          return;
+        }
+        if (slash.name === "quota") {
+          const sessionId = activeSessionId;
+          const report = (): void => {
+            store.appendSystemMessage(
+              sessionId,
+              quotaManager
+                ? formatQuotaReport(quotaManager.getState())
+                : "Quota is unavailable.",
+            );
+          };
+          if (!quotaManager) {
+            report();
+            return;
+          }
+          const sub = slash.args.trim().toLowerCase();
+          if (sub === "") {
+            const current = quotaManager.getState();
+            if (current.enabled && !current.snapshot) {
+              void quotaManager.refresh();
+            }
+            report();
+          } else if (sub === "refresh") {
+            void quotaManager.refresh({ force: true }).then(report, report);
+          } else if (sub === "on") {
+            quotaManager.setEnabled(true);
+            void quotaManager.refresh({ force: true }).then(report, report);
+          } else if (sub === "off") {
+            quotaManager.setEnabled(false);
+            report();
+          } else {
+            store.appendSystemMessage(sessionId, "Usage: /quota [refresh|on|off]");
+          }
           return;
         }
         if (slash.name === "context") {
@@ -890,6 +962,7 @@ export function App({
         turnUsage={activeSession.turnUsage}
         contextUsage={activeSession.contextUsage}
         notice={exitNotice}
+        quotaState={quotaState}
       />
     </Box>
   );

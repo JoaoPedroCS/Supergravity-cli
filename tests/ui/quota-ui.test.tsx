@@ -1,0 +1,329 @@
+import React, { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "ink-testing-library";
+import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { SessionStore } from "../../src/store/session-store.js";
+import { StatusLine } from "../../src/ui/StatusLine.js";
+import {
+  QUOTA_STALE_MS,
+  formatQuotaReport,
+  formatResetTime,
+  formatStatusLineQuota,
+  formatUpdatedAgo,
+} from "../../src/ui/quota-format.js";
+import type { QuotaManager, QuotaViewState, QuotaBucket } from "../../src/acp/quota.js";
+import type { SessionState } from "../../src/types/acp.js";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = 1_800_000_000_000;
+const MIN = 60_000;
+const iso = (offsetMs: number): string => new Date(NOW + offsetMs).toISOString();
+
+function bucket(window: "5h" | "weekly", used: number, resetTime: string | null): QuotaBucket {
+  return {
+    id: `g-${window}`,
+    window,
+    remainingFraction: 1 - used / 100,
+    usedFraction: used / 100,
+    usedPercent: used,
+    resetTime,
+  };
+}
+
+function makeState(over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaViewState {
+  return {
+    enabled: true,
+    loading: false,
+    error: null,
+    snapshot: {
+      fetchedAt,
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            bucket("5h", 2, iso(4 * 60 * MIN + 4 * MIN + 10_000)),
+            bucket("weekly", 1, iso((6 * 24 + 23) * 60 * MIN + 5 * MIN)),
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [bucket("5h", 0, null), bucket("weekly", 0, null)],
+        },
+      ],
+    },
+    ...over,
+  };
+}
+
+describe("quota-format", () => {
+  it("formatResetTime", () => {
+    expect(formatResetTime(null, NOW)).toBe("not started");
+    expect(formatResetTime("1970-01-01T00:00:00Z", NOW)).toBe("not started");
+    expect(formatResetTime(iso(30_000), NOW)).toBe("resets in <1m");
+    expect(formatResetTime(iso(2 * 60 * MIN + 14 * MIN + 5000), NOW)).toBe("resets in 2h 14m");
+    expect(formatResetTime(iso((6 * 24 + 23) * 60 * MIN + 5 * MIN), NOW)).toBe("resets in 6d 23h");
+    expect(formatResetTime(iso(-5000), NOW)).toBe("resets in <1m");
+  });
+
+  it("formatUpdatedAgo", () => {
+    expect(formatUpdatedAgo(NOW - 20_000, NOW)).toBe("updated just now");
+    expect(formatUpdatedAgo(NOW - 3 * MIN - 1000, NOW)).toBe("updated 3 min ago");
+  });
+
+  it("formatQuotaReport renders both groups as % used", () => {
+    const text = formatQuotaReport(makeState({}, NOW - 2 * MIN), NOW);
+    expect(text).toContain("Gemini Models");
+    expect(text).toContain("Claude and GPT models");
+    expect(text).toContain("5h: 2% used (resets in 4h 4m)");
+    expect(text).toContain("Weekly: 1% used (resets in 6d 23h)");
+    expect(text).toContain("5h: 0% used (not started)");
+    expect(text).toContain("updated 2 min ago");
+  });
+
+  it("formatQuotaReport states", () => {
+    expect(formatQuotaReport(makeState({ enabled: false }), NOW)).toBe(
+      "Quota is off. Run /quota on to turn it on.",
+    );
+    const none = { snapshot: null };
+    expect(formatQuotaReport(makeState({ ...none, error: "too_old" }), NOW)).toBe(
+      "Quota needs agy 1.5.22 or newer. Run `agy update`.",
+    );
+    expect(formatQuotaReport(makeState({ ...none, error: "auth" }), NOW)).toContain(
+      "Sign in by running `agy` in a terminal",
+    );
+    expect(formatQuotaReport(makeState({ ...none, error: "timeout" }), NOW)).toContain("Timed out");
+    expect(formatQuotaReport(makeState({ ...none, error: "error" }), NOW)).toContain(
+      "Couldn't read quota from agy",
+    );
+    expect(formatQuotaReport(makeState({ ...none, loading: true }), NOW)).toBe(
+      "Checking account quota...",
+    );
+    const withErr = formatQuotaReport(makeState({ error: "timeout" }), NOW);
+    expect(withErr).toContain("5h: 2% used");
+    expect(withErr).toContain("Timed out");
+  });
+
+  it("formatStatusLineQuota compact text, colors, staleness", () => {
+    expect(formatStatusLineQuota(makeState(), NOW)).toEqual({
+      text: "Gem 2% · Claude 0%",
+      dim: false,
+    });
+    const weekly = makeState();
+    weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
+    expect(formatStatusLineQuota(weekly, NOW)).toEqual({
+      text: "Gem 85% (wk) · Claude 0%",
+      color: "yellow",
+      dim: false,
+    });
+    weekly.snapshot!.groups[1]!.buckets[0] = bucket("5h", 95, iso(MIN));
+    expect(formatStatusLineQuota(weekly, NOW)?.color).toBe("red");
+    expect(
+      formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), NOW)?.dim,
+    ).toBe(true);
+  });
+
+  it("formatStatusLineQuota returns null when unavailable", () => {
+    expect(formatStatusLineQuota(makeState({ enabled: false }), NOW)).toBeNull();
+    expect(formatStatusLineQuota(makeState({ error: "too_old" }), NOW)).toBeNull();
+    expect(formatStatusLineQuota(makeState({ snapshot: null }), NOW)).toBeNull();
+    expect(formatStatusLineQuota(null, NOW)).toBeNull();
+  });
+});
+
+describe("StatusLine quota segment", () => {
+  afterEach(() => cleanup());
+
+  it("renders the segment, and omits it when null state", () => {
+    const withQ = render(
+      <StatusLine turnUsage={null} contextUsage={null} quotaState={makeState({}, Date.now())} />,
+    );
+    expect(withQ.lastFrame()).toContain("Gem 2% · Claude 0%");
+    expect(withQ.lastFrame()).toContain("Ctx:");
+    const off = render(
+      <StatusLine turnUsage={null} contextUsage={null} quotaState={makeState({ enabled: false })} />,
+    );
+    expect(off.lastFrame()).not.toContain("Gem");
+  });
+});
+
+describe("StatusLine narrow width", () => {
+  afterEach(() => cleanup());
+
+  it("drops the quota segment before Ctx on a narrow terminal", () => {
+    const make = (): React.JSX.Element => (
+      <StatusLine
+        turnUsage={null}
+        contextUsage={{ used: 1000, size: 2000 }}
+        quotaState={makeState({}, Date.now())}
+      />
+    );
+    const narrow = render(make());
+    Object.defineProperty(narrow.stdout, "columns", { value: 40 });
+    act(() => {
+      narrow.rerender(make());
+    });
+    expect(narrow.lastFrame()).toContain("Ctx:");
+    expect(narrow.lastFrame()).not.toContain("Gem");
+  });
+});
+
+function makeSession(): SessionState {
+  return {
+    sessionId: "s-1",
+    cwd: "/w",
+    title: "Main",
+    status: "idle",
+    modelId: "m",
+    availableModels: [{ modelId: "m", name: "M" }],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+  };
+}
+
+function makeClient(): AcpClientLike {
+  return {
+    createSession: vi.fn(async () => "s-new"),
+    listSessions: vi.fn(async () => []),
+    loadSession: vi.fn(async () => {}),
+    sendPrompt: vi.fn(async () => {}),
+    cancelTurn: vi.fn(async () => {}),
+    closeSession: vi.fn(async () => {}),
+    setModel: vi.fn(async () => {}),
+    setConfigOption: vi.fn(async () => {}),
+    resolvePermission: vi.fn(),
+  };
+}
+
+function makeFakeManager(initial: QuotaViewState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  const set = (next: QuotaViewState): void => {
+    state = next;
+    for (const l of [...listeners]) l();
+  };
+  const manager = {
+    getState: () => state,
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    refresh: vi.fn(async (_o?: { force?: boolean }) => state),
+    setEnabled: vi.fn((enabled: boolean) => set({ ...state, enabled })),
+    notifyTurnCompleted: vi.fn(),
+  };
+  return { manager, set };
+}
+
+async function setup(initial: QuotaViewState) {
+  const store = new SessionStore();
+  store.upsertSession(makeSession());
+  store.setActiveSession("s-1");
+  const client = makeClient();
+  const fake = makeFakeManager(initial);
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(
+      React.createElement(App, {
+        store,
+        client,
+        workspaceRoot: "/w",
+        quotaManager: fake.manager as unknown as QuotaManager,
+      }),
+      { columns: 120, rows: 35 },
+    );
+  });
+  const run = async (cmd: string): Promise<void> => {
+    await act(async () => {
+      instance.stdin.write(cmd);
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+  };
+  const lastSystem = (): string =>
+    [...(store.getActiveSession()?.entries ?? [])].reverse().find((e) => e.role === "system")?.text ?? "";
+  return { store, client, fake, instance, run, lastSystem };
+}
+
+describe("App quota commands", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("/quota shows the cached report and never reaches agy", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    await t.run("/quota");
+    expect(t.lastSystem()).toContain("5h: 2% used");
+    expect(t.client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("/quota refresh forces a refresh and appends the report", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    await t.run("/quota refresh");
+    expect(t.fake.manager.refresh).toHaveBeenCalledWith({ force: true });
+    expect(t.lastSystem()).toContain("Claude and GPT models");
+    expect(t.client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("/quota off disables and hides the status segment", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    expect(t.instance.lastFrame()).toContain("Gem 2%");
+    await t.run("/quota off");
+    expect(t.fake.manager.setEnabled).toHaveBeenCalledWith(false);
+    expect(t.lastSystem()).toBe("Quota is off. Run /quota on to turn it on.");
+    expect(t.instance.lastFrame()).not.toContain("Gem 2%");
+  });
+
+  it("/quota on enables and force-refreshes", async () => {
+    const t = await setup(makeState({ enabled: false }, Date.now()));
+    await t.run("/quota on");
+    expect(t.fake.manager.setEnabled).toHaveBeenCalledWith(true);
+    expect(t.fake.manager.refresh).toHaveBeenCalledWith({ force: true });
+    expect(t.lastSystem()).toContain("5h: 2% used");
+  });
+
+  it("unknown /quota subcommand shows usage", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    await t.run("/quota bogus");
+    expect(t.lastSystem()).toBe("Usage: /quota [refresh|on|off]");
+    expect(t.client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("/usage shows session tokens and the quota block, even when quota is too old", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    await t.run("/usage");
+    expect(t.lastSystem()).toContain("Session tokens");
+    expect(t.lastSystem()).toContain("Gemini Models");
+    const old = await setup(makeState({ snapshot: null, error: "too_old" }));
+    await old.run("/usage");
+    expect(old.lastSystem()).toContain("Session tokens");
+    expect(old.lastSystem()).toContain("agy 1.5.22");
+  });
+
+  it("notifies the manager when a turn completes", async () => {
+    const t = await setup(makeState({}, Date.now()));
+    await act(async () => {
+      t.store.beginTurn("s-1", "hi");
+    });
+    await act(async () => {
+      t.store.completeTurn("s-1", "end_turn");
+    });
+    expect(t.fake.manager.notifyTurnCompleted).toHaveBeenCalledTimes(1);
+  });
+});

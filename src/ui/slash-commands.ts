@@ -1,5 +1,7 @@
 import type { AvailableCommand, SessionState } from "../types/acp.js";
+import type { QuotaViewState } from "../acp/quota.js";
 import { formatTokenCount } from "./StatusLine.js";
+import { formatQuotaReport } from "./quota-format.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
 
@@ -28,13 +30,18 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description: "Set the session accent color (optional: /color <name>)",
     pickerKind: "color",
   },
+  { name: "quota", description: "Show account quota usage (refresh | on | off)" },
 ];
 
 /**
  * Format the local `/usage` output: cumulative session token totals, context
- * window usage, and a note that account quota is not exposed over ACP or CLI.
+ * window usage, and the account quota report (when a quota state is provided).
  */
-export function formatUsageText(session: SessionState): string {
+export function formatUsageText(
+  session: SessionState,
+  quotaState?: QuotaViewState | null,
+  now?: number,
+): string {
   const lines: string[] = [];
   const totals = session.sessionUsage;
   if (totals && totals.turns > 0) {
@@ -64,9 +71,11 @@ export function formatUsageText(session: SessionState): string {
     lines.push("Context window: —");
   }
 
-  lines.push(
-    "Account quota: not available via agy ACP or CLI flags (run `agy` directly and use /usage to inspect account quota).",
-  );
+  if (quotaState) {
+    lines.push("", "Account quota", formatQuotaReport(quotaState, now));
+  } else {
+    lines.push("Account quota: not available (run /quota for details).");
+  }
   return lines.join("\n");
 }
 

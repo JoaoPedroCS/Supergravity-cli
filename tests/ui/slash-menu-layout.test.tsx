@@ -105,8 +105,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    // Scroll down 11 times to bring /finishing-a-development-branch into view alongside /thought and /usage.
-    for (let i = 0; i < 11; i += 1) {
+    // Scroll down 12 times to bring /finishing-a-development-branch into view alongside /usage.
+    for (let i = 0; i < 12; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -129,11 +129,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
 
     // 2 spaces between name column (24 chars) and description column on every command row.
     // Border "│ " (2) + prefix "❯ "/"  " (2) + name (24) + gap "  " (2) = description starts at index 30.
-    const thoughtRow = contentRows.find((line) => line.includes("/thought"));
     const usageRow = contentRows.find((line) => line.includes("/usage"));
-    expect(thoughtRow).toBeDefined();
     expect(usageRow).toBeDefined();
-    expect(thoughtRow!.indexOf("Switch thinking level")).toBe(30);
     expect(usageRow!.indexOf("Show session token totals")).toBe(30);
     expect(finishingRow!.indexOf("Use when implementation")).toBe(30);
     expect(finishingRow!.slice(28, 30)).toBe("  ");
@@ -172,8 +169,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(newRows[0]).toContain("…");
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
-    // Navigate down 3 more times (past /resume and /color) to highlight /finishing-a-development-branch.
-    for (let i = 0; i < 3; i += 1) {
+    // Navigate down 4 more times (past /resume, /color and /quota) to highlight /finishing-a-development-branch.
+    for (let i = 0; i < 4; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -207,10 +204,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 11 local + 5 test commands = 16 total -> 8 visible, 8 below.
+    // 12 local + 5 test commands = 17 total -> 8 visible, 9 below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 8 more");
+    expect(boxLines.join("\n")).toContain("↓ 9 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -222,7 +219,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 8 more");
+    expect(boxLines.join("\n")).toContain("↓ 9 more");
 
     // Move down once more to index 8 (/rename): window scrolls by 1 row.
     await act(async () => {
@@ -230,7 +227,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 7 more");
+    expect(boxLines.join("\n")).toContain("↓ 8 more");
     expect(boxLines.join("\n")).toContain("❯ /rename");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
@@ -240,7 +237,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 7 more");
+    expect(boxLines.join("\n")).toContain("↓ 8 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -251,7 +248,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 8 more");
+    expect(boxLines.join("\n")).toContain("↓ 9 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -259,7 +256,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 8 more");
+    expect(boxLines.join("\n")).toContain("↑ 9 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -289,7 +286,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 11; i += 1) {
+    for (let i = 0; i < 12; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -300,14 +297,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 4 more                                                                     │
-      │   /thought                  Switch thinking level                            │
+      │ ↑ 5 more                                                                     │
       │   /usage                    Show session token totals and context usage      │
       │   /context                  Show context window and last-turn token breakdo… │
       │   /help                     Show available commands and shortcuts            │
       │   /rename <name>            Rename the current session locally               │
       │   /resume                   Resume a past session (optional: /resume <text>) │
       │   /color                    Set the session accent color (optional: /color … │
+      │   /quota                    Show account quota usage (refresh | on | off)    │
       │ ❯ /finishing-a-developmen…  Use when implementation is complete, all tests   │
       │                             pass, and you need to decide how to integrate    │
       │                             the work.                                        │
@@ -323,14 +320,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 4 more                                                                                                             │
-      │   /thought                         Switch thinking level                                                             │
+      │ ↑ 5 more                                                                                                             │
       │   /usage                           Show session token totals and context usage                                       │
       │   /context                         Show context window and last-turn token breakdown                                 │
       │   /help                            Show available commands and shortcuts                                             │
       │   /rename <name>                   Rename the current session locally                                                │
       │   /resume                          Resume a past session (optional: /resume <text>)                                  │
       │   /color                           Set the session accent color (optional: /color <name>)                            │
+      │   /quota                           Show account quota usage (refresh | on | off)                                     │
       │ ❯ /finishing-a-development-branch  Use when implementation is complete, all tests pass, and you need to decide how   │
       │                                    to integrate the work.                                                            │
       │                                    Choose merge, PR, or cleanup.                                                     │

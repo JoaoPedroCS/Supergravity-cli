@@ -13,6 +13,8 @@ import {
 } from "./store/local-session-meta.js";
 import { migrateLegacyStateDir } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
+import { QuotaManager } from "./acp/quota.js";
+import { createLocalConfigStore, resolveConfigPath } from "./store/local-config.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
   DISABLE_AUTOWRAP,
@@ -42,6 +44,7 @@ export interface MainDeps {
   stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
+  quotaManager?: QuotaManager;
 }
 
 /**
@@ -204,6 +207,12 @@ export async function main(
     deps.localMetaStore ??
     createLocalSessionMetaStore(resolveSessionsMetaPath(env));
   const store = new SessionStore({ localMetaStore });
+  const quotaManager =
+    deps.quotaManager ??
+    new QuotaManager({
+      configStore: createLocalConfigStore(resolveConfigPath(env)),
+      ...(availability.version ? { agyVersion: availability.version } : {}),
+    });
   const client = createClient({
     store,
     debugLogger,
@@ -221,6 +230,7 @@ export async function main(
     }
     cleanedUp = true;
     client.stopSync?.();
+    quotaManager.dispose();
     debugLogger.close();
     store.dispose();
   };
@@ -235,6 +245,7 @@ export async function main(
     } catch {
       // Ignore shutdown errors during teardown.
     }
+    quotaManager.dispose();
     debugLogger.close();
     store.dispose();
   };
@@ -302,9 +313,11 @@ export async function main(
         client,
         workspaceRoot,
         mouseEnabled,
+        quotaManager,
       });
 
     inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);
+    quotaManager.start();
     outStream.write(DISABLE_AUTOWRAP);
     autowrapDisabled = true;
     if (mouseEnabled) {

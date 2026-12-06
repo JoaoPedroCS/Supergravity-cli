@@ -1,0 +1,120 @@
+import type {
+  QuotaBucket,
+  QuotaErrorKind,
+  QuotaGroup,
+  QuotaViewState,
+} from "../acp/quota.js";
+
+export const QUOTA_STALE_MS = 10 * 60 * 1000;
+
+const QUOTA_OFF_MESSAGE = "Quota is off. Run /quota on to turn it on.";
+const QUOTA_TOO_OLD_MESSAGE = "Quota needs agy 1.5.22 or newer. Run `agy update`.";
+
+const ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
+  auth: "Sign in by running `agy` in a terminal",
+  timeout: "Timed out reading quota from agy",
+  error: "Couldn't read quota from agy",
+};
+
+/** Countdown to a bucket reset; `null` or the epoch means the window has not started. */
+export function formatResetTime(
+  resetTime: string | null,
+  now: number = Date.now(),
+): string {
+  if (resetTime === null) return "not started";
+  const target = Date.parse(resetTime);
+  if (!Number.isFinite(target) || target <= 0) return "not started";
+  const totalMinutes = Math.floor(Math.max(0, target - now) / 60_000);
+  if (totalMinutes < 1) return "resets in <1m";
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `resets in ${days}d ${hours}h`;
+  if (hours > 0) return `resets in ${hours}h ${minutes}m`;
+  return `resets in ${minutes}m`;
+}
+
+export function formatUpdatedAgo(fetchedAt: number, now: number = Date.now()): string {
+  const minutes = Math.floor(Math.max(0, now - fetchedAt) / 60_000);
+  return minutes < 1 ? "updated just now" : `updated ${minutes} min ago`;
+}
+
+function bucketLabel(bucket: QuotaBucket): string {
+  if (bucket.window === "5h") return "5h";
+  if (bucket.window === "weekly") return "Weekly";
+  return bucket.name ?? bucket.window;
+}
+
+function errorMessage(error: QuotaErrorKind): string {
+  return error === "too_old" ? QUOTA_TOO_OLD_MESSAGE : ERROR_MESSAGES[error];
+}
+
+export function formatQuotaReport(
+  state: QuotaViewState,
+  now: number = Date.now(),
+): string {
+  if (!state.enabled) return QUOTA_OFF_MESSAGE;
+  if (state.error === "too_old") return QUOTA_TOO_OLD_MESSAGE;
+  if (state.snapshot) {
+    const lines: string[] = [];
+    for (const group of state.snapshot.groups) {
+      lines.push(group.name);
+      for (const bucket of group.buckets) {
+        lines.push(
+          `  ${bucketLabel(bucket)}: ${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime, now)})`,
+        );
+      }
+    }
+    lines.push(formatUpdatedAgo(state.snapshot.fetchedAt, now));
+    if (state.error) lines.push(`Last refresh failed: ${errorMessage(state.error)}`);
+    return lines.join("\n");
+  }
+  if (state.loading) return "Checking account quota...";
+  if (state.error) return errorMessage(state.error);
+  return "Quota not loaded yet. Run /quota refresh.";
+}
+
+function shortGroupName(name: string): string {
+  if (/gemini/i.test(name)) return "Gem";
+  if (/claude|gpt|3p/i.test(name)) return "Claude";
+  return name.trim().split(/\s+/)[0] || name;
+}
+
+function pickBucket(group: QuotaGroup): { bucket: QuotaBucket; weekly: boolean } | null {
+  const fiveHour = group.buckets.find((b) => b.window === "5h");
+  const weekly = group.buckets.find((b) => b.window === "weekly");
+  const base = fiveHour ?? weekly ?? group.buckets[0];
+  if (!base) return null;
+  if (fiveHour && weekly && weekly.usedPercent > fiveHour.usedPercent) {
+    return { bucket: weekly, weekly: true };
+  }
+  return { bucket: base, weekly: base.window === "weekly" };
+}
+
+export function formatStatusLineQuota(
+  state: QuotaViewState | null | undefined,
+  now: number = Date.now(),
+): { text: string; color?: "yellow" | "red"; dim: boolean } | null {
+  if (!state || !state.enabled || state.error === "too_old" || !state.snapshot) {
+    return null;
+  }
+  const parts: string[] = [];
+  let max = 0;
+  for (const group of state.snapshot.groups) {
+    const picked = pickBucket(group);
+    if (!picked) continue;
+    max = Math.max(max, picked.bucket.usedPercent);
+    parts.push(
+      `${shortGroupName(group.name)} ${picked.bucket.usedPercent}%${picked.weekly ? " (wk)" : ""}`,
+    );
+  }
+  if (parts.length === 0) return null;
+  const dim = now - state.snapshot.fetchedAt > QUOTA_STALE_MS;
+  const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
+    text: parts.join(" · "),
+    dim,
+  };
+  if (max >= 95) result.color = "red";
+  else if (max >= 80) result.color = "yellow";
+  return result;
+}

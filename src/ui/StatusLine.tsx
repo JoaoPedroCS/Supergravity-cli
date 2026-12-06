@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
+import type { QuotaViewState } from "../acp/quota.js";
+import { formatStatusLineQuota } from "./quota-format.js";
 import type { ContextUsage, TurnUsage } from "../types/acp.js";
 
 export const STATUS_HINT_INTERVAL_MS = 6000;
 
 export const STATUS_HINTS: readonly string[] = [
   "← sessions · /help · Ctrl+C×2 exit · PgUp/PgDn scroll",
-  "/clear · /usage · /context · /resume · /rename",
+  "/clear · /usage · /quota · /context · /resume · /rename",
   "/model · /mode · /thought · Esc cancel",
 ];
 
@@ -15,6 +17,8 @@ export interface StatusLineProps {
   contextUsage: ContextUsage | null;
   /** Optional transient status notice (e.g. "Press Ctrl+C again to exit"). */
   notice?: string | null;
+  /** Account quota state; the compact segment is hidden when unavailable. */
+  quotaState?: QuotaViewState | null;
 }
 
 /**
@@ -67,6 +71,7 @@ export function StatusLine({
   turnUsage,
   contextUsage,
   notice = null,
+  quotaState = null,
 }: StatusLineProps): React.JSX.Element {
   const [hintIndex, setHintIndex] = useState(0);
 
@@ -97,6 +102,18 @@ export function StatusLine({
     }
   }
 
+  // Drop the quota segment first when the row is too narrow, so `Ctx:` never gets pushed off.
+  const { stdout } = useStdout();
+  const columns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  let quota = formatStatusLineQuota(quotaState);
+  if (quota) {
+    // padding (2) + two gaps (4) + " · " separator (3)
+    const needed = turnText.length + ctxText.length + quota.text.length + 9;
+    if (needed > columns) {
+      quota = null;
+    }
+  }
+
   const centerText = notice ?? STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? "";
 
   return (
@@ -119,6 +136,12 @@ export function StatusLine({
         </Text>
       </Box>
       <Box flexShrink={0}>
+        {quota ? (
+          <Text color={quota.color} dimColor={quota.dim} wrap="truncate">
+            {quota.text}
+            <Text dimColor>{" · "}</Text>
+          </Text>
+        ) : null}
         <Text color={ctxColor} dimColor={ctxColor === undefined} wrap="truncate">
           {ctxText}
         </Text>
