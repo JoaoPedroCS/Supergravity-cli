@@ -25,6 +25,14 @@ export function resolveStateDir(
   return path.join(resolveStateHome(env, homeDir), "supergravity");
 }
 
+/** `<stateDir>/quota-cache.json`: last successful quota snapshot. */
+export function resolveQuotaCachePath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir?: string,
+): string {
+  return path.join(resolveStateDir(env, homeDir), "quota-cache.json");
+}
+
 /** Pre-rename state directory: `<stateHome>/anti-friction`. */
 export function resolveLegacyStateDir(
   env: NodeJS.ProcessEnv = process.env,

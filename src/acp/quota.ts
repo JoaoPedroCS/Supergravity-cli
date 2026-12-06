@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { compareSemver } from "./client.js";
 import type { LocalConfigStore } from "../store/local-config.js";
 
@@ -57,6 +59,8 @@ export interface QuotaManagerOptions {
     abort: () => void;
   };
   now?: () => number;
+  /** Persistent last-snapshot cache (inside Supergravity's own state dir). */
+  cacheFilePath?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,11 +240,85 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   return { promise, abort: () => stop({ ok: false, error: "error" }) };
 }
 
+function isFraction(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isValidCachedBucket(value: unknown): value is QuotaBucket {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    typeof value.window === "string" &&
+    (value.name === undefined || typeof value.name === "string") &&
+    isFraction(value.remainingFraction) &&
+    isFraction(value.usedFraction) &&
+    isFraction(value.usedPercent) &&
+    value.usedPercent >= 0 &&
+    value.usedPercent <= 100 &&
+    (value.resetTime === null || typeof value.resetTime === "string")
+  );
+}
+
+/** Read the cached snapshot; missing, malformed or invalid content yields `null`. */
+export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const { fetchedAt, groups } = parsed;
+  if (!isFraction(fetchedAt) || fetchedAt <= 0) return null;
+  if (!Array.isArray(groups) || groups.length === 0) return null;
+  for (const group of groups) {
+    if (!isRecord(group) || typeof group.name !== "string") return null;
+    if (!Array.isArray(group.buckets) || !group.buckets.every(isValidCachedBucket)) {
+      return null;
+    }
+  }
+  return { fetchedAt, groups: groups as QuotaGroup[] };
+}
+
+/** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
+export function saveCachedQuotaSnapshot(snapshot: QuotaSnapshot, filePath: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = path.join(
+    dir,
+    `.quota-cache.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`,
+  );
+  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
+    fs.writeSync(fd, `${JSON.stringify(snapshot)}\n`, null, "utf8");
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, filePath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors during cleanup.
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup errors if the temp file was never created or already moved.
+    }
+    throw error;
+  }
+}
+
 export class QuotaManager {
   private readonly store: LocalConfigStore;
   private readonly agyVersion: string | undefined;
   private readonly probeFn: NonNullable<QuotaManagerOptions["probe"]>;
   private readonly now: () => number;
+  private readonly cacheFilePath: string | undefined;
   private readonly listeners = new Set<() => void>();
   private state: QuotaViewState;
   private inFlight: Promise<QuotaViewState> | null = null;
@@ -255,10 +333,13 @@ export class QuotaManager {
     this.agyVersion = options.agyVersion;
     this.probeFn = options.probe ?? probeAgyQuota;
     this.now = options.now ?? Date.now;
+    this.cacheFilePath = options.cacheFilePath;
+    const enabled = this.store.get().quotaEnabled;
     this.state = {
-      enabled: this.store.get().quotaEnabled,
+      enabled,
       loading: false,
-      snapshot: null,
+      snapshot:
+        enabled && this.cacheFilePath ? loadCachedQuotaSnapshot(this.cacheFilePath) : null,
       error: null,
     };
   }
@@ -309,6 +390,13 @@ export class QuotaManager {
           this.inFlight = null;
           this.abortInFlight = null;
           if (result.ok) {
+            if (this.cacheFilePath) {
+              try {
+                saveCachedQuotaSnapshot(result.snapshot, this.cacheFilePath);
+              } catch {
+                // Disk failures must never break quota state.
+              }
+            }
             this.update({ loading: false, snapshot: result.snapshot, error: null });
           } else {
             this.update({ loading: false, error: result.error });

@@ -92,4 +92,55 @@ describe("cli flags", () => {
     expect(fs.existsSync(path.join(tmpDir, "anti-friction"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, "supergravity"))).toBe(true);
   });
+
+  it("starts the quota probe before client.start resolves and checks agy and workspace in parallel", async () => {
+    const events: string[] = [];
+    let releaseCheck!: () => void;
+    const checkGate = new Promise<void>((r) => (releaseCheck = r));
+    let releaseClient!: () => void;
+    const clientGate = new Promise<void>((r) => (releaseClient = r));
+    const client = {
+      start: async () => {
+        events.push("client.start");
+        await clientGate;
+        events.push("client.started");
+        throw new Error("stop here");
+      },
+      stop: async () => {},
+    };
+    const quota = {
+      start: () => events.push("quota.start"),
+      dispose: () => {},
+      getState: () => ({}),
+      subscribe: () => () => {},
+    };
+    const done = main(
+      [],
+      { XDG_STATE_HOME: tmpDir },
+      {
+        checkAgyAvailability: async () => {
+          events.push("check");
+          await checkGate;
+          return { ok: true } as never;
+        },
+        resolveWorkspaceRoot: async () => {
+          events.push("resolve");
+          return "/tmp";
+        },
+        createClient: () => client as never,
+        quotaManager: quota as never,
+        stderr: () => {},
+        stdout: makeStdout().stream,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    // Both started before the (still pending) availability check finished.
+    expect(events).toEqual(["check", "resolve"]);
+    releaseCheck();
+    await new Promise((r) => setTimeout(r, 20));
+    // quota.start ran while client.start is still pending.
+    expect(events).toEqual(["check", "resolve", "quota.start", "client.start"]);
+    releaseClient();
+    await done;
+  });
 });

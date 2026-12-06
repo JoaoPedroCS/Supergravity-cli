@@ -131,6 +131,88 @@ describe("ChatStream", () => {
     });
   });
 
+  it("is memoized and streams activeTurn updates while entries stay unchanged", async () => {
+    expect((ChatStream as unknown as { $$typeof: symbol }).$$typeof).toBe(
+      Symbol.for("react.memo"),
+    );
+    const entries: TranscriptEntry[] = [
+      { id: "e1", role: "user", text: "History line", toolCalls: [] },
+    ];
+    const turn = (text: string): TranscriptEntry => ({
+      id: "e2",
+      role: "assistant",
+      text,
+      toolCalls: [],
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn: turn("first"),
+          hideTrailingChoices: false,
+          workspaceRoot: "/ws",
+          hyperlinksEnabled: false,
+        }),
+      );
+    });
+    expect(instance.lastFrame()).toContain("first");
+    await act(async () => {
+      instance.rerender(
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn: turn("first second"),
+          hideTrailingChoices: false,
+          workspaceRoot: "/ws",
+          hyperlinksEnabled: false,
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("History line");
+    expect(frame).toContain("first second");
+  });
+
+  it("does not re-render unchanged historical entries while activeTurn streams", async () => {
+    let textReads = 0;
+    const historical = {
+      id: "e1",
+      role: "user",
+      toolCalls: [],
+      get text(): string {
+        textReads += 1;
+        return "History line";
+      },
+    } as unknown as TranscriptEntry;
+    const entries = [historical];
+    const turn = (text: string): TranscriptEntry => ({
+      id: "e2",
+      role: "assistant",
+      text,
+      toolCalls: [],
+    });
+    const el = (text: string) =>
+      React.createElement(ChatStream, {
+        entries,
+        activeTurn: turn(text),
+        hideTrailingChoices: false,
+        workspaceRoot: "/ws",
+      });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(el("a"));
+    });
+    const readsAfterMount = textReads;
+    expect(readsAfterMount).toBeGreaterThan(0);
+    for (const t of ["ab", "abc", "abcd"]) {
+      await act(async () => {
+        instance.rerender(el(t));
+      });
+    }
+    expect(instance.lastFrame()).toContain("abcd");
+    expect(textReads).toBe(readsAfterMount);
+  });
+
   it("renders completed entries and activeTurn with tool-call pills below", async () => {
     const entries: TranscriptEntry[] = [
       {

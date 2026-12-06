@@ -11,7 +11,7 @@ import {
   resolveSessionsMetaPath,
   type LocalSessionMetaStore,
 } from "./store/local-session-meta.js";
-import { migrateLegacyStateDir } from "./store/state-dir.js";
+import { migrateLegacyStateDir, resolveQuotaCachePath } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
 import { createLocalConfigStore, resolveConfigPath } from "./store/local-config.js";
@@ -175,14 +175,16 @@ export async function main(
     return;
   }
 
-  const availability = await checkAvailability();
+  const [availability, workspaceRoot] = await Promise.all([
+    checkAvailability(),
+    resolveRoot(process.cwd()),
+  ]);
   if (!availability.ok) {
     logError(availability.error);
     process.exitCode = 1;
     return;
   }
 
-  const workspaceRoot = await resolveRoot(process.cwd());
   // Migrate before the debug logger / meta store create `supergravity/`.
   let migrationWarning: string | undefined;
   try {
@@ -211,6 +213,7 @@ export async function main(
     deps.quotaManager ??
     new QuotaManager({
       configStore: createLocalConfigStore(resolveConfigPath(env)),
+      cacheFilePath: resolveQuotaCachePath(env),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
   const client = createClient({
@@ -218,6 +221,9 @@ export async function main(
     debugLogger,
     isolated: flags.isolated,
   });
+
+  // Probe quota in parallel with `agy acp` boot and session creation.
+  quotaManager.start();
 
   let inkInstance: Instance | null = null;
   let mouseReportingActive = false;
@@ -318,7 +324,6 @@ export async function main(
       });
 
     inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);
-    quotaManager.start();
     outStream.write(DISABLE_AUTOWRAP);
     autowrapDisabled = true;
     if (mouseEnabled) {

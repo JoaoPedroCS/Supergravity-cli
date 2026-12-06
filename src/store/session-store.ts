@@ -1084,11 +1084,11 @@ export class SessionStore {
       prev.status !== next.status;
     if (badgeChanged) {
       this.invalidateBadges();
+      this.scheduleBadgeEmit();
     }
     if (next.sessionId === this.activeSessionId) {
       this.emitActive();
     }
-    this.scheduleBadgeEmit();
   }
 
   private invalidateBadges(): void {

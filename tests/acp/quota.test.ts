@@ -1,14 +1,18 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   QuotaManager,
+  loadCachedQuotaSnapshot,
+  saveCachedQuotaSnapshot,
   parseAgyUsageOutput,
   probeAgyQuota,
   type QuotaProbeResult,
 } from "../../src/acp/quota.js";
+import { formatStatusLineQuota } from "../../src/ui/quota-format.js";
 import type { LocalConfigStore } from "../../src/store/local-config.js";
 
 const fixture = fs.readFileSync(
@@ -343,5 +347,157 @@ describe("QuotaManager", () => {
     expect(pending[0]!.abort).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(probe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("quota cache", () => {
+  const valid = {
+    fetchedAt: 1_000_000,
+    groups: [
+      {
+        name: "Gemini",
+        buckets: [
+          {
+            id: "gemini-5h",
+            window: "5h",
+            remainingFraction: 0.75,
+            usedFraction: 0.25,
+            usedPercent: 25,
+            resetTime: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+    ],
+  };
+  let dir: string;
+  let file: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-quota-cache-"));
+    file = path.join(dir, "state", "quota-cache.json");
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("saves atomically with 0600 file in a 0700 dir and round-trips", () => {
+    saveCachedQuotaSnapshot(valid, file);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    expect(fs.readdirSync(path.dirname(file))).toEqual(["quota-cache.json"]);
+    expect(loadCachedQuotaSnapshot(file)).toEqual(valid);
+  });
+
+  it.each([
+    ["missing file", null],
+    ["invalid JSON", "{nope"],
+    ["missing fetchedAt", JSON.stringify({ groups: valid.groups })],
+    ["empty groups", JSON.stringify({ fetchedAt: 1, groups: [] })],
+    [
+      "non-finite usedPercent",
+      JSON.stringify({
+        fetchedAt: 1,
+        groups: [
+          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: "NaN" }] },
+        ],
+      }),
+    ],
+    [
+      "out-of-range usedPercent",
+      JSON.stringify({
+        fetchedAt: 1,
+        groups: [
+          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: 140 }] },
+        ],
+      }),
+    ],
+  ])("loads null for %s", (_name, content) => {
+    if (content !== null) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    }
+    expect(loadCachedQuotaSnapshot(file)).toBeNull();
+  });
+
+  describe("QuotaManager integration", () => {
+    let enabled = true;
+    const store = (): LocalConfigStore => ({
+      get: () => ({ quotaEnabled: enabled }),
+      setQuotaEnabled: (v: boolean) => {
+        enabled = v;
+        return { quotaEnabled: v };
+      },
+    });
+    beforeEach(() => {
+      enabled = true;
+    });
+
+    it("hydrates synchronously from cache when enabled", () => {
+      saveCachedQuotaSnapshot(valid, file);
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
+      expect(m.getState().snapshot).toEqual(valid);
+      m.dispose();
+    });
+
+    it("does not hydrate when quota is disabled", () => {
+      saveCachedQuotaSnapshot(valid, file);
+      enabled = false;
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
+      expect(m.getState().snapshot).toBeNull();
+      m.dispose();
+    });
+
+    it("start() with quota off spawns no probe even when a cache exists", () => {
+      saveCachedQuotaSnapshot(valid, file);
+      enabled = false;
+      const probe = vi.fn();
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe });
+      m.start();
+      expect(probe).not.toHaveBeenCalled();
+      expect(m.getState().snapshot).toBeNull();
+      m.dispose();
+    });
+
+    it("renders a hydrated cache older than 10 minutes dimmed", () => {
+      const now = valid.fetchedAt + 10 * 60 * 1000 + 1;
+      saveCachedQuotaSnapshot(valid, file);
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
+      expect(formatStatusLineQuota(m.getState(), now)).toMatchObject({ dim: true });
+      expect(formatStatusLineQuota(m.getState(), valid.fetchedAt + 1000)).toMatchObject({
+        dim: false,
+      });
+      m.dispose();
+    });
+
+    it("survives a corrupt cache file", () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "{truncated");
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
+      expect(m.getState().snapshot).toBeNull();
+      m.dispose();
+    });
+
+    it("persists a successful probe snapshot", async () => {
+      const probe = vi.fn(() => ({
+        promise: Promise.resolve<QuotaProbeResult>({ ok: true, snapshot: valid }),
+        abort: vi.fn(),
+      }));
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe });
+      await m.refresh({ force: true });
+      expect(loadCachedQuotaSnapshot(file)).toEqual(valid);
+      m.dispose();
+    });
+
+    it("keeps quota state when the cache cannot be written", async () => {
+      fs.writeFileSync(path.join(dir, "blocker"), "x");
+      const blocked = path.join(dir, "blocker", "quota-cache.json");
+      const probe = vi.fn(() => ({
+        promise: Promise.resolve<QuotaProbeResult>({ ok: true, snapshot: valid }),
+        abort: vi.fn(),
+      }));
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: blocked, probe });
+      await m.refresh({ force: true });
+      expect(m.getState().snapshot).toEqual(valid);
+      m.dispose();
+    });
   });
 });

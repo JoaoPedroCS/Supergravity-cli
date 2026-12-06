@@ -54,6 +54,35 @@ describe("SessionStore", () => {
     vi.useRealTimers();
   });
 
+  it("does not emit badges for chunk updates that leave the badge unchanged", () => {
+    vi.useFakeTimers();
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-a"));
+    store.upsertSession(makeSession("s-b"));
+    store.setActiveSession("s-a");
+    store.beginTurn("s-b", "go");
+    store.applySessionUpdate("s-b", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "a" },
+    });
+    vi.advanceTimersByTime(1000);
+
+    const badgeListener = vi.fn();
+    store.subscribeBadges(badgeListener);
+    for (let i = 0; i < 5; i++) {
+      store.applySessionUpdate("s-b", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "x" },
+      });
+    }
+    vi.advanceTimersByTime(1000);
+    expect(badgeListener).not.toHaveBeenCalled();
+
+    store.completeTurn("s-b", "end_turn", { inputTokens: 1, outputTokens: 1 });
+    vi.advanceTimersByTime(150);
+    expect(badgeListener).toHaveBeenCalledTimes(1);
+  });
+
   it("isolates background chunk updates from subscribeActive and throttles subscribeBadges by 150ms", () => {
     vi.useFakeTimers();
 

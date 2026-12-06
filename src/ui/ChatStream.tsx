@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import React, { memo, useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import type {
@@ -502,7 +502,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
  * A pending `ask_question` turn has its trailing numbered choices hidden until the
  * picker is answered or dismissed (Esc restores them).
  */
-export function ChatStream({
+export const ChatStream = memo(function ChatStream({
   entries,
   activeTurn,
   hideTrailingChoices,
@@ -511,10 +511,13 @@ export function ChatStream({
   workspaceRoot,
   hyperlinksEnabled,
 }: ChatStreamProps): React.JSX.Element {
-  const linkOptions: LinkRenderOptions = {
-    workspaceRoot,
-    hyperlinksEnabled: hyperlinksEnabled ?? supportsHyperlinks(),
-  };
+  const linkOptions = useMemo<LinkRenderOptions>(
+    () => ({
+      workspaceRoot,
+      hyperlinksEnabled: hyperlinksEnabled ?? supportsHyperlinks(),
+    }),
+    [workspaceRoot, hyperlinksEnabled],
+  );
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
   const viewport = useBoxMetrics(viewportRef);
@@ -631,4 +634,4 @@ export function ChatStream({
       ) : null}
     </Box>
   );
-}
+});
