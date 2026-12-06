@@ -32,29 +32,29 @@ describe("local-session-meta", () => {
           { XDG_STATE_HOME: "  /custom/state  ", HOME: "/home/alice" },
           "/home/bob",
         ),
-      ).toBe(path.join("/custom/state", "anti-friction", "sessions.json"));
+      ).toBe(path.join("/custom/state", "supergravity", "sessions.json"));
     });
 
-    it("falls back to ~/.local/state/anti-friction/sessions.json when XDG_STATE_HOME is unset, blank, or relative", () => {
+    it("falls back to ~/.local/state/supergravity/sessions.json when XDG_STATE_HOME is unset, blank, or relative", () => {
       expect(resolveSessionsMetaPath({}, "/home/alice")).toBe(
-        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+        path.join("/home/alice", ".local", "state", "supergravity", "sessions.json"),
       );
       expect(
         resolveSessionsMetaPath({ XDG_STATE_HOME: "   " }, "/home/alice"),
       ).toBe(
-        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+        path.join("/home/alice", ".local", "state", "supergravity", "sessions.json"),
       );
       expect(
         resolveSessionsMetaPath({ XDG_STATE_HOME: "relative/state" }, "/home/alice"),
       ).toBe(
-        path.join("/home/alice", ".local", "state", "anti-friction", "sessions.json"),
+        path.join("/home/alice", ".local", "state", "supergravity", "sessions.json"),
       );
       expect(resolveSessionsMetaPath({ HOME: "/home/env-alice" })).toBe(
         path.join(
           "/home/env-alice",
           ".local",
           "state",
-          "anti-friction",
+          "supergravity",
           "sessions.json",
         ),
       );
@@ -104,7 +104,7 @@ describe("local-session-meta", () => {
   describe("saveSessionMeta", () => {
     it("creates parent directory with 0700 and writes file atomically with 0600 permissions", () => {
       const root = makeTempDir();
-      const targetDir = path.join(root, "nested", "anti-friction");
+      const targetDir = path.join(root, "nested", "supergravity");
       const targetFile = path.join(targetDir, "sessions.json");
 
       saveSessionMeta(
@@ -141,7 +141,7 @@ describe("local-session-meta", () => {
   describe("createLocalSessionMetaStore", () => {
     it("persists title and color overrides across reloads without clobbering sibling fields", () => {
       const dir = makeTempDir();
-      const file = path.join(dir, "anti-friction", "sessions.json");
+      const file = path.join(dir, "supergravity", "sessions.json");
 
       const store1 = createLocalSessionMetaStore(file);
       expect(store1.getAll()).toEqual({});

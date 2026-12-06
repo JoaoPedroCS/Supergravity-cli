@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { resolveStateDir } from "../store/state-dir.js";
 
 export type DebugDirection = "in" | "out";
 
@@ -21,19 +21,18 @@ export interface CreateDebugLoggerOptions {
  * Determine whether JSON-RPC debug logging is enabled via CLI flags or env.
  */
 export function isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean {
-  return argv.includes("--debug") || env.ANTI_FRICTION_DEBUG === "1";
+  return (
+    argv.includes("--debug") || env.SUPERGRAVITY_DEBUG === "1" ||
+    env.ANTI_FRICTION_DEBUG === "1"
+  );
 }
 
 /**
- * Per-user state directory for debug logs: `$XDG_STATE_HOME/anti-friction`, falling
- * back to `~/.local/state/anti-friction`.
+ * Per-user state directory for debug logs: `$XDG_STATE_HOME/supergravity`, falling
+ * back to `~/.local/state/supergravity`.
  */
 export function debugLogDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  const stateHome =
-    env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME)
-      ? env.XDG_STATE_HOME
-      : path.join(env.HOME || os.homedir(), ".local", "state");
-  return path.join(stateHome, "anti-friction");
+  return resolveStateDir(env);
 }
 
 function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { resolveStateDir } from "./state-dir.js";
 
 export interface SessionLocalMeta {
   title?: string;
@@ -27,20 +27,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Resolve the path to the local session metadata store:
- * `$XDG_STATE_HOME/anti-friction/sessions.json` when `XDG_STATE_HOME` is
- * non-empty and absolute, otherwise `~/.local/state/anti-friction/sessions.json`.
+ * `<stateDir>/sessions.json` where `stateDir` is `$XDG_STATE_HOME/supergravity`
+ * (absolute `XDG_STATE_HOME` only) or `~/.local/state/supergravity`.
  */
 export function resolveSessionsMetaPath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
 ): string {
-  const effectiveHome = homeDir ?? (env.HOME?.trim() || os.homedir());
-  const xdg = env.XDG_STATE_HOME?.trim();
-  const stateHome =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(effectiveHome, ".local", "state");
-  return path.join(stateHome, "anti-friction", "sessions.json");
+  return path.join(resolveStateDir(env, homeDir), "sessions.json");
 }
 
 /**

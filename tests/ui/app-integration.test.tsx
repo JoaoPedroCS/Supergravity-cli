@@ -257,7 +257,7 @@ describe("full-screen terminal handling", () => {
   it("loads persisted sessions.json from XDG_STATE_HOME into SessionStore at startup (#33)", async () => {
     const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), "af-cli-meta-"));
     try {
-      const metaPath = path.join(tmpState, "anti-friction", "sessions.json");
+      const metaPath = path.join(tmpState, "supergravity", "sessions.json");
       saveSessionMeta({ "s-persisted": { title: "Persisted CLI Title" } }, metaPath);
 
       let capturedStore: SessionStore | null = null;
