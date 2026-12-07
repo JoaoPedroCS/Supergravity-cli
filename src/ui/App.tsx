@@ -10,6 +10,7 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
+import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
@@ -22,12 +23,10 @@ import {
   resolveSessionDisplayTitle,
 } from "../store/session-title.js";
 import type {
-  AskQuestionItem,
   ContextUsage,
   MascotState,
   PromptAttachments,
   PromptImage,
-  SessionState,
 } from "../types/acp.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
@@ -132,35 +131,6 @@ function normalizeConfigState(
     ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
     ...(raw?.autoCompactOverride !== undefined ? { autoCompactOverride: raw.autoCompactOverride } : {}),
   };
-}
-
-function findPendingAskQuestions(
-  session: SessionState | null,
-): AskQuestionItem[] | null {
-  if (!session || session.status !== "waiting_input") {
-    return null;
-  }
-
-  for (let i = session.entries.length - 1; i >= 0; i -= 1) {
-    const entry = session.entries[i];
-    if (!entry) {
-      continue;
-    }
-    for (let j = entry.toolCalls.length - 1; j >= 0; j -= 1) {
-      const tc = entry.toolCalls[j];
-      if (
-        tc &&
-        (tc.name === "ask_question" ||
-          (tc.name === "" && tc.title === "ask_question"))
-      ) {
-        if (tc.status === "pending" && tc.questions && tc.questions.length > 0) {
-          return tc.questions;
-        }
-        return null;
-      }
-    }
-  }
-  return null;
 }
 
 /**

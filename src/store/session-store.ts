@@ -1,6 +1,4 @@
 import type {
-  AskQuestionItem,
-  AvailableCommand,
   BadgeSummary,
   MascotState,
   PendingPermission,
@@ -8,21 +6,28 @@ import type {
   SessionMetadata,
   SessionState,
   SessionStatus,
-  SessionUsageTotals,
-  ToolCallRecord,
-  ToolCallStatus,
   TranscriptEntry,
-  TurnBlock,
   TurnUsage,
 } from "../types/acp.js";
-import { parseSessionConfig, parseSingleConfigValue } from "../acp/session-config.js";
 import { getFirstUserPrompt } from "./session-title.js";
 import type {
   LocalSessionMetaStore,
   SessionLocalMeta,
   SessionLocalMetaMap,
 } from "./local-session-meta.js";
-import { isRecord } from "../util/guards.js";
+import {
+  findLastPendingAskQuestion,
+  isAskQuestionToolCall,
+} from "./ask-question.js";
+import {
+  deriveInFlightStatus,
+  flushActiveTurn,
+  hasTurnContent,
+  addTurnUsage,
+  SESSION_UPDATE_HANDLERS,
+  unwrapSessionUpdate,
+  updateLatestEntry,
+} from "./session-updates.js";
 
 export interface TurnCompletedEvent {
   ts: number;
@@ -49,14 +54,6 @@ const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
   "thinking",
   "working",
   "waiting_approval",
-]);
-
-const VALID_TOOL_CALL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
-  "in_progress",
-  "pending",
-  "completed",
-  "failed",
-  "answered",
 ]);
 
 /**
@@ -104,116 +101,6 @@ export function mapStatusToMascot(status: SessionStatus): MascotState {
   }
 }
 
-function isToolCallStatus(value: unknown): value is ToolCallStatus {
-  return typeof value === "string" && VALID_TOOL_CALL_STATUSES.has(value);
-}
-
-function unwrapSessionUpdate(raw: unknown): Record<string, unknown> | null {
-  if (!isRecord(raw)) {
-    return null;
-  }
-  if (typeof raw.sessionUpdate === "string") {
-    return raw;
-  }
-  if (isRecord(raw.update) && typeof raw.update.sessionUpdate === "string") {
-    return raw.update;
-  }
-  return null;
-}
-
-function extractQuestions(payload: Record<string, unknown>): AskQuestionItem[] | undefined {
-  const args = isRecord(payload.args) ? payload.args : undefined;
-  const rawInput = isRecord(payload.rawInput) ? payload.rawInput : undefined;
-  const candidate = args?.questions ?? rawInput?.questions;
-  if (!Array.isArray(candidate) || candidate.length === 0) {
-    return undefined;
-  }
-
-  const items: AskQuestionItem[] = [];
-  for (const item of candidate) {
-    if (!isRecord(item) || typeof item.question !== "string" || !Array.isArray(item.options)) {
-      return undefined;
-    }
-    const options = item.options.filter((opt): opt is string => typeof opt === "string");
-    if (options.length !== item.options.length) {
-      return undefined;
-    }
-    items.push({
-      question: item.question,
-      options,
-      ...(typeof item.is_multi_select === "boolean"
-        ? { is_multi_select: item.is_multi_select }
-        : {}),
-    });
-  }
-  return items;
-}
-
-function isAskQuestionToolCall(tc: ToolCallRecord): boolean {
-  return tc.name === "ask_question" || (tc.name === "" && tc.title === "ask_question");
-}
-
-function findLastPendingAskQuestion(toolCalls: ToolCallRecord[]): ToolCallRecord | undefined {
-  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-    const tc = toolCalls[i];
-    if (tc && isAskQuestionToolCall(tc)) {
-      if (tc.status === "pending" && tc.questions && tc.questions.length > 0) {
-        return tc;
-      }
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function deriveInFlightStatus(toolCalls: ToolCallRecord[]): "thinking" | "working" {
-  const hasActiveTool = toolCalls.some(
-    (tc) => tc.status === "in_progress" || tc.status === "pending",
-  );
-  return hasActiveTool ? "working" : "thinking";
-}
-
-function hasTurnContent(turn: TranscriptEntry): boolean {
-  return (
-    turn.text.length > 0 ||
-    (turn.thought?.length ?? 0) > 0 ||
-    turn.toolCalls.length > 0
-  );
-}
-
-function flushActiveTurn(
-  entries: TranscriptEntry[],
-  activeTurn: TranscriptEntry | null,
-): TranscriptEntry[] {
-  if (activeTurn && hasTurnContent(activeTurn)) {
-    return [...entries, activeTurn];
-  }
-  return entries;
-}
-
-function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionMetadata> {
-  const patch = parseSessionConfig(u.configOptions);
-
-  if (typeof u.configId === "string" && typeof u.value === "string") {
-    Object.assign(patch, parseSingleConfigValue(u.configId, u.value));
-  }
-  if (typeof u.modeId === "string") {
-    patch.modeId = u.modeId;
-  } else if (typeof u.currentModeId === "string") {
-    patch.modeId = u.currentModeId;
-  }
-  if (typeof u.modelId === "string") {
-    patch.modelId = u.modelId;
-  } else if (typeof u.currentModelId === "string") {
-    patch.modelId = u.currentModelId;
-  }
-  if (typeof u.thoughtLevel === "string") {
-    patch.thoughtLevel = u.thoughtLevel;
-  }
-
-  return patch;
-}
-
 export function createSessionState(
   sessionId: string,
   cwd: string,
@@ -239,140 +126,8 @@ export function createSessionState(
   };
 }
 
-function updateLatestEntry(
-  entries: TranscriptEntry[],
-  predicate: (entry: TranscriptEntry) => boolean,
-  updater: (entry: TranscriptEntry) => TranscriptEntry,
-): TranscriptEntry[] {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    if (entry && predicate(entry)) {
-      const nextEntries = [...entries];
-      nextEntries[i] = updater(entry);
-      return nextEntries;
-    }
-  }
-  return entries;
-}
-
-function mergeToolCallRecord(
-  toolCallId: string,
-  u: Record<string, unknown>,
-  existing?: ToolCallRecord,
-): ToolCallRecord {
-  const extractedQuestions = extractQuestions(u);
-  const nextStatusField = isToolCallStatus(u.status)
-    ? u.status
-    : existing?.status ?? "in_progress";
-
-  return {
-    toolCallId,
-    name: typeof u.name === "string" ? u.name : existing?.name ?? "",
-    title:
-      typeof u.title === "string"
-        ? u.title
-        : existing?.title ?? (typeof u.name === "string" ? u.name : ""),
-    status: nextStatusField,
-    ...(u.rawInput !== undefined
-      ? { rawInput: u.rawInput }
-      : existing?.rawInput !== undefined
-        ? { rawInput: existing.rawInput }
-        : {}),
-    ...(u.rawOutput !== undefined
-      ? { rawOutput: u.rawOutput }
-      : existing?.rawOutput !== undefined
-        ? { rawOutput: existing.rawOutput }
-        : {}),
-    ...(extractedQuestions !== undefined
-      ? { questions: extractedQuestions }
-      : existing?.questions !== undefined
-        ? { questions: existing.questions }
-        : {}),
-  };
-}
-
 export function normalizeStopReason(stopReason?: string | null): string {
   return typeof stopReason === "string" ? stopReason.trim().toLowerCase() : "";
-}
-
-function appendTurnBlock(
-  blocks: TurnBlock[] | undefined,
-  next: TurnBlock,
-): TurnBlock[] {
-  const list = blocks ?? [];
-  if (next.kind === "tool_call") {
-    if (list.some((b) => b.kind === "tool_call" && b.toolCallId === next.toolCallId)) {
-      return list;
-    }
-    return [...list, next];
-  }
-  const last = list[list.length - 1];
-  if (last && last.kind === next.kind) {
-    return [
-      ...list.slice(0, -1),
-      { kind: next.kind, text: `${last.text}${next.text}` },
-    ];
-  }
-  return [...list, next];
-}
-
-function applyToolCallUpdate(
-  session: SessionState,
-  u: Record<string, unknown>,
-  turn: TranscriptEntry,
-): SessionState | null {
-  if (typeof u.toolCallId !== "string" || u.toolCallId.length === 0) {
-    return null;
-  }
-  const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === u.toolCallId);
-  const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
-  const updatedRecord = mergeToolCallRecord(u.toolCallId, u, existing);
-
-  const nextToolCalls =
-    existingIndex >= 0
-      ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))
-      : [...turn.toolCalls, updatedRecord];
-  const nextBlocks = appendTurnBlock(turn.blocks, {
-    kind: "tool_call",
-    toolCallId: u.toolCallId,
-  });
-  const nextTurn: TranscriptEntry = {
-    ...turn,
-    toolCalls: nextToolCalls,
-    blocks: nextBlocks,
-  };
-  const nextStatus: SessionStatus =
-    session.status === "waiting_approval"
-      ? "waiting_approval"
-      : deriveInFlightStatus(nextToolCalls);
-
-  return {
-    ...session,
-    status: nextStatus,
-    activeTurn: nextTurn,
-  };
-}
-
-function normalizeAvailableCommands(raw: unknown): AvailableCommand[] | null {
-  if (!Array.isArray(raw)) {
-    return null;
-  }
-  const commands: AvailableCommand[] = [];
-  for (const item of raw) {
-    if (!isRecord(item) || typeof item.name !== "string" || typeof item.description !== "string") {
-      continue;
-    }
-    let input: AvailableCommand["input"] = null;
-    if (isRecord(item.input) && typeof item.input.hint === "string") {
-      input = { hint: item.input.hint };
-    }
-    commands.push({
-      name: item.name,
-      description: item.description,
-      ...(item.input !== undefined ? { input } : {}),
-    });
-  }
-  return commands;
 }
 
 /**
@@ -623,174 +378,10 @@ export class SessionStore {
     if (!session || !u) {
       return;
     }
-
-    const kind = u.sessionUpdate;
-    if (kind === "user_message_chunk") {
-      if (!isRecord(u.content)) {
-        return;
-      }
-      let chunkText: string | null = null;
-      let isImage = false;
-      if (u.content.type === "image") {
-        isImage = true;
-      } else if (
-        typeof u.content.text === "string" &&
-        (u.content.type === undefined || u.content.type === "text")
-      ) {
-        chunkText = u.content.text;
-      }
-      if (!isImage && chunkText === null) {
-        return;
-      }
-      const { entries, turn } = this.prepareActiveTurn(session, "user");
-      let appended = chunkText ?? "";
-      if (
-        !isImage &&
-        appended.length > 0 &&
-        /\[Image #\d+\]$/.test(turn.text) &&
-        !/^\s/.test(appended)
-      ) {
-        appended = ` ${appended}`;
-      }
-      if (isImage) {
-        // Replayed image blocks have no text; show the same chip the user saw.
-        const chip = `[Image #${(turn.text.match(/\[Image #\d+\]/g) ?? []).length + 1}]`;
-        appended = turn.text.length > 0 && !/\s$/.test(turn.text) ? ` ${chip}` : chip;
-      }
-      const nextTurn: TranscriptEntry = {
-        ...turn,
-        text: `${turn.text}${appended}`,
-      };
-      this.commitSession(session, {
-        ...session,
-        entries,
-        activeTurn: nextTurn,
-      });
-      return;
-    }
-
-    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-      if (!isRecord(u.content) || typeof u.content.text !== "string") {
-        return;
-      }
-      if (u.content.type !== undefined && u.content.type !== "text") {
-        return;
-      }
-      const { entries, turn } = this.prepareActiveTurn(session, "assistant");
-      const nextTurn: TranscriptEntry =
-        kind === "agent_thought_chunk"
-          ? {
-              ...turn,
-              thought: `${turn.thought ?? ""}${u.content.text}`,
-              blocks: appendTurnBlock(turn.blocks, {
-                kind: "thought",
-                text: u.content.text,
-              }),
-            }
-          : {
-              ...turn,
-              text: `${turn.text}${u.content.text}`,
-              blocks: appendTurnBlock(turn.blocks, {
-                kind: "text",
-                text: u.content.text,
-              }),
-            };
-      const nextStatus: SessionStatus =
-        session.status === "waiting_approval"
-          ? "waiting_approval"
-          : deriveInFlightStatus(nextTurn.toolCalls);
-      this.commitSession(session, {
-        ...session,
-        status: nextStatus,
-        entries,
-        activeTurn: nextTurn,
-      });
-      return;
-    }
-
-    if (kind === "tool_call" || kind === "tool_call_update") {
-      if (typeof u.toolCallId !== "string" || u.toolCallId.length === 0) {
-        return;
-      }
-      const toolCallId = u.toolCallId;
-      if (kind === "tool_call_update" && session.activeTurn === null && session.status !== "idle") {
-        // Late tool_call_update after turn completion: update matching record in-place
-        // without reopening an activeTurn or overriding the completed session status.
-        const updatedEntries = updateLatestEntry(
-          session.entries,
-          (entry) => entry.toolCalls.some((tc) => tc.toolCallId === toolCallId),
-          (entry) => ({
-            ...entry,
-            toolCalls: entry.toolCalls.map((tc) =>
-              tc.toolCallId === toolCallId ? mergeToolCallRecord(toolCallId, u, tc) : tc,
-            ),
-          }),
-        );
-        if (updatedEntries !== session.entries) {
-          this.commitSession(session, {
-            ...session,
-            entries: updatedEntries,
-          });
-        }
-        return;
-      }
-      const { entries, turn } = this.prepareActiveTurn(session, "assistant");
-      const nextSession = applyToolCallUpdate({ ...session, entries }, u, turn);
-      if (nextSession) {
-        this.commitSession(session, nextSession);
-      }
-      return;
-    }
-
-    if (kind === "available_commands_update") {
-      const commands = normalizeAvailableCommands(u.availableCommands);
-      if (!commands) {
-        return;
-      }
-      this.commitSession(session, {
-        ...session,
-        availableCommands: commands,
-      });
-      return;
-    }
-
-    if (kind === "usage_update") {
-      if (typeof u.used === "number" && typeof u.size === "number") {
-        this.commitSession(session, {
-          ...session,
-          contextUsage: { used: u.used, size: u.size },
-        });
-      }
-      return;
-    }
-
-    if (kind === "current_mode_update") {
-      const nextModeId =
-        typeof u.currentModeId === "string"
-          ? u.currentModeId
-          : typeof u.modeId === "string"
-            ? u.modeId
-            : undefined;
-      if (nextModeId !== undefined) {
-        this.commitSession(session, { ...session, modeId: nextModeId });
-      }
-      return;
-    }
-
-    if (kind === "config_option_update") {
-      const patch = applyConfigOptionsUpdate(u);
-      if (Object.keys(patch).length > 0) {
-        this.commitSession(session, { ...session, ...patch });
-      }
-      return;
-    }
-
-    if (kind === "session_info_update") {
-      if (typeof u.title === "string") {
-        this.commitSession(session, { ...session, title: u.title });
-      } else if (u.title === null) {
-        this.commitSession(session, { ...session, title: undefined });
-      }
+    const handler = SESSION_UPDATE_HANDLERS[u.sessionUpdate as string];
+    const next = handler?.(session, u, this);
+    if (next) {
+      this.commitSession(session, next);
     }
   }
 
@@ -831,27 +422,9 @@ export class SessionStore {
           ? "error"
           : "done";
 
-    let nextSessionUsage = session.sessionUsage;
-    if (usage) {
-      const prev: SessionUsageTotals = session.sessionUsage ?? {
-        turns: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedReadTokens: 0,
-        cachedWriteTokens: 0,
-        thoughtTokens: 0,
-        totalTokens: 0,
-      };
-      nextSessionUsage = {
-        turns: prev.turns + 1,
-        inputTokens: prev.inputTokens + (usage.inputTokens ?? 0),
-        outputTokens: prev.outputTokens + (usage.outputTokens ?? 0),
-        cachedReadTokens: prev.cachedReadTokens + (usage.cachedReadTokens ?? 0),
-        cachedWriteTokens: prev.cachedWriteTokens + (usage.cachedWriteTokens ?? 0),
-        thoughtTokens: prev.thoughtTokens + (usage.thoughtTokens ?? 0),
-        totalTokens: prev.totalTokens + (usage.totalTokens ?? 0),
-      };
-    }
+    const nextSessionUsage = usage
+      ? addTurnUsage(session.sessionUsage, usage)
+      : session.sessionUsage;
 
     this.commitSession(session, {
       ...session,
@@ -1056,25 +629,7 @@ export class SessionStore {
     this.localMetaListeners.clear();
   }
 
-  private prepareActiveTurn(
-    session: SessionState,
-    role: "user" | "assistant",
-  ): { entries: TranscriptEntry[]; turn: TranscriptEntry } {
-    if (session.activeTurn && session.activeTurn.role === role) {
-      return { entries: session.entries, turn: session.activeTurn };
-    }
-    return {
-      entries: flushActiveTurn(session.entries, session.activeTurn),
-      turn: {
-        id: this.nextEntryId(),
-        role,
-        text: "",
-        toolCalls: [],
-      },
-    };
-  }
-
-  private nextEntryId(): string {
+  nextEntryId(): string {
     const id = `entry-${this.nextEntrySeq}`;
     this.nextEntrySeq += 1;
     return id;
