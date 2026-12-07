@@ -6,7 +6,6 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
-  type AnyMessage,
   type ContentBlock,
   type ClientConnection,
   type InitializeRequest,
@@ -20,10 +19,19 @@ import {
   type RequestPermissionResponse,
   type SessionNotification,
   type SetSessionConfigOptionResponse,
-  type Stream,
 } from "@agentclientprotocol/sdk/unstable";
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
+import { runAgyCommand } from "./agy-command.js";
+import {
+  appendTail,
+  createLoggedStream,
+  delay,
+  SESSION_UPDATE_INTERNAL_METHOD,
+  teardownChildAndConnection,
+  terminateChild,
+} from "./agy-process.js";
+import { formatStartupError } from "./startup-errors.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import {
   createSessionState,
@@ -79,54 +87,12 @@ interface ActiveTurnEntry {
   finishOnClose: () => void;
 }
 
-const MAX_STDERR_CHARS = 4096;
+const MINIMUM_AGY_VERSION = "1.5.0";
 const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
-const MINIMUM_AGY_VERSION = "1.5.0";
-const SESSION_UPDATE_INTERNAL_METHOD = "_supergravity/session_update";
 const DEFAULT_KILL_GRACE_MS = 2000;
 /** Upper bound on flushing `session/cancel` notifications during shutdown. */
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
-export { IMAGES_UNSUPPORTED_MESSAGE };
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms).unref?.();
-  });
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
-/**
- * Send SIGTERM, then SIGKILL if the process is still alive after `graceMs`.
- * Resolves once the process has exited (or right after SIGKILL).
- */
-async function terminateChild(child: ChildProcess, graceMs: number): Promise<void> {
-  if (hasExited(child)) {
-    return;
-  }
-  const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => resolve());
-  });
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // Already gone.
-  }
-  const result = await Promise.race([
-    exited.then(() => "exited" as const),
-    delay(graceMs).then(() => "timeout" as const),
-  ]);
-  if (result === "timeout" && !hasExited(child)) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
-}
 
 const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
   "thinking",
@@ -142,100 +108,11 @@ const REPLAY_CONTENT_UPDATES: ReadonlySet<string> = new Set([
   "tool_call_update",
 ]);
 
-function appendTail(current: string, chunk: unknown): string {
-  const next = `${current}${String(chunk)}`;
-  if (next.length <= MAX_STDERR_CHARS) {
-    return next;
-  }
-  return next.slice(next.length - MAX_STDERR_CHARS);
-}
-
 function isRequestCancelledError(error: unknown): boolean {
   if (error instanceof RequestError && error.code === -32800) {
     return true;
   }
   return isRecord(error) && error.code === -32800;
-}
-
-function isAuthError(error: unknown, stderrText = ""): boolean {
-  if (error instanceof RequestError && error.code === -32000) {
-    return true;
-  }
-  if (isRecord(error) && error.code === -32000) {
-    return true;
-  }
-  const combined = `${errorMessage(error)}\n${stderrText}`;
-  return /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|agy\s+acp\s+--login|sign\s*in/i.test(
-    combined,
-  );
-}
-
-function formatStartupError(error: unknown, stderrText = ""): Error {
-  const detail = errorMessage(error);
-  if (isAuthError(error, stderrText)) {
-    return new Error(
-      `Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (${detail})`,
-    );
-  }
-  const trimmedStderr = stderrText.trim();
-  if (trimmedStderr.length > 0 && !detail.includes(trimmedStderr)) {
-    return new Error(`Failed to start 'agy acp': ${detail} (${trimmedStderr})`);
-  }
-  return error instanceof Error ? error : new Error(detail);
-}
-
-function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
-  const safeLog = (direction: "in" | "out", payload: AnyMessage) => {
-    try {
-      debugLogger.log(direction, payload);
-    } catch {
-      // Never allow debug logging failures to interrupt ACP traffic.
-    }
-  };
-
-  const readable = base.readable.pipeThrough(
-    new TransformStream<AnyMessage, AnyMessage>({
-      transform(message, controller) {
-        safeLog("in", message);
-        // Rewrite incoming session/update to an internal method so ClientApp's
-        // built-in SessionUpdateRouter does not reject or drop valid-for-store
-        // payloads (e.g. missing tool_call.title or modeId) via strict Zod parsing
-        // while preserving Connection's per-task FIFO dispatch ordering.
-        if (
-          isRecord(message) &&
-          !("id" in message) &&
-          message.method === methods.client.session.update
-        ) {
-          controller.enqueue({
-            ...message,
-            method: SESSION_UPDATE_INTERNAL_METHOD,
-          } as AnyMessage);
-          return;
-        }
-        controller.enqueue(message);
-      },
-    }),
-  );
-
-  const writable = new WritableStream<AnyMessage>({
-    async write(message) {
-      safeLog("out", message);
-      const writer = base.writable.getWriter();
-      try {
-        await writer.write(message);
-      } finally {
-        writer.releaseLock();
-      }
-    },
-    async close() {
-      await base.writable.close();
-    },
-    async abort(reason) {
-      await base.writable.abort(reason);
-    },
-  });
-
-  return { readable, writable };
 }
 
 /**
@@ -272,97 +149,42 @@ export function normalizePermissionContent(raw: unknown): PermissionContent[] {
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
-export function checkAgyAvailability(
+export async function checkAgyAvailability(
   spawnFn: typeof spawn = spawn,
 ): Promise<AgyAvailabilityResult> {
-  return new Promise((resolve) => {
-    let child: ChildProcess;
-    try {
-      child = spawnFn("agy", ["acp", "--help"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch (error) {
-      resolve({
-        ok: false,
-        error: `Unable to launch Antigravity CLI ('agy'): ${errorMessage(error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
-      });
-      return;
-    }
+  const result = await runAgyCommand(["acp", "--help"], {
+    output: { maxBytes: 4096, onOverflow: "tail" },
+    spawnImpl: spawnFn,
+  }).promise;
 
-    let stdoutText = "";
-    let stderrText = "";
-    let settled = false;
-    let exitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const finish = (result: AgyAvailabilityResult) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (exitFallbackTimer !== null) {
-        clearTimeout(exitFallbackTimer);
-        exitFallbackTimer = null;
-      }
-      resolve(result);
+  if (result.kind === "spawn_error") {
+    return {
+      ok: false,
+      error: `Antigravity CLI ('agy') could not be executed (${errorMessage(result.error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
     };
+  }
+  if (result.kind !== "exit") {
+    return { ok: false, error: "'agy acp --help' did not complete." };
+  }
 
-    child.stdout?.on("data", (chunk) => {
-      stdoutText = appendTail(stdoutText, chunk);
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderrText = appendTail(stderrText, chunk);
-    });
-
-    const finalizeExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      if (code !== 0) {
-        const reason =
-          stderrText.trim() ||
-          (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
-        finish({
-          ok: false,
-          error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
-        });
-        return;
-      }
-
-      const version = extractVersion(`${stdoutText}\n${stderrText}`);
-      if (version && compareSemver(version, MINIMUM_AGY_VERSION) < 0) {
-        finish({
-          ok: false,
-          error: `Detected 'agy' v${version}, but Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
-        });
-        return;
-      }
-
-      finish(version ? { ok: true, version } : { ok: true });
+  const { code, signal, stdout, stderr } = result;
+  if (code !== 0) {
+    const reason =
+      stderr.trim() || (signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`);
+    return {
+      ok: false,
+      error: `'agy acp --help' failed (${reason}). Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
     };
+  }
 
-    child.once("error", (error) => {
-      finish({
-        ok: false,
-        error: `Antigravity CLI ('agy') could not be executed (${errorMessage(error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
-      });
-    });
-
-    child.once("close", (code, signal) => {
-      finalizeExit(code, signal);
-    });
-
-    child.once("exit", (code, signal) => {
-      if (
-        (!child.stdout || child.stdout.readableEnded) &&
-        (!child.stderr || child.stderr.readableEnded)
-      ) {
-        finalizeExit(code, signal);
-        return;
-      }
-      // Allow a brief window for stdio streams / 'close' while ensuring minimal mocks never hang.
-      exitFallbackTimer = setTimeout(() => {
-        finalizeExit(code, signal);
-      }, 25);
-      exitFallbackTimer.unref?.();
-    });
-  });
+  const version = extractVersion(`${stdout}\n${stderr}`);
+  if (version && compareSemver(version, MINIMUM_AGY_VERSION) < 0) {
+    return {
+      ok: false,
+      error: `Detected 'agy' v${version}, but Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
+    };
+  }
+  return version ? { ok: true, version } : { ok: true };
 }
 
 /**
@@ -466,7 +288,7 @@ export class AcpClient {
     this.connection = null;
     this.child = null;
 
-    this.teardownChildAndConnection(child, conn, { kill: false });
+    teardownChildAndConnection(child, conn, { kill: false });
     const terminated = child ? terminateChild(child, this.killGraceMs) : Promise.resolve();
 
     if (this.recoveryPromise) {
@@ -485,7 +307,7 @@ export class AcpClient {
     const child = this.child;
     this.connection = null;
     this.child = null;
-    this.teardownChildAndConnection(child, conn);
+    teardownChildAndConnection(child, conn);
   }
 
   async createSession(cwd: string): Promise<string> {
@@ -747,7 +569,7 @@ export class AcpClient {
     }
 
     if (!child.stdin || !child.stdout) {
-      this.teardownChildAndConnection(child, null);
+      teardownChildAndConnection(child, null);
       throw new Error("Spawned 'agy acp' process is missing stdio pipes.");
     }
 
@@ -832,7 +654,7 @@ export class AcpClient {
       if (this.connection === conn) {
         this.connection = null;
       }
-      this.teardownChildAndConnection(child, conn);
+      teardownChildAndConnection(child, conn);
       throw formatStartupError(error, stderrText);
     }
   }
@@ -1046,33 +868,6 @@ export class AcpClient {
   private resolveAllPendingPermissionsCancelled(): void {
     for (const sessionId of [...this.pendingPermissions.keys()]) {
       this.resolvePermission(sessionId, { outcome: "cancelled" });
-    }
-  }
-
-  private teardownChildAndConnection(
-    child: ChildProcess | null,
-    conn: ClientConnection | null,
-    { kill = true }: { kill?: boolean } = {},
-  ): void {
-    try {
-      conn?.close();
-    } catch {
-      // Ignore connection close errors during teardown.
-    }
-    if (!child) {
-      return;
-    }
-    try {
-      child.stdin?.end();
-    } catch {
-      // Ignore stdin close errors during teardown.
-    }
-    if (kill && !child.killed && child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore kill errors if process already exited.
-      }
     }
   }
 

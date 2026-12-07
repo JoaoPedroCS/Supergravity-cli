@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import type { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { runAgyCommand } from "./agy-command.js";
 import { writeFileAtomic } from "../store/atomic-file.js";
 import { isRecord } from "../util/guards.js";
 import { compareSemver } from "../util/semver.js";
@@ -11,7 +12,6 @@ export const QUOTA_TIMEOUT_MS = 30_000;
 export const QUOTA_MAX_OUTPUT_BYTES = 1024 * 1024;
 export const QUOTA_AUTO_REFRESH_MS = 5 * 60 * 1000;
 export const QUOTA_POST_TURN_REFRESH_MS = 60 * 1000;
-const KILL_GRACE_MS = 2000;
 
 export type QuotaWindow = "5h" | "weekly" | string;
 export interface QuotaBucket {
@@ -129,7 +129,6 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
 } {
   const timeoutMs = options.timeoutMs ?? QUOTA_TIMEOUT_MS;
   const maxBytes = options.maxOutputBytes ?? QUOTA_MAX_OUTPUT_BYTES;
-  const spawnFn = options.spawnImpl ?? spawn;
   const now = options.now ?? Date.now;
 
   if (
@@ -142,100 +141,27 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
     };
   }
 
-  let settle!: (result: QuotaProbeResult) => void;
-  const promise = new Promise<QuotaProbeResult>((resolve) => {
-    settle = resolve;
+  const command = runAgyCommand(["usage", "--json"], {
+    timeoutMs,
+    output: { maxBytes, onOverflow: "fail" },
+    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
+    ...(options.spawnImpl ? { spawnImpl: options.spawnImpl } : {}),
   });
-  let settled = false;
-  const finish = (result: QuotaProbeResult): void => {
-    if (settled) return;
-    settled = true;
-    settle(result);
-  };
 
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawnFn("agy", ["usage", "--json"], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
-    });
-  } catch {
-    return { promise: Promise.resolve({ ok: false, error: "error" }), abort: () => {} };
-  }
-
-  let exited = false;
-  let timeoutTimer: NodeJS.Timeout | undefined;
-  let killTimer: NodeJS.Timeout | undefined;
-
-  const clearTimers = (): void => {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    if (killTimer) clearTimeout(killTimer);
-    timeoutTimer = undefined;
-    killTimer = undefined;
-  };
-
-  const terminate = (): void => {
-    if (exited || killTimer) return;
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // ignore
+  const promise = command.promise.then((result): QuotaProbeResult => {
+    if (result.kind === "timeout") return { ok: false, error: "timeout" };
+    if (result.kind !== "exit") return { ok: false, error: "error" };
+    const text = `${result.stderr}\n${result.stdout}`;
+    if (result.code === 0) {
+      const snapshot = parseAgyUsageOutput(result.stdout, now());
+      return snapshot ? { ok: true, snapshot } : { ok: false, error: "error" };
     }
-    killTimer = setTimeout(() => {
-      killTimer = undefined;
-      if (exited) return;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    }, KILL_GRACE_MS);
-    killTimer.unref?.();
-  };
-
-  const stop = (result: QuotaProbeResult): void => {
-    finish(result);
-    terminate();
-  };
-
-  timeoutTimer = setTimeout(() => stop({ ok: false, error: "timeout" }), timeoutMs);
-  timeoutTimer.unref?.();
-
-  let stdout = "";
-  let stderr = "";
-  let outBytes = 0;
-  let errBytes = 0;
-  child.stdout?.on("data", (chunk: Buffer | string) => {
-    outBytes += Buffer.byteLength(chunk);
-    if (outBytes > maxBytes) return stop({ ok: false, error: "error" });
-    stdout += chunk.toString();
-  });
-  child.stderr?.on("data", (chunk: Buffer | string) => {
-    errBytes += Buffer.byteLength(chunk);
-    if (errBytes > maxBytes) return stop({ ok: false, error: "error" });
-    stderr += chunk.toString();
+    if (TOO_OLD_RE.test(text)) return { ok: false, error: "too_old" };
+    if (AUTH_RE.test(text)) return { ok: false, error: "auth" };
+    return { ok: false, error: "error" };
   });
 
-  child.once("error", () => {
-    exited = true;
-    clearTimers();
-    finish({ ok: false, error: "error" });
-  });
-  child.once("close", (code: number | null) => {
-    exited = true;
-    clearTimers();
-    if (settled) return;
-    const text = `${stderr}\n${stdout}`;
-    if (code === 0) {
-      const snapshot = parseAgyUsageOutput(stdout, now());
-      return finish(snapshot ? { ok: true, snapshot } : { ok: false, error: "error" });
-    }
-    if (TOO_OLD_RE.test(text)) return finish({ ok: false, error: "too_old" });
-    if (AUTH_RE.test(text)) return finish({ ok: false, error: "auth" });
-    finish({ ok: false, error: "error" });
-  });
-
-  return { promise, abort: () => stop({ ok: false, error: "error" }) };
+  return { promise, abort: command.abort };
 }
 
 function isFiniteNumber(value: unknown): value is number {

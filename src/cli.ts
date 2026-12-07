@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { render, type Instance, type RenderOptions } from "ink";
 import { AcpClient, checkAgyAvailability } from "./acp/client.js";
+import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import {
@@ -77,21 +78,6 @@ export const INK_RENDER_OPTIONS: RenderOptions = {
 export const EXIT_CODE_SIGINT = 130;
 export const EXIT_CODE_SIGTERM = 143;
 
-const AUTH_ERROR_RE =
-  /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|sign\s*in/i;
-
-function isAuthStartupError(error: unknown, detail: string): boolean {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code: unknown }).code === -32000
-  ) {
-    return true;
-  }
-  return AUTH_ERROR_RE.test(detail);
-}
-
 /**
  * Format startup errors for stderr, ensuring auth failures (including `-32000`
  * from `session/new`) always include actionable `agy acp --login` instructions.
@@ -101,10 +87,7 @@ export function formatCliStartupError(error: unknown): string {
   if (/agy\s+acp\s+--login/i.test(detail)) {
     return detail;
   }
-  if (isAuthStartupError(error, detail)) {
-    return `Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (${detail})`;
-  }
-  return detail;
+  return formatStartupError(error).message;
 }
 
 /**

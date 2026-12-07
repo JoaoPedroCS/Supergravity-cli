@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { main, parseCliFlags } from "../src/cli.js";
+import { formatCliStartupError, main, parseCliFlags } from "../src/cli.js";
 import { saveLocalConfig } from "../src/store/local-config.js";
 import { loadLocalStats, type LocalStatsStore } from "../src/store/local-stats.js";
 import type { SessionStore } from "../src/store/session-store.js";
@@ -629,5 +629,18 @@ describe("cli flags", () => {
       }),
     ).not.toThrow();
     expect(throwingSessionStore!.getSession("s-fail")?.status).toBe("done");
+  });
+});
+
+describe("formatCliStartupError", () => {
+  it("adds login instructions for -32000 and auth text, and passes other errors through", () => {
+    expect(formatCliStartupError({ code: -32000, message: "nope" })).toBe(
+      "Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (nope)",
+    );
+    expect(formatCliStartupError(new Error("Not logged in"))).toContain("agy acp --login");
+    expect(formatCliStartupError(new Error("Run agy acp --login first"))).toBe(
+      "Run agy acp --login first",
+    );
+    expect(formatCliStartupError(new Error("disk full"))).toBe("disk full");
   });
 });
