@@ -39,7 +39,7 @@ export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.El
         </Text>
       </Box>
       <Text dimColor wrap="truncate">
-        Type a message to start · / for commands · ← for sessions
+        Type a message to start · / for commands · /compact · ← for sessions
       </Text>
     </Box>
   );

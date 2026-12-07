@@ -102,6 +102,28 @@ function formatAutoCompactLine(
   return `Auto-compact (${label}): ${computeAutoCompactPercent(contextUsage, autoCompactOverride)}%`;
 }
 
+/**
+ * Format the visible completion notice appended after a `/compact` turn finishes.
+ */
+export function formatCompactFeedback(
+  before: ContextUsage | null,
+  after: ContextUsage | null,
+  autoCompactOverride?: string,
+): string {
+  const hasBefore = before !== null && before.size > 0;
+  const hasAfter = after !== null && after.size > 0;
+  if (hasBefore && hasAfter) {
+    const beforePct = computeAutoCompactPercent(before, autoCompactOverride);
+    const afterPct = computeAutoCompactPercent(after, autoCompactOverride);
+    return `Conversation compacted · context ${beforePct}% → ${afterPct}%`;
+  }
+  if (hasAfter) {
+    const afterPct = computeAutoCompactPercent(after, autoCompactOverride);
+    return `Conversation compacted · context ${afterPct}%`;
+  }
+  return "Conversation compacted.";
+}
+
 /** Format a non-negative token count with locale thousands separators. */
 export function formatExactTokens(count: number): string {
   return Math.max(0, Math.round(count)).toLocaleString("en-US");
@@ -193,7 +215,7 @@ export function formatHelpText(
   }
   lines.push(
     "",
-    "Tips: Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).",
+    "Tips: Use /compact [instructions] to summarize the conversation when context gets high. Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).",
   );
 
   return lines.join("\n");

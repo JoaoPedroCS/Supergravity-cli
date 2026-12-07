@@ -13,7 +13,7 @@ export const STATUS_HINT_INTERVAL_MS = 6000;
 export const STATUS_HINTS: readonly string[] = [
   "← sessions · /help · Ctrl+C×2 exit",
   "/model · /mode · /thought · Esc cancel",
-  "/usage · /quota · /context · /clear",
+  "/usage · /quota · /context · /compact · /clear",
 ];
 
 export interface StatusLineProps {

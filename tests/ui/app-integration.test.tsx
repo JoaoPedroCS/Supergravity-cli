@@ -2,6 +2,8 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { STATUS_HINTS } from "../../src/ui/StatusLine.js";
+import { Welcome } from "../../src/ui/Welcome.js";
 import { INK_RENDER_OPTIONS, main, parseCliFlags } from "../../src/cli.js";
 import {
   DISABLE_AUTOWRAP,
@@ -3437,5 +3439,261 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("/compact completion feedback & hints", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("sends exact /compact and /compact <args> text unchanged and appends context reduction feedback on end_turn", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        contextUsage: { used: 244_000, size: 1_048_576 },
+      }),
+    );
+    store.setActiveSession("s-1");
+
+    const client = makeMockClient({
+      sendPrompt: vi.fn(async (sessionId: string) => {
+        store.beginTurn(sessionId, "/compact");
+        store.applySessionUpdate(sessionId, {
+          sessionUpdate: "usage_update",
+          used: 36_000,
+          size: 1_048_576,
+        });
+        store.completeTurn(sessionId, "end_turn");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).toHaveBeenNthCalledWith(1, "s-1", "/compact");
+    expect(instance.lastFrame() ?? "").toContain(
+      "Conversation compacted · context 61% → 9%",
+    );
+
+    // Also preserves arguments verbatim: /compact focus on auth
+    (client.sendPrompt as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      async (sessionId: string) => {
+        store.beginTurn(sessionId, "/compact focus on auth");
+        store.applySessionUpdate(sessionId, {
+          sessionUpdate: "usage_update",
+          used: 16_000,
+          size: 1_048_576,
+        });
+        store.completeTurn(sessionId, "end_turn");
+      },
+    );
+
+    await act(async () => {
+      instance.stdin.write("/compact focus on auth");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(client.sendPrompt).toHaveBeenNthCalledWith(
+      2,
+      "s-1",
+      "/compact focus on auth",
+    );
+    expect(instance.lastFrame() ?? "").toContain(
+      "Conversation compacted · context 9% → 4%",
+    );
+  });
+
+  it("does not append Conversation compacted when /compact is cancelled or rejects", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        contextUsage: { used: 244_000, size: 1_048_576 },
+      }),
+    );
+    store.setActiveSession("s-1");
+
+    const client = makeMockClient({
+      sendPrompt: vi.fn(async (sessionId: string) => {
+        store.beginTurn(sessionId, "/compact");
+        store.completeTurn(sessionId, "cancelled");
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const entriesAfterCancel = store.getActiveSession()?.entries ?? [];
+    expect(
+      entriesAfterCancel.some((e) => e.text.includes("Conversation compacted")),
+    ).toBe(false);
+
+    // Rejecting sendPrompt also must not append Conversation compacted.
+    (client.sendPrompt as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error("rpc failed"),
+    );
+
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const entriesAfterReject = store.getActiveSession()?.entries ?? [];
+    expect(
+      entriesAfterReject.some((e) => e.text.includes("Conversation compacted")),
+    ).toBe(false);
+    expect(instance.lastFrame() ?? "").toContain("Failed to send prompt: rpc failed");
+  });
+
+  it("respects live autoCompactOverride updates and clears pending /compact on Esc cancel", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-compact-override-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      localConfigStore.setAutoCompactOverride("600K");
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          sessionId: "s-1",
+          contextUsage: { used: 300_000, size: 1_048_576 },
+        }),
+      );
+      store.setActiveSession("s-1");
+
+      let resolvePrompt!: () => void;
+      const client = makeMockClient({
+        sendPrompt: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvePrompt = resolve;
+            }),
+        ),
+      });
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+          }),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      // Start /compact -> pending
+      await act(async () => {
+        instance.stdin.write("/compact");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        store.beginTurn("s-1", "/compact");
+        store.applySessionUpdate("s-1", {
+          sessionUpdate: "usage_update",
+          used: 60_000,
+          size: 1_048_576,
+        });
+        store.completeTurn("s-1", "end_turn");
+        resolvePrompt();
+        await Promise.resolve();
+      });
+      expect(instance.lastFrame() ?? "").toContain(
+        "Conversation compacted · context 50% → 10%",
+      );
+
+      // Start another /compact, then cancel via Esc before it settles
+      await act(async () => {
+        instance.stdin.write("/compact");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        store.beginTurn("s-1", "/compact");
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      expect(client.cancelTurn).toHaveBeenCalledWith("s-1");
+      await act(async () => {
+        store.completeTurn("s-1", "end_turn");
+        resolvePrompt();
+        await Promise.resolve();
+      });
+
+      const compactMessages = (store.getActiveSession()?.entries ?? []).filter(
+        (e) => e.role === "system" && e.text.includes("Conversation compacted"),
+      );
+      expect(compactMessages).toHaveLength(1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("mentions /compact in Welcome and StatusLine hints", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(Welcome, { mascotState: "idle", showMascot: false }),
+        { columns: 100, rows: 10 },
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("/compact");
+    expect(STATUS_HINTS.some((hint) => hint.includes("/compact"))).toBe(true);
   });
 });

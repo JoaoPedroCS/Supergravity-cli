@@ -7,7 +7,12 @@ import { cleanup, render } from "ink-testing-library";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
-import { formatContextText, formatUsageText } from "../../src/ui/slash-commands.js";
+import {
+  formatCompactFeedback,
+  formatContextText,
+  formatHelpText,
+  formatUsageText,
+} from "../../src/ui/slash-commands.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 (
@@ -1221,5 +1226,46 @@ describe("/color (#38)", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("formatCompactFeedback and /compact help hint", () => {
+  it("formats before -> after auto-compact percentages, after-only percentage, and fallback", () => {
+    expect(
+      formatCompactFeedback(
+        { used: 244_000, size: 1_048_576 },
+        { used: 36_000, size: 1_048_576 },
+      ),
+    ).toBe("Conversation compacted · context 61% → 9%");
+
+    expect(
+      formatCompactFeedback(null, { used: 36_000, size: 1_048_576 }),
+    ).toBe("Conversation compacted · context 9%");
+
+    expect(
+      formatCompactFeedback(
+        { used: 244_000, size: 0 },
+        { used: 36_000, size: 1_048_576 },
+      ),
+    ).toBe("Conversation compacted · context 9%");
+
+    expect(formatCompactFeedback(null, null)).toBe("Conversation compacted.");
+    expect(
+      formatCompactFeedback({ used: 244_000, size: 1_048_576 }, null),
+    ).toBe("Conversation compacted.");
+  });
+
+  it("respects custom autoCompactOverride in formatCompactFeedback", () => {
+    expect(
+      formatCompactFeedback(
+        { used: 300_000, size: 1_048_576 },
+        { used: 60_000, size: 1_048_576 },
+        "600K",
+      ),
+    ).toBe("Conversation compacted · context 50% → 10%");
+  });
+
+  it("includes a /compact hint in formatHelpText even before agent commands load", () => {
+    expect(formatHelpText([])).toContain("/compact");
   });
 });

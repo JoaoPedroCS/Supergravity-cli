@@ -23,6 +23,7 @@ import {
 } from "../store/session-title.js";
 import type {
   AskQuestionItem,
+  ContextUsage,
   MascotState,
   PromptAttachments,
   PromptImage,
@@ -54,6 +55,7 @@ import { StatusLine } from "./StatusLine.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
+  formatCompactFeedback,
   formatHelpText,
   isAdvertisedCommand,
   parseSlashCommand,
@@ -549,6 +551,18 @@ export function App({
     ),
   );
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const pendingCompactRef = useRef<
+    Map<string, { before: ContextUsage | null }>
+  >(new Map());
+  const autoCompactOverrideRef = useRef(localConfig.autoCompactOverride);
+  autoCompactOverrideRef.current = localConfig.autoCompactOverride;
 
   const pendingAskQuestions = useMemo(
     () => findPendingAskQuestions(activeSession),
@@ -855,12 +869,50 @@ export function App({
       if (isTurnRunning) {
         return;
       }
+      const sessionId = activeSessionId;
+      const pendingCompactEntry =
+        slash?.name === "compact" ? { before: activeSession.contextUsage } : null;
+      if (pendingCompactEntry) {
+        pendingCompactRef.current.set(sessionId, pendingCompactEntry);
+      }
       const sending = attachments
-        ? client.sendPrompt(activeSessionId, text, attachments)
-        : client.sendPrompt(activeSessionId, text);
-      void sending.catch((error) => {
-        setBannerError(`Failed to send prompt: ${formatError(error)}`);
-      });
+        ? client.sendPrompt(sessionId, text, attachments)
+        : client.sendPrompt(sessionId, text);
+      void sending
+        .then(() => {
+          if (
+            !pendingCompactEntry ||
+            !mountedRef.current ||
+            pendingCompactRef.current.get(sessionId) !== pendingCompactEntry
+          ) {
+            return;
+          }
+          pendingCompactRef.current.delete(sessionId);
+          const latest = store.getSession(sessionId);
+          if (latest && latest.status === "done") {
+            store.appendSystemMessage(
+              sessionId,
+              formatCompactFeedback(
+                pendingCompactEntry.before,
+                latest.contextUsage,
+                autoCompactOverrideRef.current,
+              ),
+            );
+          }
+        })
+        .catch((error) => {
+          if (mountedRef.current) {
+            setBannerError(`Failed to send prompt: ${formatError(error)}`);
+          }
+        })
+        .finally(() => {
+          if (
+            pendingCompactEntry &&
+            pendingCompactRef.current.get(sessionId) === pendingCompactEntry
+          ) {
+            pendingCompactRef.current.delete(sessionId);
+          }
+        });
     },
     [
       client,
@@ -878,6 +930,7 @@ export function App({
     if (!activeSessionId) {
       return;
     }
+    pendingCompactRef.current.delete(activeSessionId);
     setBannerError(null);
     void client.cancelTurn(activeSessionId).catch(() => {});
   }, [client, activeSessionId]);
