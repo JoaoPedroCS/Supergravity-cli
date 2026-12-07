@@ -49,7 +49,7 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
      Ne      default mode · ~/Projects/Anti-friction
      Neon    Ctx 12% · ◔ 34% used
     ```
-  - Models that aren't elements (Claude, GPT, the Orchestrator presets) need an equivalent tile in the same style. One option is an abbreviation, like `Op` in Opus orange.
+  - Models that aren't elements (Claude and the Orchestrator presets) need an equivalent tile in the same style. One option is an abbreviation, like `Op` in Opus orange.
 - **Big logo:** it makes the active model obvious before the first prompt.
   - **Neon (decided):** the pixel-art "NEON" word logo, because the name fits.
     - The previews are `Mascot-look/neon-pixel-preview.{png,ansi}` (pixel-art capitals) and `Mascot-look/neon-preview.{png,ansi}` (a downscaled photo). View them with `cat`.

@@ -149,7 +149,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Run with a 30 s timeout, a 1 MiB cap and one probe in flight.
   - Polled every 5 min in the background, with a 1-min floor after a turn.
   - `/quota off` or the Config tab turns it off. `/quota on` probes at once.
-- **Display:** always `% used` (100 − remaining), for Gemini and for Claude/GPT.
+- **Display:** always `% used` (100 − remaining), for the Gemini pool and the third-party (Claude) pool.
   - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a ring summary.
   - The status line shows only the active model's pool, as a ring (`○ ◔ ◑ ◕ ●`) plus `% used`.
     - Yellow at 80% or more, red at 95% or more, dim when older than 10 min.
