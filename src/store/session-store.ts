@@ -1,13 +1,11 @@
 import type {
   AskQuestionItem,
   AvailableCommand,
-  AvailableMode,
-  AvailableModel,
-  AvailableThoughtLevel,
   BadgeSummary,
   MascotState,
   PendingPermission,
   SessionBadge,
+  SessionMetadata,
   SessionState,
   SessionStatus,
   SessionUsageTotals,
@@ -17,6 +15,7 @@ import type {
   TurnBlock,
   TurnUsage,
 } from "../types/acp.js";
+import { parseSessionConfig, parseSingleConfigValue } from "../acp/session-config.js";
 import { getFirstUserPrompt } from "./session-title.js";
 import type {
   LocalSessionMetaStore,
@@ -192,116 +191,11 @@ function flushActiveTurn(
   return entries;
 }
 
-interface FlatSelectOption {
-  value: string;
-  name: string;
-  description: string | null;
-}
-
-function flattenSelectOptions(raw: unknown): FlatSelectOption[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const result: FlatSelectOption[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    if (Array.isArray(item.options)) {
-      result.push(...flattenSelectOptions(item.options));
-      continue;
-    }
-    if (typeof item.value === "string" && typeof item.name === "string") {
-      result.push({
-        value: item.value,
-        name: item.name,
-        description: typeof item.description === "string" ? item.description : null,
-      });
-    }
-  }
-  return result;
-}
-
-function applyConfigValue(
-  patch: Partial<SessionState>,
-  key: string,
-  value: string,
-  options: FlatSelectOption[],
-): void {
-  if (key === "mode") {
-    patch.modeId = value;
-    if (options.length > 0) {
-      patch.availableModes = options.map<AvailableMode>((opt) => ({
-        id: opt.value,
-        name: opt.name,
-        description: opt.description,
-      }));
-    }
-  } else if (key === "model") {
-    patch.modelId = value;
-    if (options.length > 0) {
-      patch.availableModels = options.map<AvailableModel>((opt) => ({
-        modelId: opt.value,
-        name: opt.name,
-        description: opt.description,
-      }));
-    }
-  } else if (key === "thought_level" || key === "thoughtLevel") {
-    patch.thoughtLevel = value;
-    if (options.length > 0) {
-      patch.availableThoughtLevels = options.map<AvailableThoughtLevel>((opt) => ({
-        value: opt.value,
-        name: opt.name,
-        description: opt.description,
-      }));
-    }
-  }
-}
-
-function resolveConfigKey(rawOpt: Record<string, unknown>): string {
-  const category = typeof rawOpt.category === "string" ? rawOpt.category : "";
-  const id = typeof rawOpt.id === "string" ? rawOpt.id : "";
-  if (category === "mode" || id === "mode") {
-    return "mode";
-  }
-  if (category === "model" || id === "model") {
-    return "model";
-  }
-  if (category === "thought_level" || id === "thought_level" || id === "thoughtLevel") {
-    return "thought_level";
-  }
-  return "";
-}
-
-function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionState> {
-  const patch: Partial<SessionState> = {};
-
-  if (Array.isArray(u.configOptions)) {
-    let sawModel = false;
-    let sawThoughtLevel = false;
-    for (const rawOpt of u.configOptions) {
-      if (!isRecord(rawOpt) || typeof rawOpt.currentValue !== "string") {
-        continue;
-      }
-      const key = resolveConfigKey(rawOpt);
-      if (key === "") {
-        continue;
-      }
-      if (key === "model") {
-        sawModel = true;
-      } else if (key === "thought_level") {
-        sawThoughtLevel = true;
-      }
-      applyConfigValue(patch, key, rawOpt.currentValue, flattenSelectOptions(rawOpt.options));
-    }
-    if (sawModel && !sawThoughtLevel) {
-      patch.thoughtLevel = "";
-      patch.availableThoughtLevels = [];
-    }
-  }
+function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionMetadata> {
+  const patch = parseSessionConfig(u.configOptions);
 
   if (typeof u.configId === "string" && typeof u.value === "string") {
-    applyConfigValue(patch, u.configId, u.value, []);
+    Object.assign(patch, parseSingleConfigValue(u.configId, u.value));
   }
   if (typeof u.modeId === "string") {
     patch.modeId = u.modeId;
@@ -318,6 +212,31 @@ function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionSt
   }
 
   return patch;
+}
+
+export function createSessionState(
+  sessionId: string,
+  cwd: string,
+  metadata: Partial<SessionMetadata> = {},
+): SessionState {
+  return {
+    sessionId,
+    cwd,
+    status: "idle",
+    modelId: "",
+    availableModels: [],
+    modeId: "",
+    availableModes: [],
+    thoughtLevel: "",
+    availableThoughtLevels: [],
+    ...metadata,
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+  };
 }
 
 function updateLatestEntry(
@@ -608,6 +527,37 @@ export class SessionStore {
     const prev = this.sessions.get(session.sessionId);
     const next: SessionState = { ...session };
     this.commitSession(prev, next);
+  }
+
+  applyConfig(sessionId: string, patch: Partial<SessionMetadata>): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || Object.keys(patch).length === 0) {
+      return;
+    }
+    this.commitSession(session, { ...session, ...patch });
+  }
+
+  finishLoad(
+    sessionId: string,
+    metadata: SessionMetadata,
+    options: { replayed: boolean },
+  ): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    const next: SessionState = { ...session, ...metadata };
+    if (!options.replayed) {
+      next.entries = flushActiveTurn(session.entries, session.activeTurn);
+      next.activeTurn = null;
+      next.status = "idle";
+    } else if (session.status === "error") {
+      next.status = "idle";
+    }
+    if (next.status !== "error") {
+      next.errorMessage = undefined;
+    }
+    this.commitSession(session, next);
   }
 
   setActiveSession(id: string): void {

@@ -895,6 +895,114 @@ describe("AcpClient", () => {
     ]);
   });
 
+  it("crash mid-turn interrupts the session with one system notice and does not duplicate replayed chunks on reload", async () => {
+    const child1 = new FakeChildProcess();
+    const child2 = new FakeChildProcess();
+    let spawnCount = 0;
+
+    child1.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child1.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child1.respond(msg.id, { sessionId: "s1" });
+      } else if (msg.method === "session/prompt") {
+        child1.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "partial work" },
+          },
+        });
+      }
+    });
+    child2.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child2.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/load" && msg.id != null) {
+        child2.notify("session/update", {
+          sessionId: "s1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "partial work" },
+          },
+        });
+        child2.respond(msg.id, {});
+      }
+    });
+
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => {
+        spawnCount += 1;
+        return (spawnCount === 1 ? child1 : child2) as unknown as ChildProcess;
+      }),
+    });
+    clientsToStop.push(client);
+    await client.start();
+    await client.createSession("/proj");
+    const p = client.sendPrompt("s1", "do work");
+    await vi.waitFor(() => {
+      expect(store.getSession("s1")?.activeTurn?.text).toBe("partial work");
+    });
+
+    child1.crash(1);
+    expect(store.getSession("s1")?.status).toBe("interrupted");
+    await vi.waitFor(() => expect(spawnCount).toBe(2));
+    await p;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const s1 = store.getSession("s1")!;
+    expect(s1.status).toBe("interrupted");
+    expect(s1.entries.filter((e) => e.role === "system")).toHaveLength(1);
+    expect(s1.entries.filter((e) => e.text === "partial work")).toHaveLength(1);
+    expect(s1.activeTurn).toBeNull();
+  });
+
+  it("setModel and setConfigOption never synthesize applySessionUpdate payloads", async () => {
+    const child = new FakeChildProcess();
+    child.onClientMessage((msg) => {
+      if (msg.method === "initialize" && msg.id != null) {
+        child.respond(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/new" && msg.id != null) {
+        child.respond(msg.id, { sessionId: "s1" });
+      } else if (msg.method === "session/set_model" && msg.id != null) {
+        child.respond(msg.id, {});
+      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+        if (msg.params?.configId === "thought_level") {
+          child.respond(msg.id, {});
+        } else {
+          child.respond(msg.id, {
+            configOptions: [
+              { id: "mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] },
+            ],
+          });
+        }
+      }
+    });
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => child as unknown as ChildProcess),
+    });
+    clientsToStop.push(client);
+    await client.start();
+    await client.createSession("/proj");
+    const spy = vi.spyOn(store, "applySessionUpdate");
+
+    await client.setModel("s1", "m-x");
+    await client.setConfigOption("s1", "thought_level", "low");
+    await client.setConfigOption("s1", "mode", "plan");
+
+    expect(spy).not.toHaveBeenCalled();
+    const s = store.getSession("s1")!;
+    expect(s.modelId).toBe("m-x");
+    expect(s.thoughtLevel).toBe("low");
+    expect(s.modeId).toBe("plan");
+  });
+
   it("delivers session/update variants tolerated by SessionStore without SDK Zod validation drops or stderr noise", async () => {
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const child = new FakeChildProcess();

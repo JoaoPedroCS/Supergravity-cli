@@ -144,6 +144,17 @@ export interface AvailableCommand {
   } | null;
 }
 
+export interface SessionMetadata {
+  modelId: string;
+  availableModels: AvailableModel[];
+  modeId: string;
+  availableModes: AvailableMode[];
+  thoughtLevel: string;
+  availableThoughtLevels: AvailableThoughtLevel[];
+  /** Per-model supported thought levels derived from ACP `models` and `configOptions`. */
+  modelThoughtLevels?: Record<string, string[]>;
+}
+
 export interface SessionState {
   sessionId: string;
   cwd: string;

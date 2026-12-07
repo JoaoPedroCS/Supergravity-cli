@@ -18,7 +18,6 @@ import {
   type RequestPermissionOutcome,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
-  type SessionConfigOption,
   type SessionNotification,
   type SetSessionConfigOptionResponse,
   type Stream,
@@ -26,17 +25,23 @@ import {
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
-import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
-import { extractModelThoughtLevels } from "../domain/models.js";
+import {
+  createSessionState,
+  normalizeStopReason,
+  type SessionStore,
+} from "../store/session-store.js";
+import {
+  extractSessionMetadata,
+  parseSessionConfig,
+  parseSingleConfigValue,
+  type RawLoadSessionResponse,
+  type RawNewSessionResponse,
+} from "./session-config.js";
 import { normalizeTurnUsage } from "./usage.js";
 import type {
-  AvailableMode,
-  AvailableModel,
-  AvailableThoughtLevel,
   PermissionContent,
   PermissionOption,
   PromptAttachments,
-  SessionState,
   SessionStatus,
 } from "../types/acp.js";
 import { isRecord, errorMessage } from "../util/guards.js";
@@ -63,35 +68,6 @@ export interface ListedSession {
 export type AgyAvailabilityResult =
   | { ok: true; version?: string }
   | { ok: false; error: string };
-
-interface SessionSetupModels {
-  currentModelId?: string;
-  availableModels?: Array<{
-    modelId: string;
-    name: string;
-    description?: string | null;
-  }>;
-}
-
-type RawNewSessionResponse = NewSessionResponse & {
-  models?: SessionSetupModels | null;
-};
-
-type RawLoadSessionResponse = LoadSessionResponse & {
-  models?: SessionSetupModels | null;
-};
-
-type RawSessionSetupResponse = RawNewSessionResponse | RawLoadSessionResponse;
-
-interface SessionMetadata {
-  modelId: string;
-  availableModels: AvailableModel[];
-  modeId: string;
-  availableModes: AvailableMode[];
-  thoughtLevel: string;
-  availableThoughtLevels: AvailableThoughtLevel[];
-  modelThoughtLevels?: Record<string, string[]>;
-}
 
 interface PendingPermissionEntry {
   resolve: (response: RequestPermissionResponse) => void;
@@ -206,152 +182,6 @@ function formatStartupError(error: unknown, stderrText = ""): Error {
     return new Error(`Failed to start 'agy acp': ${detail} (${trimmedStderr})`);
   }
   return error instanceof Error ? error : new Error(detail);
-}
-
-interface FlatOption {
-  value: string;
-  name: string;
-  description: string | null;
-}
-
-function flattenSelectOptions(raw: unknown): FlatOption[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const result: FlatOption[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    if (Array.isArray(item.options)) {
-      result.push(...flattenSelectOptions(item.options));
-      continue;
-    }
-    if (typeof item.value === "string" && typeof item.name === "string") {
-      result.push({
-        value: item.value,
-        name: item.name,
-        description: typeof item.description === "string" ? item.description : null,
-      });
-    }
-  }
-  return result;
-}
-
-function resolveConfigCategory(opt: SessionConfigOption): "mode" | "model" | "thought_level" | null {
-  const category = typeof opt.category === "string" ? opt.category : "";
-  if (category === "mode" || opt.id === "mode") {
-    return "mode";
-  }
-  if (category === "model" || opt.id === "model") {
-    return "model";
-  }
-  if (
-    category === "thought_level" ||
-    opt.id === "thought_level" ||
-    opt.id === "thoughtLevel"
-  ) {
-    return "thought_level";
-  }
-  return null;
-}
-
-function extractSessionMetadata(
-  response: RawSessionSetupResponse,
-  base?: Partial<SessionMetadata>,
-): SessionMetadata {
-  const metadata: SessionMetadata = {
-    modelId: base?.modelId ?? "",
-    availableModels: base?.availableModels ?? [],
-    modeId: base?.modeId ?? "",
-    availableModes: base?.availableModes ?? [],
-    thoughtLevel: base?.thoughtLevel ?? "",
-    availableThoughtLevels: base?.availableThoughtLevels ?? [],
-    ...(base?.modelThoughtLevels ? { modelThoughtLevels: base.modelThoughtLevels } : {}),
-  };
-
-  if (response.modes) {
-    if (typeof response.modes.currentModeId === "string") {
-      metadata.modeId = response.modes.currentModeId;
-    }
-    if (Array.isArray(response.modes.availableModes)) {
-      metadata.availableModes = response.modes.availableModes.map((mode) => ({
-        id: mode.id,
-        name: mode.name,
-        description: mode.description ?? null,
-      }));
-    }
-  }
-
-  let rawAvailableModels: Array<{ modelId: string }> | null = null;
-  if (response.models) {
-    if (typeof response.models.currentModelId === "string") {
-      metadata.modelId = response.models.currentModelId;
-    }
-    if (Array.isArray(response.models.availableModels)) {
-      rawAvailableModels = response.models.availableModels;
-      metadata.availableModels = response.models.availableModels.map((model) => ({
-        modelId: model.modelId,
-        name: model.name,
-        description: model.description ?? null,
-      }));
-    }
-  }
-
-  let baseModelIds: string[] = [];
-  let hasModelOption = false;
-  let hasThoughtOption = false;
-
-  if (Array.isArray(response.configOptions)) {
-    for (const opt of response.configOptions) {
-      if (opt.type !== "select" || typeof opt.currentValue !== "string") {
-        continue;
-      }
-      const key = resolveConfigCategory(opt);
-      const options = flattenSelectOptions(opt.options);
-      if (key === "mode") {
-        metadata.modeId = opt.currentValue;
-        if (options.length > 0) {
-          metadata.availableModes = options.map((o) => ({
-            id: o.value,
-            name: o.name,
-            description: o.description,
-          }));
-        }
-      } else if (key === "model") {
-        hasModelOption = true;
-        metadata.modelId = opt.currentValue;
-        if (options.length > 0) {
-          baseModelIds = options.map((o) => o.value);
-          metadata.availableModels = options.map((o) => ({
-            modelId: o.value,
-            name: o.name,
-            description: o.description,
-          }));
-        }
-      } else if (key === "thought_level") {
-        hasThoughtOption = true;
-        metadata.thoughtLevel = opt.currentValue;
-        if (options.length > 0) {
-          metadata.availableThoughtLevels = options.map((o) => ({
-            value: o.value,
-            name: o.name,
-            description: o.description,
-          }));
-        }
-      }
-    }
-    if (hasModelOption && !hasThoughtOption) {
-      metadata.thoughtLevel = "";
-      metadata.availableThoughtLevels = [];
-    }
-  }
-
-  if (rawAvailableModels && baseModelIds.length > 0) {
-    metadata.modelThoughtLevels = extractModelThoughtLevels(rawAvailableModels, baseModelIds);
-  }
-
-  return metadata;
 }
 
 function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
@@ -666,20 +496,9 @@ export class AcpClient {
       { cwd, mcpServers: [] },
     );
 
-    const metadata = extractSessionMetadata(response);
-    const session: SessionState = {
-      sessionId: response.sessionId,
-      cwd,
-      status: "idle",
-      ...metadata,
-      availableCommands: [],
-      entries: [],
-      activeTurn: null,
-      pendingPermission: null,
-      turnUsage: null,
-      contextUsage: null,
-    };
-    this.store.upsertSession(session);
+    this.store.upsertSession(
+      createSessionState(response.sessionId, cwd, extractSessionMetadata(response)),
+    );
     return response.sessionId;
   }
 
@@ -875,11 +694,7 @@ export class AcpClient {
     await this.waitForRecovery();
     const conn = this.requireConnection();
     await conn.agent.request("session/set_model", { sessionId, modelId });
-    this.store.applySessionUpdate(sessionId, {
-      sessionUpdate: "config_option_update",
-      configId: "model",
-      value: modelId,
-    });
+    this.store.applyConfig(sessionId, { modelId });
   }
 
   async setConfigOption(
@@ -894,17 +709,10 @@ export class AcpClient {
       { sessionId, configId, value },
     );
     if (response && Array.isArray(response.configOptions)) {
-      this.store.applySessionUpdate(sessionId, {
-        sessionUpdate: "config_option_update",
-        configOptions: response.configOptions,
-      });
+      this.store.applyConfig(sessionId, parseSessionConfig(response.configOptions));
       return;
     }
-    this.store.applySessionUpdate(sessionId, {
-      sessionUpdate: "config_option_update",
-      configId,
-      value,
-    });
+    this.store.applyConfig(sessionId, parseSingleConfigValue(configId, value));
   }
 
   resolvePermission(sessionId: string, outcome: RequestPermissionOutcome): void {
@@ -1113,23 +921,7 @@ export class AcpClient {
     if (isExisting) {
       this.rehydratingSessions.add(sessionId);
     } else {
-      this.store.upsertSession({
-        sessionId,
-        cwd,
-        status: "idle",
-        modelId: "",
-        availableModels: [],
-        modeId: "",
-        availableModes: [],
-        thoughtLevel: "",
-        availableThoughtLevels: [],
-        availableCommands: [],
-        entries: [],
-        activeTurn: null,
-        pendingPermission: null,
-        turnUsage: null,
-        contextUsage: null,
-      });
+      this.store.upsertSession(createSessionState(sessionId, cwd));
     }
 
     try {
@@ -1144,33 +936,7 @@ export class AcpClient {
       }
 
       const metadata = extractSessionMetadata(response, current);
-      let nextEntries = current.entries;
-      let nextActiveTurn = current.activeTurn;
-      let nextStatus: SessionStatus = current.status;
-
-      if (!isExisting) {
-        if (
-          nextActiveTurn &&
-          (nextActiveTurn.text.length > 0 ||
-            (nextActiveTurn.thought?.length ?? 0) > 0 ||
-            nextActiveTurn.toolCalls.length > 0)
-        ) {
-          nextEntries = [...nextEntries, nextActiveTurn];
-        }
-        nextActiveTurn = null;
-        nextStatus = "idle";
-      } else if (current.status === "error") {
-        nextStatus = "idle";
-      }
-
-      this.store.upsertSession({
-        ...current,
-        ...metadata,
-        status: nextStatus,
-        entries: nextEntries,
-        activeTurn: nextActiveTurn,
-        errorMessage: nextStatus === "error" ? current.errorMessage : undefined,
-      });
+      this.store.finishLoad(sessionId, metadata, { replayed: isExisting });
     } catch (error) {
       if (!isExisting) {
         this.store.removeSession(sessionId);

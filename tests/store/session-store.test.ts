@@ -976,3 +976,103 @@ describe("SessionStore onTurnCompleted stats hook", () => {
     expect(throwingStore.getSession("s-err")?.status).toBe("done");
   });
 });
+
+const META = {
+  modelId: "",
+  availableModels: [],
+  modeId: "",
+  availableModes: [],
+  thoughtLevel: "",
+  availableThoughtLevels: [],
+};
+
+describe("SessionStore local config and load helpers", () => {
+  it("createSessionState builds the single empty session literal", async () => {
+    const { createSessionState } = await import("../../src/store/session-store.js");
+    const state = createSessionState("s1", "/proj", { modelId: "m1", modeId: "d" });
+    expect(state).toMatchObject({
+      sessionId: "s1",
+      cwd: "/proj",
+      status: "idle",
+      modelId: "m1",
+      modeId: "d",
+      thoughtLevel: "",
+      availableModels: [],
+      entries: [],
+      activeTurn: null,
+      pendingPermission: null,
+      turnUsage: null,
+      contextUsage: null,
+    });
+  });
+
+  it("applyConfig({ modelId }) leaves thoughtLevel unchanged", () => {
+    const store = new SessionStore();
+    store.upsertSession(
+      makeSession("s1", {
+        modelId: "a",
+        thoughtLevel: "high",
+        availableThoughtLevels: [{ value: "high", name: "High" }],
+      }),
+    );
+    store.applyConfig("s1", { modelId: "x" });
+    const s = store.getSession("s1")!;
+    expect(s.modelId).toBe("x");
+    expect(s.thoughtLevel).toBe("high");
+    expect(s.availableThoughtLevels).toHaveLength(1);
+  });
+
+  it("a config_option_update with a model option and no thought_level clears thought level", () => {
+    const store = new SessionStore();
+    store.upsertSession(
+      makeSession("s1", {
+        thoughtLevel: "high",
+        availableThoughtLevels: [{ value: "high", name: "High" }],
+      }),
+    );
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          type: "select",
+          currentValue: "gemini-pro-orchestrator",
+          options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }],
+        },
+      ],
+    });
+    const s = store.getSession("s1")!;
+    expect(s.modelId).toBe("gemini-pro-orchestrator");
+    expect(s.thoughtLevel).toBe("");
+    expect(s.availableThoughtLevels).toEqual([]);
+  });
+
+  it("finishLoad flushes a contentful active turn and goes idle when not replayed", () => {
+    const store = new SessionStore();
+    store.upsertSession(
+      makeSession("s1", {
+        status: "thinking",
+        activeTurn: { id: "t", role: "assistant", text: "partial", toolCalls: [] },
+      }),
+    );
+    store.finishLoad("s1", { ...META, modelId: "m" }, { replayed: false });
+    const s = store.getSession("s1")!;
+    expect(s.status).toBe("idle");
+    expect(s.activeTurn).toBeNull();
+    expect(s.entries.map((e) => e.text)).toEqual(["partial"]);
+    expect(s.modelId).toBe("m");
+  });
+
+  it("finishLoad on a replayed session clears error only", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1", { status: "error", errorMessage: "boom" }));
+    store.finishLoad("s1", META, { replayed: true });
+    const s = store.getSession("s1")!;
+    expect(s.status).toBe("idle");
+    expect(s.errorMessage).toBeUndefined();
+
+    store.upsertSession(makeSession("s2", { status: "done" }));
+    store.finishLoad("s2", META, { replayed: true });
+    expect(store.getSession("s2")!.status).toBe("done");
+  });
+});
