@@ -4352,6 +4352,31 @@ describe("App /reload", () => {
       expect(instance.lastFrame() ?? "").not.toContain("y/N");
       expect(logout).not.toHaveBeenCalled();
     });
+
+    it("second /logout after a successful logout shows the banner without reopening confirmation or re-sending logout", async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      store.setAgentInfo(info(true));
+      let loggedOut = false;
+      const logout = vi.fn(async () => {
+        loggedOut = true;
+        return "Logged out of agy. Run agy to log in again, then restart sgy.";
+      });
+      const client = makeMockClient({ logout, isLoggedOut: () => loggedOut } as Partial<AcpClientLike>);
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+      });
+      await typeSlash(instance, "/logout");
+      await press(instance, "y");
+      expect(logout).toHaveBeenCalledTimes(1);
+
+      await typeSlash(instance, "/logout");
+      expect(instance.lastFrame() ?? "").not.toContain("Log out of agy? y/N");
+      expect(instance.lastFrame() ?? "").toContain("Logged out of agy. Run agy to log in again, then restart sgy.");
+      expect(logout).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("/fork forks the active session, activates the copy and sends no prompt", async () => {

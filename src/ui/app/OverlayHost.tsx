@@ -1,4 +1,5 @@
 import React from "react";
+import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { EffortLevel } from "../../domain/models.js";
@@ -171,7 +172,7 @@ export function OverlayHost({
           key="logout"
           onConfirm={() => {
             if (!client.logout) {
-              return Promise.reject(new Error("This agy version doesn't support logout over ACP"));
+              return Promise.reject(new Error(LOGOUT_UNSUPPORTED_MESSAGE));
             }
             return client.logout();
           }}

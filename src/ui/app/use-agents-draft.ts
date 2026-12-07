@@ -60,7 +60,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     busyRef.current = true;
     const d = depsRef.current;
     let sessionId: string;
-    let warning: string | null = null;
+    const warning: { message: string | null } = { message: null };
     try {
       sessionId = await createAndActivateSession(
         d.client,
@@ -68,7 +68,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
         d.workspaceRoot,
         d.defaults,
         (message) => {
-          warning = message;
+          warning.message = message;
         },
       );
     } catch (error) {
@@ -79,8 +79,8 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     busyRef.current = false;
     // closeOverlay clears the banner, so the defaults warning is shown after it.
     d.closeOverlay();
-    if (warning) {
-      d.onError(warning);
+    if (warning.message) {
+      d.onError(warning.message);
     }
     if (mountedRef.current) {
       setDraftState("");

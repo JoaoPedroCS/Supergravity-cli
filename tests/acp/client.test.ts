@@ -1738,6 +1738,18 @@ describe("AcpClient.reloadSession", () => {
     await expect(client.reloadSession("nope")).rejects.toThrow("No active session");
     await client.stop();
   });
+
+  it("releases the reload guard if store.resetTranscript throws", async () => {
+    const { store, client } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    vi.spyOn(store, "resetTranscript").mockImplementationOnce(() => {
+      throw new Error("reset boom");
+    });
+    await expect(client.reloadSession("sess-ext")).rejects.toThrow("reset boom");
+    await expect(client.reloadSession("sess-ext")).resolves.toBeUndefined();
+    await client.stop();
+  });
 });
 
 describe("AcpClient fork and addDirectory", () => {
@@ -1749,7 +1761,14 @@ describe("AcpClient fork and addDirectory", () => {
   };
 
   function setup(
-    opts: { caps?: Record<string, unknown>; failResume?: boolean; metaFile?: string; holdPrompt?: boolean } = {},
+    opts: {
+      caps?: Record<string, unknown>;
+      failResume?: boolean;
+      failForkLoad?: boolean;
+      failClose?: boolean;
+      metaFile?: string;
+      holdPrompt?: boolean;
+    } = {},
   ) {
     const children: FakeChildProcess[] = [];
     const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -1771,11 +1790,18 @@ describe("AcpClient fork and addDirectory", () => {
         } else if (msg.method === "session/load") {
           const sid = msg.params?.sessionId as string;
           if (sid === "forked") {
+            if (opts.failForkLoad) {
+              child.respondError(msg.id, -32000, "fork load boom");
+              return;
+            }
             for (const u of fixture.forkLoadUpdates) {
               child.notify("session/update", { ...u.params, sessionId: "forked" });
             }
           }
           child.respond(msg.id, {});
+        } else if (msg.method === "session/close") {
+          if (opts.failClose) child.respondError(msg.id, -32000, "close boom");
+          else child.respond(msg.id, {});
         } else if (msg.method === "session/resume") {
           if (opts.failResume) child.respondError(msg.id, -32000, "resume boom");
           else child.respond(msg.id, {});
@@ -1819,6 +1845,9 @@ describe("AcpClient fork and addDirectory", () => {
     expect(requests.filter((r) => r.method === "logout")).toEqual([{ method: "logout", params: {} }]);
     expect(store.getSession("src")?.status).toBe("error");
     expect(store.getSession("src")?.errorMessage).toBe(message);
+    expect(client.isLoggedOut()).toBe(true);
+    expect(await client.logout()).toBe(message);
+    expect(requests.filter((r) => r.method === "logout")).toHaveLength(1);
     await expect(client.sendPrompt("src", "hi")).rejects.toThrow(message);
     expect(requests.some((r) => r.method === "session/prompt")).toBe(false);
   });
@@ -1963,6 +1992,38 @@ describe("AcpClient fork and addDirectory", () => {
       "Wait for the turn to finish before /add-dir",
     );
     expect(requests.some((r) => r.method === "session/fork" || r.method === "session/resume")).toBe(false);
+    await client.stop();
+  });
+
+  it("closes the forked session best-effort when loadApply fails after session/fork", async () => {
+    const { client, requests } = setup({ failForkLoad: true, failClose: true });
+    await client.start();
+    await client.createSession("/ws");
+    await expect(client.forkSession("src")).rejects.toThrow(/Forked, but loading the copy failed:.*fork load boom/);
+    expect(requests.filter((r) => r.method === "session/close").map((r) => r.params)).toEqual([
+      { sessionId: "forked" },
+    ]);
+    await client.stop();
+  });
+
+  it("omits additionalDirectories from load and fork and rejects addDirectory when capability is absent", async () => {
+    const { store, client, requests } = setup({
+      caps: { loadSession: true, sessionCapabilities: { fork: {}, resume: {} } },
+    });
+    await client.start();
+    await client.createSession("/ws");
+    store.setSessionAdditionalDirectories("src", ["/a"]);
+    await expect(client.addDirectory("src", "/b")).rejects.toThrow(
+      "This agy version can't add folders to a session",
+    );
+    await client.loadSession("src", "/ws");
+    await client.forkSession("src");
+    const load = requests.find((r) => r.method === "session/load" && r.params.sessionId === "src");
+    const fork = requests.find((r) => r.method === "session/fork");
+    expect(load).toBeDefined();
+    expect("additionalDirectories" in load!.params).toBe(false);
+    expect(fork).toBeDefined();
+    expect("additionalDirectories" in fork!.params).toBe(false);
     await client.stop();
   });
 });

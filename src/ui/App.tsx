@@ -72,7 +72,7 @@ export type AcpClientLike = Pick<
   | "setConfigOption"
   | "resolvePermission"
 > &
-  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout">>;
+  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout" | "isLoggedOut">>;
 
 export interface AppProps {
   store: SessionStore;

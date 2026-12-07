@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
+import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
@@ -222,6 +222,10 @@ const addDirHandler: SlashHandler = (ctx, args) => {
 const logoutHandler: SlashHandler = (ctx) => {
   if (!ctx.store.getAgentInfo()?.canLogout) {
     ctx.setBannerError(LOGOUT_UNSUPPORTED_MESSAGE);
+    return;
+  }
+  if (ctx.client.isLoggedOut?.()) {
+    ctx.setBannerError(LOGGED_OUT_MESSAGE);
     return;
   }
   ctx.setBannerError(null);

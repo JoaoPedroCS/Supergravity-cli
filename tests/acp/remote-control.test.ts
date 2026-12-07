@@ -115,4 +115,33 @@ describe("createRemoteControl", () => {
     expect(calls).toHaveLength(2);
     expect(fn).toHaveBeenCalledTimes(2);
   });
+
+  it("stop transitions state from active to unknown and notifies subscribers when follow-up status fails", async () => {
+    const { run } = fakeRun([
+      exit(ACTIVE),
+      exit(""),
+      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
+    ]);
+    const rc = createRemoteControl({ run, now: () => 42 });
+    await rc.status();
+    expect(rc.getLast()?.state).toBe("active");
+    const fn = vi.fn();
+    rc.subscribe(fn);
+    await expect(rc.stop()).rejects.toThrow("status failed");
+    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 42 });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("start transitions state to unknown and notifies subscribers when follow-up status fails", async () => {
+    const { run } = fakeRun([
+      exit(""),
+      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
+    ]);
+    const rc = createRemoteControl({ run, now: () => 99 });
+    const fn = vi.fn();
+    rc.subscribe(fn);
+    await expect(rc.start({})).rejects.toThrow("status failed");
+    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 99 });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
 });

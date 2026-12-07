@@ -372,15 +372,15 @@ export class AcpClient {
     if (this.reloadingSessions.has(sessionId)) {
       throw new Error("A reload is already running");
     }
-    this.reloadingSessions.add(sessionId);
-    this.closedSessions.delete(sessionId);
     const snapshot = {
       entries: session.entries,
       activeTurn: session.activeTurn,
       taskSteps: session.taskSteps,
     };
-    this.store.resetTranscript(sessionId);
     try {
+      this.reloadingSessions.add(sessionId);
+      this.closedSessions.delete(sessionId);
+      this.store.resetTranscript(sessionId);
       await this.loadSessionInternal(sessionId, session.cwd, { replay: "apply" });
     } catch (error) {
       this.store.restoreTranscript(sessionId, snapshot);
@@ -404,8 +404,16 @@ export class AcpClient {
     });
   }
 
+  /** Whether `/logout` has already succeeded for this process. */
+  isLoggedOut(): boolean {
+    return this.loggedOutMessage !== null;
+  }
+
   /** `/logout`: ACP `logout`, then block further prompts. Resolves with the banner text. */
   async logout(): Promise<string> {
+    if (this.loggedOutMessage !== null) {
+      return this.loggedOutMessage;
+    }
     await this.waitForRecovery();
     const message = await logoutLifecycle({
       conn: this.requireConnection(),

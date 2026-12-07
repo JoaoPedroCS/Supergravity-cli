@@ -42,12 +42,14 @@ export async function forkSessionLifecycle(args: {
   if (turnActive) {
     throw new Error("Wait for the turn to finish before /fork");
   }
-  const dirs = storedDirectories(store, sourceId);
+  const dirs = info.sessionCapabilities.additionalDirectories
+    ? storedDirectories(store, sourceId)
+    : [];
   const response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.fork, {
     sessionId: sourceId,
     cwd: source.cwd,
     mcpServers: [],
-    additionalDirectories: dirs,
+    ...(info.sessionCapabilities.additionalDirectories ? { additionalDirectories: dirs } : {}),
   });
   onResponse?.(response);
   const newId = response.sessionId;
@@ -60,6 +62,11 @@ export async function forkSessionLifecycle(args: {
   try {
     await loadApply(newId, source.cwd);
   } catch (error) {
+    try {
+      await conn.agent.request(methods.agent.session.close, { sessionId: newId });
+    } catch {
+      // Best-effort cleanup of the failed fork; never touch agy disk history.
+    }
     throw new Error(`Forked, but loading the copy failed: ${errorMessage(error)}`);
   }
   return newId;

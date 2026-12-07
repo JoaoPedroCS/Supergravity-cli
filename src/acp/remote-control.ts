@@ -98,6 +98,15 @@ export function createRemoteControl(deps: {
   const readStatus = async (): Promise<RemoteControlStatus> =>
     publish(parseRemoteControlStatus(await exec(["status"]), now()));
 
+  const readStatusOrUnknown = async (): Promise<RemoteControlStatus> => {
+    try {
+      return await readStatus();
+    } catch (error) {
+      publish({ state: "unknown", checkedAt: now() });
+      throw error;
+    }
+  };
+
   return {
     status: () => guarded(readStatus),
     start: (opts) =>
@@ -106,12 +115,12 @@ export function createRemoteControl(deps: {
         if (opts.name) args.push("--name", opts.name);
         if (opts.session) args.push("--session");
         await exec(args);
-        return readStatus();
+        return readStatusOrUnknown();
       }),
     stop: () =>
       guarded(async () => {
         await exec(["stop"]);
-        return readStatus();
+        return readStatusOrUnknown();
       }),
     getLast: () => last,
     async refreshIfStale(maxAgeMs) {
