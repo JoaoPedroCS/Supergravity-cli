@@ -37,6 +37,7 @@ import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import {
   formatCompactFeedback,
+  isAdvertisedCommand,
   parseSlashCommand,
   type PickerKind,
 } from "./slash-commands.js";
@@ -376,7 +377,13 @@ export function App({
       const hasImages = (attachments?.images?.length ?? 0) > 0;
       // With images, classify by what the user saw (`[Image #1] /etc/hosts` is not a command).
       const slash = parseSlashCommand(hasImages ? (attachments?.displayText ?? text) : text);
-      if (slash !== null && hasImages) {
+      // agy 1.5.25 still runs an advertised command from a text block that follows an image
+      // (`[Image #1] /compact`), so that is a slash command with an image too.
+      const textSlash = hasImages ? parseSlashCommand(text) : null;
+      const imageLedCommand =
+        textSlash !== null &&
+        isAdvertisedCommand(textSlash.name, activeSession?.availableCommands ?? []);
+      if ((slash !== null && hasImages) || imageLedCommand) {
         setBannerError("Images can't be attached to slash commands.");
         return;
       }

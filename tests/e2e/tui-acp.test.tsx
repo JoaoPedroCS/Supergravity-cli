@@ -145,6 +145,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       { type: "text", text: "/etc/hosts explain" },
     ]);
 
+    // Image-first advertised command: agy 1.5.25 runs `/compact` from a text block after an
+    // image (live probe), so it is refused like any slash command with an image.
+    await act(async () => instance.stdin.write("\u0016"));
+    await typeAndSubmit(instance, "/compact now");
+    expect(instance.lastFrame() ?? "").toContain("Images can't be attached to slash commands.");
+    expect(server.prompts).toHaveLength(2);
+
     // /compact forwards verbatim and computes before -> after using launch-time 600K window
     store.applySessionUpdate(sessionId!, {
       sessionUpdate: "usage_update",
