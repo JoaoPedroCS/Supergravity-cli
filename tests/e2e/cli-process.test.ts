@@ -248,6 +248,104 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
   });
 
+  it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-"));
+    tempDirs.push(stateDir);
+    const fakeRender = () =>
+      ({
+        unmount: () => {},
+        waitUntilExit: async () => 0,
+        rerender: () => {},
+        cleanup: () => {},
+        clear: () => {},
+        waitUntilRenderFlush: async () => {},
+      }) as never;
+    const quiet = Object.assign(new PassThrough(), { columns: 80, rows: 24 });
+    const quotaStub = (events: string[]) =>
+      ({
+        start: () => events.push("quota.start"),
+        dispose: () => {},
+        getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+        subscribe: () => () => {},
+      }) as unknown as QuotaManager;
+
+    // The agy check and the workspace lookup run together, and quota starts while agy is
+    // still initializing (startup latency, not correctness, is what this guards).
+    const events: string[] = [];
+    let releaseCheck!: () => void;
+    const checkGate = new Promise<void>((r) => (releaseCheck = r));
+    let releaseInit!: () => void;
+    const initGate = new Promise<void>((r) => (releaseInit = r));
+    const slowServer = new FakeAgyServer({
+      onInitialize: (msg, child) => {
+        events.push("agy.initialize");
+        void initGate.then(() =>
+          child.respond(msg.id!, {
+            protocolVersion: 1,
+            agentInfo: { name: "agy", version: "1.5.25" },
+            agentCapabilities: { loadSession: true },
+          }),
+        );
+      },
+    });
+    const ordered = main([], { XDG_STATE_HOME: stateDir }, {
+      checkAgyAvailability: async () => {
+        events.push("check");
+        await checkGate;
+        return { ok: true, version: "1.5.25" };
+      },
+      resolveWorkspaceRoot: async () => {
+        events.push("resolve");
+        return "/workspace/app";
+      },
+      createClient: (options) => new AcpClient({ ...options, spawnFn: slowServer.spawnFn, killGraceMs: 30 }),
+      quotaManager: quotaStub(events),
+      stderr: () => {},
+      stdout: quiet as unknown as NodeJS.WriteStream,
+      render: fakeRender,
+    });
+    await vi.waitFor(() => expect(events).toEqual(["check", "resolve"]));
+    releaseCheck();
+    await vi.waitFor(() => expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]));
+    releaseInit();
+    await ordered;
+
+    // defaultEffort equal to the session's level sends nothing; a rejected change never
+    // blocks startup.
+    const runWithDefault = async (defaultEffort: string, rejectConfig: boolean) => {
+      saveLocalConfig(
+        { quotaEnabled: true, stickyHeader: true, defaultEffort },
+        path.join(stateDir, "supergravity", "config.json"),
+      );
+      const server = new FakeAgyServer({
+        onSetConfigOption: (msg, child) => {
+          if (rejectConfig) child.respondError(msg.id!, -32000, "RPC failed");
+          else child.respond(msg.id!, {});
+        },
+      });
+      let rendered = 0;
+      await main([], { XDG_STATE_HOME: stateDir }, {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+        quotaManager: quotaStub([]),
+        stderr: () => {},
+        stdout: quiet as unknown as NodeJS.WriteStream,
+        render: () => {
+          rendered += 1;
+          return fakeRender();
+        },
+      });
+      return {
+        rendered,
+        configCalls: server.requests.filter((r) => r.method === "session/set_config_option").length,
+      };
+    };
+    expect(await runWithDefault("medium", false)).toEqual({ rendered: 1, configCalls: 0 });
+    expect(await runWithDefault("high", true)).toEqual({ rendered: 1, configCalls: 1 });
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
   it("wires TTY alternate-screen, double Ctrl+C exit 130, quota disposal before client.stop(), and stats.jsonl durability", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-"));
     tempDirs.push(stateDir);

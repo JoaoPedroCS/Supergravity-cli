@@ -780,4 +780,28 @@ describe("ACP protocol & AcpClient", () => {
     expect("additionalDirectories" in (loadReq?.params ?? {})).toBe(false);
     expect("additionalDirectories" in (forkReq?.params ?? {})).toBe(false);
   });
+  it("a fresh agy process loads a session with the folders saved in sessions.json", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-meta-"));
+    tempDirs.push(dir);
+    const metaFile = path.join(dir, "sessions.json");
+    const make = () =>
+      createConnectedClient(
+        { capabilities: FORK_FIXTURE.initialize.agentCapabilities },
+        { store: new SessionStore({ localMetaStore: createLocalSessionMetaStore(metaFile) }) },
+      );
+    const first = make();
+    await first.client.start();
+    const sid = await first.client.createSession("/ws");
+    await first.client.addDirectory(sid, "/a");
+    await first.client.stop();
+    expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
+
+    const second = make();
+    track(second.client, second.server);
+    await second.client.start();
+    await second.client.loadSession(sid, "/ws");
+    const load = second.server.requests.find((r) => r.method === "session/load");
+    expect(load?.params.additionalDirectories).toEqual(["/a"]);
+    expect(second.store.getSession(sid)?.additionalDirectories).toEqual(["/a"]);
+  });
 });

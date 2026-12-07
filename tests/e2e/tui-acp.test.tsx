@@ -180,6 +180,38 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
   });
 
+  it("never reports a compaction that was cancelled or failed, and gates /plan <task> on advertisement", async () => {
+    let compactOutcome: "cancelled" | "error" = "cancelled";
+    const { server, store, sessionId, instance } = await mountRealApp({
+      availableCommands: [{ name: "compact", description: "Compact" }],
+      onSessionPrompt: (msg, child) => {
+        if (compactOutcome === "error") child.respondError(msg.id!, -32000, "rpc failed");
+        else child.respond(msg.id!, { stopReason: "cancelled" });
+      },
+    });
+    store.applySessionUpdate(sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
+
+    await typeAndSubmit(instance, "/compact");
+    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+    compactOutcome = "error";
+    await typeAndSubmit(instance, "/compact");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("rpc failed"));
+    expect(server.prompts.map((p) => p.prompt)).toEqual([
+      [{ type: "text", text: "/compact" }],
+      [{ type: "text", text: "/compact" }],
+    ]);
+    const entries = store.getSession(sessionId!)?.entries ?? [];
+    expect(entries.some((e) => e.text.includes("Conversation compacted"))).toBe(false);
+
+    // The failed send restored "/compact" into the prompt; clear it first.
+    expect(instance.lastFrame() ?? "").toContain("> /compact");
+    await writeKeys(instance, ["\u0003"]);
+    // `plan` is a mode here but not an advertised command: /plan <task> must stay local.
+    await typeAndSubmit(instance, "/plan refactor auth");
+    expect(instance.lastFrame() ?? "").toContain("Unknown command: /plan");
+    expect(server.prompts).toHaveLength(2);
+  });
+
   it("multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and New sessions use defaults", async () => {
     let closeReject = false;
     let modelReject = false;
