@@ -27,12 +27,21 @@ export async function resolveWorkspaceRoot(cwd: string = process.cwd()): Promise
   return fs.realpathSync(targetCwd);
 }
 
+function safeRealpath(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 /**
  * Return whether `candidateCwd` is equal to or nested beneath `root`,
  * avoiding sibling prefix collisions such as `/proj/app` vs `/proj/app-other`.
  */
 export function isUnderRoot(candidateCwd: string, root: string): boolean {
-  const rel = path.relative(path.resolve(root), path.resolve(candidateCwd));
+  const rel = path.relative(safeRealpath(root), safeRealpath(candidateCwd));
   return (
     rel === "" ||
     (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))

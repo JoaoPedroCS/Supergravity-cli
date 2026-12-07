@@ -21,6 +21,22 @@ describe("workspace root & filtering", () => {
     fs.rmSync(nonGit, { recursive: true, force: true });
   });
 
+  it("treats a symlinked session cwd as under its real workspace root", () => {
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-real-")));
+    const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-link-"));
+    const link = path.join(linkParent, "ws");
+    try {
+      fs.mkdirSync(path.join(real, "sub"));
+      fs.symlinkSync(real, link);
+      expect(isUnderRoot(path.join(link, "sub"), real)).toBe(true);
+      expect(isUnderRoot(real, link)).toBe(true);
+      expect(isUnderRoot(path.join(linkParent, "missing"), real)).toBe(false);
+    } finally {
+      fs.rmSync(real, { recursive: true, force: true });
+      fs.rmSync(linkParent, { recursive: true, force: true });
+    }
+  });
+
   it("matches exact root and nested paths while rejecting prefix collisions", () => {
     const root = "/proj/Supergravity-cli";
     expect(isUnderRoot("/proj/Supergravity-cli", root)).toBe(true);
