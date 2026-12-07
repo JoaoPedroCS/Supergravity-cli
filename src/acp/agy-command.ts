@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { appendTail } from "./agy-process.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
 /** Window after `exit` for stdio `close` before settling anyway (minimal mocks never hang). */
@@ -29,12 +30,7 @@ export type AgyCommandResult =
     }
   | { kind: "timeout" }
   | { kind: "overflow" }
-  | { kind: "spawn_error"; error: unknown };
-
-function appendTail(current: string, chunk: unknown, maxChars: number): string {
-  const next = `${current}${String(chunk)}`;
-  return next.length <= maxChars ? next : next.slice(next.length - maxChars);
-}
+  | { kind: "spawn_error"; error: unknown; /** `spawn()` itself threw. */ sync?: true };
 
 /**
  * Run a bounded `agy <args>` subcommand with `stdio: ["ignore","pipe","pipe"]`.
@@ -57,7 +53,7 @@ export function runAgyCommand(
     });
   } catch (error) {
     return {
-      promise: Promise.resolve({ kind: "spawn_error", error }),
+      promise: Promise.resolve({ kind: "spawn_error", error, sync: true }),
       abort: () => {},
     };
   }

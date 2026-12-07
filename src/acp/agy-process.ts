@@ -50,12 +50,13 @@ export async function terminateChild(child: ChildProcess, graceMs: number): Prom
   }
 }
 
-export function appendTail(current: string, chunk: unknown): string {
+export function appendTail(
+  current: string,
+  chunk: unknown,
+  maxChars: number = MAX_STDERR_CHARS,
+): string {
   const next = `${current}${String(chunk)}`;
-  if (next.length <= MAX_STDERR_CHARS) {
-    return next;
-  }
-  return next.slice(next.length - MAX_STDERR_CHARS);
+  return next.length <= maxChars ? next : next.slice(next.length - maxChars);
 }
 
 export function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {

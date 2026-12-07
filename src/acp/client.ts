@@ -158,6 +158,12 @@ export async function checkAgyAvailability(
   }).promise;
 
   if (result.kind === "spawn_error") {
+    if (result.sync) {
+      return {
+        ok: false,
+        error: `Unable to launch Antigravity CLI ('agy'): ${errorMessage(result.error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
+      };
+    }
     return {
       ok: false,
       error: `Antigravity CLI ('agy') could not be executed (${errorMessage(result.error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,

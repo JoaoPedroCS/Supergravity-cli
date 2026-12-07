@@ -116,7 +116,7 @@ describe("runAgyCommand", () => {
       output: { maxBytes: 4, onOverflow: "tail" },
       spawnImpl: throwing,
     });
-    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom });
+    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom, sync: true });
 
     const child = new FakeChild();
     const { promise } = runAgyCommand(["x"], {

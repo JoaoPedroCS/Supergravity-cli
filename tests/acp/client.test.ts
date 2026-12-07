@@ -158,6 +158,32 @@ describe("checkAgyAvailability", () => {
     }
   });
 
+  it("keeps the original messages for a synchronous spawn throw and an async error event", async () => {
+    const throwing = await checkAgyAvailability(
+      asSpawnFn(() => {
+        throw new Error("EACCES boom");
+      }),
+    );
+    expect(throwing).toEqual({
+      ok: false,
+      error:
+        "Unable to launch Antigravity CLI ('agy'): EACCES boom. Install Antigravity CLI v1.5.0+ so 'agy acp' is available.",
+    });
+
+    const asyncErr = await checkAgyAvailability(
+      asSpawnFn(() => {
+        const child = new FakeChildProcess();
+        queueMicrotask(() => child.emit("error", new Error("spawn agy ENOENT")));
+        return child as unknown as ChildProcess;
+      }),
+    );
+    expect(asyncErr).toEqual({
+      ok: false,
+      error:
+        "Antigravity CLI ('agy') could not be executed (spawn agy ENOENT). Install Antigravity CLI v1.5.0+ and ensure 'agy' is on your PATH.",
+    });
+  });
+
   it("rejects versions below 1.5.0 when reported by --help", async () => {
     const oldVersionSpawn = asSpawnFn(() => {
       const child = new FakeChildProcess();
