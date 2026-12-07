@@ -511,9 +511,12 @@ describe("/rename (#33)", () => {
         );
       });
 
-      // Open SessionSwitcher -> Resume Past Session must show "Auth Overhaul" instead of UUID.
+      // /resume -> Resume Past Session must show "Auth Overhaul" instead of UUID.
       await act(async () => {
-        instance2.stdin.write("\u001b[D");
+        instance2.stdin.write("/resume");
+      });
+      await act(async () => {
+        instance2.stdin.write("\r");
       });
       await act(async () => {
         await Promise.resolve();
@@ -523,13 +526,6 @@ describe("/rename (#33)", () => {
       expect(switcherFrame).toContain("Auth Overhaul");
       expect(switcherFrame).not.toContain(sessionUuid);
 
-      // Navigate down past Open Sessions (s-fresh) + New Session to the past session and press Enter.
-      await act(async () => {
-        instance2.stdin.write("\u001b[B");
-      });
-      await act(async () => {
-        instance2.stdin.write("\u001b[B");
-      });
       await act(async () => {
         instance2.stdin.write("\r");
       });
@@ -619,7 +615,7 @@ describe("/resume (#35)", () => {
     expect(store.getActiveSession()?.sessionId).toBe("past-1");
   });
 
-  it("handles async listSessions resolution under /resume by jumping cursor to the first past session once loaded", async () => {
+  it("handles async listSessions resolution under /resume showing the loading state, then selecting the first session", async () => {
     const store = new SessionStore();
     store.upsertSession(makeSession({ sessionId: "s-1", title: "Active Work" }));
     store.setActiveSession("s-1");
@@ -661,8 +657,7 @@ describe("/resume (#35)", () => {
     });
 
     expect(client.sendPrompt).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("Sessions");
-    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+    expect(instance.lastFrame() ?? "").toContain("Loading past sessions…");
 
     await act(async () => {
       resolveList([
@@ -740,14 +735,14 @@ describe("/resume (#35)", () => {
       expect(filteredFrame).toContain("› Sprint 42 Auth");
       expect(filteredFrame).not.toContain("Build Pipeline");
 
-      // Esc closes the Home Screen.
+      // Esc closes the picker.
       await act(async () => {
         instance.stdin.write("\u001b");
         await new Promise((resolve) => setTimeout(resolve, 35));
       });
-      expect(instance.lastFrame() ?? "").not.toContain("Open Sessions");
+      expect(instance.lastFrame() ?? "").not.toContain("Resume Past Session");
 
-      // Reopening with Left arrow shows unfiltered list with cursor back on Open Sessions.
+      // The Agents view no longer lists past sessions.
       await act(async () => {
         instance.stdin.write("\u001b[D");
       });
@@ -756,9 +751,8 @@ describe("/resume (#35)", () => {
       });
       const normalFrame = instance.lastFrame() ?? "";
       expect(normalFrame).toContain("› Active Work");
-      expect(normalFrame).toContain("Build Pipeline");
-      expect(normalFrame).toContain("Sprint 42 Auth");
-      expect(normalFrame).not.toContain("filter:");
+      expect(normalFrame).not.toContain("Build Pipeline");
+      expect(normalFrame).not.toContain("Sprint 42 Auth");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

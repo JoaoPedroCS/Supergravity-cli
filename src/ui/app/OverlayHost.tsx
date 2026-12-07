@@ -90,7 +90,7 @@ export function OverlayHost({
           mascotState={mascotState}
           columns={columns}
           rows={sessionsRows}
-          initialFocus={overlay.focus}
+          focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
           onClose={handlers.onClose}
           onError={handlers.onError}

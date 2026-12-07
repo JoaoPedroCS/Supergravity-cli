@@ -745,12 +745,15 @@ describe("<App /> integration", () => {
       "Failed to send prompt: ACP client is not connected.",
     );
 
-    // The failed draft is restored; clear it so the left arrow opens the switcher.
+    // The failed draft is restored; clear it, then open the resume picker.
     await act(async () => {
       instance.stdin.write("\u0003");
     });
     await act(async () => {
-      instance.stdin.write("\u001b[D");
+      instance.stdin.write("/resume");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
       await new Promise((resolve) => setTimeout(resolve, 5));
     });
     expect(instance.lastFrame() ?? "").toContain(
@@ -758,25 +761,11 @@ describe("<App /> integration", () => {
     );
   });
 
-  it("opens SessionSwitcher on left arrow and loads listSessions filtered by workspaceRoot", async () => {
+  it("opens the Agents view on left arrow without calling listSessions", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());
     store.setActiveSession("s-1");
-
-    const client = makeMockClient({
-      listSessions: vi.fn(async () => [
-        {
-          sessionId: "past-in",
-          cwd: "/workspace/app/packages/ui",
-          title: "In-workspace session",
-        },
-        {
-          sessionId: "past-out",
-          cwd: "/workspace/app-other",
-          title: "Other project session",
-        },
-      ]),
-    });
+    const client = makeMockClient();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -789,20 +778,17 @@ describe("<App /> integration", () => {
       );
     });
 
-    // Press Left Arrow on empty prompt to open SessionSwitcher
     await act(async () => {
       instance.stdin.write("\u001b[D");
     });
-    // Flush async listSessions() promise
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(client.listSessions).toHaveBeenCalledTimes(1);
+    expect(client.listSessions).not.toHaveBeenCalled();
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Open Sessions");
-    expect(frame).toContain("In-workspace session");
-    expect(frame).not.toContain("Other project session");
+    expect(frame).not.toContain("Resume Past Session");
     // Full-screen Home Screen replaces Header, PromptInput, and StatusLine
     expect(frame).not.toContain("Type a message to start");
     expect(frame).not.toContain("Model: Gemini 2.5 Pro");
@@ -819,6 +805,77 @@ describe("<App /> integration", () => {
     expect(returnedFrame).toContain("Type a message to start");
     expect(returnedFrame).toContain("Model: Gemini 2.5 Pro");
     expect(returnedFrame).toContain("Ctx: —");
+  });
+
+  it("/resume opens the picker, lists workspace sessions once, and a resumed session becomes active and listed in the Agents view", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      listSessions: vi.fn(async () => [
+        {
+          sessionId: "past-in",
+          cwd: "/workspace/app/packages/ui",
+          title: "In-workspace session",
+        },
+        {
+          sessionId: "past-out",
+          cwd: "/workspace/app-other",
+          title: "Other project session",
+        },
+      ]),
+      loadSession: vi.fn(async (sessionId: string, cwd: string) => {
+        store.upsertSession(makeSession({ sessionId, cwd, title: "In-workspace session" }));
+      }),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("/resume");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(client.listSessions).toHaveBeenCalledTimes(1);
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Resume Past Session");
+    expect(frame).toContain("In-workspace session");
+    expect(frame).not.toContain("Other project session");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(client.loadSession).toHaveBeenCalledWith(
+      "past-in",
+      "/workspace/app/packages/ui",
+    );
+    expect(store.getActiveSession()?.sessionId).toBe("past-in");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const agents = instance.lastFrame() ?? "";
+    expect(agents).toContain("Open Sessions");
+    expect(agents).toContain("In-workspace session");
+    expect(client.listSessions).toHaveBeenCalledTimes(1);
   });
 
   it("Ctrl+X in the switcher cancels the turn first, then closes and removes the session on a second press", async () => {
@@ -858,175 +915,6 @@ describe("<App /> integration", () => {
     expect(store.getSession("s-1")).toBeUndefined();
     expect(instance.lastFrame() ?? "").not.toContain("First");
     expect(instance.lastFrame() ?? "").toContain("Second");
-  });
-
-  it("immediately moves a closed session into Resume Past Session on 2nd Ctrl+X before listSessions reconciles (#34)", async () => {
-    function createDeferred<T>() {
-      let resolve!: (value: T) => void;
-      let reject!: (reason?: unknown) => void;
-      const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-      });
-      return { promise, resolve, reject };
-    }
-
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(makeSession({ sessionId: "s-1", title: "First" }));
-    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
-    store.setActiveSession("s-1");
-
-    const reconcileDeferred = createDeferred<
-      Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }>
-    >();
-    const listSessions = vi
-      .fn<AcpClientLike["listSessions"]>()
-      .mockResolvedValueOnce([
-        { sessionId: "past-old", cwd: "/workspace/app", title: "Older session" },
-      ])
-      .mockImplementationOnce(() => reconcileDeferred.promise);
-    const client = makeMockClient({ listSessions });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // 1st Ctrl+X cancels turn; 2nd Ctrl+X closes s-1.
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(client.closeSession).toHaveBeenCalledWith("s-1");
-    expect(listSessions).toHaveBeenCalledTimes(2);
-
-    // Before reconcileDeferred resolves, s-1 is already shown in Resume Past Session.
-    const immediateFrame = instance.lastFrame() ?? "";
-    const [openPart = "", pastPart = ""] = immediateFrame.split("Resume Past Session");
-    expect(openPart).not.toContain("First");
-    expect(openPart).toContain("Second");
-    expect(pastPart).toContain("First");
-    expect(pastPart).toContain("Older session");
-    expect(pastPart.indexOf("First")).toBeLessThan(pastPart.indexOf("Older session"));
-
-    // Once listSessions resolves, pastSessions reconciles with the authoritative list.
-    await act(async () => {
-      reconcileDeferred.resolve([
-        { sessionId: "past-old", cwd: "/workspace/app", title: "Older session" },
-        { sessionId: "s-1", cwd: "/workspace/app", title: "Server-reconciled First" },
-      ]);
-      await Promise.resolve();
-    });
-
-    const reconciledFrame = instance.lastFrame() ?? "";
-    const [, reconciledPast = ""] = reconciledFrame.split("Resume Past Session");
-    expect(reconciledPast).toContain("Server-reconciled First");
-    expect(reconciledPast).toContain("Older session");
-    expect(reconciledPast).not.toContain("First\n");
-    expect(reconciledPast.indexOf("Older session")).toBeLessThan(
-      reconciledPast.indexOf("Server-reconciled First"),
-    );
-  });
-
-  it("deduplicates closed sessions already in pastSessions and keeps optimistic entry if reconciliation fails (#34)", async () => {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
-    store.setActiveSession("s-2");
-
-    let rejectReconcile!: (error: unknown) => void;
-    const listSessions = vi
-      .fn<AcpClientLike["listSessions"]>()
-      .mockResolvedValueOnce([
-        { sessionId: "s-1", cwd: "/workspace/app", title: "Stale past First" },
-        { sessionId: "past-2", cwd: "/workspace/app", title: "Past Two" },
-      ])
-      .mockImplementationOnce(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectReconcile = reject;
-          }),
-      );
-    const client = makeMockClient({ listSessions });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // Simulate s-1 being open (untitled, with a first user prompt) while pastSessions
-    // already held an older entry for s-1.
-    await act(async () => {
-      store.upsertSession(
-        makeSession({
-          sessionId: "s-1",
-          title: undefined,
-          entries: [
-            {
-              id: "u-1",
-              role: "user",
-              text: "Debug cache invalidation",
-              toolCalls: [],
-              blocks: [],
-            },
-          ],
-        }),
-      );
-    });
-
-    // Select s-1 (2nd open session: index 1) and close it with 2x Ctrl+X.
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const immediateFrame = instance.lastFrame() ?? "";
-    const [, immediatePast = ""] = immediateFrame.split("Resume Past Session");
-    expect(immediatePast).toContain("Debug cache invalidation");
-    expect(immediatePast).not.toContain("Stale past First");
-    expect(immediatePast.match(/Debug cache invalidation/g)).toHaveLength(1);
-    expect(immediatePast).toContain("Past Two");
-
-    // If listSessions rejects during reconciliation, keep the optimistic entry and surface the error.
-    await act(async () => {
-      rejectReconcile(new Error("session/list timed out"));
-      await Promise.resolve();
-    });
-
-    const afterErrorFrame = instance.lastFrame() ?? "";
-    expect(afterErrorFrame).toContain("Failed to list sessions: session/list timed out");
-    const [, errorPast = ""] = afterErrorFrame.split("Resume Past Session");
-    expect(errorPast).toContain("Debug cache invalidation");
-    expect(errorPast).toContain("Past Two");
   });
 
   it("opens ConfigPicker on /model and calls client.setModel without sending a prompt", async () => {
@@ -1628,21 +1516,15 @@ describe("failed close recovery (#13)", () => {
     });
   });
 
-  it("does not leave Home stuck on 'Loading past sessions…' when closeSession rejects", async () => {
+  it("surfaces the error without listing sessions when closeSession rejects in the Agents view", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession({ sessionId: "s-1", title: "First" }));
     store.upsertSession(makeSession({ sessionId: "s-2", title: "Second" }));
     store.setActiveSession("s-1");
-    const listSessions = vi
-      .fn<AcpClientLike["listSessions"]>()
-      .mockImplementationOnce(() => new Promise(() => {})) // initial list never settles
-      .mockResolvedValue([
-        { sessionId: "p-1", cwd: "/workspace/app", title: "Zzz past one" },
-      ] as Awaited<ReturnType<AcpClientLike["listSessions"]>>);
     const closeSession = vi
       .fn<AcpClientLike["closeSession"]>()
       .mockRejectedValue(new Error("boom"));
-    const client = makeMockClient({ listSessions, closeSession });
+    const client = makeMockClient({ closeSession });
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -1650,19 +1532,8 @@ describe("failed close recovery (#13)", () => {
       );
     });
     await act(async () => {
-      instance.stdin.write("/resume zzz");
+      instance.stdin.write("\u001b[D");
     });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    for (const k of ["\u001b[A", "\u001b[A"]) {
-      await act(async () => {
-        instance.stdin.write(k); // move focus up to the first open session
-      });
-    }
     await act(async () => {
       instance.stdin.write("\u0018");
     });
@@ -1673,11 +1544,8 @@ describe("failed close recovery (#13)", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(closeSession).toHaveBeenCalledWith("s-1");
-    // A filter with no matches shows the loading placeholder only while loadingPast is true.
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).not.toContain("Loading past sessions");
-    expect(listSessions).toHaveBeenCalledTimes(2);
-    expect(frame).toContain("Zzz past one");
+    expect(client.listSessions).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Failed to close session: boom");
   });
 });
 

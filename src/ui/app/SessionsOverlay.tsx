@@ -7,40 +7,11 @@ import React, {
 } from "react";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
-import {
-  getFirstUserPrompt,
-  resolveSessionDisplayTitle,
-} from "../../store/session-title.js";
 import type { MascotState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
-import { SessionSwitcher, type PastSessionSummary } from "../SessionSwitcher.js";
-
-/**
- * Snapshot a closing session's resume metadata before removing it from `SessionStore`
- * so it can appear in `Resume Past Session` immediately before `session/list` resolves.
- */
-function buildOptimisticPastSession(
-  store: SessionStore,
-  sessionId: string,
-  workspaceRoot: string,
-): PastSessionSummary {
-  const closingSession = store.getSession(sessionId);
-  const firstPrompt = closingSession
-    ? getFirstUserPrompt(closingSession.entries)
-    : undefined;
-  const resolved = resolveSessionDisplayTitle({
-    sessionId,
-    title: closingSession?.title,
-    firstPrompt,
-  });
-  return {
-    sessionId,
-    cwd: closingSession?.cwd || workspaceRoot,
-    ...(resolved.isPlaceholder ? {} : { title: resolved.text }),
-    updatedAt: new Date().toISOString(),
-  };
-}
+import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
+import { SessionSwitcher } from "../SessionSwitcher.js";
 
 export interface SessionsOverlayProps {
   store: SessionStore;
@@ -50,7 +21,7 @@ export interface SessionsOverlayProps {
   mascotState: MascotState;
   columns: number;
   rows: number;
-  initialFocus?: "open" | "resume";
+  focus?: "open" | "resume";
   resumeFilter?: string;
   onClose: () => void;
   onError: (message: string) => void;
@@ -68,7 +39,7 @@ export function SessionsOverlay({
   mascotState,
   columns,
   rows,
-  initialFocus,
+  focus = "open",
   resumeFilter,
   onClose,
   onError,
@@ -131,11 +102,13 @@ export function SessionsOverlay({
 
   useEffect(() => {
     mountedRef.current = true;
-    void refreshPastSessions();
+    if (focus === "resume") {
+      void refreshPastSessions();
+    }
     return () => {
       mountedRef.current = false;
     };
-  }, [refreshPastSessions]);
+  }, [refreshPastSessions, focus]);
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -183,54 +156,42 @@ export function SessionsOverlay({
 
   const handleCloseSession = useCallback(
     (sessionId: string) => {
-      const optimisticEntry = buildOptimisticPastSession(
-        store,
-        sessionId,
-        workspaceRoot,
-      );
-      // closeSession captures the session state synchronously, so the entry can
-      // move from Open Sessions to Resume Past Session right away while
-      // session/close completes and session/list reconciles in the background.
+      // closeSession captures the session state synchronously, so the session can
+      // leave the Agents view right away while session/close completes.
       const closing = client.closeSession(sessionId);
       store.removeSession(sessionId);
-      listRequestSeqRef.current += 1;
-      setPastSessions((prev) => [
-        optimisticEntry,
-        ...prev.filter((item) => item.sessionId !== sessionId),
-      ]);
-      void closing
-        .then(() => {
-          if (mountedRef.current) {
-            void refreshPastSessions();
-          }
-        })
-        .catch((error) => {
-          if (mountedRef.current) {
-            // The seq bump above may have orphaned an in-flight list; reconcile it
-            // (refreshPastSessions also settles loadingPast).
-            void refreshPastSessions();
-          }
-          onError(`Failed to close session: ${errorMessage(error)}`);
-        });
+      void closing.catch((error) => {
+        onError(`Failed to close session: ${errorMessage(error)}`);
+      });
     },
-    [client, store, workspaceRoot, refreshPastSessions, onError],
+    [client, store, onError],
   );
+
+  if (focus === "resume") {
+    return (
+      <ResumePicker
+        pastSessions={pastSessions}
+        localMeta={localMeta}
+        filter={resumeFilter}
+        loading={loadingPast}
+        rows={rows}
+        columns={columns}
+        onResume={handleResumeSession}
+        onClose={onClose}
+      />
+    );
+  }
 
   return (
     <SessionSwitcher
       badges={badges}
       activeSessionId={activeSessionId}
-      pastSessions={pastSessions}
       localMeta={localMeta}
       mascotState={mascotState}
       columns={columns}
       rows={rows}
-      initialFocus={initialFocus}
-      resumeFilter={resumeFilter}
-      loadingPast={loadingPast}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
-      onResumeSession={handleResumeSession}
       onCancelSession={handleCancelSession}
       onCloseSession={handleCloseSession}
       onClose={onClose}
