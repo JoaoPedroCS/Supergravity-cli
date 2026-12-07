@@ -17,6 +17,17 @@ import type {
 /** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;
 
+const USER_BAR_BORDER = {
+  topLeft: "",
+  top: "",
+  topRight: "",
+  right: "",
+  bottomRight: "",
+  bottom: "",
+  bottomLeft: "",
+  left: "▌",
+};
+
 export interface ChatStreamProps {
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
@@ -469,17 +480,24 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
   isStreaming?: boolean;
   linkOptions: LinkRenderOptions;
 }): React.JSX.Element {
+  const { userBar } = useTheme();
   const displayText = stripChoices
     ? stripTrailingNumberedChoices(entry.text)
     : entry.text;
 
   if (entry.role === "user") {
     return (
-      <Box flexDirection="row" marginBottom={1} gap={1}>
-        <Text bold color="green">
-          &gt;
-        </Text>
-        <Text>{displayText}</Text>
+      <Box
+        borderStyle={USER_BAR_BORDER}
+        borderLeft={true}
+        borderTop={false}
+        borderRight={false}
+        borderBottom={false}
+        borderLeftColor={userBar}
+        paddingLeft={1}
+        marginBottom={1}
+      >
+        <Text bold>{displayText}</Text>
       </Box>
     );
   }

@@ -1,20 +1,29 @@
 import React, { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render } from "ink-testing-library";
-import { Box } from "ink";
-import { Header } from "../../src/ui/Header.js";
-import {
-  ChatStream,
-  stripTrailingNumberedChoices,
-} from "../../src/ui/ChatStream.js";
-import { StatusLine } from "../../src/ui/StatusLine.js";
-import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Force truecolor output on before Ink is imported.
+const savedTerm = process.env.TERM;
+process.env.FORCE_COLOR = "3";
+process.env.COLORTERM = "truecolor";
+process.env.TERM = "xterm-256color";
+delete process.env.NO_COLOR;
+
+const { cleanup, render } = await import("ink-testing-library");
+const { Box } = await import("ink");
+const { Header } = await import("../../src/ui/Header.js");
+const {
+  ChatStream,
+  stripTrailingNumberedChoices,
+} = await import("../../src/ui/ChatStream.js");
+const { StatusLine } = await import("../../src/ui/StatusLine.js");
+const { ThemeProvider } = await import("../../src/ui/theme.js");
+const { SessionStore } = await import("../../src/store/session-store.js");
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
@@ -1011,10 +1020,11 @@ describe("focused / detailed chat view and file icons", () => {
   it("detailed shows raw command and first 3 output lines; focused is one line", async () => {
     const entry: TranscriptEntry = { id: "t-e", role: "assistant", text: "", blocks: [], toolCalls: [execCall] };
     const detailed = await frame({ entries: [entry], chatDetail: "detailed" });
-    expect(detailed).toContain("ls -la");
-    expect(detailed).toMatch(/a\n[^\n]*b\n[^\n]*c/);
-    expect(detailed).not.toMatch(/\bd\b/);
-    expect(detailed).not.toContain("Command exited");
+    const stripAnsiDetailed = detailed.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(stripAnsiDetailed).toContain("ls -la");
+    expect(stripAnsiDetailed).toMatch(/a\n[^\n]*b\n[^\n]*c/);
+    expect(stripAnsiDetailed).not.toMatch(/\bd\b/);
+    expect(stripAnsiDetailed).not.toContain("Command exited");
     const focused = await frame({ entries: [entry], chatDetail: "focused" });
     expect(focused).toContain("List files");
     expect(focused).not.toContain("ls -la");
@@ -1046,6 +1056,194 @@ describe("focused / detailed chat view and file icons", () => {
     const off = await frame({ entries: [entry], workspaceRoot: "/ws", fileIcons: "off" });
     expect(off).toContain("a.py");
     expect(off).not.toContain("π");
+  });
+});
+
+describe("ChatStream user message accent bar", () => {
+  const stripAnsi = (s: string): string =>
+    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\]8;;[^\u0007]*\u0007/g, "");
+
+  afterEach(async () => {
+    delete process.env.NO_COLOR;
+    process.env.TERM = savedTerm ?? "xterm-256color";
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders single-line user message with ▌ (not >) and bold text while keeping ◆ and [system]", async () => {
+    const entries: TranscriptEntry[] = [
+      { id: "u1", role: "user", text: "Hello there", toolCalls: [], blocks: [] },
+      { id: "s1", role: "system", text: "System notice", toolCalls: [], blocks: [] },
+      assistantEntry({ id: "a1", role: "assistant", text: "Assistant reply", toolCalls: [] }),
+    ];
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn: null,
+          hideTrailingChoices: false,
+          workspaceRoot: "/ws",
+          hyperlinksEnabled: false,
+        }),
+      );
+    });
+
+    const raw = instance.lastFrame() ?? "";
+    const plain = stripAnsi(raw);
+    const userLine = plain.split("\n").find((l) => l.includes("Hello there")) ?? "";
+
+    expect(userLine).toMatch(/^▌\s+Hello there/);
+    expect(userLine).not.toContain(">");
+    expect(raw).toContain("\x1b[1mHello there\x1b[22m");
+    expect(plain).toContain("◆");
+    expect(plain).toContain("[system]");
+  });
+
+  it("shows ▌ on every rendered line of a multi-line paste and wrapped long message at 30 columns without overflow", async () => {
+    const pasteEntry: TranscriptEntry = {
+      id: "u-paste",
+      role: "user",
+      text: "line 1\nline 2\n[Image #1]",
+      toolCalls: [],
+      blocks: [],
+    };
+    const longEntry: TranscriptEntry = {
+      id: "u-long",
+      role: "user",
+      text: "This is a much longer user prompt that must wrap cleanly inside thirty columns",
+      toolCalls: [],
+      blocks: [],
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 30, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries: [pasteEntry, longEntry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+          }),
+        ),
+        { columns: 30, rows: 30 },
+      );
+    });
+
+    const plainLines = stripAnsi(instance.lastFrame() ?? "")
+      .split("\n")
+      .filter((l) => l.trim().length > 0);
+
+    expect(plainLines.length).toBeGreaterThanOrEqual(6);
+    for (const line of plainLines) {
+      expect(line.startsWith("▌ ")).toBe(true);
+      expect(Array.from(line).length).toBeLessThanOrEqual(30);
+    }
+    const joined = plainLines.join("\n");
+    expect(joined).toContain("line 1");
+    expect(joined).toContain("line 2");
+    expect(joined).toContain("[Image #1]");
+    expect(joined).toContain("thirty");
+    expect(joined).toContain("columns");
+  });
+
+  it("emits neon-red RGB ANSI on ▌ under truecolor and no color or background ANSI under colorMode='none'", async () => {
+    const entry: TranscriptEntry = {
+      id: "u-theme",
+      role: "user",
+      text: "Themed prompt",
+      toolCalls: [],
+      blocks: [],
+    };
+
+    let neonInst!: ReturnType<typeof render>;
+    await act(async () => {
+      neonInst = render(
+        React.createElement(
+          ThemeProvider,
+          { modelId: "gemini-4-neon", colorMode: "truecolor" },
+          React.createElement(ChatStream, {
+            entries: [entry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+          }),
+        ),
+      );
+    });
+    const neonFrame = neonInst.lastFrame() ?? "";
+    expect(neonFrame).toContain("\x1b[38;2;255;46;77m▌");
+    expect(neonFrame).not.toMatch(/\x1b\[(?:4[0-9]|48;|10[0-7])/);
+
+    process.env.NO_COLOR = "1";
+    let noneInst!: ReturnType<typeof render>;
+    await act(async () => {
+      noneInst = render(
+        React.createElement(
+          ThemeProvider,
+          { modelId: "gemini-4-neon", colorMode: "none" },
+          React.createElement(ChatStream, {
+            entries: [entry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+          }),
+        ),
+      );
+    });
+    const noneFrame = noneInst.lastFrame() ?? "";
+    expect(stripAnsi(noneFrame)).toContain("▌ Themed prompt");
+    expect(noneFrame).not.toMatch(/\x1b\[(?:3[0-9]|4[0-9]|9[0-7]|10[0-7]|38;|48;)/);
+  });
+
+  it("renders resumed history user entries identically to live user turns", async () => {
+    const liveStore = new SessionStore();
+    liveStore.upsertSession(makeSession({ sessionId: "s-live" }));
+    liveStore.beginTurn("s-live", "Resume check\nsecond line");
+
+    const resumedStore = new SessionStore();
+    resumedStore.upsertSession(makeSession({ sessionId: "s-resumed" }));
+    resumedStore.applySessionUpdate("s-resumed", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Resume check\nsecond line" },
+    });
+
+    const liveEntries = liveStore.getSession("s-live")!.entries.filter((e) => e.role === "user");
+    const resumedEntries = [resumedStore.getSession("s-resumed")!.activeTurn!];
+
+    const renderEntries = async (entries: TranscriptEntry[]) => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(
+            ThemeProvider,
+            { modelId: "gemini-4-neon", colorMode: "truecolor" },
+            React.createElement(ChatStream, {
+              entries,
+              activeTurn: null,
+              hideTrailingChoices: false,
+              workspaceRoot: "/ws",
+              hyperlinksEnabled: false,
+            }),
+          ),
+        );
+      });
+      return inst.lastFrame() ?? "";
+    };
+
+    const liveFrame = await renderEntries(liveEntries);
+    const resumedFrame = await renderEntries(resumedEntries);
+    expect(resumedFrame).toBe(liveFrame);
+    expect(stripAnsi(resumedFrame)).toContain("▌ Resume check");
+    expect(stripAnsi(resumedFrame)).toContain("▌ second line");
   });
 });
 
