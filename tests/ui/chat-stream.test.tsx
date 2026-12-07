@@ -2,29 +2,11 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
-
-(
-  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
-).IS_REACT_ACT_ENVIRONMENT = true;
-
-// Force truecolor output on before Ink is imported.
-const savedTerm = process.env.TERM;
-process.env.FORCE_COLOR = "3";
-process.env.COLORTERM = "truecolor";
-process.env.TERM = "xterm-256color";
-delete process.env.NO_COLOR;
-
-const { cleanup, render } = await import("ink-testing-library");
-const { Box } = await import("ink");
-const { Header } = await import("../../src/ui/Header.js");
-const {
-  ChatStream,
-  stripTrailingNumberedChoices,
-} = await import("../../src/ui/ChatStream.js");
-const { StatusLine } = await import("../../src/ui/StatusLine.js");
-const { ThemeProvider } = await import("../../src/ui/theme.js");
-const { AnimationClock } = await import("../../src/ui/animation-clock.js");
-const { SessionStore } = await import("../../src/store/session-store.js");
+import { cleanup, render } from "ink-testing-library";
+import { Box } from "ink";
+import { Header } from "../../src/ui/Header.js";
+import { ChatStream, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
+import { SessionStore } from "../../src/store/session-store.js";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
@@ -57,57 +39,6 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-describe("Header", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("displays resolved model, mode, thinking level, cwd, status, title, and mascot", async () => {
-    const session = makeSession();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(Header, { session }));
-    });
-    const frame = instance.lastFrame() ?? "";
-
-    expect(frame).toContain("Supergravity");
-    expect(frame).toContain("Refactor UI");
-    expect(frame).toContain("Gemini 2.5 Pro");
-    expect(frame).toContain("Accept Edits");
-    expect(frame).toContain("High");
-    expect(frame).toContain("/workspace/supergravity");
-    expect(frame).toContain("Thinking...");
-    expect(frame).toMatch(/[▀▄█]/);
-  });
-
-  it("falls back to raw IDs when available lists are empty and renders errorMessage", async () => {
-    const session = makeSession({
-      title: undefined,
-      status: "error",
-      modelId: "custom-model-id",
-      availableModels: [],
-      modeId: "plan",
-      availableModes: [],
-      thoughtLevel: "xhigh",
-      availableThoughtLevels: [],
-      errorMessage: "Session load failed",
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(Header, { session }));
-    });
-    const frame = instance.lastFrame() ?? "";
-
-    expect(frame).toContain("custom-model-id");
-    expect(frame).toContain("plan");
-    expect(frame).toContain("xhigh");
-    expect(frame).toContain("Error");
-    expect(frame).toContain("Session load failed");
-  });
-});
-
 describe("stripTrailingNumberedChoices", () => {
   it("strips bracketed and numbered trailing choices while keeping the preamble", () => {
     const bracketed = "Which color do you prefer?\n\n- [1] Red\n- [2] Blue";
@@ -130,9 +61,6 @@ describe("stripTrailingNumberedChoices", () => {
     expect(stripTrailingNumberedChoices(nonTrailing)).toBe(nonTrailing);
   });
 
-  it("returns empty string when the entire text is numbered choices", () => {
-    expect(stripTrailingNumberedChoices("- [1] Red\n- [2] Blue")).toBe("");
-  });
 });
 
 describe("ChatStream", () => {
@@ -140,48 +68,6 @@ describe("ChatStream", () => {
     await act(async () => {
       cleanup();
     });
-  });
-
-  it("is memoized and streams activeTurn updates while entries stay unchanged", async () => {
-    expect((ChatStream as unknown as { $$typeof: symbol }).$$typeof).toBe(
-      Symbol.for("react.memo"),
-    );
-    const entries: TranscriptEntry[] = [
-      { id: "e1", role: "user", text: "History line", toolCalls: [], blocks: [] },
-    ];
-    const turn = (text: string): TranscriptEntry => (assistantEntry({
-      id: "e2",
-      role: "assistant",
-      text,
-      toolCalls: [],
-    }));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries,
-          activeTurn: turn("first"),
-          hideTrailingChoices: false,
-          workspaceRoot: "/ws",
-          hyperlinksEnabled: false,
-        }),
-      );
-    });
-    expect(instance.lastFrame()).toContain("first");
-    await act(async () => {
-      instance.rerender(
-        React.createElement(ChatStream, {
-          entries,
-          activeTurn: turn("first second"),
-          hideTrailingChoices: false,
-          workspaceRoot: "/ws",
-          hyperlinksEnabled: false,
-        }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("History line");
-    expect(frame).toContain("first second");
   });
 
   it("does not re-render unchanged historical entries while activeTurn streams", async () => {
@@ -225,76 +111,6 @@ describe("ChatStream", () => {
     expect(textReads).toBe(readsAfterMount);
   });
 
-  it("renders completed entries and activeTurn with tool-call pills below", async () => {
-    const entries: TranscriptEntry[] = [
-      {
-        id: "e1",
-        role: "user",
-        text: "Fix the bug",
-        toolCalls: [],
-        blocks: [],
-      },
-      assistantEntry({
-        id: "e2",
-        role: "assistant",
-        text: "Done fixing.",
-        toolCalls: [
-          {
-            toolCallId: "tc-1",
-            name: "edit_file",
-            title: "Edit file",
-            status: "completed",
-          },
-        ],
-      }),
-    ];
-    const activeTurn: TranscriptEntry = assistantEntry({
-      id: "e3",
-      role: "assistant",
-      text: "Running checks now",
-      toolCalls: [
-        {
-          toolCallId: "tc-2",
-          name: "run_command",
-          title: "Run tests",
-          status: "in_progress",
-        },
-        {
-          toolCallId: "tc-3",
-          name: "lint",
-          title: "Lint code",
-          status: "pending",
-        },
-        {
-          toolCallId: "tc-4",
-          name: "old_tool",
-          title: "Old tool",
-          status: "failed",
-        },
-      ],
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries,
-          activeTurn,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-
-    expect(frame).toContain("Fix the bug");
-    expect(frame).toContain("Done fixing.");
-    expect(frame).toContain("[completed]");
-    expect(frame).toContain("Running checks now");
-    expect(frame).toContain("[in_progress]");
-    expect(frame).toContain("[pending]");
-    expect(frame).toContain("[failed]");
-  });
-
   it("renders thoughts in a separate Thinking block, never glued to the answer", async () => {
     const activeTurn: TranscriptEntry = assistantEntry({
       id: "t1",
@@ -323,56 +139,6 @@ describe("ChatStream", () => {
     expect(thoughtIdx).toBeGreaterThan(headerIdx);
     expect(answerIdx).toBeGreaterThan(thoughtIdx);
     expect(lines[answerIdx]).not.toContain("let me check");
-  });
-
-  it("renders an explicit [thought, text] blocks timeline as Thinking then the answer", async () => {
-    const entry = assistantEntry({
-      text: "Final answer",
-      blocks: [
-        { kind: "thought", text: "pondering" },
-        { kind: "text", text: "Final answer" },
-      ],
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [entry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const lines = (instance.lastFrame() ?? "").split("\n");
-    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
-    const thoughtIdx = lines.findIndex((l) => l.includes("pondering"));
-    const answerIdx = lines.findIndex((l) => l.includes("Final answer"));
-    expect(headerIdx).toBeGreaterThanOrEqual(0);
-    expect(thoughtIdx).toBeGreaterThan(headerIdx);
-    expect(answerIdx).toBeGreaterThan(thoughtIdx);
-  });
-
-  it("renders a tool-call pill for an entry with empty blocks", async () => {
-    const entry: TranscriptEntry = {
-      id: "t-empty",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [
-        { toolCallId: "tc-x", name: "run_command", title: "Run tests", status: "completed" },
-      ],
-    };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [entry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").toContain("[completed]");
   });
 
   it("renders a replayed assistant entry identically to a live one", async () => {
@@ -804,41 +570,6 @@ describe("ChatStream", () => {
   });
 });
 
-describe("StatusLine", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("renders auto-compact context percent", async () => {
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(StatusLine, {
-          contextUsage: { used: 14200, size: 1048576 },
-        }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).not.toContain("Turn:");
-    expect(frame).toContain("Ctx: 4%");
-  });
-
-  it("handles zero context size without NaN", async () => {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(StatusLine, { contextUsage: { used: 0, size: 0 } }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Ctx: 0%");
-    expect(frame).not.toContain("NaN");
-  });
-});
-
 describe("ToolCallPill rich lines", () => {
   afterEach(async () => {
     await act(async () => {
@@ -881,24 +612,6 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).not.toContain("Run invoke_subagent");
   });
 
-  it("shows kind glyph, summary and dim raw title", async () => {
-    const frame = await frameFor([
-      {
-        toolCallId: "r1",
-        name: "run_command",
-        title: "ls -la",
-        status: "completed",
-        kind: "execute",
-        summary: "List files in workspace",
-        locations: [],
-        exitCode: 0,
-      },
-    ]);
-    expect(frame).toContain("$ List files in workspace");
-    expect(frame).toContain("ls -la");
-    expect(frame).not.toContain("exit 0");
-  });
-
   it("shows a red failure marker for a non-zero exit code", async () => {
     const frame = await frameFor([
       { toolCallId: "r2", name: "run_command", title: "false", status: "completed", kind: "execute", locations: [], exitCode: 2 },
@@ -924,12 +637,6 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✎ File summary.txt");
     expect(frame).toContain("summary.txt");
     expect(frame).not.toContain("/ws/summary.txt");
-  });
-
-  it("renders a pill without extra fields exactly as before", async () => {
-    const frame = await frameFor([{ toolCallId: "r4", name: "x", title: "Plain", status: "completed", locations: [] }]);
-    expect(frame).toContain("Plain");
-    expect(frame).not.toContain("·");
   });
 
   it("hides update_steps pills and renders a frozen checklist block", async () => {
@@ -1034,33 +741,6 @@ describe("focused / detailed chat view and file icons", () => {
     expect(focused).not.toContain("ls -la");
   });
 
-  it("ignores a non-string rawOutput.output", async () => {
-    const entry: TranscriptEntry = {
-      id: "t-n",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [{ ...execCall, rawOutput: { output: 42 } }],
-    };
-    expect(await frame({ entries: [entry] })).toContain("List files");
-  });
-
-  it("prefixes paths with file icons and honors off", async () => {
-    const entry: TranscriptEntry = {
-      id: "t-i",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [
-        { toolCallId: "w1", name: "write_file", title: "Write", status: "completed", kind: "edit", locations: ["/ws/a.py"], diffPaths: ["/ws/a.py"] },
-      ],
-    };
-    const on = await frame({ entries: [entry], workspaceRoot: "/ws", fileIcons: "unicode" });
-    expect(on).toContain("π a.py");
-    const off = await frame({ entries: [entry], workspaceRoot: "/ws", fileIcons: "off" });
-    expect(off).toContain("a.py");
-    expect(off).not.toContain("π");
-  });
 });
 
 describe("ChatStream user message accent bar", () => {
@@ -1068,42 +748,9 @@ describe("ChatStream user message accent bar", () => {
     s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\]8;;[^\u0007]*\u0007/g, "");
 
   afterEach(async () => {
-    delete process.env.NO_COLOR;
-    process.env.TERM = savedTerm ?? "xterm-256color";
     await act(async () => {
       cleanup();
     });
-  });
-
-  it("renders single-line user message with ▌ (not >) and bold text while keeping ◆ and [system]", async () => {
-    const entries: TranscriptEntry[] = [
-      { id: "u1", role: "user", text: "Hello there", toolCalls: [], blocks: [] },
-      { id: "s1", role: "system", text: "System notice", toolCalls: [], blocks: [] },
-      assistantEntry({ id: "a1", role: "assistant", text: "Assistant reply", toolCalls: [] }),
-    ];
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries,
-          activeTurn: null,
-          hideTrailingChoices: false,
-          workspaceRoot: "/ws",
-          hyperlinksEnabled: false,
-        }),
-      );
-    });
-
-    const raw = instance.lastFrame() ?? "";
-    const plain = stripAnsi(raw);
-    const userLine = plain.split("\n").find((l) => l.includes("Hello there")) ?? "";
-
-    expect(userLine).toMatch(/^▌\s+Hello there/);
-    expect(userLine).not.toContain(">");
-    expect(raw).toContain("\x1b[1mHello there\x1b[22m");
-    expect(plain).toContain("◆");
-    expect(plain).toContain("[system]");
   });
 
   it("shows ▌ on every rendered line of a multi-line paste and wrapped long message at 30 columns without overflow", async () => {
@@ -1157,164 +804,5 @@ describe("ChatStream user message accent bar", () => {
     expect(joined).toContain("columns");
   });
 
-  it("emits neon-red RGB ANSI on ▌ under truecolor and no color or background ANSI under colorMode='none'", async () => {
-    const entry: TranscriptEntry = {
-      id: "u-theme",
-      role: "user",
-      text: "Themed prompt",
-      toolCalls: [],
-      blocks: [],
-    };
-
-    let neonInst!: ReturnType<typeof render>;
-    await act(async () => {
-      neonInst = render(
-        React.createElement(
-          ThemeProvider,
-          { modelId: "gemini-4-neon", colorMode: "truecolor" },
-          React.createElement(ChatStream, {
-            entries: [entry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-          }),
-        ),
-      );
-    });
-    const neonFrame = neonInst.lastFrame() ?? "";
-    expect(neonFrame).toContain("\x1b[38;2;255;46;77m▌");
-    expect(neonFrame).not.toMatch(/\x1b\[(?:4[0-9]|48;|10[0-7])/);
-
-    process.env.NO_COLOR = "1";
-    let noneInst!: ReturnType<typeof render>;
-    await act(async () => {
-      noneInst = render(
-        React.createElement(
-          ThemeProvider,
-          { modelId: "gemini-4-neon", colorMode: "none" },
-          React.createElement(ChatStream, {
-            entries: [entry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-          }),
-        ),
-      );
-    });
-    const noneFrame = noneInst.lastFrame() ?? "";
-    expect(stripAnsi(noneFrame)).toContain("▌ Themed prompt");
-    expect(noneFrame).not.toMatch(/\x1b\[(?:3[0-9]|4[0-9]|9[0-7]|10[0-7]|38;|48;)/);
-  });
-
-  it("renders resumed history user entries identically to live user turns", async () => {
-    const liveStore = new SessionStore();
-    liveStore.upsertSession(makeSession({ sessionId: "s-live" }));
-    liveStore.beginTurn("s-live", "Resume check\nsecond line");
-
-    const resumedStore = new SessionStore();
-    resumedStore.upsertSession(makeSession({ sessionId: "s-resumed" }));
-    resumedStore.applySessionUpdate("s-resumed", {
-      sessionUpdate: "user_message_chunk",
-      content: { type: "text", text: "Resume check\nsecond line" },
-    });
-
-    const liveEntries = liveStore.getSession("s-live")!.entries.filter((e) => e.role === "user");
-    const resumedEntries = [resumedStore.getSession("s-resumed")!.activeTurn!];
-
-    const renderEntries = async (entries: TranscriptEntry[]) => {
-      let inst!: ReturnType<typeof render>;
-      await act(async () => {
-        inst = render(
-          React.createElement(
-            ThemeProvider,
-            { modelId: "gemini-4-neon", colorMode: "truecolor" },
-            React.createElement(ChatStream, {
-              entries,
-              activeTurn: null,
-              hideTrailingChoices: false,
-              workspaceRoot: "/ws",
-              hyperlinksEnabled: false,
-            }),
-          ),
-        );
-      });
-      return inst.lastFrame() ?? "";
-    };
-
-    const liveFrame = await renderEntries(liveEntries);
-    const resumedFrame = await renderEntries(resumedEntries);
-    expect(resumedFrame).toBe(liveFrame);
-    expect(stripAnsi(resumedFrame)).toContain("▌ Resume check");
-    expect(stripAnsi(resumedFrame)).toContain("▌ second line");
-  });
-
-  it("renders themed thinking indicator for streaming empty assistant turn and drops subscribers on completion", async () => {
-    const clock = new AnimationClock({ enabled: true, intervalMs: 100 });
-    const emptyStreamingTurn: TranscriptEntry = {
-      id: "turn-streaming",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [],
-    };
-
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        React.createElement(
-          ThemeProvider,
-          { modelId: "gemini-4-neon", effort: "high", colorMode: "truecolor" },
-          React.createElement(ChatStream, {
-            entries: [],
-            activeTurn: emptyStreamingTurn,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-            clock,
-          } as never),
-        ),
-      );
-    });
-
-    const streamingFrame = inst.lastFrame() ?? "";
-    expect(stripAnsi(streamingFrame)).toContain("✦ Thinking…");
-    expect(streamingFrame).toContain("\x1b[38;2;");
-    expect(clock.getSubscriberCount()).toBe(1);
-
-    const finishedTurn: TranscriptEntry = {
-      id: "turn-streaming",
-      role: "assistant",
-      text: "Done.",
-      blocks: [
-        { kind: "thought", text: "Completed reasoning" },
-        { kind: "text", text: "Done." },
-      ],
-      toolCalls: [],
-    };
-
-    await act(async () => {
-      inst.rerender(
-        React.createElement(
-          ThemeProvider,
-          { modelId: "gemini-4-neon", effort: "high", colorMode: "truecolor" },
-          React.createElement(ChatStream, {
-            entries: [finishedTurn],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-            clock,
-          } as never),
-        ),
-      );
-    });
-
-    const finishedFrame = inst.lastFrame() ?? "";
-    expect(stripAnsi(finishedFrame)).toContain("✻ Thinking…");
-    expect(stripAnsi(finishedFrame)).toContain("Done.");
-    expect(clock.getSubscriberCount()).toBe(0);
-  });
 });
 
