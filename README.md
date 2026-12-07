@@ -27,9 +27,10 @@ sgy --version
 
 ## Features
 
-- ACP client for the unmodified `agy acp`: keyboard-first pickers and approvals, parallel background sessions, token and context visibility, and images.
-- Permissions mode bar under the prompt; press `Shift+Tab` to cycle modes. It uses `session/set_config_option`, so nothing is added to your prompts.
-- `/quota` and `/usage` show **% used** for Gemini and Claude/GPT, and a compact segment appears in the status line. This needs `agy` 1.5.22 or newer and uses only the first-party `agy usage --json`. It never reads agy credentials or tokens. `/quota off` turns it off.
+- Keyboard-first pickers (`/model`, `/effort`, `/mode`), approvals and `ask_question` answers. Nothing is added to your prompts.
+- Parallel background sessions, with an Agents view on `←`, plus `/resume`, `/fork` and `/add-dir`.
+- Token, context (`/context`) and account quota (`/usage`) visibility. Quota uses only `agy usage --json` (agy 1.5.22+) and never reads agy credentials. `/quota off` turns it off.
+- Image paste (Ctrl+V or a pasted path), `@` file mentions, and a permission-mode bar (`Shift+Tab`).
 
 ## State directory
 

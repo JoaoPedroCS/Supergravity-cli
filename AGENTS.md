@@ -1,104 +1,93 @@
 # AGENTS.md — Supergravity
 
-A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli`, binaries `sgy` and `supergravity-cli`, formerly Anti-Friction). It is an ACP client for Google's **unmodified** `agy acp`, talking over stdin/stdout JSON-RPC.
+Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerly Anti-Friction) is a Claude Code-style TUI in React 19, Ink 8 and TypeScript 7 (ESM). It is an ACP client for Google's **unmodified** `agy acp`, using JSON-RPC over stdin/stdout.
 
-## Read first
-- `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, and decisions.
-- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap: the shipped batches and the agy watch list (no batch is scheduled).
-- `docs/superpowers/plans/BUGS_OPEN.md` lists known bugs to fix next.
-- `docs/superpowers/plans/FUTURE_IDEAS.md` collects unscheduled ideas; move one into `ROADMAP.md` when it is picked up.
-- `docs/superpowers/plans/BUGS_FIXED.md` is the history of fixes, with commits.
-- `docs/superpowers/plans/UNSUPPORTED_COMMANDS.md` lists commands intentionally unsupported due to ACP/policy boundaries.
+## Docs (`docs/`)
+| File | Read when |
+|---|---|
+| `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. |
+| `BUGS_OPEN.md` | You pick up work. |
+| `ROADMAP.md` | You plan work: the status, the shipped batches and the agy watch list. |
+| `FUTURE_IDEAS.md` | You look for unscheduled ideas. When you pick one up, move it into `ROADMAP.md`. |
+| `UNSUPPORTED_COMMANDS.md` | Someone asks for a command or feature that is excluded by ACP or by policy. |
+| `BUGS_FIXED.md` | You need the history of fixes, with commits. |
 
-When you fix a bug, move it from OPEN to FIXED with its commit. When you change a behavior or decision, update PROJECT_SCOPE.md.
+When you fix a bug, move it from OPEN to FIXED with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
 ## Commands
-- `npm test` — vitest, full suite
-- `npx tsc --noEmit` — typecheck `src/`
-- `npm run typecheck` — typecheck `src/` and `tests/` (`tsconfig.test.json`); keep it at 0 errors
-- `npm run build` — `src/` → `dist/`
-- `npm run dev` — run from source (tsx)
-- `npm start` — run `dist/cli.js`
-  - Flags: `--isolated` (`--process-per-session`), `--debug`, `--no-mouse`
-- `npm run generate:mascot` — regenerate `src/mascot/sprites.generated.ts` from `Mascot-look/genie_34x48.png` (full sprite) and `Mascot-look/genie_18x26.png` (small sprite)
+- `npm test`: runs the vitest suite.
+- `npm run typecheck`: typechecks `src/` and `tests/`. Keep it at 0 errors. `npx tsc --noEmit` checks `src/` only.
+- `npm run build`: compiles `src/` to `dist/`.
+- `npm run dev`: runs from source. `npm start` runs `dist/cli.js`.
+  - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`.
+- `npm run generate:mascot`: regenerates `src/mascot/sprites.generated.ts` from `Mascot-look/genie_34x48.png` and `genie_18x26.png`.
 
 ## Map
-- **`src/cli.ts`:** flags, the agy version/auth gate, signal and exit handling, terminal restore.
+- **`src/cli.ts`:** flags, the agy version/auth gate, signals, exit codes and terminal restore.
 - **`src/acp/`:**
-  - `client.ts`: `AcpClient` (parallel turns, crash recovery, shutdown, image capability). At 985 lines: put new client logic in `session-lifecycle.ts`, not here.
-  - `session-lifecycle.ts`: session lifecycle helpers (reload, fork, resume with `additionalDirectories`).
-  - `agent-info.ts`: `parseInitializeResponse` / `AgentInfo` (capabilities, agy version, login methods) and the plan-tier parser.
-  - `remote-control.ts`: `agy remote-control start|status|stop` via `runAgyCommand` plus the status parser.
-  - `quota.ts`: `QuotaManager`, runs `agy usage --json`.
-  - `session-config.ts`: the single ACP session-config parser.
-  - `usage.ts`: single usage normalization.
+  - `client.ts`: `AcpClient` (parallel turns, crash recovery, shutdown). It is close to the 1000-line cap, so put new client logic in `session-lifecycle.ts` (reload, fork, resume).
+  - `agent-info.ts`: `initialize` parsing and plan tier.
+  - `session-config.ts`, `usage.ts`: the single config and usage parsers.
+  - `quota.ts`: `agy usage --json`.
+  - `remote-control.ts`: `agy remote-control`.
   - `agy-command.ts`: bounded `runAgyCommand`.
-  - `agy-process.ts`: agy child-process spawn/lifecycle.
-  - `startup-errors.ts`: shared startup error mapping.
-  - `debug-log.ts`, `workspace.ts`.
+  - `agy-process.ts`, `startup-errors.ts`, `debug-log.ts`, `workspace.ts`.
 - **`src/store/`:**
-  - `session-store.ts`: external store, turn timeline, badges.
-  - `local-session-meta.ts`: `sessions.json`.
-  - `session-title.ts`.
-  - `session-updates.ts`: `SESSION_UPDATE_HANDLERS` table.
-  - `ask-question.ts`: shared `ask_question` helpers.
-  - `atomic-file.ts`: atomic `0o600` file writes.
-  - `state-dir.ts`: `supergravity/` state dir, one-time migration from `anti-friction/`.
-  - `local-config.ts`: `config.json` (`quotaEnabled`, `defaultEffort`, `stickyHeader`, `autoCompactOverride`).
-  - `auto-compact.ts`: parsing and window resolution for `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
-  - `tool-call-model.ts`: one parsed tool-call model (kind, summary, paths, exit code, subagent role).
-  - `task-steps.ts`: `update_steps` checklist parsing.
-  - `local-stats.ts`: policy-safe append-only `stats.jsonl` store and measured effort multiplier.
+  - `session-store.ts`: the external store, turn timeline and badges.
+  - `session-updates.ts`: the `SESSION_UPDATE_HANDLERS` table.
+  - `tool-call-model.ts`, `task-steps.ts`: parsed tool calls and `update_steps` checklists.
+  - State-dir files, all written atomically with mode 0600:
+    - `local-config.ts`: `config.json`.
+    - `local-session-meta.ts`: `sessions.json`.
+    - `local-stats.ts`: `stats.jsonl`.
+    - `state-dir.ts`, `atomic-file.ts`.
+  - `auto-compact.ts`, `ask-question.ts`, `session-title.ts`.
 - **`src/ui/`:**
-  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, `use-ctrl-c-exit.ts`, `use-layout-budget.ts`, `use-quota-after-turn.ts`, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`, `use-agents-draft.ts` for the Agents-view prompt draft, `use-new-session-defaults.ts` for in-memory model/effort defaults, `use-prompt-queue.ts` for per-session prompts queued during a turn), `PromptInput.tsx` (editing, grouped slash menu, `@` mentions, image chips), and `PromptDropdown.tsx` (shared height-aware windowed fuzzy dropdown).
-  - `ChatStream.tsx`, `ThinkingIndicator.tsx` (themed animated thinking indicator), `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `EffortShimmer.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx` (tab shell) with `settings/` (`StatusTab.tsx`, `ConfigTab.tsx`, `UsageTab.tsx`, `StatsTab.tsx`, `heatmap.ts`, `outer-layout.ts`, `use-config-tab.ts`).
-  - `ResumePicker.tsx` (`/resume`), `CopyPicker.tsx` + `copy-targets.ts` (`/copy`), `InitConfirm.tsx` (`/init` `AGENTS.md` overwrite confirmation), `SessionLabel.tsx` (colored session pill), `new-session.ts` (new session plus defaults), `LogoutConfirm.tsx` (`/logout` y/N), `ActivityDock.tsx` (pinned dock above the prompt) with `TaskChecklist.tsx` and `SubagentStrip.tsx`, `QueuedPrompts.tsx` (queued prompts pinned above the prompt), `file-icons.ts`.
-  - `theme.ts`: per-model dynamic theme engine with effort-intensity scaling, `NO_COLOR`/fallback modes, `<ThemeProvider />` and `useTheme()`.
-  - `animation-clock.ts`: single shared auto-stopping `AnimationClock` and `useAnimationTick()`.
-  - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
-  - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.
-  - `fit-layout.ts` (shared `fitLayout`), `token-format.ts`, `effort-catalog.ts`, `slash-commands.ts`, `slash-menu-layout.ts`, `terminal.ts`.
-- **`src/domain/models.ts`:** model and effort domain rules.
-- **`src/util/`:** `guards.ts`, `semver.ts`, `fuzzy.ts` (case-insensitive fuzzy subsequence matcher/scorer) shared helpers.
-- **`src/input/`:** `clipboard.ts` (`wl-paste`/`wl-copy`, `xclip`), `image-path.ts` (pasted paths), `workspace-files.ts` (`.gitignore`-aware file/folder indexer and `@` mention helpers).
-- **`src/mascot/`:** `Mascot.tsx` (flowing-gas animation while working and on click) and the generated sprites.
+  - `App.tsx`: root wiring. Its hooks live in `app/`:
+    - `overlay.ts`: the single `Overlay` value.
+    - `slash-dispatch.ts`: the slash handler table.
+    - `use-layout-budget.ts`: row budgeting.
+    - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
+  - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
+  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `ModeBar.tsx`, `ActivityDock.tsx`.
+  - `SessionSwitcher.tsx`: the Agents view.
+  - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
+  - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer.
+- **`src/domain/models.ts`:** model and effort rules.
+- **`src/util/`:** guards, semver, fuzzy match.
+- **`src/input/`:** clipboard, pasted image paths, workspace file index.
+- **`src/mascot/`:** the genie and its generated sprites.
 
 ## Layering
-- `ui → store/acp → domain/util`: lower layers never import from `ui`, and `domain/util` import nothing above them.
-- Every `src` file stays under 1000 lines (largest now: `client.ts` at 985 and `ModelPicker.tsx`).
+- `ui → store/acp → domain/util`. Lower layers never import from `ui`.
+- Every `src` file stays under 1000 lines.
 
 ## Invariants (never break)
 - **No added capabilities:** `clientCapabilities: {}`.
-- **No prompt overhead:**
-  - Never add wrapper text to prompts, `ask_question` answers or picker changes.
-  - Pickers use `session/set_model` / `session/set_config_option`.
-- **Slash commands:** text starting with `/` reaches agy only if agy advertised that command. Otherwise it is handled locally or shown as "Unknown command".
+- **No prompt overhead:** never add wrapper text to prompts, `ask_question` answers or picker changes. Pickers use `session/set_model` and `session/set_config_option`.
+- **Slash commands:** text starting with `/` reaches agy only if agy advertised that command. Anything else is handled locally or shown as "Unknown command".
 - **Parallel sessions:** never serialize sessions behind a global lock.
-- **History:**
-  - Never delete agy's disk history.
-  - Crash recovery never reloads closed sessions.
-- **Quota is policy-safe:** use only `agy usage --json` (agy 1.5.22+) and `agy remote-control start|status|stop` (64 KiB output cap, fail on overflow, one in-flight call per subcommand) with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`. Never read agy tokens, the keyring or `~/.gemini/antigravity*`. 30 s timeout, 1 MiB cap, one in-flight probe, 5-min background cadence (1-min floor after a turn), `/quota off` opt-out.
-- **Debug log:** off by default. When on, it goes in the XDG state dir `supergravity/` (`SUPERGRAVITY_DEBUG=1`; `ANTI_FRICTION_DEBUG` is a legacy fallback), created 0600 with `O_EXCL`.
-- **Terminal restore:** every exit path restores the terminal:
-  - primary screen
-  - cursor
-  - auto-wrap
-  - mouse reporting
-- **Exit codes:** Ctrl+C → 130 (double press), SIGTERM → 143.
+- **History:** never delete agy's disk history. Crash recovery never reloads closed sessions.
+- **Policy-safe agy access:**
+  - Only the first-party subcommands `agy usage --json` (agy 1.5.22+) and `agy remote-control start|status|stop`.
+  - Run them with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`, with timeouts and output caps, and one call in flight per subcommand.
+  - Never read agy tokens, the keyring or `~/.gemini/antigravity*`.
+  - `/quota off` turns quota polling off. The limits are in `PROJECT_SCOPE.md`.
+- **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`.
+- **Terminal restore:** every exit path restores the primary screen, the cursor, auto-wrap and mouse reporting.
+- **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143.
 - **Permission modal:** never truncates what is being approved.
 
 ## Tests
-- 20 files mirroring the layers: `tests/{acp,store,input,ui,e2e}`. Add a test to the existing file for its area; don't start a new file per component.
-- **Spine:** `tests/helpers/fake-agy.ts` (`FakeAgyServer`, `createConnectedClient`) runs the real `AcpClient` over NDJSON streams and records `invariantErrors` (non-empty `clientCapabilities`, an unadvertised slash command reaching `session/prompt`, an image sent without `promptCapabilities.image`). Every test that uses it asserts `server.invariantErrors` is empty.
-  - `tests/acp/protocol.test.ts`: wire fidelity, parallel sessions, crash recovery, persistence across processes.
-  - `tests/e2e/tui-acp.test.tsx`: real `<App />` over the real client.
-  - `tests/e2e/cli-process.test.ts`: spawns `src/cli.ts` with `tests/helpers/fake-agy-bin.mjs` on `PATH` (exit codes, terminal restore, startup gates).
-- Test UI behavior through the fake agy rather than a hand-written `AcpClientLike` mock. Never `vi.mock("ink")` to spy on props; assert on the rendered frame or on the JSON-RPC frames agy receives.
-- `tests/helpers/ui.ts`: `makeSession`, `renderTty` (real Ink render with real `columns`/`rows`; ink-testing-library ignores sizes), `waitForFrame`, `pressEsc`, `flushMicrotasks`. `tests/helpers/setup.ts` sets `IS_REACT_ACT_ENVIRONMENT`.
-- Cut, don't keep: tests of constants, colors, ANSI trivia, animation frames or exact copy that a user would not notice changing.
+- There are 20 files in `tests/{acp,store,input,ui,e2e}`. Add a test to the existing file for its area; don't start a new file per component.
+- **Spine:** `tests/helpers/fake-agy.ts` (`FakeAgyServer`, `createConnectedClient`) runs the real `AcpClient` over NDJSON and records `invariantErrors`. Every test that uses it asserts that `server.invariantErrors` is empty.
+  - `tests/e2e/tui-acp.test.tsx`: the real `<App />` over the real client.
+  - `tests/e2e/cli-process.test.ts`: spawns `src/cli.ts` with `tests/helpers/fake-agy-bin.mjs` on `PATH`.
+- Test UI behavior through the fake agy, not a hand-written client mock. Never `vi.mock("ink")`. Assert on the rendered frame or on the JSON-RPC frames that agy receives.
+- `tests/helpers/ui.ts` has `renderTty` (a real Ink render with real sizes), `waitForFrame`, `pressEsc` and `flushMicrotasks`. Ink output is throttled, so wait about 100 ms before you assert on stdout.
+- Don't test constants, colors, ANSI details, animation frames or exact copy.
 
 ## Working rules
-- Work directly on `master`. Never create branches or worktrees.
-- Use one commit per fix. Never add `Co-Authored-By` or any AI attribution.
-- Use TDD: write a failing test first, then run the full suite, `tsc` and `npm run typecheck` before committing.
-- Ink rendering is throttled. In real-render tests (`inkRender` + PassThrough), wait about 100 ms before you assert on stdout.
+- Work on `master`. Never create branches or worktrees.
+- Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
+- Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.

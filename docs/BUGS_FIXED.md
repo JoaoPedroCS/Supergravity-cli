@@ -1,0 +1,139 @@
+# Supergravity — Fixed Bugs (history)
+
+This file records one commit per fix. Open bugs are in [BUGS_OPEN.md](./BUGS_OPEN.md), and current behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
+
+## Initial build (`c1e9535`..`68876f8`, review `4dcfaa6`)
+This was the scaffold, the ACP client (parallel turns, crash recovery), the store, the mascot, the layout, the pickers, the permission modal, `ask_question`, the session switcher, and the App and CLI.
+
+## Batch 1: review and manual testing (`0fbd1e4`..`f0f4ce6`)
+| # | Fix | Commit |
+|---|---|---|
+| 1 | Thoughts were mixed into the answer. They are now a dim "Thinking…" block. | `0fbd1e4` |
+| 2 | Enter on a slash suggestion sent the typed text. It now completes. | `0950f03` |
+| 3 | Multi-line input added: `\`+Enter, Alt+Enter and bracketed paste. | `c3c720c` |
+| 4 | The 1st Ctrl+X closed the session. It is now cancel, then close; recovery skips closed sessions. | `9dbd6ab` |
+| 5 | The permission modal truncated commands and hid diffs. | `406a937` |
+| 6 | There was no alternate screen, and the terminal wasn't restored on every exit. | `f7fdde2` |
+| 7 | The layout wasn't sized to the terminal, and there was no clear on resize. | `46b4950` |
+| 8 | The `<Static>` transcript couldn't scroll. It is now a viewport. | `9677830` |
+| 9 | The debug log was chmod-ed after creation. It is now created 0600 with `O_EXCL` in the XDG state dir. | `656eb97` |
+| 10 | Shutdown didn't cancel turns or escalate to SIGKILL, and Ctrl+C didn't exit with 130. | `cf1dfd6` |
+| 11 | A failed model or config change errored the session and orphaned the pending permission. | `c3c8cfd` |
+| 12 | Prompt-send and session-list errors were swallowed. | `2f916b4` |
+| 13 | Tests hardcoded a home path, and `Mascot-look/` wasn't tracked. | `fc36170` |
+| 14 | AGENTS.md was out of date. | `28d62f3` |
+| 15–16 | The mascot was rebuilt at native size, with a welcome screen; it is hidden below 70 columns. | `9ca83ec`, `f0f4ce6` |
+
+## Batch 2: follow-up fixes #17–#47 (`4068c9b`..`3703ec7`)
+| # | Fix | Commit |
+|---|---|---|
+| 17 | `/clear`, `/usage` and a bare `/` reached the model. | `4068c9b` |
+| 18–20 | `/clear`, `/new`, `/help` and `/usage` now run locally. | `b1cb664`, `2282f42`, `dd5345b` |
+| 22 | Slash-menu Enter runs no-argument commands and inserts commands that take arguments. | `51673d3` |
+| 23–26 | Slash-menu columns were misaligned and wrapped. | `bd8f472` |
+| 27 | A wrong "Interrupted" status appeared after normal turns, and late updates arrived after a turn ended. | `bd3203e` |
+| 29–30 | ← showed a cramped overlay. It is now a full-screen Home screen. | `340da52` |
+| 31 | The header cropped the genie. It now uses the small 18×13 genie. | `65d784c` |
+| 31c, 43 | The prompt box and status line got squeezed in long chats. | `55f3544`, `c59e03a` |
+| 32 | New sessions showed raw UUIDs. | `531376e` |
+| 33–35 | Added `/rename`, `/resume [text]`, and closed sessions showing in Resume right away. | `ce696fb`, `7ac824e`, `6c022b4` |
+| 37–38 | Added `/context` and `/color`. | `018e2f5`, `ec5cc80` |
+| 39–40 | Added Ctrl+V images and pasted image paths as `[Image #N]` chips. | `f8be20b`, `bb8d524` |
+| 41 | A single Ctrl+C quit. It is now a double press, and the 1st press clears the input. | `6bd984b` |
+| 42 | The header mascot was cut off in long chats. A compact header is used instead. | `9a0cb51` |
+| 44 | The answer rendered above earlier tool calls. Turns are now timelines. | `4879ec3` |
+| 45 | Added mouse-wheel scrolling and `--no-mouse`. | `87c7723` |
+| 46 | Added OSC 8 links. | `21e0a7e` |
+| 47 | Resize glitches: auto-wrap is off, and redraws are debounced 50 ms. | `f9368ce` |
+| review | Image chips could be edited or faked. They are now atomic. Docs synced. | `710264c`, `3703ec7` |
+
+#28 was only investigated: ACP IDs match `agy --conversation`, which is the basis for `/native`.
+
+## Batch 3: rename, quota, mode bar (`b301660`..`b385ff8`)
+| # | Change | Commit |
+|---|---|---|
+| T1 | State-dir migration from `anti-friction/` to `supergravity/`, and the `config.json` store. | `b301660` |
+| T2 | Renamed to Supergravity (`sgy`), with `--help` and `--version`. | `f988daf` |
+| T3 | Policy-safe `agy usage --json` prober (`% used`, single flight, caps, `too_old`). | `c4891a8`, `94a6af3` |
+| T4 | Quota in `/quota`, `/usage` and the status line. | `87caeac`, `a4c4b66` |
+| T5 | `<ModeBar />` with Shift+Tab. | `e4346a2`, `4d4a3e9` |
+| T6 | README and docs sync. | `25e7239`, `fced3bb`, `b385ff8` |
+
+## Batch 4: speed, status bar, open bugs (`f0ad599`..`0d7045d`)
+| # | Fix | Commit |
+|---|---|---|
+| T1 | Faster startup: parallel checks, a quota cache, `ChatStream` memoization and no needless badge timers. | `f0ad599` |
+| T2 | Status bar: no `Turn:` field, the quota ring, and context as % of the 400K window. | `13dae31` |
+| images | Fixed a late clipboard read reviving a chip, an empty paste not counting as Ctrl+V, a stale image check before recovery, an extension-based MIME type, images dropped by slash parsing, no Ctrl+V feedback with no session, images lost on resume, and base64 in the debug log. | `a4653e5` |
+| input | Forward Delete acted as Backspace. Ctrl+C behind an overlay cleared the draft. Links were lost on truecolor terminals without OSC 8. `sessions.json` lost updates. A failed close left Home stuck. | `e6b3db1` |
+| review | Matching auto-compact lines, "No active session", fresh quota in `/usage`, and stricter cache validation. | `bcdab63`, `0d7045d` |
+
+## Batch 5A: effort and model picker (`67bfa53`..`f740b92`)
+| # | Change | Commit |
+|---|---|---|
+| T1 | `effort-catalog.ts`, `defaultEffort`, the `/effort` alias, and stale levels cleared on fixed-effort models. | `67bfa53` |
+| T2 | `<EffortPicker />`, `<EffortBar />`, and `defaultEffort` applied at startup. | `cd41a06` |
+| T3 | Windowed `<ModelPicker />` and `<ConfigPicker />`. Fixes the `ConfigPicker` overflow on short terminals. | `ca3e343`, `9d88553` |
+| review | The effort picker fits 12 rows, double-counted rows were removed, and there are height guards. | `f740b92` |
+
+## Batch 5B: context and settings (`b6c8027`..`278be15`)
+| # | Change | Commit |
+|---|---|---|
+| T1 | `auto-compact.ts`, `stickyHeader`, `autoCompactOverride` and env forwarding. | `b6c8027` |
+| T2 | Local stats and the measured effort multiplier. | `baf69f1` |
+| T3 | The `/context` panel. | `e93da05` |
+| T4 | The tabbed settings modal, plus heatmap wrapping and quota-toggle fixes. | `f26aa33`, `5581cbc` |
+| T5 | `/compact` feedback line and hints. | `9de0b26` |
+| T6 | Orchestrator sub-view in `/model`. | `278be15` |
+
+## Refactor R: fixes found while restructuring
+| # | Fix | Commit |
+|---|---|---|
+| R4 | The UI used the live auto-compact value while agy used the launch value. It is now parsed once at launch. | `1841624` |
+| R5 | Concurrent `stats.json` rewrites lost turns. Stats are now append-only `stats.jsonl`. | `4f76e33` |
+| R6 | An append after a truncated line glued the two lines together. | `a507276` |
+| R7 | The legacy stats import ran on any read error. It now runs only on ENOENT. | `a507276` |
+
+## Batch 6: sessions, account, activity (`b058490`..`d6a44e7`)
+| # | Fix | Commit |
+|---|---|---|
+| T1 | A throw in `sendPrompt` lost the draft and its images. They are now restored. | `b058490` |
+| T2, T4 | Agents-view selection was null until a keypress, and some tests were vacuous. | `21a3743`, `4783683` |
+| T6 | SGR mouse reports leaked into the Agents-view draft. | `d449fa5` |
+| T7 | `/reload` promised a cross-process sync that agy can't do. The wording is now truthful. | `b1587d1` |
+| T8 | `/fork` reopened closed sources, and `/fork` and `/add-dir` could run mid-turn. | `940f7fb` |
+| T12 | The checklist overflowed its row budget. | `fe80fc3` |
+| T13 | The activity dock squished the permission modal. | `31f1f43` |
+| final | The defaults warning was wiped, a failed `/reload` blanked the chat, and `additionalDirectories` was sent when not advertised. | `d6a44e7` |
+
+Features: `ab8773f` (resume picker), `c591a25` (Agents view), `6e77158` (defaults), `21ec15e` (start from a prompt), `452b069` (`/reload`), `6751350` (`/fork`, `/add-dir`), `5d524b9` (tier, version, `/logout`), `d820cc4` (`/remote-control`), `ee30f87` (tool-call model), `347d295` (checklist), `31f1f43` (subagents), `c57ca0d` (icons, `/focus`).
+
+## Batch 7: prompt and identity (`a6d6654`..`252baed`)
+| # | Change | Commit |
+|---|---|---|
+| T1–T2 | Fuzzy `<PromptDropdown />`, the grouped slash menu, and `@` mentions. | `a6d6654`, `a59bfe3` |
+| T3–T5 | `/permissions`, `/plan`, `/copy` and `/init`. | `79b0d12`, `2d472e0`, `a20e0dd` |
+| T6–T9 | Model themes, the continuous effort slider, and highlighted user messages. | `d2222c0`, `eaa7fd1`, `3bd0d48`, `69cc5f3` |
+| T10–T13 | Shared animation clock, effort shimmer, thinking indicator and genie animation. | `d4bf2a5`, `f5c69f5`, `3091f37`, `5ee3168` |
+| T14 | Parked Batch 6 fixes: reload guard, failed-fork cleanup, `/logout` re-send and stale `⇄ remote`. | `85b6018` |
+| T15 | Parked Batch 6 fixes: modal title rows, Agents-view selection, dock windowing, and the checklist collapse marker. | `252baed` |
+
+## Test-suite rethink (`ba78cba`..`23b4f52`)
+The suite went from 80 files and about 860 tests to 20 files and about 410 tests, built on the fake-agy JSON-RPC spine. Writing the spine found these bugs:
+
+| # | Bug | Commit |
+|---|---|---|
+| S1 | `/quota off` then `on` didn't probe until the 1-min floor passed. | `ba78cba` |
+| S2 | Version gates rejected `v`-prefixed versions. | `3f096ea` |
+| S3 | A quoted `@"folder with spaces/` closed the dropdown. | `8039793` |
+| S4 | OSC 8 URLs kept control characters, so terminal escapes could be injected. | `88bab47` |
+| S5 | A symlinked cwd made `isUnderRoot` reject workspace files. | `62677e5` |
+| S6 | `/copy` via `xclip` could hang or crash on EPIPE. | `d625c50` |
+| S7 | `--process-per-session` did nothing, and the auth-error regex matched inside words. | `5d66317` |
+| S8 | Dead exports removed. | `a5187f4`, `c263f05` |
+
+## Live checks against agy 1.5.25 (2026-12-07)
+| # | Bug or check | Commit |
+|---|---|---|
+| L1 | agy ran `/compact` from `[Image #1] /compact` and dropped the image. Such prompts are now refused. | `508b379` |
+| L2 | A pty smoke test passed with real agy: startup, resize, `/help`, Esc, Ctrl+C×2 → 130, and terminal restore. | — |

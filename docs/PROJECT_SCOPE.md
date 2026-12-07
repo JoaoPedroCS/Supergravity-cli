@@ -1,0 +1,338 @@
+# Supergravity — Scope and Behavior
+
+This is the source of truth for what the app does and why. It lists only current behavior; earlier decisions are in git history. The invariants are in `AGENTS.md`.
+
+## What it is
+A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1.5.0+), using ACP JSON-RPC over stdio.
+- **It adds:** keyboard-first pickers and approvals, parallel background sessions, token, context and quota visibility, images, and a pixel genie.
+- **It leaves alone:** agy's agent loop, prompts, auth, tools and token usage.
+- **Stack:**
+  - Node 24+, TypeScript 7 (ESM), React 19 and Ink 8.
+  - `@agentclientprotocol/sdk` 2.12+, using the `unstable` `client()` and `ndJsonStream`.
+  - `pngjs`, used only at build time for the sprites.
+  - vitest for tests.
+- **Non-goals:**
+  - Rebuilding the agent loop or the context manager.
+  - LLM-facing commands.
+  - fs/terminal services for the agent.
+  - File locking between sessions.
+  - In-TUI login.
+
+## Verified agy baseline (1.5.25)
+- **`initialize`:**
+  - `loadSession`.
+  - `sessionCapabilities`: resume, close, load, list, fork and additionalDirectories.
+  - `promptCapabilities`: `image: true`, `audio: false`, `embeddedContext: true`.
+  - `auth.logout`.
+  - `_meta.antigravity.tier`: the plan tier, also sent on session/new, load and fork.
+- **`session/new`:**
+  - models: `availableModels` lists the expanded (model, effort) combinations.
+  - modes: `default`, `accept-edits`, `auto` and `plan`.
+  - `configOptions`: `model`, `thought_level` (low to xhigh) and `mode`.
+    - `model` lists 8 base models, including 3 Orchestrator presets: Neon, Carbon and Argon.
+    - With an Orchestrator preset, `thought_level` is omitted, and there are no Planner/Executor controls over ACP.
+  - It is followed by `available_commands_update` and `usage_update`.
+  - `available_commands_update` sends flat `{ name, description }` entries with no source field.
+- **`session/prompt` response:** carries `stopReason` and `usage` (input, output, cachedRead, cachedWrite, thought and total tokens).
+- **Parallel turns:** they stream in parallel in one shared process.
+- **`ask_question`:** it is not ACP elicitation.
+  1. agy sends a `tool_call` named `ask_question` with `args.questions`.
+  2. It sets that call to `pending`.
+  3. It streams numbered choices as text.
+  4. It ends the turn with `end_turn`.
+- **Tool calls:**
+  - A failing command reports `status: completed` with a nonzero `rawOutput.exit_code`. Tools carry real summaries.
+  - Subagents use `invoke_subagent` (`args.Role`, `args.TypeName`).
+  - Checklists arrive as `update_steps` tool calls, not as the ACP `plan` update.
+- **Commands and sessions:**
+  - ACP session IDs equal `agy --conversation <id>` IDs.
+  - `/model` and `/mode` are native-TUI-only, so they are not advertised over ACP.
+  - Account quota is not exposed over ACP. `agy usage --json` (1.5.22+) provides it.
+- **Stale cache:** a running `agy acp` caches each conversation. `session/load`, close then load, and `session/resume` don't see turns made by another agy process. Only a fresh process does.
+- **Images and commands:** agy runs an advertised `/command` even from a text block that follows an image.
+- **Mentions:** plain `@path` text works for files and folders, with no wrapper and without inlining the file.
+
+## Architecture
+One `agy acp` process is shared by all sessions and multiplexed by `sessionId`. An external `SessionStore` (a `Map`) lives outside React. `--isolated` opts in to agy's `--process-per-session`.
+
+| Mode | Memory | Session start |
+|---|---|---|
+| Shared (default) | about 274 MB peak; each extra session adds about 12 ms | about 1.2 s for the 1st |
+| `--process-per-session` | about 183 MB front process plus about 249 MB per worker | about 1.3 s each |
+
+The client spawning N processes was rejected: it needs about 2.5× the RAM and creates sessions about 100× slower.
+
+## Behavior
+
+### Startup, recovery, exit
+- **Startup:**
+  - Startup checks `agy acp --help`. A missing agy, an agy older than 1.5.0 or no login exits with code 1 and a hint to run `agy acp --login`.
+  - The quota probe starts in parallel with agy startup.
+- **Crash recovery:**
+  1. In-flight turns become `interrupted`, and their permission prompts clear.
+  2. agy is respawned and `initialize` runs again.
+  3. `session/load` runs for every session that is open and not closed, with its `additionalDirectories` when advertised.
+  - A load failure marks only that session `error`.
+- **Terminal:**
+  - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse on unless `--no-mouse` is given.
+  - Every exit path restores the terminal: normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
+- **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s.
+- **Ctrl+C:**
+  - The 1st press clears a non-empty input, images included. Clearing doesn't count toward exiting.
+  - On an empty input the 1st press shows "Press Ctrl+C again to exit" for 2 s. A 2nd press within that window exits with 130.
+  - With an overlay open, Ctrl+C never clears the draft. An AskQuestion "Other" field is cleared first.
+- **Debug log:**
+  - It is turned on with `--debug` or `SUPERGRAVITY_DEBUG=1`. `ANTI_FRICTION_DEBUG=1` is still read as a fallback.
+  - It is written to `$XDG_STATE_HOME/supergravity/` (default `~/.local/state/supergravity/`): a 0700 directory, with each file created 0600 with `O_EXCL` and never reused.
+  - The path is printed to stderr.
+  - Base64 image `data` is redacted.
+
+### State dir (`$XDG_STATE_HOME/supergravity/`)
+- **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
+- **Files:** each is 0600, written atomically.
+  - `config.json`: `quotaEnabled`, `defaultEffort`, `stickyHeader`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `sessions.json`: local renames, colors and extra directories. Saves read, merge, then write, so concurrent instances keep each other's changes.
+  - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
+  - `stats.jsonl`: append-only, one record per ACP turn response.
+    - Malformed or truncated lines are skipped, and an append after a truncated line starts on a new line.
+    - A legacy `stats.json` is imported once, only when `stats.jsonl` doesn't exist.
+    - The in-memory view doesn't pick up other processes' appends until the next load.
+
+### Layout
+- **Sizing:**
+  - The root is terminal columns × rows. The prompt box and status line never shrink; only the chat viewport does.
+  - Resize is debounced 50 ms, then the screen is cleared and redrawn.
+- **Header:**
+  - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript.
+  - If the full header would leave fewer than about 8 chat rows, a compact 4-row header with no mascot is used.
+- **Transcript:**
+  - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
+  - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />`.
+  - User messages get a `▌` accent bar in the model color and a subtle background tint (no tint under `NO_COLOR`).
+- **Chat detail:** `chatDetail` is toggled by `/focus` or `/config`.
+  - `focused`: collapses thoughts to one `✻ Thinking…` line and draws one-line tool pills.
+  - `detailed` (default): also shows the raw command and the first 3 output lines.
+- **Links:** Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. Control characters are stripped from URLs, and `file://` paths are shown relative to the workspace.
+- **Theme (`theme.ts`):**
+  - The active model and effort set accent, dim and intensity tokens.
+
+    | Model | Color |
+    |---|---|
+    | Neon | `#FF2E4D` |
+    | Hydrogen | `#EEF3FF` |
+    | Argon | `#A970FF` |
+    | Carbon | `#7A8491` |
+    | Orchestrator | `#F7BC1B` |
+    | Opus | `#D9622B` |
+    | Fable | `#E8735A` |
+    | Sonnet | `#F59E0B` |
+    | Haiku | `#FDBA74` |
+    | unknown | `#4285F4` |
+  - It falls back under `NO_COLOR`, `TERM=dumb` and terminals without truecolor.
+  - An explicit `/color` wins on prompt borders and session pills.
+- **Animation:** one shared, auto-stopping `AnimationClock` drives every animation. Animations are static under `NO_COLOR` and without a TTY.
+
+### Status line and mode bar
+- **Left:** a rotating hint (including `/compact`) or a transient notice.
+- **Right:** `Ctx: N%`, `⇄ remote` while remote control is active, and the quota ring.
+  - Narrow terminals drop `⇄ remote` before the quota.
+- **`Ctx:` measures against `min(model window, auto-compact window)`:**
+  - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
+  - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
+  - The status line, `/context`, `/usage` and `/compact` feedback all share this calculation. It can read above 100%.
+- **Mode bar:** `<ModeBar />` sits under the prompt.
+  - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
+  - It is hidden while an overlay is open, so bottom chrome is 5 rows, or 4 with an overlay.
+
+### Quota (`% used`)
+- **Source:** only `agy usage --json` (agy 1.5.22+).
+  - Run with a 30 s timeout, a 1 MiB cap and one probe in flight.
+  - Polled every 5 min in the background, with a 1-min floor after a turn.
+  - `/quota off` or the Config tab turns it off. `/quota on` probes at once.
+- **Display:** always `% used` (100 − remaining), for Gemini and for Claude/GPT.
+  - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a ring summary.
+  - The status line shows only the active model's pool, as a ring (`○ ◔ ◑ ◕ ●`) plus `% used`.
+    - Yellow at 80% or more, red at 95% or more, dim when older than 10 min.
+  - Unused buckets show `0% used (not started)`. Invalid fractions are rejected.
+- **agy older than 1.5.22:** classified `too_old`. Usage says to run `agy update`, polling stops, and the status line shows nothing.
+
+### Input
+- **Editing:**
+  - The prompt takes text, `/` commands, `@` mentions and images.
+  - `\`+Enter or Alt+Enter adds a line break.
+  - Pastes use bracketed paste, with newlines normalized.
+  - Forward Delete deletes at the cursor.
+  - ← on an empty input opens the Agents view.
+- **`@` mentions:**
+  - `@` opens the fuzzy `<PromptDropdown />` over workspace files and folders. It respects `.gitignore` and skips `.git/` and `node_modules/`.
+  - `Tab` or `Enter` inserts `@rel/path ` (folders get `@rel/dir/` so you can drill in). Paths with spaces are quoted.
+  - `Esc` dismisses it.
+- **Running turns:**
+  - Esc cancels the running turn.
+  - Enter during a turn queues the prompt for that session. Local slash commands still run at once.
+- **Prompt queue:** in memory only.
+  - Queued prompts are pinned above the prompt (`⏳ N queued`, up to 3 shown).
+  - They are sent verbatim, one per turn, when that session's turn ends `done`/`idle`. Each session drains on its own, in the background too.
+  - An interrupted or errored turn, or a failed send, pauses the queue (`⏸ … paused`). A failed prompt goes back to the front.
+  - Enter on an empty prompt resumes the queue. `↑` on an empty prompt pulls the newest queued prompt back into the input.
+- **Send errors:**
+  - A failed send restores the draft and its images (only into an empty input) and shows `Failed to send prompt: …`.
+  - Submitting with no session shows "No active session".
+
+### Slash commands
+- **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x".
+- **Slash menu:**
+  - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**. Every advertised command is shown.
+  - At most 8 rows, with fixed columns.
+  - Enter runs a no-argument command and inserts `/cmd ` for one with arguments. Tab completes.
+- **Local commands:**
+  - `/clear`, `/new`: a new session with the current new-session defaults.
+  - `/model`, `/effort` (`/thought`), `/mode` (`/permissions`), `/color [name]`: pickers (see below).
+  - `/plan`: with no args, it switches to ACP `plan` mode. With args, it forwards `/plan <task>` to agy.
+  - `/usage`, `/quota [refresh|on|off]`, `/config`: the settings modal.
+  - `/context`: the context panel.
+  - `/help`.
+  - `/focus`: toggles chat detail.
+  - `/rename <name>`: a local title.
+  - `/resume [text]`: the resume picker.
+  - `/copy`: copies the last reply, or picks a code block or a recent reply, via `wl-copy`/`xclip`.
+  - `/init`: sends an explicit prompt to write or update `AGENTS.md`. It asks `y/N` first if `AGENTS.md` exists.
+  - `/fork`: `session/fork`, titled `<title> (fork)`, then `session/load` to fill the transcript.
+    - It needs advertised `fork`. It is blocked mid-turn, and a closed source stays closed.
+  - `/add-dir <path>`: re-attaches the session via `session/resume` with the full `additionalDirectories` list, which replays nothing.
+    - It needs `resume` and `additionalDirectories`, and is blocked mid-turn.
+    - The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
+  - `/reload`: clears the transcript and replays agy's in-process history via `session/load`.
+    - It is refused while a turn runs. If the load fails, the old transcript stays.
+    - Turns from another agy window appear only after restarting Supergravity (see the baseline).
+  - `/logout`: only when agy advertises `auth.logout`. It asks `y/N`, then sends ACP `logout`. Every session becomes `error`, and prompts are blocked with a hint to log in and restart.
+  - `/remote-control [start|status|stop]`: runs the first-party `agy remote-control` (30 s timeout, 64 KiB cap that fails on overflow). No prompt text is sent.
+- **`/compact`** (from agy) is forwarded unchanged. When it ends with `end_turn`, a local `[system]` line follows: `Conversation compacted · context X% → Y%`.
+
+### Pickers and modals
+- **General:**
+  - All pickers are height-aware and windowed (`↑ N more` / `↓ N more`), with condensed chrome on 12–16 row terminals.
+  - A failed model or config change shows a banner. It doesn't mark the session as an error or cancel a pending permission.
+- **`/model` (`<ModelPicker />`):**
+  - Models with their official use-cases, and an inline effort slider (`←`/`→`).
+  - Switching in a session that has history asks to confirm the cache invalidation (`Enter`/`y` confirm, `Esc`/`n` back).
+  - Orchestrator presets are grouped under one row whose sub-view shows each preset's read-only Planner and Executor. For example, Carbon is Gemini 4 Carbon (High) plus Gemini 4 Hydrogen (High). Unpublished levels show `preset`.
+- **`/effort` (`<EffortPicker />`):**
+  - Shows only the levels the model supports, with sourced descriptions and default markers.
+  - The `<EffortBar />` slider shows filled `●` dots in the accent color and lowercase labels up to `xhigh`. `high` and `xhigh` shimmer.
+  - `Enter` applies to this session. `s` also saves `defaultEffort`, which is applied at startup when the model supports it.
+  - With 5 or more recorded turns on the same base model at both the selected level and the default level, it shows `≈N× vs <default> · your last K turns`.
+  - For fixed-effort models (Orchestrator), it points to `/model`.
+- **`/mode`, `/color`:** `<ConfigPicker />`.
+- **Permission modal:**
+  - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
+  - Esc, or closing the session, answers `cancelled`.
+- **`ask_question` picker:**
+  - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.
+  - It submits only the chosen text, one line per question, and marks the call `answered`.
+  - Esc shows the numbered text again and returns the session to `idle`.
+- **`/context` (`<ContextPanel />`):**
+  - Model name and an occupancy grid (`█` used, `┆` auto-compact threshold, `░` free).
+  - Used and window tokens, free space and the auto-compact window.
+  - Real ACP token breakdowns for the last turn and the session; no invented categories.
+- **Settings modal (`/config`, `/usage`, `/quota`):** 4 tabs switched with `←`/`→`; Esc closes it.
+  - **Status:** app and agy versions, login methods, plan tier, session title and ID, workspace, extra dirs, status, model, effort and mode.
+  - **Config:** searchable. Quota polling, Default effort, Session header, Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
+  - **Usage:** session token totals, context and auto-compact `%`, and the quota bars (`r` refreshes).
+  - **Stats:** from `stats.jsonl`.
+    - A year heatmap, favorite model, token totals and breakdown, sessions, active days and streaks.
+    - Per-model tokens per day. `t` cycles All time, 7d and 30d.
+- No modal writes `[system]` lines to the transcript.
+
+### Sessions and the Agents view
+- **Statuses and badges:** background sessions update throttled badges only.
+
+  | Status | Badge |
+  |---|---|
+  | `thinking`, `working` | Working |
+  | `waiting_approval` | Needs Approval |
+  | `waiting_input` | Needs Input |
+  | `idle`, `done` | Idle |
+  | `interrupted` | Interrupted |
+  | `error` | Error |
+- **Names:**
+  - The title comes from agy, else the first ~40 characters of the first prompt, else a dim "New session". UUIDs are never shown.
+  - `/rename` and `/color` are stored only in `sessions.json`.
+- **Agents view (`←`):**
+  - Open sessions are grouped as Needs input, Working and Idle, under group headings. The cursor starts on the first item.
+  - A `% used` quota line shows existing state only and never starts a probe.
+  - It has a "+ New Session" row. Typing a prompt there starts a session.
+  - It never calls `session/list`.
+  - The list is windowed so the selection and footer stay visible.
+- **New-session defaults:**
+  - The `New sessions use: <label>` row opens a model and effort picker. Its defaults live in memory only.
+  - New sessions apply them via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
+- **Closing sessions:**
+  - The 1st Ctrl+X sends `session/cancel`.
+  - A 2nd press within 2 s sends `session/close` and removes the session. It stays findable via `/resume`.
+  - Esc keeps the session.
+- **`/resume [text]`:** `session/list`, filtered to the workspace, with `title · cwd` rows.
+  - The workspace is `git rev-parse --show-toplevel`, else the current directory.
+
+### Activity (display only)
+- **Tool-call parsing:**
+  - The typed tool-call model reads `session/update` payloads. A malformed payload falls back to a plain line and never throws.
+  - Pills show agy's summary, workspace-relative paths and `exit N` on failure. A tool with no known kind gets no glyph.
+- **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
+- **Activity dock:** pinned above the prompt.
+  - It shows the live `update_steps` checklist and a subagent strip (`◇ <role> · working`). The subagent role is the pill label.
+  - When the turn ends, the checklist is frozen into the transcript. The `update_steps` pill is hidden when its steps parse.
+  - Long lists collapse into a marker.
+- **Dock and modals:**
+  - With the permission modal open, the dock gets only leftover rows: a summary of at most 2 rows, or nothing.
+  - With any other overlay open, the dock gets no rows.
+
+### Images
+- **Attaching:**
+  - Ctrl+V reads a PNG via `wl-paste`, or `xclip` on X11. An empty bracketed paste counts as Ctrl+V.
+  - A paste that is a single path to a `.png`, `.jpg`, `.jpeg` or `.webp` file is attached.
+    - The path can be absolute, or start with `~/`, `./`, `../` or `file://`. It can be quoted or escaped.
+    - A bare `a.png` stays text, and multi-file drops are not split.
+  - The MIME type comes from magic bytes. Nothing is read when agy lacks `promptCapabilities.image`; a banner says images aren't supported.
+- **Chips:**
+  - Each image is an atomic `[Image #N]` chip: one private-use character, so it can't be broken or faked by typing.
+  - Images are kept on resume.
+- **Sending:**
+  - Images are sent as ACP `image` blocks after the text, with the chips removed from the text. The transcript keeps the chips.
+  - If the prompt starts with a chip, the images go first, so the first block is never text starting with `/`.
+- **Slash commands and images:**
+  - Slash parsing uses the display text, chips included.
+  - A slash command with an image is refused ("Images can't be attached to slash commands"). So is an image-first prompt whose text starts with an advertised command, like `[Image #1] /compact`.
+  - `[Image #1] /etc/hosts` is sent as a normal prompt.
+
+### Mascot
+- **Sprites:**
+  - Big genie: 34×24 cells, from `genie_34x48.png`.
+  - Small genie: 18×13 cells, from `genie_18x26.png`.
+  - Each vertical pixel pair is one `▀` cell, with truecolor and 256-color frames picked by `COLORTERM`.
+- **Where it shows:**
+  - The welcome screen (empty session) shows the big genie if it fits.
+  - The header shows the small genie, never cropped.
+  - The Agents view shows the small genie when sessions are open, and the big one when none are.
+  - It is hidden below 70 columns and while the permission modal is open.
+- **Animation:** flowing gas while working and when clicked (SGR mouse).
+
+## Rulings
+| Ruling | Why | Cost if wrong |
+|---|---|---|
+| Clearing the input with Ctrl+C doesn't count toward exiting | A habitual double-tap can't discard a draft and quit | One extra press |
+| Only path-like pastes become images | A filename in text isn't turned into an attachment | Multi-file drops come in as text |
+| Chips are removed from the text sent to agy | Zero prompt overhead | The model can't tell where each image was referenced |
+| A typed no-arg command (e.g. `/compact`) is sent on the first Enter | Avoids pressing Enter twice | — |
+| File icons default to Unicode | No tofu without a Nerd Font | Nerd Font users must opt in |
+| `@` mentions are plain `@path` text | Verified to work with zero wrapper text | — |
+
+## Deferred
+- `/native` (v1.1):
+  1. `session/close` the active session and leave the alternate screen.
+  2. Run `agy --conversation <id>`.
+  3. On exit, return to full screen and `session/load` the session.
+- "Show all projects" and a custom-directory picker for sessions.
+- An inventory of native agy commands (pass-through, can be done locally, or not available).
+- Clipboard support on macOS and Windows.
+- Excluded commands and features: [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
