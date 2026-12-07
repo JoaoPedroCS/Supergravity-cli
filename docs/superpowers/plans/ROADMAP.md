@@ -46,11 +46,12 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5b--context-pop-u
 
 ---
 
-### Refactor R — behavior-preserving restructuring (`555bd73`..`8562cb5`)
+### Refactor R — behavior-preserving restructuring (`555bd73`..`44cea35`)
 - Shared guards/semver/atomic-file helpers, `src/domain/models.ts`, single usage normalization and token formatting.
 - Auto-compact override parsed once at launch (`1841624`); append-only `stats.jsonl` (`4f76e33`).
 - One ACP session-config parser, `SESSION_UPDATE_HANDLERS` table, transcript `blocks` as the single ordered source.
 - `App.tsx` split into `src/ui/app/*` (single `Overlay`, slash handler table), shared `fitLayout`, per-tab `src/ui/settings/*`, bounded `runAgyCommand` and the `client.ts` split.
+- Final-review fixes: stats append after a truncated line, legacy import only on ENOENT, original spawn-error text restored (`a507276`, `fce60e2`).
 - Every `src` file is under 1000 lines. Details in [REFACTOR_PLAN.md](./REFACTOR_PLAN.md).
 
 ---
@@ -77,8 +78,8 @@ Everything not yet shipped is grouped into **two batches**. Items are grouped by
 - Batch 7 is input and look. The theme comes last, so it is applied once across finished views instead of restyling them twice.
 
 **Existing plans:**
-- [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is the prerequisite step.
-- [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3), written against the post-refactor module layout.
+- [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is done (prerequisite step, complete through `44cea35`).
+- **Next:** [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3, Tasks 1–15), written against the post-refactor module layout. Not started.
 - Batch 7 gets its own plan when Batch 6 is done.
 
 ## Batch 6 — Sessions, Account Info & Live Activity
