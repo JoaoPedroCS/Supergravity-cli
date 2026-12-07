@@ -1,0 +1,435 @@
+import { type ChildProcess, type spawn, execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runAgyCommand, type AgyCommandResult } from "../../src/acp/agy-command.js";
+import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
+import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
+import {
+  filterSessionsByRoot,
+  isUnderRoot,
+  resolveWorkspaceRoot,
+} from "../../src/acp/workspace.js";
+
+// ---- agy-command ----
+class FakeChild extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly killCalls: Array<NodeJS.Signals | number | undefined> = [];
+  kill(signal?: NodeJS.Signals | number): boolean {
+    this.killCalls.push(signal);
+    return true;
+  }
+}
+
+function fakeSpawn(child: FakeChild): typeof spawn {
+  return (() => child as unknown as ChildProcess) as unknown as typeof spawn;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("runAgyCommand", () => {
+  it("settles with stdout on exit 0 and spawns agy with the given args", async () => {
+    const child = new FakeChild();
+    const calls: Array<{ cmd: string; args: readonly string[]; opts: unknown }> = [];
+    const spawnImpl = ((cmd: string, args: readonly string[], opts: unknown) => {
+      calls.push({ cmd, args, opts });
+      return child as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+    const { promise } = runAgyCommand(["usage", "--json"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl,
+    });
+    child.stdout.write("hello");
+    child.emit("close", 0, null);
+    await expect(promise).resolves.toEqual({
+      kind: "exit",
+      code: 0,
+      signal: null,
+      stdout: "hello",
+      stderr: "",
+    });
+    expect(calls[0]?.cmd).toBe("agy");
+    expect(calls[0]?.args).toEqual(["usage", "--json"]);
+    expect(calls[0]?.opts).toMatchObject({ stdio: ["ignore", "pipe", "pipe"] });
+  });
+
+  it("times out, then escalates to SIGKILL after the grace period", async () => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      timeoutMs: 100,
+      killGraceMs: 50,
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(promise).resolves.toEqual({ kind: "timeout" });
+    expect(child.killCalls).toEqual(["SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(child.killCalls).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+
+  it("does not SIGKILL when the child exits within the grace period", async () => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      timeoutMs: 100,
+      killGraceMs: 50,
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await promise;
+    child.emit("close", null, "SIGTERM");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(child.killCalls).toEqual(["SIGTERM"]);
+  });
+
+  it("settles with overflow when onOverflow is fail", async () => {
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      output: { maxBytes: 4, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.stdout.write("12345");
+    await expect(promise).resolves.toEqual({ kind: "overflow" });
+    expect(child.killCalls[0]).toBe("SIGTERM");
+  });
+
+  it("keeps the last maxBytes characters when onOverflow is tail", async () => {
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      output: { maxBytes: 4, onOverflow: "tail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.stdout.write("abcdefgh");
+    child.stderr.write("zzxyz");
+    child.emit("close", 0, null);
+    await expect(promise).resolves.toMatchObject({
+      kind: "exit",
+      stdout: "efgh",
+      stderr: "zxyz",
+    });
+  });
+
+  it("reports spawn_error when spawn throws or the child emits error", async () => {
+    const boom = new Error("boom");
+    const throwing = (() => {
+      throw boom;
+    }) as unknown as typeof spawn;
+    const thrown = runAgyCommand(["x"], {
+      output: { maxBytes: 4, onOverflow: "tail" },
+      spawnImpl: throwing,
+    });
+    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom, sync: true });
+
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      output: { maxBytes: 4, onOverflow: "tail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    const enoent = new Error("ENOENT");
+    child.emit("error", enoent);
+    await expect(promise).resolves.toEqual({ kind: "spawn_error", error: enoent });
+  });
+
+  it("abort terminates the child and settles once", async () => {
+    const child = new FakeChild();
+    const run = runAgyCommand(["x"], {
+      output: { maxBytes: 64, onOverflow: "tail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    run.abort();
+    const result = await run.promise;
+    expect(result.kind).toBe("spawn_error");
+    expect(child.killCalls).toEqual(["SIGTERM"]);
+    child.emit("close", 0, null);
+  });
+});
+
+// ---- remote-control ----
+// agy 1.5.25 `agy remote-control start --help` flags: --name, --session (also -h/--help).
+const INACTIVE = `Daemon status: inactive
+Check logs with: journalctl --user -u antigravity-cli-daemon.service -n 50
+Instance name: not assigned yet; the daemon generates one on its first start.
+`;
+const ACTIVE = "Daemon status: active\nInstance name: laptop\n";
+
+function exit(stdout: string, code = 0): AgyCommandResult {
+  return { kind: "exit", code, signal: null, stdout, stderr: "" };
+}
+
+function fakeRun(results: AgyCommandResult[]) {
+  const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv; opts: unknown }> = [];
+  const run = ((args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+    calls.push({ args: [...args], ...(opts.env ? { env: opts.env } : {}), opts });
+    return { promise: Promise.resolve(results.shift() ?? exit("")), abort() {} };
+  }) as unknown as typeof runAgyCommand;
+  return { run, calls };
+}
+
+describe("parseRemoteControlStatus", () => {
+  it("parses the inactive sample", () => {
+    expect(parseRemoteControlStatus(INACTIVE, 5)).toEqual({ state: "inactive", checkedAt: 5 });
+  });
+  it("parses active with an instance name", () => {
+    expect(parseRemoteControlStatus(ACTIVE, 7)).toEqual({
+      state: "active",
+      instanceName: "laptop",
+      checkedAt: 7,
+    });
+  });
+  it("maps running/stopped and garbage", () => {
+    expect(parseRemoteControlStatus("Daemon status: running", 1).state).toBe("active");
+    expect(parseRemoteControlStatus("Daemon status: stopped", 1).state).toBe("inactive");
+    expect(parseRemoteControlStatus("Daemon status: weird", 1).state).toBe("unknown");
+    expect(parseRemoteControlStatus("???", 1).state).toBe("unknown");
+  });
+});
+
+describe("createRemoteControl", () => {
+  it("start passes flags then runs status", async () => {
+    const { run, calls } = fakeRun([exit(""), exit(ACTIVE)]);
+    const rc = createRemoteControl({ run, now: () => 9 });
+    const status = await rc.start({ name: "laptop", session: true });
+    expect(calls.map((c) => c.args)).toEqual([
+      ["remote-control", "start", "--name", "laptop", "--session"],
+      ["remote-control", "status"],
+    ]);
+    expect(status.state).toBe("active");
+    expect(rc.getLast()).toEqual(status);
+  });
+
+  it("start without options sends no flags; stop runs status after", async () => {
+    const { run, calls } = fakeRun([exit(""), exit(ACTIVE), exit(""), exit(INACTIVE)]);
+    const rc = createRemoteControl({ run });
+    await rc.start({});
+    await rc.stop();
+    expect(calls.map((c) => c.args)).toEqual([
+      ["remote-control", "start"],
+      ["remote-control", "status"],
+      ["remote-control", "stop"],
+      ["remote-control", "status"],
+    ]);
+    expect(rc.getLast()?.state).toBe("inactive");
+  });
+
+  it("uses the global env and limits", async () => {
+    const { run, calls } = fakeRun([exit(INACTIVE)]);
+    await createRemoteControl({ run }).status();
+    expect(calls[0]?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(calls[0]?.env?.BROWSER).toBe("false");
+    expect(calls[0]?.opts).toMatchObject({
+      timeoutMs: 30_000,
+      output: { maxBytes: 64 * 1024, onOverflow: "fail" },
+    });
+  });
+
+  it("rejects on timeout", async () => {
+    const { run } = fakeRun([{ kind: "timeout" }]);
+    await expect(createRemoteControl({ run }).status()).rejects.toThrow(
+      "agy remote-control timed out",
+    );
+  });
+
+  it("rejects a concurrent call as busy, then frees up", async () => {
+    let release!: (r: AgyCommandResult) => void;
+    const pending = new Promise<AgyCommandResult>((r) => (release = r));
+    const run = (() => ({ promise: pending, abort() {} })) as unknown as typeof runAgyCommand;
+    const rc = createRemoteControl({ run });
+    const first = rc.status();
+    await expect(rc.stop()).rejects.toThrow("Remote control is busy");
+    release(exit(INACTIVE));
+    await first;
+    await expect(rc.status()).resolves.toMatchObject({ state: "inactive" });
+  });
+
+  it("notifies subscribers and refreshIfStale throttles", async () => {
+    let t = 1000;
+    const { run, calls } = fakeRun([exit(INACTIVE), exit(ACTIVE)]);
+    const rc = createRemoteControl({ run, now: () => t });
+    const fn = vi.fn();
+    rc.subscribe(fn);
+    await rc.refreshIfStale(30_000);
+    await rc.refreshIfStale(30_000);
+    expect(calls).toHaveLength(1);
+    t += 31_000;
+    await rc.refreshIfStale(30_000);
+    expect(calls).toHaveLength(2);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("stop transitions state from active to unknown and notifies subscribers when follow-up status fails", async () => {
+    const { run } = fakeRun([
+      exit(ACTIVE),
+      exit(""),
+      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
+    ]);
+    const rc = createRemoteControl({ run, now: () => 42 });
+    await rc.status();
+    expect(rc.getLast()?.state).toBe("active");
+    const fn = vi.fn();
+    rc.subscribe(fn);
+    await expect(rc.stop()).rejects.toThrow("status failed");
+    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 42 });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("start transitions state to unknown and notifies subscribers when follow-up status fails", async () => {
+    const { run } = fakeRun([
+      exit(""),
+      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
+    ]);
+    const rc = createRemoteControl({ run, now: () => 99 });
+    const fn = vi.fn();
+    rc.subscribe(fn);
+    await expect(rc.start({})).rejects.toThrow("status failed");
+    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 99 });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---- debug-log ----
+describe("debug-log", () => {
+  it("is disabled by default and writes nothing", () => {
+    expect(isDebugEnabled([], {})).toBe(false);
+    const target = path.join(os.tmpdir(), `af-noop-${Date.now()}.jsonl`);
+    const logger = createDebugLogger({ enabled: false, filePath: target });
+    logger.log("out", { method: "initialize" });
+    logger.close();
+    expect(fs.existsSync(target)).toBe(false);
+    expect(logger.filePath).toBeNull();
+  });
+
+  it("enables via --debug or ANTI_FRICTION_DEBUG=1 and creates file with 0600 permissions", () => {
+    expect(isDebugEnabled(["--debug"], {})).toBe(true);
+    expect(isDebugEnabled([], { ANTI_FRICTION_DEBUG: "1" })).toBe(true);
+    expect(isDebugEnabled([], { SUPERGRAVITY_DEBUG: "1" })).toBe(true);
+    expect(isDebugEnabled([], {})).toBe(false);
+    const target = path.join(os.tmpdir(), `af-debug-${Date.now()}.jsonl`);
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    logger.log("in", { jsonrpc: "2.0", id: 1 });
+    logger.close();
+    const stat = fs.statSync(target);
+    expect(stat.mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(target, "utf8")).toContain('"direction":"in"');
+    fs.unlinkSync(target);
+  });
+
+  it("defaults to the XDG state directory, creates the file 0600, and ignores log after close", () => {
+    const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "af-state-"));
+    try {
+      const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
+      const generatedPath = logger.filePath!;
+      expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
+      expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
+      logger.log("out", { method: "session/new" });
+      logger.close();
+      logger.close();
+      logger.log("in", { ignored: true });
+      const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
+      expect(lines).toHaveLength(1);
+    } finally {
+      fs.rmSync(stateHome, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to reuse an existing file or symlink at the log path (O_EXCL)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-excl-"));
+    try {
+      const existing = path.join(dir, "existing.jsonl");
+      fs.writeFileSync(existing, "", { mode: 0o644 });
+      expect(() => createDebugLogger({ enabled: true, filePath: existing })).toThrow(/EEXIST/);
+      expect(fs.statSync(existing).mode & 0o777).toBe(0o644);
+
+      const link = path.join(dir, "link.jsonl");
+      fs.symlinkSync(path.join(dir, "target"), link);
+      expect(() => createDebugLogger({ enabled: true, filePath: link })).toThrow(/EEXIST/);
+      expect(fs.existsSync(path.join(dir, "target"))).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("elides base64 image data in logged payloads without mutating the input", () => {
+    const target = path.join(os.tmpdir(), `af-redact-${Date.now()}.jsonl`);
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const data = "AAAA".repeat(1000);
+    const payload = { prompt: [{ type: "image", mimeType: "image/png", data }] };
+    logger.log("out", payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    fs.unlinkSync(target);
+    expect(written).toContain("[4000 chars base64 omitted]");
+    expect(written).not.toContain(data);
+    expect(payload.prompt[0]!.data).toBe(data);
+  });
+});
+
+// ---- workspace ----
+describe("workspace root & filtering", () => {
+  it("resolves git toplevel inside repo and falls back to cwd outside git", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "af-repo-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      const nested = path.join(repo, "docs", "deep");
+      fs.mkdirSync(nested, { recursive: true });
+      expect(await resolveWorkspaceRoot(nested)).toBe(fs.realpathSync(repo));
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "af-nongit-"));
+    expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
+    fs.rmSync(nonGit, { recursive: true, force: true });
+  });
+
+  it("treats a symlinked session cwd as under its real workspace root", () => {
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-real-")));
+    const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-link-"));
+    const link = path.join(linkParent, "ws");
+    try {
+      fs.mkdirSync(path.join(real, "sub"));
+      fs.symlinkSync(real, link);
+      expect(isUnderRoot(path.join(link, "sub"), real)).toBe(true);
+      expect(isUnderRoot(real, link)).toBe(true);
+      expect(isUnderRoot(path.join(linkParent, "missing"), real)).toBe(false);
+    } finally {
+      fs.rmSync(real, { recursive: true, force: true });
+      fs.rmSync(linkParent, { recursive: true, force: true });
+    }
+  });
+
+  it("matches exact root and nested paths while rejecting prefix collisions", () => {
+    const root = "/proj/Supergravity-cli";
+    expect(isUnderRoot("/proj/Supergravity-cli", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli/src", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli-other", root)).toBe(false);
+    expect(isUnderRoot("/proj", root)).toBe(false);
+    const filtered = filterSessionsByRoot(
+      [{ cwd: "/proj/Supergravity-cli" }, { cwd: "/proj/Supergravity-cli-other" }, { cwd: "/proj/Supergravity-cli/sub" }],
+      root
+    );
+    expect(filtered).toHaveLength(2);
+  });
+
+  it("handles default cwd, trailing slashes, dot-prefixed subdirs, and preserves session fields", async () => {
+    expect(await resolveWorkspaceRoot()).toBe(await resolveWorkspaceRoot(process.cwd()));
+    const root = "/proj/Supergravity-cli/";
+    expect(isUnderRoot("/proj/Supergravity-cli/..foo", root)).toBe(true);
+    expect(isUnderRoot("/proj/Supergravity-cli/", "/proj/Supergravity-cli")).toBe(true);
+    const sessions = [
+      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
+      { id: "s2", cwd: "/proj/other", title: "Other" },
+    ];
+    expect(filterSessionsByRoot(sessions, root)).toEqual([
+      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
+    ]);
+  });
+});

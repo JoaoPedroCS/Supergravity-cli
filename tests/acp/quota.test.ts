@@ -108,6 +108,23 @@ describe("probeAgyQuota", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("enforces the policy limits by default: 30 s timeout and a 1 MiB output cap", async () => {
+    vi.useFakeTimers();
+    const slow = fakeSpawn();
+    const timed = probeAgyQuota({ spawnImpl: slow.spawnImpl });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(slow.children[0]!.killed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await timed.promise).toEqual({ ok: false, error: "timeout" });
+    vi.useRealTimers();
+
+    const loud = fakeSpawn();
+    const capped = probeAgyQuota({ spawnImpl: loud.spawnImpl });
+    loud.children[0]!.stdout.write("x".repeat(1024 * 1024 + 1));
+    expect(await capped.promise).toEqual({ ok: false, error: "error" });
+    expect(loud.children[0]!.killed[0]).toBe("SIGTERM");
+  });
+
   it("short-circuits too_old by version without spawning", async () => {
     const f = fakeSpawn();
     const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, agyVersion: "1.5.20" });
@@ -150,44 +167,6 @@ describe("probeAgyQuota", () => {
     expect(await p2.promise).toEqual({ ok: false, error: "error" });
   });
 
-  it("times out: SIGTERM then SIGKILL after grace", async () => {
-    vi.useFakeTimers();
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, timeoutMs: 1000 });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(await promise).toEqual({ ok: false, error: "timeout" });
-    expect(f.children[0]!.killed).toEqual(["SIGTERM"]);
-    await vi.advanceTimersByTimeAsync(2500);
-    expect(f.children[0]!.killed).toEqual(["SIGTERM", "SIGKILL"]);
-  });
-
-  it("does not SIGKILL if the child exits during grace", async () => {
-    vi.useFakeTimers();
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, timeoutMs: 1000 });
-    await vi.advanceTimersByTimeAsync(1000);
-    await promise;
-    f.children[0]!.exit(143);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(f.children[0]!.killed).toEqual(["SIGTERM"]);
-  });
-
-  it("kills the child when output exceeds the cap", async () => {
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, maxOutputBytes: 10 });
-    f.children[0]!.stdout.write("x".repeat(50));
-    expect(await promise).toEqual({ ok: false, error: "error" });
-    expect(f.children[0]!.killed[0]).toBe("SIGTERM");
-  });
-
-  it("abort() kills and resolves without rejecting", async () => {
-    const f = fakeSpawn();
-    const { promise, abort } = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    abort();
-    abort();
-    expect(await promise).toEqual({ ok: false, error: "error" });
-    expect(f.children[0]!.killed[0]).toBe("SIGTERM");
-  });
 });
 
 describe("QuotaManager", () => {
@@ -389,14 +368,6 @@ describe("quota cache", () => {
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("saves atomically with 0600 file in a 0700 dir and round-trips", () => {
-    saveCachedQuotaSnapshot(valid, file);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
-    expect(fs.readdirSync(path.dirname(file))).toEqual(["quota-cache.json"]);
-    expect(loadCachedQuotaSnapshot(file)).toEqual(valid);
   });
 
   it.each([
