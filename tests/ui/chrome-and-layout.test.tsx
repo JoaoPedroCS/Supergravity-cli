@@ -1,9 +1,48 @@
-import React, { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
-import { App } from "../../src/ui/App.js";
+import { render as inkRender } from "ink";
+import { cleanup, render } from "ink-testing-library";
+import { PassThrough } from "node:stream";
+import React from "react";
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type QuotaManager, type QuotaViewState, type QuotaBucket } from "../../src/acp/quota.js";
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { type LocalConfigStore } from "../../src/store/local-config.js";
+import { SessionStore, createSessionState } from "../../src/store/session-store.js";
+import {
+  type SessionState,
+  type TranscriptEntry,
+  type TaskStep,
+  type ToolCallRecord,
+} from "../../src/types/acp.js";
+import { ActivityDock } from "../../src/ui/ActivityDock.js";
+import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
+import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
+import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
+import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
+import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import {
+  QUOTA_STALE_MS,
+  formatQuotaReport,
+  formatResetTime,
+  formatQuotaBar,
+  formatQuotaRing,
+  formatStatusLineQuota,
+  formatQuotaSummaryLine,
+  formatUpdatedAgo,
+} from "../../src/ui/quota-format.js";
+import {
+  adjustScrollWindow,
+  computeSlashMenuWidths,
+  formatSingleLineDescription,
+  resolvePickerChromeLayout,
+  wrapDescriptionText,
+} from "../../src/ui/slash-menu-layout.js";
+import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { renderTty, type RenderedTty } from "../helpers/ui.js";
 
+// ---- overlays in a 12-row terminal ----
 const ROWS = 12;
 
 describe("tight terminals (real <App /> over JSON-RPC)", () => {
@@ -12,7 +51,7 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
     while (cleanups.length > 0) await cleanups.pop()!();
   });
 
-  async function mount(rows = ROWS): Promise<RenderedTty & { sessionId: string }> {
+  async function mount(rows = ROWS): Promise<RenderedTty & { sessionId: string; store: SessionStore }> {
     const { server, store, client } = createConnectedClient();
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
@@ -26,7 +65,7 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
       await client.stop();
       expect(server.invariantErrors).toEqual([]);
     });
-    return { ...tty, sessionId };
+    return { ...tty, sessionId, store };
   }
 
   async function send(tty: RenderedTty, keys: string, waitMs = 120): Promise<void> {
@@ -44,6 +83,38 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
     expect(lines.at(-1)).toContain("Ctx:");
     expect(lines.slice(-4).some((line) => line.includes("> "))).toBe(true);
   }
+
+  it("keeps the header pinned while PgUp/PgDn scroll a long chat", async () => {
+    const tty = await mount(31);
+    const { store } = tty;
+    await act(async () => {
+      for (let i = 1; i <= 20; i += 1) {
+        store.beginTurn(tty.sessionId, `Message ${i}`);
+        store.applySessionUpdate(tty.sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `Reply ${i}\nsecond line` },
+        });
+        store.completeTurn(tty.sessionId, "end_turn");
+      }
+    });
+    await send(tty, "", 120);
+    const first = tty.getLastFrame().split("\n");
+    const headerTop = first[0];
+    expect(first.slice(0, 6).join("\n")).toContain("Supergravity");
+    expect(first.join("\n")).toContain("Reply 20");
+    expect(first.join("\n")).not.toContain("Message 1\n");
+
+    for (let i = 0; i < 6; i += 1) await send(tty, "\u001b[5~", 30);
+    const up = tty.getLastFrame().split("\n");
+    expect(up[0]).toBe(headerTop);
+    expect(up.slice(0, 6).join("\n")).toContain("Supergravity");
+    expect(up.join("\n")).toMatch(/Message 1\b/);
+
+    for (let i = 0; i < 6; i += 1) await send(tty, "\u001b[6~", 30);
+    const down = tty.getLastFrame().split("\n");
+    expect(down[0]).toBe(headerTop);
+    expect(down.join("\n")).toContain("Reply 20");
+  });
 
   it.each([
     ["/model", "Select Model"],
@@ -64,4 +135,1101 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
       expect(frame).toContain(title);
     },
   );
+});
+
+// ---- pure layout math ----
+describe("pure layout math", () => {
+  it("adjustScrollWindow keeps the active row visible with minimal movement", () => {
+    for (let total = 0; total <= 25; total += 1) {
+      for (let maxVisible = 1; maxVisible <= 9; maxVisible += 1) {
+        const maxStart = Math.max(0, total - maxVisible);
+        for (let prev = -2; prev <= total + 2; prev += 1) {
+          for (let active = 0; active < Math.max(total, 1); active += 1) {
+            const start = adjustScrollWindow(prev, active, total, maxVisible);
+            expect(start).toBeGreaterThanOrEqual(0);
+            expect(start).toBeLessThanOrEqual(maxStart);
+            if (total > maxVisible) {
+              expect(active).toBeGreaterThanOrEqual(start);
+              expect(active).toBeLessThan(start + maxVisible);
+              const clamped = Math.max(0, Math.min(prev, maxStart));
+              if (active >= clamped && active < clamped + maxVisible) expect(start).toBe(clamped);
+            } else {
+              expect(start).toBe(0);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("computeSlashMenuWidths fits one row in the terminal and caps the name column", () => {
+    const items = [{ name: "a-very-long-command-name-that-goes-on", hint: "arg" }, { name: "x" }];
+    for (const cols of [60, 80, 100, 160]) {
+      const w = computeSlashMenuWidths(items, cols);
+      expect(w.descIndentWidth + w.descColWidth).toBeLessThanOrEqual(w.availableRowWidth);
+      expect(w.availableRowWidth).toBeLessThanOrEqual(cols);
+      expect(w.nameColWidth).toBeLessThanOrEqual(Math.max(24, Math.floor(cols * 0.3)));
+    }
+    expect(computeSlashMenuWidths(items, Number.NaN)).toEqual(computeSlashMenuWidths(items, 80));
+  });
+
+  it("handles unbroken tokens, empty descriptions, and hint widths deterministically", () => {
+    expect(wrapDescriptionText("https://example.com/very/long/path", 12)).toEqual([
+      "https://exam",
+      "ple.com/very",
+      "/long/path",
+    ]);
+    expect(wrapDescriptionText("", 20)).toEqual([""]);
+    expect(formatSingleLineDescription("Line 1\n  Line 2\tLine 3", 14)).toBe(
+      "Line 1 Line 2…",
+    );
+    const widths = computeSlashMenuWidths(
+      [{ name: "goal", hint: "objective" }, { name: "clear" }],
+      80,
+    );
+    // "/goal <objective>" is 17 chars (< 24 cap), so nameColWidth fits it exactly.
+    expect(widths.nameColWidth).toBe(17);
+    expect(widths.descColWidth).toBe(80 - 4 - 2 - 17 - 2);
+  });
+
+  it("guards NaN and non-finite inputs in resolvePickerChromeLayout", () => {
+    const nanFallback = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: Number.NaN,
+    });
+    expect(Number.isFinite(nanFallback.maxVisibleItems)).toBe(true);
+    expect(nanFallback.maxVisibleItems).toBeGreaterThanOrEqual(1);
+    expect(nanFallback.showBorder).toBe(true);
+
+    const nanBudget = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: 6,
+      maxHeightRows: Number.NaN,
+      hasFooter: true,
+    });
+    expect(nanBudget).toEqual({
+      showBorder: true,
+      showTitle: true,
+      showListSpacer: true,
+      showFooterSpacer: true,
+      showFooter: true,
+      combineIndicators: false,
+      showIndicators: true,
+      maxVisibleItems: 6,
+    });
+
+    const infBudget = resolvePickerChromeLayout({
+      itemCount: 10,
+      fallbackMaxVisible: Number.POSITIVE_INFINITY,
+      maxHeightRows: Number.POSITIVE_INFINITY,
+    });
+    expect(Number.isFinite(infBudget.maxVisibleItems)).toBe(true);
+    expect(infBudget.maxVisibleItems).toBeGreaterThanOrEqual(1);
+    expect(infBudget.showBorder).toBe(true);
+  });
+
+});
+
+describe("useLayoutBudget invariants over a terminal grid", () => {
+  const permission = (options: number, title?: string) =>
+    ({
+      title,
+      options: Array.from({ length: options }, (_, i) => ({
+        optionId: `o${i}`,
+        name: `Option ${i}`,
+        kind: "allow_once",
+      })),
+    }) as unknown as NonNullable<SessionState["pendingPermission"]>;
+
+  const grid = function* () {
+    for (let rows = 10; rows <= 60; rows += 1)
+      for (const columns of [40, 80, 160])
+        for (const hasMessages of [false, true])
+          for (const hasOverlay of [false, true])
+            for (const hasError of [false, true])
+              for (const headerScrollsWithChat of [false, true])
+                for (const pendingPermission of [null, permission(2), permission(4, "x ".repeat(120))])
+                  for (const dockWantedRows of [0, 4, 30])
+                    for (const bannerRows of [0, 1])
+                      yield {
+                        rows,
+                        columns,
+                        hasMessages,
+                        hasOverlay: hasOverlay || pendingPermission !== null,
+                        hasError,
+                        mascotFitsWidth: columns >= 70,
+                        pendingPermission,
+                        bannerRows,
+                        headerScrollsWithChat,
+                        dockWantedRows,
+                        ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
+                      };
+  };
+
+  it("never overcommits rows, starves the chat, or hides the permission details", () => {
+    let cases = 0;
+    for (const input of grid()) {
+      cases += 1;
+      const b = useLayoutBudget(input);
+      const bottom = input.hasOverlay ? 4 : 5;
+      const fullHeader = computeFullHeaderRows(
+        input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
+        input.hasError,
+      );
+      const headerRows = input.headerScrollsWithChat ? 0 : b.compactHeader ? HEADER_COMPACT_ROWS : fullHeader;
+      const free = input.rows - headerRows - bottom - input.bannerRows;
+
+      expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
+      expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
+      expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
+      expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
+      // The header mascot only shows in a chat, with room, and never over an approval.
+      if (b.showHeaderMascot) {
+        expect(b.compactHeader).toBe(false);
+        expect(input.pendingPermission).toBeNull();
+        expect(input.hasMessages).toBe(true);
+      }
+      // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
+      if (!b.compactHeader && input.hasMessages && !input.headerScrollsWithChat) {
+        expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
+      }
+      // A full pinned header next to an overlay still leaves the picker 9 rows.
+      if (!b.compactHeader && input.hasOverlay && !input.headerScrollsWithChat) {
+        expect(free).toBeGreaterThanOrEqual(9);
+      }
+      if (input.pendingPermission === null) {
+        // Pickers keep the dock at 0; otherwise the dock always leaves 3 chat rows.
+        if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
+        else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
+      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
+        // Under the permission modal the dock only gets rows the modal leaves free.
+        const modal = permissionModalRows(
+          input.pendingPermission,
+          input.permissionDetailLineCount,
+          b.permissionDetailRows,
+          input.columns,
+        );
+        expect(modal + b.dockMaxRows).toBeLessThanOrEqual(free);
+      }
+    }
+    expect(cases).toBeGreaterThan(10_000);
+  });
+
+  it("a taller terminal never switches a full header back to compact", () => {
+    for (const hasOverlay of [false, true])
+      for (const hasMessages of [false, true]) {
+        let sawFull = false;
+        for (let rows = 8; rows <= 80; rows += 1) {
+          const { compactHeader } = useLayoutBudget({
+            rows,
+            hasMessages,
+            hasOverlay,
+            hasError: false,
+            mascotFitsWidth: true,
+            pendingPermission: null,
+            bannerRows: 0,
+            headerScrollsWithChat: false,
+          });
+          if (!compactHeader) sawFull = true;
+          else expect(sawFull).toBe(false);
+        }
+      }
+  });
+});
+
+// ---- layout ----
+function layoutSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "s-1",
+    cwd: "/workspace/app",
+    title: "Long chat session",
+    status: "done",
+    modelId: "gemini-2.5-pro",
+    availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: { inputTokens: 1200, outputTokens: 340 },
+    contextUsage: { used: 10000, size: 100000 },
+    ...overrides,
+  };
+}
+
+function layoutClient(): AcpClientLike {
+  return {
+    createSession: vi.fn(async () => "s-new"),
+    listSessions: vi.fn(async () => []),
+    loadSession: vi.fn(async () => {}),
+    sendPrompt: vi.fn(async () => {}),
+    cancelTurn: vi.fn(async () => {}),
+    closeSession: vi.fn(async () => {}),
+    setModel: vi.fn(async () => {}),
+    setConfigOption: vi.fn(async () => {}),
+    resolvePermission: vi.fn(),
+  };
+}
+
+function makeLongEntries(count: number): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = [];
+  for (let i = 1; i <= count; i += 1) {
+    const text = `Message line ${i}\nSecond line of message ${i}`;
+    entries.push(
+      i % 2 === 1
+        ? { id: `e-${i}`, role: "user", text, toolCalls: [], blocks: [] }
+        : assistantEntry({ id: `e-${i}`, text }),
+    );
+  }
+  return entries;
+}
+
+describe("fixed chrome layout (#31c)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("keeps header, full 3-row prompt box borders, and status line intact in a long chat", async () => {
+    const store = new SessionStore();
+    store.upsertSession(layoutSession({ entries: makeLongEntries(30) }));
+    store.setActiveSession("s-1");
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client: layoutClient(),
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 24 },
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    const lines = frame.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(24);
+
+    const n = lines.length;
+    const statusLine = lines[n - 1] ?? "";
+    const modeBar = lines[n - 2] ?? "";
+    const promptBottom = lines[n - 3] ?? "";
+    const promptMiddle = lines[n - 4] ?? "";
+    const promptTop = lines[n - 5] ?? "";
+    expect(statusLine).not.toContain("Turn:");
+    expect(statusLine).toContain("Ctx:");
+    expect(statusLine).toContain("← sessions");
+    expect(modeBar).toContain("default permissions");
+    expect(promptTop).toMatch(/^╭─+╮$/);
+    expect(promptMiddle).toContain("> ");
+    expect(promptMiddle).toContain("Type a message");
+    expect(promptBottom).toMatch(/^╰─+╯$/);
+  });
+});
+
+describe("StatusLine rotating hint (#43)", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("pins the checklist above the prompt, hides update_steps pills and keeps the footer at 24 rows", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      layoutSession({
+        status: "working",
+        entries: makeLongEntries(10),
+        activeTurn: assistantEntry({
+          toolCalls: [
+            { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "in_progress", locations: [], rawInput: { steps: [{ title: "alpha", status: "done" }] } },
+          ],
+          blocks: [{ kind: "tool_call", toolCallId: "u1" }],
+        }),
+        taskSteps: [
+          { title: "alpha", status: "done" },
+          { title: "beta", status: "in_progress" },
+          { title: "gamma", status: "pending" },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+        { columns: 100, rows: 24 },
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+    expect(frame).toContain("1/3 steps · Working...");
+    expect(frame).toContain("● beta");
+    expect(frame).not.toContain("Run update_steps");
+  });
+
+  it("keeps full untruncated permission title and prompt row visible at 50x16", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { render: inkRender } = await import("ink");
+    const longTitle =
+      "Approve running a very long diagnostic shell command that wraps across multiple rows in narrow terminals";
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      layoutSession({
+        status: "waiting_approval",
+        entries: makeLongEntries(4),
+        pendingPermission: {
+          sessionId: "s-1",
+          toolCallId: "p-long",
+          title: longTitle,
+          options: [
+            { optionId: "allow", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 50, rows: 16 });
+    let written = "";
+    stdout.on("data", (c: Buffer) => {
+      written += c.toString();
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const inst = inkRender(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    inst.unmount();
+    // eslint-disable-next-line no-control-regex
+    const lastFrame = written.slice(written.lastIndexOf("\u001b[1;1H\u001b[J")).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(lastFrame.split("\n").length).toBeLessThanOrEqual(16);
+    const collapsed = lastFrame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
+    expect(collapsed).toContain(longTitle);
+    expect(lastFrame).toContain("Type a message");
+  });
+});
+
+// ---- task-checklist ----
+const eight: TaskStep[] = Array.from({ length: 8 }, (_, i) => ({
+  title: `s${i + 1}`,
+  status: i < 6 ? "done" : i === 6 ? "in_progress" : "pending",
+}));
+
+async function checklistFrame(node: React.JSX.Element): Promise<string> {
+  let inst!: ReturnType<typeof render>;
+  await act(async () => {
+    inst = render(node);
+  });
+  return inst.lastFrame() ?? "";
+}
+
+describe("TaskChecklist", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("collapses earlier steps: 8 steps at maxRows 4", async () => {
+    const out = await checklistFrame(<TaskChecklist maxRows={4} steps={eight} />);
+    expect(out.split("\n")).toEqual(["6/8 steps", "⋮ 6 earlier", "● s7", "○ s8"]);
+  });
+
+  it("keeps the in-progress step visible even when it does not fit", async () => {
+    const out = await checklistFrame(<TaskChecklist maxRows={2} steps={eight} />);
+    expect(out.split("\n")).toEqual(["6/8 steps · +7 hidden", "● s7"]);
+  });
+
+  it("indicates omitted steps at maxRows 2 and maxRows 3", async () => {
+    const five: TaskStep[] = Array.from({ length: 5 }, (_, i) => ({
+      title: `step-${i + 1}`,
+      status: i < 2 ? "done" : i === 2 ? "in_progress" : "pending",
+    }));
+    const out2 = await checklistFrame(<TaskChecklist maxRows={2} steps={five} />);
+    expect(out2.split("\n")).toEqual(["2/5 steps · +4 hidden", "● step-3"]);
+
+    const out3 = await checklistFrame(<TaskChecklist maxRows={3} steps={five} />);
+    expect(out3.split("\n")).toEqual(["2/5 steps", "⋮ 2 earlier · 2 more", "● step-3"]);
+  });
+});
+
+describe("TaskChecklist row cap", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("collapses trailing pending steps: 20 steps, active at index 1, maxRows 6", async () => {
+    const steps: TaskStep[] = Array.from({ length: 20 }, (_, i) => ({
+      title: `p${i}`,
+      status: i === 0 ? "done" : i === 1 ? "in_progress" : "pending",
+    }));
+    const lines = (await checklistFrame(<TaskChecklist maxRows={6} steps={steps} />)).split("\n");
+    expect(lines).toEqual(["1/20 steps", "⋮ 1 earlier", "● p1", "○ p2", "○ p3", "⋮ 16 more"]);
+  });
+
+  it("never exceeds maxRows and handles degenerate sizes", async () => {
+    for (let rows = 1; rows <= 12; rows += 1) {
+      const out = await checklistFrame(<TaskChecklist maxRows={rows} steps={eight} />);
+      expect(out.split("\n").length).toBeLessThanOrEqual(rows);
+      if (rows >= 2) expect(out).toContain("● s7");
+    }
+    expect(await checklistFrame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
+    expect((await checklistFrame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(["6/8 steps"]);
+  });
+});
+
+// ---- activity-dock ----
+const sub = (id: string, role: string, status: ToolCallRecord["status"]): ToolCallRecord => ({
+  toolCallId: id,
+  name: "invoke_subagent",
+  title: "Run invoke_subagent",
+  status,
+  locations: [],
+  subagent: { role },
+});
+
+const steps8: TaskStep[] = Array.from({ length: 8 }, (_, i) => ({
+  title: `s${i + 1}`,
+  status: i < 3 ? "done" : i === 3 ? "in_progress" : "pending",
+}));
+
+function dockSession(over: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "s-1",
+    cwd: "/workspace/app",
+    title: "T",
+    status: "working",
+    modelId: "m",
+    availableModels: [{ modelId: "m", name: "M" }],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...over,
+  };
+}
+
+const turn = (calls: ToolCallRecord[]) =>
+  assistantEntry({
+    toolCalls: calls,
+    blocks: calls.map((c) => ({ kind: "tool_call" as const, toolCallId: c.toolCallId })),
+  });
+
+async function dockFrame(node: React.JSX.Element): Promise<string> {
+  let inst!: ReturnType<typeof render>;
+  await act(async () => {
+    inst = render(node);
+  });
+  return inst.lastFrame() ?? "";
+}
+
+afterEach(async () => {
+  await act(async () => {
+    cleanup();
+  });
+});
+
+describe("ActivityDock subagent strip", () => {
+  it("shows one line per running subagent and hides when both complete", async () => {
+    const running = dockSession({
+      activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
+    });
+    const out = await dockFrame(<ActivityDock session={running} maxRows={6} />);
+    expect(out.split("\n")).toEqual(["◇ Lister · working", "◇ Writer · working"]);
+
+    const done = dockSession({
+      activeTurn: turn([sub("a", "Lister", "completed"), sub("b", "Writer", "failed")]),
+    });
+    expect(await dockFrame(<ActivityDock session={done} maxRows={6} />)).toBe("");
+  });
+
+  it("collapses to one summary line when rows are short, hides at 0 rows", async () => {
+    const s = dockSession({
+      taskSteps: steps8,
+      activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
+    });
+    expect(await dockFrame(<ActivityDock session={s} maxRows={2} />)).toBe("3/8 steps · 2 subagents");
+    expect(await dockFrame(<ActivityDock session={s} maxRows={0} />)).toBe("");
+  });
+
+  it("windows checklist and subagent strip when maxRows >= 3 instead of collapsing to summary", async () => {
+    const s = dockSession({
+      taskSteps: steps8.slice(0, 6),
+      activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
+    });
+    const out = await dockFrame(<ActivityDock session={s} maxRows={5} />);
+    const lines = out.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(out).not.toBe("3/6 steps · 2 subagents");
+    expect(out).toContain("3/6 steps");
+    expect(out).toContain("◇ Lister · working");
+    expect(out).toContain("◇ Writer · working");
+  });
+});
+
+describe("dock budget under the permission modal (Review Focus 5)", () => {
+  const perm = (n: number) =>
+    ({
+      sessionId: "s-1",
+      toolCallId: "p",
+      options: [
+        { optionId: "a", name: "Allow", kind: "allow_once" },
+        { optionId: "r", name: "Reject", kind: "reject_once" },
+      ].slice(0, n),
+    }) as NonNullable<SessionState["pendingPermission"]>;
+  const base = {
+    rows: 12,
+    hasMessages: true,
+    hasOverlay: true,
+    hasError: false,
+    mascotFitsWidth: true,
+    bannerRows: 0,
+    headerScrollsWithChat: true,
+    dockWantedRows: 11,
+  };
+
+  it("gives the dock only leftover rows, never stealing from the modal", () => {
+    const b = useLayoutBudget({ ...base, pendingPermission: perm(2), permissionDetailLineCount: 0 });
+    // 12 - 4 chrome - modal(2 border + 1 title + 3 options) = 2 left
+    expect(b.dockMaxRows).toBe(2);
+    const long = useLayoutBudget({ ...base, pendingPermission: perm(2), permissionDetailLineCount: 40 });
+    expect(long.dockMaxRows).toBe(0);
+  });
+
+  it("other overlays keep the dock at 0", () => {
+    expect(useLayoutBudget({ ...base, pendingPermission: null }).dockMaxRows).toBe(0);
+  });
+});
+
+function dockClient(): AcpClientLike {
+  return {
+    createSession: vi.fn(async () => "s-new"),
+    listSessions: vi.fn(async () => []),
+    loadSession: vi.fn(async () => {}),
+    sendPrompt: vi.fn(async () => {}),
+    cancelTurn: vi.fn(async () => {}),
+    closeSession: vi.fn(async () => {}),
+    setModel: vi.fn(async () => {}),
+    setConfigOption: vi.fn(async () => {}),
+    resolvePermission: vi.fn(),
+  };
+}
+
+const UNPINNED = { quotaEnabled: true, stickyHeader: false };
+const localConfigStore: LocalConfigStore = {
+  get: () => UNPINNED,
+  setQuotaEnabled: () => UNPINNED,
+  setDefaultEffort: () => UNPINNED,
+  setStickyHeader: () => UNPINNED,
+  setAutoCompactOverride: () => UNPINNED,
+};
+
+/** Last frame Ink wrote (everything after the final cursor-home + clear). */
+async function realRender(
+  session: SessionState,
+  rows: number,
+  config: LocalConfigStore = localConfigStore,
+): Promise<string> {
+  const store = new SessionStore({ badgeThrottleMs: 0 });
+  store.upsertSession(session);
+  store.setActiveSession("s-1");
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows });
+  let written = "";
+  stdout.on("data", (c: Buffer) => {
+    written += c.toString();
+  });
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  });
+  const inst = inkRender(
+    React.createElement(App, { store, client: dockClient(), workspaceRoot: "/workspace/app", localConfigStore: config }),
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  await new Promise((r) => setTimeout(r, 200));
+  inst.unmount();
+  // eslint-disable-next-line no-control-regex
+  const lastFrame = written.slice(written.lastIndexOf("\u001b[1;1H\u001b[J"));
+  return lastFrame.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+describe("dock at 12 rows with a permission request (real render)", () => {
+  const working = (permission: SessionState["pendingPermission"]) =>
+    dockSession({
+      status: "waiting_approval",
+      taskSteps: steps8,
+      activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
+      pendingPermission: permission,
+    });
+
+  it("short request: full permission text, one-line dock, prompt visible", async () => {
+    const out = await realRender(
+      working({
+        sessionId: "s-1",
+        toolCallId: "p",
+        title: "Allow it?",
+        options: [
+          { optionId: "a", name: "Allow once", kind: "allow_once" },
+          { optionId: "r", name: "Reject", kind: "reject_once" },
+        ],
+      }),
+      12,
+    );
+    const last = out;
+    expect(last.split("\n").length).toBeLessThanOrEqual(12);
+    expect(last).toContain("Allow it?");
+    expect(last).toContain("Allow once");
+    expect(last).toContain("Reject");
+    expect(last).toContain("3/8 steps · 2 subagents");
+    expect(last).toContain("Type a message");
+    expect(last).not.toContain("◇ A");
+  });
+
+  it("long request: modal untruncated by the dock, dock hidden", async () => {
+    const out = await realRender(
+      working({
+        sessionId: "s-1",
+        toolCallId: "p",
+        title: "Allow it?",
+        name: "run_command",
+        rawInput: { CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n") },
+        options: [
+          { optionId: "a", name: "Allow once", kind: "allow_once" },
+          { optionId: "r", name: "Reject", kind: "reject_once" },
+        ],
+      }),
+      12,
+    );
+    const last = out;
+    expect(last).toContain("Allow once");
+    expect(last).toContain("Reject");
+    expect(last).not.toContain("3/8 steps");
+  });
+});
+
+// ---- context-panel ----
+function contextSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/workspace/supergravity",
+    title: "Context Session",
+    status: "idle",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+    ],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+const GLYPHS = { used: "█", threshold: "┆", free: "░" } as const;
+const toLines = (grid: readonly (readonly GridCell[])[]): string[] =>
+  grid.map((row) => row.map((cell) => GLYPHS[cell]).join(""));
+
+describe("buildOccupancyGrid", () => {
+  it("builds a default 20x3 (60-cell) grid proportional to occupancy", () => {
+    const empty = toLines(buildOccupancyGrid(0, 1_000_000, 1_000_000));
+    expect(empty).toHaveLength(3);
+    expect(empty.every((row) => Array.from(row).length === 20)).toBe(true);
+    expect(empty.join("")).toBe("░".repeat(60));
+
+    const quarter = toLines(buildOccupancyGrid(250_000, 1_000_000, 1_000_000));
+    expect(quarter).toHaveLength(3);
+    const quarterChars = Array.from(quarter.join(""));
+    expect(quarterChars.filter((c) => c === "█")).toHaveLength(15);
+    expect(quarterChars.filter((c) => c === "░")).toHaveLength(45);
+    expect(quarterChars.filter((c) => c === "┆")).toHaveLength(0);
+
+    const full = toLines(buildOccupancyGrid(1_000_000, 1_000_000, 1_000_000));
+    expect(full.join("")).toBe("█".repeat(60));
+  });
+
+  it("places a threshold marker (┆) when autoCompactWindow is distinct from 100% and omits it at 100%", () => {
+    // 40% auto-compact threshold (400K / 1M), 25% used
+    const withThreshold = toLines(buildOccupancyGrid(250_000, 1_000_000, 400_000));
+    const chars = Array.from(withThreshold.join(""));
+    expect(chars).toHaveLength(60);
+    expect(chars.filter((c) => c === "█")).toHaveLength(15);
+    expect(chars.filter((c) => c === "┆")).toHaveLength(1);
+    expect(chars.indexOf("┆")).toBe(24);
+    expect(chars.filter((c) => c === "░")).toHaveLength(44);
+
+    // 200K model window with autoCompactWindow clamped to 200K (== 100%) -> no marker
+    const noMarker = toLines(buildOccupancyGrid(50_000, 200_000, 200_000));
+    expect(noMarker.join("")).not.toContain("┆");
+  });
+
+  it("supports compact 20x1 grid and guards invalid/zero sizes safely", () => {
+    const compact = buildOccupancyGrid(500_000, 1_000_000, 1_000_000, 20, 1);
+    expect(compact).toHaveLength(1);
+    expect(toLines(compact)[0]).toBe("█".repeat(10) + "░".repeat(10));
+
+    const zeroSize = buildOccupancyGrid(100, 0, 400_000);
+    expect(zeroSize).toHaveLength(3);
+    expect(toLines(zeroSize).join("")).toBe("░".repeat(60));
+  });
+
+});
+
+describe("<ContextPanel />", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders model name, occupancy grid, used/size %, free space tokens & %, and Auto-compact line without invented categories", async () => {
+    const session = contextSession({
+      contextUsage: { used: 300_000, size: 1_048_576 },
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ContextPanel, {
+          session,
+          columns: 80,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Context Usage — Gemini 2.5 Pro");
+    expect(frame).toContain("Esc Close");
+    expect(frame).toContain("█");
+    expect(frame).toContain("░");
+    expect(frame).toContain("┆");
+    expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
+    expect(frame).toContain("Free: 748,576 tokens (71.4%)");
+    expect(frame).toContain("75% of auto-compact (400K) · model window 1M");
+    expect(frame).toContain("No completed turns yet");
+
+    // Must never invent unexposed category breakdowns
+    expect(frame).not.toMatch(/System prompt|MCP tools|Memory files|System tools/i);
+  });
+
+  it("respects launchAutoCompact with custom note and ignores invalid overrides", async () => {
+    const session = contextSession({
+      contextUsage: { used: 300_000, size: 1_048_576 },
+    });
+
+    let customInst!: ReturnType<typeof render>;
+    await act(async () => {
+      customInst = render(
+        React.createElement(ContextPanel, {
+          session,
+          launchAutoCompact: parseAutoCompactOverride("600K"),
+          columns: 80,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const customFrame = customInst.lastFrame() ?? "";
+    expect(customFrame).toContain("50% of auto-compact (600K)");
+    expect(customFrame.toLowerCase()).toContain("custom");
+    await act(async () => {
+      customInst.unmount();
+    });
+
+    let invalidInst!: ReturnType<typeof render>;
+    await act(async () => {
+      invalidInst = render(
+        React.createElement(ContextPanel, {
+          session,
+          launchAutoCompact: parseAutoCompactOverride("off"),
+          columns: 80,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const invalidFrame = invalidInst.lastFrame() ?? "";
+    expect(invalidFrame).toContain("75% of auto-compact (400K)");
+    expect(invalidFrame.toLowerCase()).not.toContain("custom");
+    await act(async () => {
+      invalidInst.unmount();
+    });
+
+    const pctSession = contextSession({
+      contextUsage: { used: Math.round(1_048_576 * 0.4), size: 1_048_576 },
+    });
+    let pctInst!: ReturnType<typeof render>;
+    await act(async () => {
+      pctInst = render(
+        React.createElement(ContextPanel, {
+          session: pctSession,
+          launchAutoCompact: parseAutoCompactOverride("80%"),
+          columns: 80,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const pctFrame = pctInst.lastFrame() ?? "";
+    expect(pctFrame).toContain("50% of auto-compact (80%)");
+    expect(pctFrame.toLowerCase()).toContain("custom");
+  });
+
+});
+
+// ---- quota-ui ----
+const NOW = 1_800_000_000_000;
+const MIN = 60_000;
+const iso = (offsetMs: number): string => new Date(NOW + offsetMs).toISOString();
+
+function bucket(window: "5h" | "weekly", used: number, resetTime: string | null): QuotaBucket {
+  return {
+    id: `g-${window}`,
+    window,
+    remainingFraction: 1 - used / 100,
+    usedFraction: used / 100,
+    usedPercent: used,
+    resetTime,
+  };
+}
+
+function makeState(over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaViewState {
+  return {
+    enabled: true,
+    loading: false,
+    error: null,
+    snapshot: {
+      fetchedAt,
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            bucket("5h", 2, iso(4 * 60 * MIN + 4 * MIN + 10_000)),
+            bucket("weekly", 1, iso((6 * 24 + 23) * 60 * MIN + 5 * MIN)),
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [bucket("5h", 0, null), bucket("weekly", 0, null)],
+        },
+      ],
+    },
+    ...over,
+  };
+}
+
+describe("formatQuotaSummaryLine", () => {
+  it("returns null without state or when agy is too old", () => {
+    expect(formatQuotaSummaryLine(null, NOW)).toBeNull();
+    expect(formatQuotaSummaryLine(undefined, NOW)).toBeNull();
+    expect(
+      formatQuotaSummaryLine(makeState({ snapshot: null, error: "too_old" }), NOW),
+    ).toBeNull();
+  });
+
+  it("joins every group as % used and colors by the worst severity", () => {
+    const state = makeState({}, NOW);
+    state.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 42, null)] },
+      { name: "Claude and GPT models", buckets: [bucket("5h", 85, null)] },
+    ];
+    const line = formatQuotaSummaryLine(state, NOW);
+    expect(line).toEqual({
+      text: "◑ Gem 42% used · ◕ Claude 85% used",
+      color: "yellow",
+      dim: false,
+    });
+  });
+
+  it("marks weekly buckets and dims stale snapshots", () => {
+    const state = makeState({}, NOW - QUOTA_STALE_MS - 1);
+    state.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 10, null), bucket("weekly", 96, null)] },
+    ];
+    const line = formatQuotaSummaryLine(state, NOW);
+    expect(line?.text).toBe("● Gem 96% used (wk)");
+    expect(line?.color).toBe("red");
+    expect(line?.dim).toBe(true);
+  });
+});
+
+describe("quota-format", () => {
+  it("formatQuotaReport renders both groups as % used", () => {
+    const text = formatQuotaReport(makeState({}, NOW - 2 * MIN), NOW);
+    expect(text).toContain("Gemini Models");
+    expect(text).toContain("Claude and GPT models");
+    expect(text).toContain("5h: 2% used (resets in 4h 4m)");
+    expect(text).toContain("Weekly: 1% used (resets in 6d 23h)");
+    expect(text).toContain("5h: 0% used (not started)");
+    expect(text).toContain("updated 2 min ago");
+  });
+
+  it("formatQuotaReport states", () => {
+    expect(formatQuotaReport(makeState({ enabled: false }), NOW)).toBe(
+      "Quota is off. Run /quota on to turn it on.",
+    );
+    const none = { snapshot: null };
+    expect(formatQuotaReport(makeState({ ...none, error: "too_old" }), NOW)).toBe(
+      "Quota needs agy 1.5.22 or newer. Run `agy update`.",
+    );
+    expect(formatQuotaReport(makeState({ ...none, error: "auth" }), NOW)).toContain(
+      "Sign in by running `agy` in a terminal",
+    );
+    expect(formatQuotaReport(makeState({ ...none, error: "timeout" }), NOW)).toContain("Timed out");
+    expect(formatQuotaReport(makeState({ ...none, error: "error" }), NOW)).toContain(
+      "Couldn't read quota from agy",
+    );
+    expect(formatQuotaReport(makeState({ ...none, loading: true }), NOW)).toBe(
+      "Checking account quota...",
+    );
+    const withErr = formatQuotaReport(makeState({ error: "timeout" }), NOW);
+    expect(withErr).toContain("5h: 2% used");
+    expect(withErr).toContain("Timed out");
+  });
+
+  it("formatQuotaBar fills cells by % used, never full below 100 or empty above 0", () => {
+    expect(formatQuotaBar(0, 10)).toEqual({ filled: "", empty: "░".repeat(10) });
+    expect(formatQuotaBar(100, 10)).toEqual({ filled: "█".repeat(10), empty: "" });
+    expect(formatQuotaBar(63, 10)).toEqual({ filled: "█".repeat(6), empty: "░".repeat(4) });
+    expect(formatQuotaBar(1, 10).filled).toBe("█");
+    expect(formatQuotaBar(99.9, 10).empty).toBe("░");
+    expect(formatQuotaBar(150, 4).filled).toBe("████");
+    expect(formatQuotaBar(-5, 4).empty).toBe("░░░░");
+  });
+
+  it("formatStatusLineQuota shows only the active pool", () => {
+    expect(formatStatusLineQuota(makeState(), { modelId: "gemini-4-neon-high", now: NOW })).toEqual({
+      text: "◔ Gem 2%",
+      dim: false,
+    });
+    expect(
+      formatStatusLineQuota(makeState(), { modelId: "gemini-pro-orchestrator-neon", now: NOW })?.text,
+    ).toBe("◔ Gem 2%");
+    expect(
+      formatStatusLineQuota(makeState(), { modelId: "claude-opus-5-5-medium", now: NOW }),
+    ).toEqual({ text: "○ Claude 0%", dim: false });
+  });
+
+  it("formatStatusLineQuota falls back to the highest-used pool", () => {
+    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("◔ Gem 2%");
+    expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
+      "◔ Gem 2%",
+    );
+    const s = makeState();
+    s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
+    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("◑ Claude 50%");
+    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
+  });
+
+  it("formatStatusLineQuota weekly, colors, staleness", () => {
+    const weekly = makeState();
+    weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
+    expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
+      text: "◕ Gem 85% (wk)",
+      color: "yellow",
+      dim: false,
+    });
+    weekly.snapshot!.groups[1]!.buckets[0] = bucket("5h", 95, iso(MIN));
+    const red = formatStatusLineQuota(weekly, { modelId: "claude-x", now: NOW });
+    expect(red?.color).toBe("red");
+    expect(red?.text).toBe("● Claude 95%");
+    expect(
+      formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), { now: NOW })?.dim,
+    ).toBe(true);
+  });
+
+  it("formatStatusLineQuota returns null when unavailable", () => {
+    expect(formatStatusLineQuota(makeState({ enabled: false }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(makeState({ error: "too_old" }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(makeState({ snapshot: null }), { now: NOW })).toBeNull();
+    expect(formatStatusLineQuota(null, { now: NOW })).toBeNull();
+  });
+});
+
+describe("StatusLine narrow width", () => {
+  afterEach(() => cleanup());
+
+  it("drops the quota segment before Ctx on a narrow terminal", () => {
+    const make = (): React.JSX.Element => (
+      <StatusLine
+        modelId="gemini-4"
+        contextUsage={{ used: 1000, size: 2000 }}
+        quotaState={makeState({}, Date.now())}
+      />
+    );
+    const narrow = render(make());
+    Object.defineProperty(narrow.stdout, "columns", { value: 40 });
+    act(() => {
+      narrow.rerender(make());
+    });
+    expect(narrow.lastFrame()).toContain("Ctx:");
+    expect(narrow.lastFrame()).not.toContain("Gem");
+  });
+
+  it("computes Ctx percentage using launchAutoCompact when provided", () => {
+    let custom!: ReturnType<typeof render>;
+    act(() => {
+      custom = render(
+        <StatusLine
+          contextUsage={{ used: 300_000, size: 1_048_576 }}
+          launchAutoCompact={parseAutoCompactOverride("600K")}
+        />,
+      );
+    });
+    expect(custom.lastFrame()).toContain("Ctx: 50%");
+
+    let pct!: ReturnType<typeof render>;
+    act(() => {
+      pct = render(
+        <StatusLine
+          contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
+          launchAutoCompact={parseAutoCompactOverride("80%")}
+        />,
+      );
+    });
+    expect(pct.lastFrame()).toContain("Ctx: 50%");
+  });
 });
