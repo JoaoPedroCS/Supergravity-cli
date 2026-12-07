@@ -54,6 +54,22 @@ export type ToolCallStatus =
   | "failed"
   | "answered";
 
+export type ToolCallKind =
+  | "read"
+  | "edit"
+  | "delete"
+  | "move"
+  | "search"
+  | "execute"
+  | "think"
+  | "fetch"
+  | "other";
+
+export interface TaskStep {
+  title: string;
+  status: "pending" | "in_progress" | "done";
+}
+
 export interface ToolCallRecord {
   toolCallId: string;
   name: string;
@@ -62,6 +78,13 @@ export interface ToolCallRecord {
   rawInput?: unknown;
   rawOutput?: unknown;
   questions?: AskQuestionItem[];
+  kind?: ToolCallKind;
+  summary?: string;
+  locations: string[];
+  exitCode?: number;
+  diffPaths?: string[];
+  steps?: TaskStep[];
+  subagent?: { role: string };
 }
 
 export interface PermissionOption {

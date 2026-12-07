@@ -825,3 +825,81 @@ describe("StatusLine", () => {
     expect(frame).not.toContain("NaN");
   });
 });
+
+describe("ToolCallPill rich lines", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  async function frameFor(
+    toolCalls: TranscriptEntry["toolCalls"],
+    workspaceRoot?: string,
+  ): Promise<string> {
+    const entry: TranscriptEntry = { id: "t-rich", role: "assistant", text: "", blocks: [], toolCalls };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          workspaceRoot,
+        }),
+      );
+    });
+    return instance.lastFrame() ?? "";
+  }
+
+  it("shows kind glyph, summary and dim raw title", async () => {
+    const frame = await frameFor([
+      {
+        toolCallId: "r1",
+        name: "run_command",
+        title: "ls -la",
+        status: "completed",
+        kind: "execute",
+        summary: "List files in workspace",
+        locations: [],
+        exitCode: 0,
+      },
+    ]);
+    expect(frame).toContain("$ List files in workspace");
+    expect(frame).toContain("ls -la");
+    expect(frame).not.toContain("exit 0");
+  });
+
+  it("shows a red failure marker for a non-zero exit code", async () => {
+    const frame = await frameFor([
+      { toolCallId: "r2", name: "run_command", title: "false", status: "completed", kind: "execute", locations: [], exitCode: 2 },
+    ]);
+    expect(frame).toContain("✗ exit 2");
+  });
+
+  it("shows edit paths relative to the workspace root", async () => {
+    const frame = await frameFor(
+      [
+        {
+          toolCallId: "r3",
+          name: "write_file",
+          title: "File summary.txt",
+          status: "completed",
+          kind: "edit",
+          locations: ["/ws/summary.txt"],
+          diffPaths: ["/ws/summary.txt"],
+        },
+      ],
+      "/ws",
+    );
+    expect(frame).toContain("✎ File summary.txt");
+    expect(frame).toContain("summary.txt");
+    expect(frame).not.toContain("/ws/summary.txt");
+  });
+
+  it("renders a pill without extra fields exactly as before", async () => {
+    const frame = await frameFor([{ toolCallId: "r4", name: "x", title: "Plain", status: "completed", locations: [] }]);
+    expect(frame).toContain("Plain");
+    expect(frame).not.toContain("·");
+  });
+});

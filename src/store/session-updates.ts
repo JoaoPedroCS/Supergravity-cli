@@ -5,14 +5,13 @@ import type {
   SessionStatus,
   SessionUsageTotals,
   ToolCallRecord,
-  ToolCallStatus,
   TranscriptEntry,
   TurnBlock,
   TurnUsage,
 } from "../types/acp.js";
 import { parseSessionConfig, parseSingleConfigValue } from "../acp/session-config.js";
 import { isRecord } from "../util/guards.js";
-import { extractQuestions } from "./ask-question.js";
+import { parseToolCall } from "./tool-call-model.js";
 
 export interface UpdateContext {
   nextEntryId(): string;
@@ -24,18 +23,6 @@ export type SessionUpdateHandler = (
   update: Record<string, unknown>,
   ctx: UpdateContext,
 ) => SessionState | null;
-
-const VALID_TOOL_CALL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
-  "in_progress",
-  "pending",
-  "completed",
-  "failed",
-  "answered",
-]);
-
-function isToolCallStatus(value: unknown): value is ToolCallStatus {
-  return typeof value === "string" && VALID_TOOL_CALL_STATUSES.has(value);
-}
 
 export function deriveInFlightStatus(toolCalls: ToolCallRecord[]): "thinking" | "working" {
   const hasActiveTool = toolCalls.some(
@@ -114,42 +101,6 @@ export function appendTurnBlock(
     ];
   }
   return [...list, next];
-}
-
-export function mergeToolCallRecord(
-  toolCallId: string,
-  u: Record<string, unknown>,
-  existing?: ToolCallRecord,
-): ToolCallRecord {
-  const extractedQuestions = extractQuestions(u);
-  const nextStatusField = isToolCallStatus(u.status)
-    ? u.status
-    : existing?.status ?? "in_progress";
-
-  return {
-    toolCallId,
-    name: typeof u.name === "string" ? u.name : existing?.name ?? "",
-    title:
-      typeof u.title === "string"
-        ? u.title
-        : existing?.title ?? (typeof u.name === "string" ? u.name : ""),
-    status: nextStatusField,
-    ...(u.rawInput !== undefined
-      ? { rawInput: u.rawInput }
-      : existing?.rawInput !== undefined
-        ? { rawInput: existing.rawInput }
-        : {}),
-    ...(u.rawOutput !== undefined
-      ? { rawOutput: u.rawOutput }
-      : existing?.rawOutput !== undefined
-        ? { rawOutput: existing.rawOutput }
-        : {}),
-    ...(extractedQuestions !== undefined
-      ? { questions: extractedQuestions }
-      : existing?.questions !== undefined
-        ? { questions: existing.questions }
-        : {}),
-  };
 }
 
 function normalizeAvailableCommands(raw: unknown): AvailableCommand[] | null {
@@ -283,7 +234,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       (entry) => ({
         ...entry,
         toolCalls: entry.toolCalls.map((tc) =>
-          tc.toolCallId === toolCallId ? mergeToolCallRecord(toolCallId, u, tc) : tc,
+          tc.toolCallId === toolCallId ? parseToolCall({ ...u, toolCallId }, tc) : tc,
         ),
       }),
     );
@@ -293,7 +244,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
   const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
   const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === toolCallId);
   const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
-  const updatedRecord = mergeToolCallRecord(toolCallId, u, existing);
+  const updatedRecord = parseToolCall({ ...u, toolCallId }, existing);
   const toolCalls =
     existingIndex >= 0
       ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))

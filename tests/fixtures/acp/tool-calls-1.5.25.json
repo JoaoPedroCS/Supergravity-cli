@@ -1,0 +1,640 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "agy acp in scratch dir, clientCapabilities {}, two tiny prompts (ls -la + failing cat + write summary.txt; update_steps checklist + two write_file). Only tool_call/tool_call_update notifications recorded; absolute paths replaced by /ws. No session/request_permission was sent.",
+  "result": "Summary is args.toolSummary (also in rawInput). kind is on the update (execute/edit). exit_code lives in rawOutput.exit_code; a failing command (exit 1) still has status completed. write_file completion carries content[{type:diff,path,newText}] and locations[].path. update_steps appears as a normal tool_call/tool_call_update (name update_steps); payload kept verbatim for Tasks 12-13.",
+  "deviations": "Brief example summary text (List files in workspace) differs from real (List directory contents)."
+ },
+ "updates": [
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_8990113197773599468",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "ls -la",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List directory contents"
+   },
+   "status": "in_progress",
+   "kind": "execute",
+   "title": "ls -la",
+   "rawInput": {
+    "CommandLine": "ls -la",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List directory contents"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_8990113197773599468",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "ls -la",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List directory contents"
+   },
+   "status": "completed",
+   "kind": "execute",
+   "title": "ls -la",
+   "rawInput": {
+    "CommandLine": "ls -la",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List directory contents"
+   },
+   "rawOutput": {
+    "output": "Command exited with code 0.\n\nCommand output:\ntotal 8\r\ndrwxr-xr-x 2 user user 4096 Dec  7 02:08 .\r\ndrwxr-xr-x 4 user user 4096 Dec  7 02:08 ..\r\n",
+    "exit_code": 0
+   },
+   "content": [
+    {
+     "type": "content",
+     "content": {
+      "type": "text",
+      "text": "Command exited with code 0.\n\nCommand output:\ntotal 8\r\ndrwxr-xr-x 2 user user 4096 Dec  7 02:08 .\r\ndrwxr-xr-x 4 user user 4096 Dec  7 02:08 ..\r\n"
+     }
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_9392415033776233146",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "cat nonexistent-file.txt",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Read nonexistent file"
+   },
+   "status": "in_progress",
+   "kind": "execute",
+   "title": "cat nonexistent-file.txt",
+   "rawInput": {
+    "CommandLine": "cat nonexistent-file.txt",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Read nonexistent file"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_9392415033776233146",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "cat nonexistent-file.txt",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Read nonexistent file"
+   },
+   "status": "completed",
+   "kind": "execute",
+   "title": "cat nonexistent-file.txt",
+   "rawInput": {
+    "CommandLine": "cat nonexistent-file.txt",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "Read nonexistent file"
+   },
+   "rawOutput": {
+    "output": "Command exited with code 1.\n\nCommand output:\ncat: nonexistent-file.txt: No such file or directory\r\n",
+    "exit_code": 1
+   },
+   "content": [
+    {
+     "type": "content",
+     "content": {
+      "type": "text",
+      "text": "Command exited with code 1.\n\nCommand output:\ncat: nonexistent-file.txt: No such file or directory\r\n"
+     }
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_9047186015470538421",
+   "name": "write_file",
+   "args": {
+    "Content": "hello",
+    "Overwrite": true,
+    "Path": "/ws/summary.txt"
+   },
+   "status": "in_progress",
+   "kind": "edit",
+   "title": "File summary.txt",
+   "locations": [
+    {
+     "path": "/ws/summary.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "hello",
+    "Overwrite": true,
+    "Path": "/ws/summary.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_9047186015470538421",
+   "name": "write_file",
+   "args": {
+    "Content": "hello",
+    "Overwrite": true,
+    "Path": "/ws/summary.txt"
+   },
+   "status": "completed",
+   "kind": "edit",
+   "title": "File summary.txt",
+   "locations": [
+    {
+     "path": "/ws/summary.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "hello",
+    "Overwrite": true,
+    "Path": "/ws/summary.txt"
+   },
+   "rawOutput": {},
+   "content": [
+    {
+     "type": "diff",
+     "path": "/ws/summary.txt",
+     "newText": "hello"
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_7584775348574701531",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "pending",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "pending",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_7584775348574701531",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "pending",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "pending",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_7584775348574702106",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "ls -la /ws",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List workspace files"
+   },
+   "status": "in_progress",
+   "kind": "execute",
+   "title": "ls -la /ws",
+   "rawInput": {
+    "CommandLine": "ls -la /ws",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List workspace files"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_7584775348574702106",
+   "name": "run_command",
+   "args": {
+    "CommandLine": "ls -la /ws",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List workspace files"
+   },
+   "status": "completed",
+   "kind": "execute",
+   "title": "ls -la /ws",
+   "rawInput": {
+    "CommandLine": "ls -la /ws",
+    "WaitMsBeforeAsync": 5000,
+    "toolSummary": "List workspace files"
+   },
+   "rawOutput": {
+    "output": "Command exited with code 0.\n\nCommand output:\ntotal 8\r\ndrwxr-xr-x 2 user user 4096 Dec  7 02:09 .\r\ndrwxr-xr-x 5 user user 4096 Dec  7 02:09 ..\r\n",
+    "exit_code": 0
+   },
+   "content": [
+    {
+     "type": "content",
+     "content": {
+      "type": "text",
+      "text": "Command exited with code 0.\n\nCommand output:\ntotal 8\r\ndrwxr-xr-x 2 user user 4096 Dec  7 02:09 .\r\ndrwxr-xr-x 5 user user 4096 Dec  7 02:09 ..\r\n"
+     }
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_16678623016904623248",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_16678623016904623248",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "pending",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_16678623016904622999",
+   "name": "write_file",
+   "args": {
+    "Content": "1",
+    "Overwrite": true,
+    "Path": "/ws/a.txt"
+   },
+   "status": "in_progress",
+   "kind": "edit",
+   "title": "File a.txt",
+   "locations": [
+    {
+     "path": "/ws/a.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "1",
+    "Overwrite": true,
+    "Path": "/ws/a.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_16678623016904622999",
+   "name": "write_file",
+   "args": {
+    "Content": "1",
+    "Overwrite": true,
+    "Path": "/ws/a.txt"
+   },
+   "status": "completed",
+   "kind": "edit",
+   "title": "File a.txt",
+   "locations": [
+    {
+     "path": "/ws/a.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "1",
+    "Overwrite": true,
+    "Path": "/ws/a.txt"
+   },
+   "rawOutput": {},
+   "content": [
+    {
+     "type": "diff",
+     "path": "/ws/a.txt",
+     "newText": "1"
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_9136281945612648071",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_9136281945612648071",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "in_progress",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_9136281945612646066",
+   "name": "write_file",
+   "args": {
+    "Content": "2",
+    "Overwrite": true,
+    "Path": "/ws/b.txt"
+   },
+   "status": "in_progress",
+   "kind": "edit",
+   "title": "File b.txt",
+   "locations": [
+    {
+     "path": "/ws/b.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "2",
+    "Overwrite": true,
+    "Path": "/ws/b.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_9136281945612646066",
+   "name": "write_file",
+   "args": {
+    "Content": "2",
+    "Overwrite": true,
+    "Path": "/ws/b.txt"
+   },
+   "status": "completed",
+   "kind": "edit",
+   "title": "File b.txt",
+   "locations": [
+    {
+     "path": "/ws/b.txt"
+    }
+   ],
+   "rawInput": {
+    "Content": "2",
+    "Overwrite": true,
+    "Path": "/ws/b.txt"
+   },
+   "rawOutput": {},
+   "content": [
+    {
+     "type": "diff",
+     "path": "/ws/b.txt",
+     "newText": "2"
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_8169487080247057291",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "done",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "done",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_8169487080247057291",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "done",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Check workspace for instructions"
+     },
+     {
+      "status": "done",
+      "title": "Create a.txt containing 1"
+     },
+     {
+      "status": "done",
+      "title": "Create b.txt containing 2"
+     }
+    ]
+   }
+  }
+ ]
+}

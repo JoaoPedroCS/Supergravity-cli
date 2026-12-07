@@ -315,20 +315,59 @@ function FormattedMarkdown({
   );
 }
 
+const TOOL_KIND_GLYPHS: Readonly<Record<string, string>> = {
+  execute: "$",
+  edit: "✎",
+  delete: "✎",
+  move: "✎",
+  search: "⌕",
+  read: "⌕",
+  fetch: "⌕",
+};
+
+function relativeToolPath(p: string, workspaceRoot?: string): string {
+  if (!workspaceRoot) return p;
+  const rel = path.relative(workspaceRoot, p);
+  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : p;
+}
+
 function ToolCallPill({
   toolCall,
+  workspaceRoot,
 }: {
   toolCall: ToolCallRecord;
+  workspaceRoot?: string;
 }): React.JSX.Element {
   const color = TOOL_STATUS_COLORS[toolCall.status];
   const icon = TOOL_STATUS_ICONS[toolCall.status];
-  const label = toolCall.title || toolCall.name;
+  const baseLabel = toolCall.title || toolCall.name;
+  const label = toolCall.summary ?? baseLabel;
+  const glyph = toolCall.kind ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·") : undefined;
+  const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
+  const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>
+    relativeToolPath(p, workspaceRoot),
+  );
+  const pathLabel =
+    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
+  const showTitle = toolCall.summary !== undefined && baseLabel.length > 0;
 
   return (
     <Box flexDirection="row" gap={1}>
       <Text color={color}>
-        {icon} {label}
+        {icon} {glyph ? `${glyph} ` : ""}
+        {label}
       </Text>
+      {showTitle ? (
+        <Box flexShrink={1}>
+          <Text dimColor wrap="truncate-end">
+            {baseLabel}
+          </Text>
+        </Box>
+      ) : null}
+      {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
+        <Text dimColor>{pathLabel}</Text>
+      ) : null}
+      {failed ? <Text color="red">✗ exit {toolCall.exitCode}</Text> : null}
       <Text color={color} dimColor={toolCall.status === "completed"}>
         [{toolCall.status}]
       </Text>
@@ -442,7 +481,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: `blk-tool-${tc.toolCallId}`,
           kind: "tool_call",
-          node: <ToolCallPill toolCall={tc} />,
+          node: <ToolCallPill toolCall={tc} workspaceRoot={linkOptions.workspaceRoot} />,
         });
       }
     }
@@ -456,7 +495,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
       renderedBlocks.push({
         key: `blk-tool-${tc.toolCallId}`,
         kind: "tool_call",
-        node: <ToolCallPill toolCall={tc} />,
+        node: <ToolCallPill toolCall={tc} workspaceRoot={linkOptions.workspaceRoot} />,
       });
     }
   }

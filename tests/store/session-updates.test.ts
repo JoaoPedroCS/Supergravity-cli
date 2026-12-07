@@ -102,7 +102,7 @@ describe("SESSION_UPDATE_HANDLERS", () => {
     })!;
     expect(s.status).toBe("working");
     expect(s.activeTurn?.toolCalls).toEqual([
-      { toolCallId: "t1", name: "run", title: "run", status: "in_progress" },
+      { toolCallId: "t1", name: "run", title: "run", status: "in_progress", locations: [] },
     ]);
     expect(s.activeTurn?.blocks).toEqual([{ kind: "tool_call", toolCallId: "t1" }]);
     expect(run(base(), { sessionUpdate: "tool_call" })).toBeNull();
@@ -203,5 +203,32 @@ describe("pure helpers", () => {
     const one = addTurnUsage(undefined, { inputTokens: 2, totalTokens: 3 });
     const two = addTurnUsage(one, { inputTokens: 1 });
     expect(two).toMatchObject({ turns: 2, inputTokens: 3, totalTokens: 3, outputTokens: 0 });
+  });
+});
+
+describe("tool call handlers use parseToolCall", () => {
+  it("stores summary, kind, locations and exit code on the record", () => {
+    let s: SessionState | null = base();
+    s = run(s, {
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      name: "run_command",
+      kind: "execute",
+      title: "ls",
+      args: { toolSummary: "List" },
+    });
+    s = run(s!, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+      rawOutput: { exit_code: 3 },
+      locations: [{ path: "/w/a" }],
+    });
+    expect(s!.activeTurn!.toolCalls[0]).toMatchObject({
+      summary: "List",
+      kind: "execute",
+      exitCode: 3,
+      locations: ["/w/a"],
+    });
   });
 });
