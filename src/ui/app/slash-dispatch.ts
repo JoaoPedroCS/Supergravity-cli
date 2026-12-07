@@ -43,6 +43,10 @@ export interface SlashContext {
   writeClipboardText?: (text: string) => Promise<void>;
   /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
   newSessionDefaults?: NewSessionDefaults | null;
+  /** Sends `INIT_PROMPT` for `/init`. */
+  sendInitPrompt(): void;
+  /** Checks whether `AGENTS.md` exists in `workspaceRoot` (injectable for tests). */
+  agentsFileExists?: () => boolean;
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -298,6 +302,22 @@ const planHandler: SlashHandler = (ctx) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
+const initHandler: SlashHandler = (ctx) => {
+  const { status } = ctx.session;
+  if (status === "thinking" || status === "working" || status === "waiting_approval") {
+    ctx.setBannerError("Wait for the turn to finish before /init");
+    return;
+  }
+  const hasAgentsFile = ctx.agentsFileExists
+    ? ctx.agentsFileExists()
+    : fs.existsSync(path.join(ctx.workspaceRoot, "AGENTS.md"));
+  if (hasAgentsFile) {
+    ctx.openOverlay({ kind: "init_confirm" });
+    return;
+  }
+  ctx.sendInitPrompt();
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -331,6 +351,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   focus: focusHandler,
   copy: copyHandler,
   plan: planHandler,
+  init: initHandler,
 };
 
 const COMMANDS_WITH_ARGS_FORWARDED = new Set([

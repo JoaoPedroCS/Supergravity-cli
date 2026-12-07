@@ -11,6 +11,7 @@ export type Overlay =
   | { kind: "copy"; targets: readonly CopyTarget[] }
   | { kind: "context" }
   | { kind: "logout" }
+  | { kind: "init_confirm" }
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string };
 

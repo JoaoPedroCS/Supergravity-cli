@@ -4,6 +4,7 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
 import { STATUS_HINTS } from "../../src/ui/StatusLine.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { INK_RENDER_OPTIONS, main, parseCliFlags } from "../../src/cli.js";
@@ -4610,6 +4611,117 @@ describe("App /reload", () => {
 
       expect(writeClipboardText).toHaveBeenCalledWith("const x = 42;");
       expect(instance.lastFrame() ?? "").toContain("Copied to clipboard");
+    });
+  });
+
+  describe("App /init", () => {
+    it("without AGENTS.md, /init immediately calls client.sendPrompt(sessionId, INIT_PROMPT) once", async () => {
+      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-init-none-"));
+      try {
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession({ cwd: workspace }));
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(App, { store, client, workspaceRoot: workspace }),
+          );
+        });
+
+        await typeSlash(instance, "/init");
+        expect(client.sendPrompt).toHaveBeenCalledTimes(1);
+        expect(client.sendPrompt).toHaveBeenCalledWith("s-1", INIT_PROMPT);
+      } finally {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it("with AGENTS.md, /init opens InitConfirm and waits for y; n cancels", async () => {
+      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-init-exists-"));
+      fs.writeFileSync(path.join(workspace, "AGENTS.md"), "# Existing\n");
+      try {
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession({ cwd: workspace }));
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(App, { store, client, workspaceRoot: workspace }),
+          );
+        });
+
+        await typeSlash(instance, "/init");
+        expect(instance.lastFrame() ?? "").toContain("AGENTS.md already exists. Update it with /init? y/N");
+        expect(client.sendPrompt).not.toHaveBeenCalled();
+
+        await act(async () => {
+          instance.stdin.write("n");
+        });
+        expect(client.sendPrompt).not.toHaveBeenCalled();
+        expect(instance.lastFrame() ?? "").not.toContain("AGENTS.md already exists. Update it with /init? y/N");
+
+        await typeSlash(instance, "/init");
+        expect(instance.lastFrame() ?? "").toContain("AGENTS.md already exists. Update it with /init? y/N");
+        expect(client.sendPrompt).not.toHaveBeenCalled();
+
+        await act(async () => {
+          instance.stdin.write("y");
+        });
+        expect(client.sendPrompt).toHaveBeenCalledTimes(1);
+        expect(client.sendPrompt).toHaveBeenCalledWith("s-1", INIT_PROMPT);
+      } finally {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it("while a turn is running, /init shows wait banner and sends nothing", async () => {
+      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-init-busy-"));
+      try {
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession({ cwd: workspace, status: "working" }));
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(App, { store, client, workspaceRoot: workspace }),
+          );
+        });
+
+        await typeSlash(instance, "/init");
+        expect(client.sendPrompt).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it("normal user prompts remain unchanged with zero wrapper text", async () => {
+      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-init-normal-"));
+      try {
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession({ cwd: workspace }));
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(App, { store, client, workspaceRoot: workspace }),
+          );
+        });
+
+        await act(async () => {
+          instance.stdin.write("explain this codebase");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(client.sendPrompt).toHaveBeenCalledTimes(1);
+        expect(client.sendPrompt).toHaveBeenCalledWith("s-1", "explain this codebase");
+      } finally {
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
     });
   });
 });

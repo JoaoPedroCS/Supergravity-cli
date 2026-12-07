@@ -14,6 +14,7 @@ import { ContextPanel } from "../ContextPanel.js";
 import { CopyPicker } from "../CopyPicker.js";
 import type { CopyTarget } from "../copy-targets.js";
 import { EffortPicker } from "../EffortPicker.js";
+import { InitConfirm } from "../InitConfirm.js";
 import { LogoutConfirm } from "../LogoutConfirm.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { SessionAccentColor } from "../session-colors.js";
@@ -42,6 +43,7 @@ export interface OverlayHandlers {
   onLogoutResult: (message: string) => void;
   onRestorePrompt: (text: string) => void;
   onCopyTarget: (target: CopyTarget) => void;
+  onConfirmInit: () => void;
 }
 
 export interface OverlayHostProps {
@@ -172,6 +174,14 @@ export function OverlayHost({
           }}
           onClose={handlers.onClose}
           onResult={handlers.onLogoutResult}
+        />
+      );
+    case "init_confirm":
+      return (
+        <InitConfirm
+          key="init_confirm"
+          onConfirm={handlers.onConfirmInit}
+          onClose={handlers.onClose}
         />
       );
     case "copy":

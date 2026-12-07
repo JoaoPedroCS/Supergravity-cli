@@ -146,4 +146,30 @@ describe("dispatchSlash", () => {
     expect(dispatchSlash(unadvertisedCtx, parse("/plan refactor auth"))).toBe("unknown");
     expect(unadvertisedCtx.client.setConfigOption).not.toHaveBeenCalled();
   });
+
+  it("handles /init when idle (missing vs existing AGENTS.md) and blocks during a running turn", () => {
+    const { ctx: idleMissing } = makeCtx([]);
+    idleMissing.session.status = "idle";
+    idleMissing.sendInitPrompt = vi.fn();
+    idleMissing.agentsFileExists = () => false;
+    expect(dispatchSlash(idleMissing, parse("/init"))).toBe("handled");
+    expect(idleMissing.sendInitPrompt).toHaveBeenCalledTimes(1);
+
+    const { ctx: idleExisting, opened } = makeCtx([]);
+    idleExisting.session.status = "idle";
+    idleExisting.sendInitPrompt = vi.fn();
+    idleExisting.agentsFileExists = () => true;
+    expect(dispatchSlash(idleExisting, parse("/init"))).toBe("handled");
+    expect(opened).toEqual([{ kind: "init_confirm" }]);
+    expect(idleExisting.sendInitPrompt).not.toHaveBeenCalled();
+
+    const { ctx: busy, opened: busyOpened } = makeCtx([]);
+    busy.session.status = "working";
+    busy.sendInitPrompt = vi.fn();
+    busy.agentsFileExists = () => false;
+    expect(dispatchSlash(busy, parse("/init"))).toBe("handled");
+    expect(busy.setBannerError).toHaveBeenCalledWith("Wait for the turn to finish before /init");
+    expect(busy.sendInitPrompt).not.toHaveBeenCalled();
+    expect(busyOpened).toEqual([]);
+  });
 });

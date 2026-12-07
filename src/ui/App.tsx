@@ -27,6 +27,7 @@ import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPi
 import { ChatStream } from "./ChatStream.js";
 import type { CopyTarget } from "./copy-targets.js";
 import { Header } from "./Header.js";
+import { INIT_PROMPT } from "./InitConfirm.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { ModeBar } from "./ModeBar.js";
@@ -296,6 +297,21 @@ export function App({
     saveDefaultEffortFromPicker: config.saveDefaultEffortFromPicker,
   });
 
+  const sendInitPrompt = useCallback(() => {
+    if (!activeSessionId) {
+      return;
+    }
+    if (isTurnRunning) {
+      setBannerError("Wait for the turn to finish before /init");
+      return;
+    }
+    void client.sendPrompt(activeSessionId, INIT_PROMPT).catch((error) => {
+      if (mountedRef.current) {
+        setBannerError(`Failed to send /init: ${errorMessage(error)}`);
+      }
+    });
+  }, [activeSessionId, client, isTurnRunning]);
+
   const handleSubmitPrompt = useCallback(
     (text: string, attachments?: PromptAttachments) => {
       const hasImages = (attachments?.images?.length ?? 0) > 0;
@@ -335,6 +351,7 @@ export function App({
           showStatusNotice,
           ...(writeClipboardText ? { writeClipboardText } : {}),
           newSessionDefaults: newSessionDefaults.defaults,
+          sendInitPrompt,
         };
         const outcome = dispatchSlash(slashContext, slash);
         if (outcome === "handled") {
@@ -413,6 +430,7 @@ export function App({
       config.changeChatDetail,
       localConfig.chatDetail,
       launchAutoCompact,
+      sendInitPrompt,
     ],
   );
 
@@ -524,6 +542,7 @@ export function App({
     onLogoutResult: setBannerError,
     onRestorePrompt: restorePrompt,
     onCopyTarget: handleCopyTarget,
+    onConfirmInit: sendInitPrompt,
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost

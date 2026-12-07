@@ -106,8 +106,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    // Scroll down 25 times to bring /finishing-a-development-branch into view alongside /reload.
-    for (let i = 0; i < 25; i += 1) {
+    // Scroll down 26 times to bring /finishing-a-development-branch into view alongside /reload.
+    for (let i = 0; i < 26; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -170,8 +170,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(newRows[0]).toContain("…");
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
-    // Navigate down 15 more times to highlight /compact (agy group).
-    for (let i = 0; i < 15; i += 1) {
+    // Navigate down 16 more times to highlight /compact (agy group).
+    for (let i = 0; i < 16; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -214,10 +214,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 23 local + 5 test commands; 8 visible, 20 below.
+    // 24 local + 5 test commands; 8 visible, 21 below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 20 more");
+    expect(boxLines.join("\n")).toContain("↓ 21 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -229,7 +229,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 20 more");
+    expect(boxLines.join("\n")).toContain("↓ 21 more");
 
     // Move down once more to index 8 (/usage): window scrolls by 1 row.
     await act(async () => {
@@ -237,7 +237,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 19 more");
+    expect(boxLines.join("\n")).toContain("↓ 20 more");
     expect(boxLines.join("\n")).toContain("❯ /usage");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
@@ -247,7 +247,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 19 more");
+    expect(boxLines.join("\n")).toContain("↓ 20 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -258,7 +258,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 20 more");
+    expect(boxLines.join("\n")).toContain("↓ 21 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -266,7 +266,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 20 more");
+    expect(boxLines.join("\n")).toContain("↑ 21 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -296,7 +296,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 23; i += 1) {
+    for (let i = 0; i < 24; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -307,14 +307,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 16 more                                                                    │
+      │ ↑ 17 more                                                                    │
       │ Supergravity                                                                 │
-      │   /focus                    Toggle focused / detailed chat view              │
       │   /copy                     Copy the last response or a code block           │
       │   /fork                     Copy this conversation into a new session        │
       │   /add-dir <path>           Let this session work in another folder          │
       │   /reload                   Rebuild this session's transcript from agy's hi… │
       │   /logout                   Log out of agy (asks first)                      │
+      │   /init                     Inspect the repo and write or update AGENTS.md   │
       │   /remote-control           Check agy remote control (start | stop)          │
       │ agy                                                                          │
       │ ❯ /compact                  Compact conversation context across turns to     │
@@ -330,14 +330,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 16 more                                                                                                            │
+      │ ↑ 17 more                                                                                                            │
       │ Supergravity                                                                                                         │
-      │   /focus                           Toggle focused / detailed chat view                                               │
       │   /copy                            Copy the last response or a code block                                            │
       │   /fork                            Copy this conversation into a new session                                         │
       │   /add-dir <path>                  Let this session work in another folder                                           │
       │   /reload                          Rebuild this session's transcript from agy's history                              │
       │   /logout                          Log out of agy (asks first)                                                       │
+      │   /init                            Inspect the repo and write or update AGENTS.md                                    │
       │   /remote-control                  Check agy remote control (start | stop)                                           │
       │ agy                                                                                                                  │
       │ ❯ /compact                         Compact conversation context across turns to free space while keeping essential   │
