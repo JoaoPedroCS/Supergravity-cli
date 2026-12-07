@@ -5,7 +5,7 @@ export const AUTH_MESSAGE =
   "Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again.";
 
 const AUTH_TEXT_RE =
-  /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|agy\s+acp\s+--login|sign\s*in/i;
+  /\bauth(?:entication)?\s*(?:required|failed|error)\b|\bunauthenticated\b|\bunauthorized\b|\bnot\s+logged\s+in\b|\blogin\s+required\b|agy\s+acp\s+--login|\bsign\s*in\b/i;
 
 export function isAuthError(error: unknown, stderrText = ""): boolean {
   if (error instanceof RequestError && error.code === -32000) {

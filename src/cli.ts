@@ -96,7 +96,7 @@ export function formatCliStartupError(error: unknown): string {
  */
 export function parseCliFlags(argv: string[]): CliFlags {
   return {
-    isolated: argv.includes("--isolated"),
+    isolated: argv.includes("--isolated") || argv.includes("--process-per-session"),
     debug: argv.includes("--debug"),
     noMouse: argv.includes("--no-mouse"),
     help: argv.includes("--help") || argv.includes("-h"),

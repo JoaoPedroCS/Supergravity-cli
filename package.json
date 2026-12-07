@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",

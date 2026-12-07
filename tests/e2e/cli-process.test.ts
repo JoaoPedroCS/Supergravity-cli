@@ -1,0 +1,358 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { render as inkRender } from "ink";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpClient } from "../../src/acp/client.js";
+import {
+  EXIT_CODE_SIGINT,
+  EXIT_CODE_SIGTERM,
+  main,
+} from "../../src/cli.js";
+import type { QuotaManager } from "../../src/acp/quota.js";
+import { saveLocalConfig } from "../../src/store/local-config.js";
+import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
+import type { SessionStore } from "../../src/store/session-store.js";
+import {
+  DISABLE_SGR_MOUSE,
+  ENABLE_AUTOWRAP,
+  ENABLE_SGR_MOUSE,
+} from "../../src/ui/terminal.js";
+import { FakeAgyServer } from "../helpers/fake-agy.js";
+import { makeSession } from "../helpers/ui.js";
+
+const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
+const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
+
+describe("CLI real subprocess & terminal contract", () => {
+  const tempDirs: string[] = [];
+  const children: ChildProcess[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    while (children.length > 0) {
+      const child = children.pop()!;
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already exited
+        }
+      }
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  function makeEnv(extra: Record<string, string | undefined> = {}) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-e2e-"));
+    tempDirs.push(tmp);
+    const binDir = path.join(tmp, "bin");
+    const stateHome = path.join(tmp, "state");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(stateHome, { recursive: true });
+    fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    return {
+      tmp,
+      stateHome,
+      recordFile: path.join(tmp, "agy-record.jsonl"),
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        XDG_STATE_HOME: stateHome,
+        ...extra,
+      },
+    };
+  }
+
+const PTY_WRAPPER = `
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=slave,
+    stderr=subprocess.PIPE,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+
+def forward_sig(signum, _frame):
+    if proc.poll() is None:
+        proc.send_signal(signum)
+
+signal.signal(signal.SIGTERM, forward_sig)
+signal.signal(signal.SIGINT, forward_sig)
+
+fds = [master, proc.stderr.fileno()]
+while fds:
+    try:
+        r, _, _ = select.select(fds, [], [], 0.2)
+    except InterruptedError:
+        continue
+    for fd in list(r):
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            fds.remove(fd)
+            continue
+        if fd == master:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        else:
+            sys.stderr.buffer.write(chunk)
+            sys.stderr.buffer.flush()
+    if proc.poll() is not None and not r:
+        break
+
+os.close(master)
+rc = proc.wait()
+sys.exit(rc if rc >= 0 else 128 - rc)
+`;
+
+  function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv) {
+    const child = spawn(
+      "python3",
+      ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", CLI_ENTRY, ...argv],
+      { env, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    children.push(child);
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d) => {
+      stdout += String(d);
+    });
+    child.stderr?.on("data", (d) => {
+      stderr += String(d);
+    });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
+  }
+
+  function spawnCli(argv: string[], env: NodeJS.ProcessEnv) {
+    const child = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, ...argv], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    children.push(child);
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d) => {
+      stdout += String(d);
+    });
+    child.stderr?.on("data", (d) => {
+      stderr += String(d);
+    });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
+  }
+
+  it("handles --help and -v without touching agy, and fails fast on old agy or auth error", async () => {
+    const { recordFile, env } = makeEnv();
+
+    const help = spawnCli(["--help"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    expect((await help.exited).code).toBe(0);
+    expect(help.getStdout()).toContain("--process-per-session");
+    expect(fs.existsSync(recordFile)).toBe(false);
+
+    const ver = spawnCli(["-v"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    expect((await ver.exited).code).toBe(0);
+    expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
+    expect(fs.existsSync(recordFile)).toBe(false);
+
+    const oldAgy = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
+    expect((await oldAgy.exited).code).toBe(1);
+    expect(oldAgy.getStderr()).toContain("1.5.0");
+
+    const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
+    expect((await authErr.exited).code).toBe(1);
+    expect(authErr.getStderr()).toContain("agy acp --login");
+  });
+
+  it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
+    const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
+    fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
+    saveLocalConfig(
+      { quotaEnabled: true, stickyHeader: true, defaultEffort: "high", autoCompactOverride: "600K" },
+      path.join(stateHome, "supergravity", "config.json"),
+    );
+
+    const proc = spawnCliTty(["--process-per-session"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    await vi.waitFor(
+      () => {
+        const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+        expect(text).toContain("session/set_config_option");
+      },
+      { timeout: 5000 },
+    );
+
+    proc.child.kill("SIGTERM");
+    const res = await proc.exited;
+    expect(res.code).toBe(EXIT_CODE_SIGTERM);
+
+    const records = fs
+      .readFileSync(recordFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { event: string; args?: string[]; autoCompactOverride?: string; method?: string; params?: Record<string, unknown> });
+
+    expect(records.find((r) => r.event === "spawn")).toMatchObject({
+      args: ["acp", "--process-per-session"],
+      autoCompactOverride: "600K",
+    });
+    expect(records.some((r) => r.method === "session/set_config_option" && r.params?.value === "high")).toBe(true);
+
+    const logPath = proc.getStderr().match(/Supergravity debug log: (.+)/)?.[1];
+    expect(logPath).toBeTruthy();
+    expect(fs.readFileSync(logPath!, "utf8")).toContain("state_migration_warning");
+    expect(fs.existsSync(path.join(stateHome, "anti-friction"))).toBe(true);
+    expect(fs.existsSync(path.join(stateHome, "supergravity"))).toBe(true);
+
+    expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
+    expect(proc.getStdout()).toContain(DISABLE_SGR_MOUSE);
+    expect(proc.getStdout()).toContain(ENABLE_AUTOWRAP);
+  });
+
+  it("supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown", { timeout: 10_000 }, async () => {
+    const { recordFile, env } = makeEnv();
+    const proc = spawnCliTty(["--no-mouse"], {
+      ...env,
+      FAKE_AGY_RECORD_FILE: recordFile,
+      FAKE_AGY_IGNORE_SIGTERM: "1",
+    });
+    await vi.waitFor(
+      () => {
+        const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+        expect(text).toContain("session/new");
+      },
+      { timeout: 5000 },
+    );
+
+    proc.child.kill("SIGTERM");
+    const res = await proc.exited;
+    expect(res.code).toBe(EXIT_CODE_SIGTERM);
+    expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
+    expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
+  });
+
+  it("wires TTY alternate-screen, double Ctrl+C exit 130, quota disposal before client.stop(), and stats.jsonl durability", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-tty-"));
+    tempDirs.push(stateDir);
+    const events: string[] = [];
+    let capturedStore!: SessionStore;
+
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 90, rows: 24 });
+    let written = "";
+    stdout.on("data", (c: Buffer) => {
+      written += c.toString();
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const server = new FakeAgyServer();
+    const quotaState = { enabled: true, loading: false, snapshot: null, error: null };
+    const quota = {
+      start: () => events.push("quota.start"),
+      dispose: () => events.push("quota.dispose"),
+      getState: () => quotaState,
+      subscribe: () => () => {},
+      refresh: vi.fn(),
+      setEnabled: vi.fn(),
+      notifyTurnCompleted: vi.fn(),
+    } as unknown as QuotaManager;
+
+    const done = main([], { XDG_STATE_HOME: stateDir }, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: (options) => {
+        capturedStore = options.store;
+        const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+        const origStop = c.stop.bind(c);
+        c.stop = async () => {
+          events.push("client.stop");
+          await origStop();
+        };
+        return c;
+      },
+      quotaManager: quota,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      render: (node, opts) =>
+        inkRender(node, {
+          ...opts,
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          patchConsole: false,
+        }),
+    });
+
+    await vi.waitFor(() => expect(written).toContain("\u001b[?1049h"));
+    expect(written).toContain("\u001b[?25l");
+
+    capturedStore.beginTurn("s-1", "hi");
+    capturedStore.completeTurn("s-1", "end_turn", { inputTokens: 100, outputTokens: 200 });
+    expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1);
+
+    // Double Ctrl+C exits Ink with 130
+    await new Promise((r) => setTimeout(r, 40));
+    stdin.write("\u0003");
+    await new Promise((r) => setTimeout(r, 40));
+    stdin.write("\u0003");
+    await done;
+
+    expect(process.exitCode).toBe(EXIT_CODE_SIGINT);
+    expect(written).toContain("\u001b[?1049l");
+    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
+    expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
+
+    // Throwing statsStore must not break completeTurn
+    const throwingStats: LocalStatsStore = {
+      getTurns: () => [],
+      recordTurn: () => {
+        throw new Error("read-only");
+      },
+      subscribe: () => () => {},
+    };
+    const server2 = new FakeAgyServer();
+    let store2!: SessionStore;
+    await main([], { XDG_STATE_HOME: stateDir }, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: (options) => {
+        store2 = options.store;
+        return new AcpClient({ ...options, spawnFn: server2.spawnFn, killGraceMs: 30 });
+      },
+      statsStore: throwingStats,
+      quotaManager: quota,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      render: () =>
+        ({
+          unmount: () => {},
+          waitUntilExit: async () => 0,
+          rerender: () => {},
+          cleanup: () => {},
+          clear: () => {},
+          waitUntilRenderFlush: async () => {},
+        }) as never,
+    });
+    store2.upsertSession(makeSession({ sessionId: "s-x" }));
+    store2.beginTurn("s-x", "hi");
+    expect(() => store2.completeTurn("s-x", "end_turn", { inputTokens: 1, outputTokens: 2 })).not.toThrow();
+    expect(store2.getSession("s-x")?.status).toBe("done");
+  });
+});

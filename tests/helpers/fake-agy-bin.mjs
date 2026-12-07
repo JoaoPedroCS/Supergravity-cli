@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+
+const args = process.argv.slice(2);
+
+if (args[0] === "acp" && args.includes("--help")) {
+  const helpText = process.env.FAKE_AGY_HELP ?? "agy 1.5.25\nUsage: agy acp\n";
+  process.stdout.write(helpText);
+  process.exit(Number(process.env.FAKE_AGY_HELP_EXIT ?? "0"));
+}
+
+if (args[0] === "usage" && args.includes("--json")) {
+  process.stdout.write(JSON.stringify({ buckets: [] }));
+  process.exit(0);
+}
+
+if (args[0] !== "acp") {
+  process.stderr.write(`Unknown command: ${args.join(" ")}\n`);
+  process.exit(1);
+}
+
+const recordFile = process.env.FAKE_AGY_RECORD_FILE;
+const record = (entry) => {
+  if (recordFile) {
+    fs.appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
+  }
+};
+
+record({
+  event: "spawn",
+  args,
+  autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null,
+});
+
+if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
+  process.on("SIGTERM", () => {
+    record({ event: "sigterm_ignored" });
+  });
+}
+
+let sessionSeq = 0;
+let buffer = "";
+process.stdin.setEncoding("utf8");
+
+const send = (obj) => {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+};
+
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let idx = buffer.indexOf("\n");
+  while (idx !== -1) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (line.length > 0) {
+      const msg = JSON.parse(line);
+      record({ event: "rpc", method: msg.method, params: msg.params });
+      if (msg.method === "initialize" && msg.id != null) {
+        if (process.env.FAKE_AGY_AUTH_ERROR === "1") {
+          send({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
+        } else {
+          send({
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentInfo: { name: "agy", version: "1.5.25" },
+              agentCapabilities: { loadSession: true },
+            },
+          });
+        }
+      } else if (msg.method === "session/new" && msg.id != null) {
+        sessionSeq += 1;
+        send({
+          id: msg.id,
+          result: {
+            sessionId: `s-${sessionSeq}`,
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                name: "Model",
+                type: "select",
+                currentValue: "gemini-4-neon",
+                options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+              },
+              {
+                id: "thought_level",
+                category: "thought_level",
+                name: "Thought Level",
+                type: "select",
+                currentValue: "medium",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ],
+          },
+        });
+      } else if (msg.method === "session/set_config_option" && msg.id != null) {
+        send({ id: msg.id, result: {} });
+      } else if (msg.method === "session/prompt" && msg.id != null) {
+        send({ id: msg.id, result: { stopReason: "end_turn" } });
+      } else if (msg.method === "session/close" && msg.id != null) {
+        send({ id: msg.id, result: {} });
+      }
+    }
+    idx = buffer.indexOf("\n");
+  }
+});
