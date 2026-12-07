@@ -695,6 +695,7 @@ export function App({
         <ModeBar
           modeId={activeSession.modeId}
           availableModes={activeSession.availableModes}
+          thoughtLevel={activeSession.thoughtLevel}
         />
       )}
 

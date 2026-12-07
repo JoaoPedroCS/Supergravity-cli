@@ -1,5 +1,6 @@
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AnimationClock } from "../../src/ui/animation-clock.js";
 import type { TurnStatRecord } from "../../src/store/local-stats.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -768,5 +769,31 @@ describe("EffortPicker", () => {
         inst.unmount();
       });
     }
+  });
+
+  it("does not subscribe to clock when EffortBar is unfocused even on xhigh", async () => {
+    const clock = new AnimationClock({ enabled: true });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(EffortBar, {
+          levels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "XHigh" },
+          ],
+          selectedIndex: 3,
+          currentValue: "xhigh",
+          modelId: "gemini-4-neon",
+          isFocused: false,
+          clock,
+        }),
+      );
+    });
+    expect(clock.getSubscriberCount()).toBe(0);
+    await act(async () => {
+      inst.unmount();
+    });
   });
 });

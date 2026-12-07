@@ -1,6 +1,8 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 import type { AvailableMode } from "../types/acp.js";
+import type { AnimationClock } from "./animation-clock.js";
+import { ShimmerText, shimmerStrengthForEffort } from "./EffortShimmer.js";
 import { useTheme } from "./theme.js";
 
 export interface ModeDisplay {
@@ -35,17 +37,50 @@ export function formatModeDisplay(
 export interface ModeBarProps {
   modeId: string;
   availableModes: readonly AvailableMode[];
+  thoughtLevel?: string;
+  clock?: AnimationClock;
+  maxWidth?: number;
 }
 
-export function ModeBar({ modeId, availableModes }: ModeBarProps): React.JSX.Element {
-  const { accent } = useTheme();
-  const display = formatModeDisplay(modeId, availableModes, { customColor: accent });
+export function ModeBar({
+  modeId,
+  availableModes,
+  thoughtLevel,
+  clock,
+  maxWidth,
+}: ModeBarProps): React.JSX.Element {
+  const theme = useTheme();
+  const { stdout } = useStdout();
+  const display = formatModeDisplay(modeId, availableModes, { customColor: theme.accent });
+  const modeText = `${display.prefix} ${display.label}`;
+  const effortLabel = thoughtLevel?.trim().toLowerCase() ?? "";
+  const effortStrength = shimmerStrengthForEffort(effortLabel);
+  const effortSegment = effortLabel ? ` · effort: ${effortLabel}` : "";
+  const cycleHint = " (shift+tab to cycle)";
+  const columns = maxWidth ?? (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const innerWidth = Math.max(0, columns - 2);
+  const showCycleHint =
+    availableModes.length > 1 &&
+    modeText.length + cycleHint.length + effortSegment.length <= innerWidth;
+
   return (
     <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
       <Text color={display.color} dimColor={display.dim} bold={!display.dim}>
-        {`${display.prefix} ${display.label}`}
+        {modeText}
       </Text>
-      {availableModes.length > 1 ? <Text dimColor>{" (shift+tab to cycle)"}</Text> : null}
+      {showCycleHint ? <Text dimColor>{cycleHint}</Text> : null}
+      {effortLabel ? (
+        <>
+          <Text dimColor>{" · effort: "}</Text>
+          <ShimmerText
+            text={effortLabel}
+            strength={effortStrength}
+            palette={theme.shimmerPalette}
+            fallbackColor={theme.accent}
+            clock={clock}
+          />
+        </>
+      ) : null}
     </Box>
   );
 }

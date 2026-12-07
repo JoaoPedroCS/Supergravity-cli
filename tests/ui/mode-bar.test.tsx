@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { ModeBar, formatModeDisplay } from "../../src/ui/ModeBar.js";
+import { AnimationClock } from "../../src/ui/animation-clock.js";
+import { ThemeProvider } from "../../src/ui/theme.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AvailableMode, SessionState } from "../../src/types/acp.js";
 
@@ -145,6 +147,94 @@ describe("<ModeBar />", () => {
     });
     expect(one.lastFrame()).toContain("default permissions");
     expect(one.lastFrame()).not.toContain("(shift+tab to cycle)");
+  });
+
+  it("renders lowercase effort badge, drops cycle hint first when narrow, and animates xhigh/high via clock", async () => {
+    vi.useFakeTimers();
+    try {
+      const clock = new AnimationClock({ enabled: true, intervalMs: 100 });
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(
+            ThemeProvider,
+            { modelId: "gemini-4-neon", effort: "xhigh", colorMode: "truecolor" },
+            React.createElement(ModeBar, {
+              modeId: "plan",
+              availableModes: MODES,
+              thoughtLevel: "XHIGH",
+              clock,
+            }),
+          ),
+          { columns: 100 },
+        );
+      });
+
+      const frame0 = inst.lastFrame() ?? "";
+      expect(frame0).toContain("plan mode on");
+      expect(frame0).toContain("(shift+tab to cycle)");
+      expect(frame0).toContain("effort: xhigh");
+      expect(clock.getSubscriberCount()).toBe(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(clock.getTick()).toBe(1);
+
+      await act(async () => {
+        inst.unmount();
+      });
+      expect(clock.getSubscriberCount()).toBe(0);
+
+      // Narrow width drops (shift+tab to cycle) first while keeping effort: xhigh
+      let narrow!: ReturnType<typeof render>;
+      await act(async () => {
+        narrow = render(
+          React.createElement(
+            ThemeProvider,
+            { modelId: "gemini-4-neon", effort: "xhigh", colorMode: "truecolor" },
+            React.createElement(ModeBar, {
+              modeId: "plan",
+              availableModes: MODES,
+              thoughtLevel: "xhigh",
+              clock,
+              maxWidth: 36,
+            }),
+          ),
+          { columns: 36 },
+        );
+      });
+      const narrowFrame = narrow.lastFrame() ?? "";
+      expect(narrowFrame).toContain("plan mode on");
+      expect(narrowFrame).toContain("effort: xhigh");
+      expect(narrowFrame).not.toContain("(shift+tab to cycle)");
+      await act(async () => {
+        narrow.unmount();
+      });
+      expect(clock.getSubscriberCount()).toBe(0);
+
+      // Low effort renders static text with 0 subscribers
+      let lowInst!: ReturnType<typeof render>;
+      await act(async () => {
+        lowInst = render(
+          React.createElement(
+            ThemeProvider,
+            { modelId: "gemini-4-neon", effort: "low", colorMode: "truecolor" },
+            React.createElement(ModeBar, {
+              modeId: "plan",
+              availableModes: MODES,
+              thoughtLevel: "low",
+              clock,
+            }),
+          ),
+          { columns: 100 },
+        );
+      });
+      expect(lowInst.lastFrame()).toContain("effort: low");
+      expect(clock.getSubscriberCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

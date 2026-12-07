@@ -15,6 +15,12 @@ import {
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
+import {
+  sharedAnimationClock,
+  useAnimationTick,
+  type AnimationClock,
+} from "./animation-clock.js";
+import { shimmerColorAt, shimmerStrengthForEffort } from "./EffortShimmer.js";
 
 export interface EffortTrackSegment {
   kind: "arrow_left" | "arrow_right" | "dot" | "connector";
@@ -43,6 +49,7 @@ export interface EffortBarProps {
   isFocused?: boolean;
   maxWidth?: number;
   compact?: boolean;
+  clock?: AnimationClock;
 }
 
 export interface EffortPickerProps {
@@ -364,15 +371,30 @@ export function EffortBar({
   isFocused = true,
   maxWidth,
   compact = false,
+  clock = sharedAnimationClock,
 }: EffortBarProps): React.JSX.Element {
   const { stdout } = useStdout();
-  if (levels.length === 0) {
+  const contextTheme = useTheme();
+  const clampedIndex =
+    levels.length > 0 ? Math.max(0, Math.min(selectedIndex, levels.length - 1)) : 0;
+  const selectedLevel = levels[clampedIndex];
+  const levelTheme = resolveModelTheme(modelId, selectedLevel?.value, {
+    colorMode: contextTheme.colorMode,
+  });
+  const strength = shimmerStrengthForEffort(selectedLevel?.value);
+  const shimmerActive =
+    levels.length > 0 &&
+    isFocused &&
+    strength !== "none" &&
+    levelTheme.shimmerPalette.length > 1;
+  const tick = useAnimationTick(shimmerActive, clock);
+
+  if (!selectedLevel) {
     return <Box />;
   }
 
-  const clampedIndex = Math.max(0, Math.min(selectedIndex, levels.length - 1));
-  const selectedLevel = levels[clampedIndex]!;
-  const selectedAccent = resolveModelTheme(modelId, selectedLevel.value).accent;
+  const animateShimmer = shimmerActive && clock.isEnabled();
+  const selectedAccent = levelTheme.accent;
   const labels = levels.map((level) => {
     const info = getEffortDescription(level.value, modelId);
     return resolveEffortLabel(level, info.label);
@@ -390,10 +412,15 @@ export function EffortBar({
       );
     }
     const useAccent = isFocused && seg.filled;
+    const color = useAccent
+      ? animateShimmer
+        ? (shimmerColorAt(levelTheme.shimmerPalette, tick, idx, strength) ?? selectedAccent)
+        : selectedAccent
+      : undefined;
     return (
       <Text
         key={`seg-${idx}`}
-        color={useAccent ? selectedAccent : undefined}
+        color={color}
         dimColor={!isFocused || !seg.filled}
       >
         {seg.text}
@@ -408,6 +435,12 @@ export function EffortBar({
     const arrowRight =
       arrowRightIdx >= 0 ? slider.trackSegments.slice(arrowRightIdx) : [];
     const isCurrent = currentValue !== undefined && selectedLevel.value === currentValue;
+    const compactLabelColor = isFocused
+      ? animateShimmer
+        ? (shimmerColorAt(levelTheme.shimmerPalette, tick, beforeArrow.length, strength) ??
+            selectedAccent)
+        : selectedAccent
+      : undefined;
 
     return (
       <Box flexDirection="row" flexShrink={0}>
@@ -416,7 +449,7 @@ export function EffortBar({
           <>
             <Text> </Text>
             <Text
-              color={isFocused ? selectedAccent : undefined}
+              color={compactLabelColor}
               bold={isFocused}
               underline={isCurrent}
               dimColor={!isFocused}
@@ -442,10 +475,21 @@ export function EffortBar({
           }
           const level = levels[cell.levelIndex]!;
           const isCurrent = currentValue !== undefined && level.value === currentValue;
+          const labelColor =
+            isFocused && cell.selected
+              ? animateShimmer
+                ? (shimmerColorAt(
+                    levelTheme.shimmerPalette,
+                    tick,
+                    slider.trackSegments.length + idx,
+                    strength,
+                  ) ?? selectedAccent)
+                : selectedAccent
+              : undefined;
           return (
             <Text
               key={`lbl-${idx}`}
-              color={isFocused && cell.selected ? selectedAccent : undefined}
+              color={labelColor}
               bold={isFocused && cell.selected}
               underline={isCurrent}
               dimColor={!isFocused || !cell.filled}
