@@ -3,7 +3,12 @@ import type { Key } from "ink";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { EffortLevel } from "../../domain/models.js";
-import type { ChatDetail, FileIconMode, LocalConfig } from "../../store/local-config.js";
+import type {
+  ChatDetail,
+  FileIconMode,
+  HeaderSize,
+  LocalConfig,
+} from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { isSgrMouseSequence } from "../terminal.js";
 import {
@@ -23,6 +28,7 @@ export interface ConfigTabCallbacks {
   onToggleQuota: (enabled: boolean) => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
+  onChangeHeaderSize?: (size: HeaderSize) => void;
   onChangeFileIcons?: (mode: FileIconMode) => void;
   onChangeChatDetail?: (detail: ChatDetail) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
@@ -59,6 +65,7 @@ export function useConfigTab({
   onToggleQuota,
   onChangeDefaultEffort,
   onChangeStickyHeader,
+  onChangeHeaderSize,
   onChangeFileIcons,
   onChangeChatDetail,
   onChangeAutoCompactOverride,
@@ -127,6 +134,11 @@ export function useConfigTab({
       }
       case "header":
         onChangeStickyHeader(!localConfig.stickyHeader);
+        break;
+      case "headersize":
+        onChangeHeaderSize?.(
+          localConfig.headerSize === "small" ? "full" : "small",
+        );
         break;
       case "fileicons": {
         const i = FILE_ICON_CYCLE.indexOf(localConfig.fileIcons);

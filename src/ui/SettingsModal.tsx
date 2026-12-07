@@ -5,7 +5,12 @@ import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { EffortLevel } from "../domain/models.js";
-import type { ChatDetail, FileIconMode, LocalConfig } from "../store/local-config.js";
+import type {
+  ChatDetail,
+  FileIconMode,
+  HeaderSize,
+  LocalConfig,
+} from "../store/local-config.js";
 import {
   summarizeStats,
   type StatsRange,
@@ -43,6 +48,7 @@ export interface SettingsModalProps {
   onRefreshQuota: () => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
+  onChangeHeaderSize?: (size: HeaderSize) => void;
   onChangeFileIcons?: (mode: FileIconMode) => void;
   onChangeChatDetail?: (detail: ChatDetail) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
@@ -112,6 +118,7 @@ export function SettingsModal({
   onRefreshQuota,
   onChangeDefaultEffort,
   onChangeStickyHeader,
+  onChangeHeaderSize,
   onChangeFileIcons,
   onChangeChatDetail,
   onChangeAutoCompactOverride,
@@ -150,6 +157,7 @@ export function SettingsModal({
     onToggleQuota,
     onChangeDefaultEffort,
     onChangeStickyHeader,
+    ...(onChangeHeaderSize ? { onChangeHeaderSize } : {}),
     ...(onChangeFileIcons ? { onChangeFileIcons } : {}),
     ...(onChangeChatDetail ? { onChangeChatDetail } : {}),
     onChangeAutoCompactOverride,

@@ -1221,6 +1221,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     chatDetail: "detailed",
     quotaEnabled: true,
     stickyHeader: true,
+    headerSize: "full",
   };
   return {
     initialTab: "status",
@@ -1316,6 +1317,7 @@ describe("<SettingsModal />", () => {
         chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
+        headerSize: "full",
         autoCompactOverride: "600K",
       },
     });
@@ -1392,6 +1394,7 @@ describe("<SettingsModal />", () => {
         chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
+        headerSize: "full",
         defaultEffort: "low",
       },
     });
@@ -1435,6 +1438,7 @@ describe("<SettingsModal />", () => {
           localConfig: {
             quotaEnabled: false,
             stickyHeader: false,
+            headerSize: "full",
             fileIcons: "unicode",
             chatDetail: "detailed",
           },
@@ -1442,6 +1446,57 @@ describe("<SettingsModal />", () => {
       );
     });
     expect(instance.lastFrame() ?? "").toContain("scroll with chat");
+  });
+
+  it("lists Header size (full / small) on Config tab and toggles it via onChangeHeaderSize", async () => {
+    const onChangeHeaderSize = vi.fn();
+    const props = makeProps({
+      initialTab: "config",
+      onChangeHeaderSize,
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full",
+      },
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Header size");
+    expect(frame).toContain("full");
+
+    // Filter to "Header size" and press Enter -> toggles to "small"
+    await act(async () => {
+      instance.stdin.write("header size");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeHeaderSize).toHaveBeenCalledWith("small");
+
+    // Rerender with headerSize: "small" and press Enter -> toggles to "full"
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SettingsModal, {
+          ...props,
+          localConfig: {
+            ...props.localConfig,
+            headerSize: "small",
+          },
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("small");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeHeaderSize).toHaveBeenCalledWith("full");
   });
 
   it("edits Auto-compact threshold inline, validates input, rejects invalid values, and clears on empty or 'default'", async () => {
@@ -1454,6 +1509,7 @@ describe("<SettingsModal />", () => {
         chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
+        headerSize: "full",
       },
       onChangeAutoCompactOverride,
       onClose,
@@ -1464,8 +1520,8 @@ describe("<SettingsModal />", () => {
       instance = render(React.createElement(SettingsModal, props));
     });
 
-    // Move down 3 times to Auto-compact threshold
-    for (let i = 0; i < 5; i += 1) {
+    // Move down 6 times to Auto-compact threshold
+    for (let i = 0; i < 6; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -1562,6 +1618,7 @@ describe("<SettingsModal />", () => {
         chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
+        headerSize: "full",
         autoCompactOverride: "600K",
       },
       launchAutoCompact: parseAutoCompactOverride("600K"),

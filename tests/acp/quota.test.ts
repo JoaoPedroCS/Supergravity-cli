@@ -56,6 +56,7 @@ function fakeSpawn() {
 const cfg = (quotaEnabled: boolean): LocalConfig => ({
   quotaEnabled,
   stickyHeader: true,
+  headerSize: "full",
   fileIcons: "unicode",
   chatDetail: "detailed",
 });
@@ -70,6 +71,7 @@ function quotaStore(
     setQuotaEnabled,
     setDefaultEffort: get,
     setStickyHeader: get,
+    setHeaderSize: get,
     setFileIcons: get,
     setChatDetail: get,
     setAutoCompactOverride: get,

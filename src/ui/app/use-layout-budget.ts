@@ -1,5 +1,6 @@
 import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../Header.js";
 import { wrapText } from "../permission-details.js";
+import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
 /** PromptInput (3) + ModeBar (1) + StatusLine (1). */
@@ -51,6 +52,8 @@ export interface LayoutBudgetInput {
   bannerRows: number;
   /** The header lives inside the chat scrollback instead of the fixed layout. */
   headerScrollsWithChat: boolean;
+  /** User preference for full vs compact text-only header. */
+  headerSize?: HeaderSize;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
   /**
@@ -83,6 +86,7 @@ export function useLayoutBudget({
   pendingPermission,
   bannerRows,
   headerScrollsWithChat,
+  headerSize = "full",
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
@@ -92,15 +96,17 @@ export function useLayoutBudget({
     ? BOTTOM_CHROME_ROWS_OVERLAY
     : BOTTOM_CHROME_ROWS;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
-  // Switch to a compact text-only header whenever the full header would leave
-  // fewer than MIN_CHAT_ROWS for the chat viewport or squeeze an overlay.
-  const compactHeader = headerScrollsWithChat
-    ? rows < fullHeaderRows + bottomChromeRows + bannerRows
-    : (hasMessages &&
-        rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
-      (hasOverlay &&
-        rows <
-          fullHeaderRows + bottomChromeRows + bannerRows + MIN_OVERLAY_ROWS);
+  // Switch to a compact text-only header when requested by headerSize or whenever
+  // the full header would leave fewer than MIN_CHAT_ROWS or squeeze an overlay.
+  const compactHeader =
+    headerSize === "small" ||
+    (headerScrollsWithChat
+      ? rows < fullHeaderRows + bottomChromeRows + bannerRows
+      : (hasMessages &&
+          rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
+        (hasOverlay &&
+          rows <
+            fullHeaderRows + bottomChromeRows + bannerRows + MIN_OVERLAY_ROWS));
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
   const headerRows = headerScrollsWithChat
     ? 0

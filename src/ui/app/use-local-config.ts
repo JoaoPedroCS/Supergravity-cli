@@ -4,6 +4,7 @@ import { isValidEffortLevel, type EffortLevel } from "../../domain/models.js";
 import type {
   ChatDetail,
   FileIconMode,
+  HeaderSize,
   LocalConfig,
   LocalConfigStore,
 } from "../../store/local-config.js";
@@ -18,6 +19,7 @@ function normalizeConfigState(
       typeof raw?.quotaEnabled === "boolean" ? raw.quotaEnabled : fallbackQuotaEnabled,
     stickyHeader:
       typeof raw?.stickyHeader === "boolean" ? raw.stickyHeader : true,
+    headerSize: raw?.headerSize ?? "full",
     fileIcons: raw?.fileIcons ?? "unicode",
     chatDetail: raw?.chatDetail ?? "detailed",
     ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
@@ -33,6 +35,7 @@ export interface LocalConfigActions {
   refreshQuota(): void;
   changeDefaultEffort(effort: EffortLevel | undefined): void;
   changeStickyHeader(sticky: boolean): void;
+  changeHeaderSize(size: HeaderSize): void;
   changeAutoCompactOverride(override: string | undefined): void;
   changeFileIcons(mode: FileIconMode): void;
   changeChatDetail(detail: ChatDetail): void;
@@ -133,6 +136,23 @@ export function useLocalConfig({
     [localConfigStore, setBannerError],
   );
 
+  const changeHeaderSize = useCallback(
+    (size: HeaderSize) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setHeaderSize(size);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => ({ ...prev, headerSize: size }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save header size: ${errorMessage(error)}`);
+      }
+    },
+    [localConfigStore, setBannerError],
+  );
+
   const changeAutoCompactOverride = useCallback(
     (override: string | undefined) => {
       setBannerError(null);
@@ -214,6 +234,7 @@ export function useLocalConfig({
     refreshQuota,
     changeDefaultEffort,
     changeStickyHeader,
+    changeHeaderSize,
     changeAutoCompactOverride,
     changeFileIcons,
     changeChatDetail,

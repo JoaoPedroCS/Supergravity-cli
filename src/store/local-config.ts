@@ -8,10 +8,12 @@ import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
 export type FileIconMode = "nerd" | "unicode" | "off";
 export type ChatDetail = "focused" | "detailed";
+export type HeaderSize = "full" | "small";
 
 export interface LocalConfig {
   quotaEnabled: boolean;
   stickyHeader: boolean;
+  headerSize: HeaderSize;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultEffort?: EffortLevel;
@@ -23,6 +25,7 @@ export interface LocalConfigStore {
   setQuotaEnabled(enabled: boolean): LocalConfig;
   setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
   setStickyHeader(sticky: boolean): LocalConfig;
+  setHeaderSize(size: HeaderSize): LocalConfig;
   setFileIcons(mode: FileIconMode): LocalConfig;
   setChatDetail(detail: ChatDetail): LocalConfig;
   setAutoCompactOverride(override: string | undefined): LocalConfig;
@@ -40,6 +43,10 @@ const oneOf =
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
   stickyHeader: { default: true, parse: bool },
+  headerSize: {
+    default: "full" as HeaderSize,
+    parse: oneOf<HeaderSize>(["full", "small"]),
+  },
   fileIcons: {
     default: "unicode" as FileIconMode,
     parse: oneOf<FileIconMode>(["nerd", "unicode", "off"]),
@@ -131,6 +138,7 @@ export function createLocalConfigStore(
     setQuotaEnabled: (quotaEnabled) => update({ quotaEnabled }),
     setDefaultEffort: (defaultEffort) => update({ defaultEffort }),
     setStickyHeader: (stickyHeader) => update({ stickyHeader }),
+    setHeaderSize: (headerSize) => update({ headerSize }),
     setFileIcons: (fileIcons) => update({ fileIcons }),
     setChatDetail: (chatDetail) => update({ chatDetail }),
     setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),

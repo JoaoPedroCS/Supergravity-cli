@@ -61,7 +61,14 @@ export function resolveConfigListLayout({
 }
 
 export interface ConfigSettingRow {
-  id: "quota" | "effort" | "header" | "fileicons" | "chatdetail" | "autocompact";
+  id:
+    | "quota"
+    | "effort"
+    | "header"
+    | "headersize"
+    | "fileicons"
+    | "chatdetail"
+    | "autocompact";
   label: string;
   value: string;
   note?: string;
@@ -93,6 +100,13 @@ export function buildConfigRows(
       value: localConfig.stickyHeader ? "pinned" : "scroll with chat",
       note: "Keep header pinned or scroll with chat",
       searchText: "session header sticky pinned scroll",
+    },
+    {
+      id: "headersize",
+      label: "Header size",
+      value: localConfig.headerSize,
+      note: "full or small (text-only)",
+      searchText: "header size full small compact",
     },
     {
       id: "fileicons",

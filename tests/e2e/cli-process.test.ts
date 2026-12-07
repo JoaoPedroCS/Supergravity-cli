@@ -193,6 +193,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
+        headerSize: "full",
         defaultEffort: "high",
         autoCompactOverride: "600K",
       },
@@ -360,6 +361,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         {
           quotaEnabled: true,
           stickyHeader: true,
+          headerSize: "full",
           fileIcons: "unicode",
           chatDetail: "detailed",
           defaultEffort,

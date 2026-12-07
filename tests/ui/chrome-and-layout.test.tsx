@@ -794,6 +794,45 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
   it("other overlays keep the dock at 0", () => {
     expect(useLayoutBudget({ ...base, pendingPermission: null }).dockMaxRows).toBe(0);
   });
+
+  it("headerSize 'small' forces compactHeader on tall terminals while reserving exact permission modal rows", () => {
+    const tall = useLayoutBudget({
+      rows: 40,
+      columns: 100,
+      hasMessages: true,
+      hasOverlay: false,
+      hasError: false,
+      mascotFitsWidth: true,
+      pendingPermission: null,
+      bannerRows: 0,
+      headerScrollsWithChat: false,
+      headerSize: "small",
+    });
+    expect(tall.compactHeader).toBe(true);
+    expect(tall.showHeaderMascot).toBe(false);
+
+    const permission = perm(2);
+    const withPerm = useLayoutBudget({
+      rows: 40,
+      columns: 100,
+      hasMessages: true,
+      hasOverlay: true,
+      hasError: false,
+      mascotFitsWidth: true,
+      pendingPermission: permission,
+      bannerRows: 0,
+      headerScrollsWithChat: false,
+      headerSize: "small",
+      dockWantedRows: 10,
+      permissionDetailLineCount: 2,
+    });
+    expect(withPerm.compactHeader).toBe(true);
+    // 40 rows - 3 (compact header) - 4 (bottom chrome overlay) = 33 chatFreeRows
+    // permissionModalRows(perm(2), 2, detailRows, 100) = 2 + 1 + 0 + 3 + 3 = 9
+    // leftover for dock = min(10, 33 - 9) = 10; permissionDetailRows >= 2 (no truncation)
+    expect(withPerm.permissionDetailRows).toBeGreaterThanOrEqual(2);
+    expect(withPerm.dockMaxRows).toBe(10);
+  });
 });
 
 function dockClient(): AcpClientLike {
@@ -816,6 +855,7 @@ function dockClient(): AcpClientLike {
 const UNPINNED: LocalConfig = {
   quotaEnabled: true,
   stickyHeader: false,
+  headerSize: "full",
   fileIcons: "unicode",
   chatDetail: "detailed",
 };
@@ -824,6 +864,7 @@ const localConfigStore: LocalConfigStore = {
   setQuotaEnabled: () => UNPINNED,
   setDefaultEffort: () => UNPINNED,
   setStickyHeader: () => UNPINNED,
+  setHeaderSize: () => UNPINNED,
   setFileIcons: () => UNPINNED,
   setChatDetail: () => UNPINNED,
   setAutoCompactOverride: () => UNPINNED,
