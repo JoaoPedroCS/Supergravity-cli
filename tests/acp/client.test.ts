@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { EventEmitter } from "node:events";
 import type { ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -252,7 +253,7 @@ describe("AcpClient", () => {
     expect(lines.some((l) => l.direction === "in" && l.payload.id === receivedInit[0]?.id)).toBe(true);
   });
 
-  it("forwards valid autoCompactOverride as AGY_CLI_AUTO_COMPACT_OVERRIDE and omits env when unset or invalid", async () => {
+  it("forwards valid autoCompactOverride as AGY_CLI_AUTO_COMPACT_OVERRIDE and omits env when unset", async () => {
     const recordedOpts: Array<{ stdio?: unknown; env?: NodeJS.ProcessEnv } | undefined> = [];
     const makeSpawn = () =>
       asSpawnFn((_cmd, _args, opts) => {
@@ -272,7 +273,7 @@ describe("AcpClient", () => {
     const withOverride = new AcpClient({
       store: new SessionStore(),
       debugLogger: createDebugLogger({ enabled: false }),
-      autoCompactOverride: "600k",
+      autoCompactOverride: parseAutoCompactOverride("600k")!,
       spawnFn: makeSpawn(),
     });
     clientsToStop.push(withOverride);
@@ -286,20 +287,9 @@ describe("AcpClient", () => {
     clientsToStop.push(withoutOverride);
     await withoutOverride.start();
 
-    const withInvalid = new AcpClient({
-      store: new SessionStore(),
-      debugLogger: createDebugLogger({ enabled: false }),
-      autoCompactOverride: "off",
-      spawnFn: makeSpawn(),
-    });
-    clientsToStop.push(withInvalid);
-    await withInvalid.start();
-
     expect(recordedOpts[0]?.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("600K");
     expect(recordedOpts[1]).toEqual({ stdio: ["pipe", "pipe", "pipe"] });
     expect(recordedOpts[1]?.env).toBeUndefined();
-    expect(recordedOpts[2]).toEqual({ stdio: ["pipe", "pipe", "pipe"] });
-    expect(recordedOpts[2]?.env).toBeUndefined();
   });
 
   it("maps unauthenticated initialize/auth errors and startup auth stderr to an actionable agy acp --login message", async () => {

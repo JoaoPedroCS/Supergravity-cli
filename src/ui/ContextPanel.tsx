@@ -3,6 +3,7 @@ import { Box, Text, useInput, useWindowSize } from "ink";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
 } from "../store/auto-compact.js";
 import type { SessionState } from "../types/acp.js";
 import {
@@ -20,7 +21,7 @@ export const WIDE_LAYOUT_MIN_COLUMNS = 58;
 
 export interface ContextPanelProps {
   session: SessionState;
-  autoCompactOverride?: string;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
   maxHeightRows?: number;
   columns?: number;
   onClose: () => void;
@@ -222,7 +223,7 @@ function OccupancyGridRow({
  */
 export function ContextPanel({
   session,
-  autoCompactOverride,
+  launchAutoCompact,
   maxHeightRows,
   columns,
   onClose,
@@ -276,8 +277,11 @@ export function ContextPanel({
     const free = Math.max(0, size - used);
     const usedPct = formatContextPercent(used, size);
     const freePct = formatContextPercent(free, size);
-    const autoCompact = resolveAutoCompactWindow(size, autoCompactOverride);
-    const autoPct = computeAutoCompactPercent(contextUsage, autoCompactOverride);
+    const autoCompact = resolveAutoCompactWindow(size, launchAutoCompact);
+    const autoPct = computeAutoCompactPercent(
+      contextUsage.used,
+      autoCompact.windowTokens,
+    );
 
     gridLines = buildOccupancyGrid(
       used,

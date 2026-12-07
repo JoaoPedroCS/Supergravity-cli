@@ -2,7 +2,11 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useStdout } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import { formatStatusLineQuota } from "./quota-format.js";
-import { computeAutoCompactPercent } from "../store/auto-compact.js";
+import {
+  computeAutoCompactPercent,
+  resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
+} from "../store/auto-compact.js";
 import { severityColor } from "./token-format.js";
 import type { ContextUsage } from "../types/acp.js";
 
@@ -22,8 +26,8 @@ export interface StatusLineProps {
   notice?: string | null;
   /** Account quota state; the compact segment is hidden when unavailable. */
   quotaState?: QuotaViewState | null;
-  /** Optional auto-compact threshold override (e.g. "600K", "80%"). */
-  autoCompactOverride?: string;
+  /** Auto-compact override `agy acp` was launched with (null = default window). */
+  launchAutoCompact: ParsedAutoCompactOverride | null;
 }
 
 /**
@@ -34,7 +38,7 @@ export function StatusLine({
   modelId,
   notice = null,
   quotaState = null,
-  autoCompactOverride,
+  launchAutoCompact,
 }: StatusLineProps): React.JSX.Element {
   const [hintIndex, setHintIndex] = useState(0);
 
@@ -51,7 +55,10 @@ export function StatusLine({
   let ctxText = "Ctx: —";
   let ctxColor: string | undefined;
   if (contextUsage) {
-    const pct = computeAutoCompactPercent(contextUsage, autoCompactOverride);
+    const pct = computeAutoCompactPercent(
+      contextUsage.used,
+      resolveAutoCompactWindow(contextUsage.size, launchAutoCompact).windowTokens,
+    );
     ctxText = `Ctx: ${pct}%`;
     ctxColor = severityColor(pct);
   }

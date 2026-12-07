@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +11,6 @@ import { SessionStore } from "../../src/store/session-store.js";
 import {
   formatCompactFeedback,
   formatHelpText,
-  formatUsageText,
 } from "../../src/ui/slash-commands.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -812,33 +812,6 @@ describe("/resume (#35)", () => {
   });
 });
 
-describe("formatUsageText auto-compact line", () => {
-  it("omits the Auto-compact line in formatUsageText when contextUsage.size <= 0", () => {
-    const text = formatUsageText(
-      makeSession({ contextUsage: { used: 100, size: 0 } }),
-    );
-    expect(text).not.toContain("Auto-compact");
-  });
-
-  it("uses autoCompactOverride in formatUsageText and ignores invalid overrides", () => {
-    const session = makeSession({ contextUsage: { used: 300_000, size: 1_048_576 } });
-    expect(formatUsageText(session, null, undefined, "600K")).toContain(
-      "Auto-compact (600K): 50%",
-    );
-
-    const pctSession = makeSession({
-      contextUsage: { used: Math.round(1_048_576 * 0.4), size: 1_048_576 },
-    });
-    expect(formatUsageText(pctSession, null, undefined, "80%")).toContain(
-      "Auto-compact (80%): 50%",
-    );
-
-    expect(formatUsageText(session, null, undefined, "off")).toContain(
-      "Auto-compact (400K): 75%",
-    );
-  });
-});
-
 describe("/context (#37)", () => {
   afterEach(async () => {
     await act(async () => {
@@ -1131,23 +1104,25 @@ describe("formatCompactFeedback and /compact help hint", () => {
       formatCompactFeedback(
         { used: 244_000, size: 1_048_576 },
         { used: 36_000, size: 1_048_576 },
+        null,
       ),
     ).toBe("Conversation compacted · context 61% → 9%");
 
     expect(
-      formatCompactFeedback(null, { used: 36_000, size: 1_048_576 }),
+      formatCompactFeedback(null, { used: 36_000, size: 1_048_576 }, null),
     ).toBe("Conversation compacted · context 9%");
 
     expect(
       formatCompactFeedback(
         { used: 244_000, size: 0 },
         { used: 36_000, size: 1_048_576 },
+        null,
       ),
     ).toBe("Conversation compacted · context 9%");
 
-    expect(formatCompactFeedback(null, null)).toBe("Conversation compacted.");
+    expect(formatCompactFeedback(null, null, null)).toBe("Conversation compacted.");
     expect(
-      formatCompactFeedback({ used: 244_000, size: 1_048_576 }, null),
+      formatCompactFeedback({ used: 244_000, size: 1_048_576 }, null, null),
     ).toBe("Conversation compacted.");
   });
 
@@ -1156,7 +1131,7 @@ describe("formatCompactFeedback and /compact help hint", () => {
       formatCompactFeedback(
         { used: 300_000, size: 1_048_576 },
         { used: 60_000, size: 1_048_576 },
-        "600K",
+        parseAutoCompactOverride("600K"),
       ),
     ).toBe("Conversation compacted · context 50% → 10%");
   });

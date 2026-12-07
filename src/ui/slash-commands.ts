@@ -1,11 +1,9 @@
-import type { AvailableCommand, ContextUsage, SessionState } from "../types/acp.js";
-import type { QuotaViewState } from "../acp/quota.js";
+import type { AvailableCommand, ContextUsage } from "../types/acp.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
 } from "../store/auto-compact.js";
-import { formatTokenCount } from "./token-format.js";
-import { formatQuotaReport } from "./quota-format.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
 
@@ -44,82 +42,25 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
 ];
 
 /**
- * Format the local `/usage` output: cumulative session token totals, context
- * window usage, and the account quota report (when a quota state is provided).
- */
-export function formatUsageText(
-  session: SessionState,
-  quotaState?: QuotaViewState | null,
-  now?: number,
-  autoCompactOverride?: string,
-): string {
-  const lines: string[] = [];
-  const totals = session.sessionUsage;
-  if (totals && totals.turns > 0) {
-    const parts = [
-      `${formatTokenCount(totals.inputTokens)} in`,
-      `${formatTokenCount(totals.outputTokens)} out`,
-    ];
-    if (totals.cachedReadTokens > 0) {
-      parts.push(`${formatTokenCount(totals.cachedReadTokens)} cached`);
-    }
-    if (totals.thoughtTokens > 0) {
-      parts.push(`${formatTokenCount(totals.thoughtTokens)} thought`);
-    }
-    const turnLabel = totals.turns === 1 ? "1 turn" : `${totals.turns} turns`;
-    lines.push(`Session tokens (${turnLabel}): ${parts.join(" · ")}`);
-  } else {
-    lines.push("Session tokens: no completed turns yet");
-  }
-
-  if (session.contextUsage) {
-    const { used, size } = session.contextUsage;
-    const pct = size > 0 ? Math.round((used / size) * 100) : 0;
-    lines.push(
-      `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`,
-    );
-    if (size > 0) {
-      lines.push(formatAutoCompactLine(session.contextUsage, autoCompactOverride));
-    }
-  } else {
-    lines.push("Context window: —");
-  }
-
-  if (quotaState) {
-    lines.push("", "Account quota", formatQuotaReport(quotaState, now));
-  } else {
-    lines.push("Account quota: not available (run /quota for details).");
-  }
-  return lines.join("\n");
-}
-
-/** Auto-compact line matching the status bar `Ctx:` percentage. */
-function formatAutoCompactLine(
-  contextUsage: ContextUsage,
-  autoCompactOverride?: string,
-): string {
-  const { label } = resolveAutoCompactWindow(contextUsage.size, autoCompactOverride);
-  return `Auto-compact (${label}): ${computeAutoCompactPercent(contextUsage, autoCompactOverride)}%`;
-}
-
-/**
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
 export function formatCompactFeedback(
   before: ContextUsage | null,
   after: ContextUsage | null,
-  autoCompactOverride?: string,
+  autoCompact: ParsedAutoCompactOverride | null,
 ): string {
+  const percentOf = (usage: ContextUsage): number =>
+    computeAutoCompactPercent(
+      usage.used,
+      resolveAutoCompactWindow(usage.size, autoCompact).windowTokens,
+    );
   const hasBefore = before !== null && before.size > 0;
   const hasAfter = after !== null && after.size > 0;
   if (hasBefore && hasAfter) {
-    const beforePct = computeAutoCompactPercent(before, autoCompactOverride);
-    const afterPct = computeAutoCompactPercent(after, autoCompactOverride);
-    return `Conversation compacted · context ${beforePct}% → ${afterPct}%`;
+    return `Conversation compacted · context ${percentOf(before)}% → ${percentOf(after)}%`;
   }
   if (hasAfter) {
-    const afterPct = computeAutoCompactPercent(after, autoCompactOverride);
-    return `Conversation compacted · context ${afterPct}%`;
+    return `Conversation compacted · context ${percentOf(after)}%`;
   }
   return "Conversation compacted.";
 }

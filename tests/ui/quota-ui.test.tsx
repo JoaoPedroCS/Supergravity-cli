@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -201,13 +202,13 @@ describe("StatusLine narrow width", () => {
     expect(narrow.lastFrame()).not.toContain("Gem");
   });
 
-  it("computes Ctx percentage using autoCompactOverride when provided", () => {
+  it("computes Ctx percentage using launchAutoCompact when provided", () => {
     let custom!: ReturnType<typeof render>;
     act(() => {
       custom = render(
         <StatusLine
           contextUsage={{ used: 300_000, size: 1_048_576 }}
-          autoCompactOverride="600K"
+          launchAutoCompact={parseAutoCompactOverride("600K")}
         />,
       );
     });
@@ -218,7 +219,7 @@ describe("StatusLine narrow width", () => {
       pct = render(
         <StatusLine
           contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
-          autoCompactOverride="80%"
+          launchAutoCompact={parseAutoCompactOverride("80%")}
         />,
       );
     });
@@ -420,7 +421,7 @@ describe("App quota commands", () => {
     expect(t.fake.manager.notifyTurnCompleted).toHaveBeenCalledTimes(1);
   });
 
-  it("passes localConfigStore.get().autoCompactOverride into StatusLine, /usage, and /context", async () => {
+  it("passes the launch-time auto-compact override into StatusLine, /usage, and /context", async () => {
     const store = new SessionStore();
     store.upsertSession({
       ...makeSession(),
@@ -446,6 +447,7 @@ describe("App quota commands", () => {
           workspaceRoot: "/w",
           quotaManager: fake.manager as unknown as QuotaManager,
           localConfigStore,
+          launchAutoCompact: parseAutoCompactOverride("600K"),
         }),
         { columns: 120, rows: 35 },
       );

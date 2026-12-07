@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -118,7 +119,7 @@ describe("<ContextPanel />", () => {
     expect(frame).not.toMatch(/System prompt|MCP tools|Memory files|System tools/i);
   });
 
-  it("respects autoCompactOverride with custom note and ignores invalid overrides", async () => {
+  it("respects launchAutoCompact with custom note and ignores invalid overrides", async () => {
     const session = makeSession({
       contextUsage: { used: 300_000, size: 1_048_576 },
     });
@@ -128,7 +129,7 @@ describe("<ContextPanel />", () => {
       customInst = render(
         React.createElement(ContextPanel, {
           session,
-          autoCompactOverride: "600K",
+          launchAutoCompact: parseAutoCompactOverride("600K"),
           columns: 80,
           onClose: vi.fn(),
         }),
@@ -146,7 +147,7 @@ describe("<ContextPanel />", () => {
       invalidInst = render(
         React.createElement(ContextPanel, {
           session,
-          autoCompactOverride: "off",
+          launchAutoCompact: parseAutoCompactOverride("off"),
           columns: 80,
           onClose: vi.fn(),
         }),
@@ -167,7 +168,7 @@ describe("<ContextPanel />", () => {
       pctInst = render(
         React.createElement(ContextPanel, {
           session: pctSession,
-          autoCompactOverride: "80%",
+          launchAutoCompact: parseAutoCompactOverride("80%"),
           columns: 80,
           onClose: vi.fn(),
         }),

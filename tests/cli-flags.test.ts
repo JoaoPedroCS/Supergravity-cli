@@ -403,14 +403,18 @@ describe("cli flags", () => {
     );
 
     const capturedOptions: Array<Record<string, unknown>> = [];
-    const renderSpy = vi.fn(() => ({
-      unmount: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-      cleanup: vi.fn(),
-      clear: vi.fn(),
-      waitUntilRenderFlush: async () => {},
-    }));
+    const capturedApps: AppProps[] = [];
+    const renderSpy = vi.fn((node: { props: unknown }) => {
+      capturedApps.push(node.props as AppProps);
+      return {
+        unmount: vi.fn(),
+        waitUntilExit: async () => {},
+        rerender: vi.fn(),
+        cleanup: vi.fn(),
+        clear: vi.fn(),
+        waitUntilRenderFlush: async () => {},
+      };
+    });
 
     const runOnce = async (stateDir: string) =>
       main(
@@ -448,12 +452,15 @@ describe("cli flags", () => {
       );
 
     await runOnce(tmpDir);
-    expect(capturedOptions[0]?.autoCompactOverride).toBe("600K");
+    const parsed = { kind: "tokens", tokens: 600_000, normalized: "600K" };
+    expect(capturedOptions[0]?.autoCompactOverride).toEqual(parsed);
+    expect(capturedApps[0]?.launchAutoCompact).toEqual(parsed);
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-empty-"));
     try {
       await runOnce(emptyDir);
       expect(capturedOptions[1]).not.toHaveProperty("autoCompactOverride");
+      expect(capturedApps[1]?.launchAutoCompact).toBeNull();
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }

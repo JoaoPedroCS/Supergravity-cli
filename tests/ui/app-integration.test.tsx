@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -3134,6 +3135,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
             workspaceRoot: "/workspace/app",
             quotaManager,
             localConfigStore,
+            launchAutoCompact: parseAutoCompactOverride("600K"),
             statsStore,
             appVersion: "0.1.0",
             agyVersion: "1.5.25",
@@ -3141,6 +3143,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
           { columns: 100, rows: 35 },
         );
       });
+      expect(instance.lastFrame() ?? "").toContain("Ctx: 50%");
 
       const run = async (cmd: string) => {
         await act(async () => {
@@ -3165,7 +3168,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
       expect(configFrame).toContain("Auto-compact threshold");
       expect(store.getActiveSession()?.entries).toHaveLength(0);
 
-      // Update Auto-compact threshold to 600K live and check StatusLine reacts immediately
+      // Edit the threshold to 80%: the saved value changes, the launch-time window does not.
       for (let i = 0; i < 3; i += 1) {
         await act(async () => {
           instance.stdin.write("\u001b[B");
@@ -3175,17 +3178,19 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
         instance.stdin.write("\r");
       });
       await act(async () => {
-        instance.stdin.write("600K");
+        instance.stdin.write("80%");
       });
       await act(async () => {
         instance.stdin.write("\r");
       });
-      expect(localConfigStore.get().autoCompactOverride).toBe("600K");
-      expect(instance.lastFrame() ?? "").toContain("Ctx: 50%");
+      expect(localConfigStore.get().autoCompactOverride).toBe("80%");
+      const afterEdit = instance.lastFrame() ?? "";
+      expect(afterEdit).toContain("Ctx: 50%");
+      expect(afterEdit).toContain("Applies on next launch");
 
       await closeModal();
 
-      // 2. /usage opens Usage tab without [system] message and respects live 600K override
+      // 2. /usage opens Usage tab without [system] message and keeps the launch-time 600K window
       await run("/usage");
       const usageFrame = instance.lastFrame() ?? "";
       expect(usageFrame).toContain("1k in");
@@ -3728,7 +3733,7 @@ describe("/compact completion feedback & hints", () => {
     expect(instance.lastFrame() ?? "").toContain("Failed to send prompt: rpc failed");
   });
 
-  it("respects live autoCompactOverride updates and clears pending /compact on Esc cancel", async () => {
+  it("uses the launch-time auto-compact window for /compact feedback and clears pending /compact on Esc cancel", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-compact-override-"));
     try {
       const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
@@ -3761,6 +3766,7 @@ describe("/compact completion feedback & hints", () => {
             client,
             workspaceRoot: "/workspace/app",
             localConfigStore,
+            launchAutoCompact: parseAutoCompactOverride("600K"),
           }),
           { columns: 100, rows: 35 },
         );

@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
 import { writeFileAtomic } from "./atomic-file.js";
+import { isRecord } from "../util/guards.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
 export interface LocalConfig {
@@ -20,17 +21,45 @@ export interface LocalConfigStore {
   setAutoCompactOverride(override: string | undefined): LocalConfig;
 }
 
-function normalizeLocalConfig(raw: Record<string, unknown> | LocalConfig): LocalConfig {
-  const quotaEnabled = typeof raw.quotaEnabled === "boolean" ? raw.quotaEnabled : true;
-  const stickyHeader = typeof raw.stickyHeader === "boolean" ? raw.stickyHeader : true;
-  const parsedOverride = parseAutoCompactOverride(raw.autoCompactOverride);
-  return {
-    quotaEnabled,
-    stickyHeader,
-    ...(isValidEffortLevel(raw.defaultEffort) ? { defaultEffort: raw.defaultEffort } : {}),
-    ...(parsedOverride ? { autoCompactOverride: parsedOverride.normalized } : {}),
-  };
+const bool = (value: unknown): boolean | undefined =>
+  typeof value === "boolean" ? value : undefined;
+
+/** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
+const FIELDS = {
+  quotaEnabled: { default: true, parse: bool },
+  stickyHeader: { default: true, parse: bool },
+  defaultEffort: { parse: (v: unknown) => (isValidEffortLevel(v) ? v : undefined) },
+  autoCompactOverride: { parse: (v: unknown) => parseAutoCompactOverride(v)?.normalized },
+} as const;
+
+type FieldKey = keyof typeof FIELDS;
+const FIELD_KEYS = Object.keys(FIELDS) as FieldKey[];
+
+function parseField(key: FieldKey, value: unknown): unknown {
+  return FIELDS[key].parse(value);
 }
+
+function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
+  const out: Record<string, unknown> = {};
+  for (const key of FIELD_KEYS) {
+    const field = FIELDS[key];
+    const value =
+      parseField(key, raw[key]) ?? ("default" in field ? field.default : undefined);
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out as unknown as LocalConfig;
+}
+
+const readRawConfig = (filePath: string): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
 
 /** `<stateHome>/supergravity/config.json`. */
 export function resolveConfigPath(
@@ -42,16 +71,7 @@ export function resolveConfigPath(
 
 /** Load `config.json`; missing or malformed content yields defaults. */
 export function loadLocalConfig(filePath: string = resolveConfigPath()): LocalConfig {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return { quotaEnabled: true, stickyHeader: true };
-  }
-  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-    return normalizeLocalConfig(parsed as Record<string, unknown>);
-  }
-  return { quotaEnabled: true, stickyHeader: true };
+  return normalizeLocalConfig(readRawConfig(filePath));
 }
 
 /** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
@@ -59,52 +79,38 @@ export function saveLocalConfig(
   config: LocalConfig,
   filePath: string = resolveConfigPath(),
 ): void {
-  const serialized = normalizeLocalConfig(config);
-  writeFileAtomic(filePath, `${JSON.stringify(serialized, null, 2)}\n`);
+  writeFileAtomic(filePath, `${JSON.stringify(config, null, 2)}\n`);
 }
+
+type LocalConfigPatch = { [K in FieldKey]?: LocalConfig[K] | undefined };
 
 export function createLocalConfigStore(
   filePath: string = resolveConfigPath(),
 ): LocalConfigStore {
   let current = loadLocalConfig(filePath);
-  const update = (buildNext: (latest: LocalConfig) => LocalConfig): LocalConfig => {
-    const next = normalizeLocalConfig(buildNext(loadLocalConfig(filePath)));
-    saveLocalConfig(next, filePath);
-    current = next;
+  /** `undefined` deletes a key; an invalid value keeps the previous one. */
+  const update = (patch: LocalConfigPatch): LocalConfig => {
+    const merged = readRawConfig(filePath);
+    for (const key of FIELD_KEYS) {
+      if (!(key in patch)) {
+        continue;
+      }
+      const value = patch[key];
+      if (value === undefined) {
+        delete merged[key];
+      } else if (parseField(key, value) !== undefined) {
+        merged[key] = value;
+      }
+    }
+    current = normalizeLocalConfig(merged);
+    saveLocalConfig(current, filePath);
     return current;
   };
   return {
     get: () => current,
-    setQuotaEnabled(enabled: boolean): LocalConfig {
-      return update((latest) => ({ ...latest, quotaEnabled: enabled }));
-    },
-    setDefaultEffort(effort: EffortLevel | undefined): LocalConfig {
-      return update((latest) => {
-        if (effort === undefined) {
-          const { defaultEffort: _omitted, ...rest } = latest;
-          return rest;
-        }
-        if (!isValidEffortLevel(effort)) {
-          return latest;
-        }
-        return { ...latest, defaultEffort: effort };
-      });
-    },
-    setStickyHeader(sticky: boolean): LocalConfig {
-      return update((latest) => ({ ...latest, stickyHeader: sticky }));
-    },
-    setAutoCompactOverride(override: string | undefined): LocalConfig {
-      return update((latest) => {
-        if (override === undefined) {
-          const { autoCompactOverride: _omitted, ...rest } = latest;
-          return rest;
-        }
-        const parsed = parseAutoCompactOverride(override);
-        if (!parsed) {
-          return latest;
-        }
-        return { ...latest, autoCompactOverride: parsed.normalized };
-      });
-    },
+    setQuotaEnabled: (quotaEnabled) => update({ quotaEnabled }),
+    setDefaultEffort: (defaultEffort) => update({ defaultEffort }),
+    setStickyHeader: (stickyHeader) => update({ stickyHeader }),
+    setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),
   };
 }

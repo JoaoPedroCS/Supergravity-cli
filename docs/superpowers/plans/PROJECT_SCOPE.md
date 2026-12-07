@@ -112,7 +112,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
 - **Status line:**
   - Left: a rotating hint (including `/compact`), or a transient notice. There is no `Turn:` usage field any more.
   - Right: `Ctx: N%` and the quota ring.
-  - `Ctx:` measures against `min(model window, autoCompactWindow)`, where `autoCompactWindow` defaults to `400K` or the configured `autoCompactOverride` (`AGY_CLI_AUTO_COMPACT_OVERRIDE`), so it can read above 100% on large-window models past the threshold. `StatusLine`, `<ContextPanel />`, `<SettingsModal />`, and `/compact` feedback all share this calculation.
+  - `Ctx:` measures against `min(model window, autoCompactWindow)`, where `autoCompactWindow` defaults to `400K` or the configured `autoCompactOverride` (`AGY_CLI_AUTO_COMPACT_OVERRIDE`), so it can read above 100% on large-window models past the threshold. `StatusLine`, `<ContextPanel />`, `<SettingsModal />`, and `/compact` feedback all share this calculation, and all use the launch-time override (parsed once in `cli.ts`): editing the threshold in `/config` shows `Applies on next launch` and changes no percentage until restart.
   - The quota segment is a circular ring (`○ ◔ ◑ ◕ ●`) with `% used` for the active model's pool only (Gemini or Claude/GPT).
 - **Mascot:**
   - Shown on the welcome screen (an empty session) as the big genie, 34×24 cells from `genie_34x48.png`, only if it fits.

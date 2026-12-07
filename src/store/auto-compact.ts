@@ -1,5 +1,3 @@
-import type { ContextUsage } from "../types/acp.js";
-
 export const DEFAULT_AUTO_COMPACT_TOKENS = 400_000;
 
 export type ParsedAutoCompactOverride =
@@ -59,22 +57,17 @@ export function parseAutoCompactOverride(raw: unknown): ParsedAutoCompactOverrid
   return { kind: "tokens", tokens, normalized: String(tokens) };
 }
 
-/** Return true when `raw` is a supported auto-compact override string. */
-export function isValidAutoCompactOverride(raw: unknown): raw is string {
-  return parseAutoCompactOverride(raw) !== null;
-}
-
 /**
  * Resolve the effective auto-compact window tokens and display label for a model
  * context window, applying `override` when valid and clamping to `modelWindowSize`.
  */
 export function resolveAutoCompactWindow(
   modelWindowSize: number,
-  override?: string,
+  override: ParsedAutoCompactOverride | null,
 ): { windowTokens: number; label: string; isOverride: boolean } {
   const safeModelWindow =
     Number.isFinite(modelWindowSize) && modelWindowSize > 0 ? modelWindowSize : 0;
-  const parsed = parseAutoCompactOverride(override);
+  const parsed = override;
   if (parsed) {
     const rawWindow =
       parsed.kind === "percent"
@@ -92,17 +85,10 @@ export function resolveAutoCompactWindow(
   };
 }
 
-/** Context usage as a percent of the effective auto-compact window. */
-export function computeAutoCompactPercent(
-  contextUsage: ContextUsage,
-  override?: string,
-): number {
-  if (contextUsage.size <= 0) {
-    return 0;
-  }
-  const { windowTokens } = resolveAutoCompactWindow(contextUsage.size, override);
+/** Used tokens as a percent of the auto-compact window; `0` for an empty window. */
+export function computeAutoCompactPercent(used: number, windowTokens: number): number {
   if (windowTokens <= 0) {
     return 0;
   }
-  return Math.round((contextUsage.used / windowTokens) * 100);
+  return Math.round((used / windowTokens) * 100);
 }

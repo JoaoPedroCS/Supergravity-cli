@@ -1,3 +1,4 @@
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -170,6 +171,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     appVersion: "0.1.0",
     agyVersion: "1.5.25",
     localConfig: defaultConfig,
+    launchAutoCompact: null,
     quotaState: makeQuotaState(),
     statsTurns: makeStatsTurns(),
     columns: 100,
@@ -274,7 +276,10 @@ describe("<SettingsModal />", () => {
   });
 
   it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {
-    const props = makeProps({ initialTab: "config" });
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: { quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" },
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -287,6 +292,17 @@ describe("<SettingsModal />", () => {
     expect(allFrame).toContain("Session header");
     expect(allFrame).toContain("Auto-compact threshold");
     expect(allFrame).toContain("Applies on next launch");
+
+    // Once the launch-time value equals the saved one, the note disappears.
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SettingsModal, {
+          ...props,
+          launchAutoCompact: parseAutoCompactOverride("600K"),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("Applies on next launch");
 
     // Typing narrows list
     await act(async () => {
@@ -495,6 +511,7 @@ describe("<SettingsModal />", () => {
         stickyHeader: true,
         autoCompactOverride: "600K",
       },
+      launchAutoCompact: parseAutoCompactOverride("600K"),
     });
 
     let instance!: ReturnType<typeof render>;

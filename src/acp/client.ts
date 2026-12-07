@@ -25,7 +25,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
-import { parseAutoCompactOverride } from "../store/auto-compact.js";
+import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import { extractModelThoughtLevels } from "../domain/models.js";
 import { normalizeTurnUsage } from "./usage.js";
@@ -49,8 +49,8 @@ export interface AcpClientOptions {
   spawnFn?: typeof spawn;
   /** How long `stop()` waits after SIGTERM before sending SIGKILL (default 2000ms). */
   killGraceMs?: number;
-  /** Optional `AGY_CLI_AUTO_COMPACT_OVERRIDE` forwarded to `agy acp` env when valid. */
-  autoCompactOverride?: string;
+  /** Parsed `AGY_CLI_AUTO_COMPACT_OVERRIDE` forwarded to the `agy acp` env. */
+  autoCompactOverride?: ParsedAutoCompactOverride;
 }
 
 export interface ListedSession {
@@ -569,7 +569,7 @@ export class AcpClient {
     this.isolated = options.isolated ?? false;
     this.spawnFn = options.spawnFn ?? spawn;
     this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
-    this.autoCompactOverride = parseAutoCompactOverride(options.autoCompactOverride)?.normalized;
+    this.autoCompactOverride = options.autoCompactOverride?.normalized;
   }
 
   async start(): Promise<void> {

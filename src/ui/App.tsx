@@ -9,6 +9,7 @@ import React, {
 import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
+import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
@@ -106,6 +107,7 @@ export interface AppProps {
   quotaManager?: QuotaManager;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
+  launchAutoCompact?: ParsedAutoCompactOverride | null;
   /** Local persistent usage stats store (`stats.json`). */
   statsStore?: LocalStatsStore;
   /** App version string displayed in the Settings Status tab. */
@@ -128,9 +130,7 @@ function normalizeConfigState(
     stickyHeader:
       typeof raw?.stickyHeader === "boolean" ? raw.stickyHeader : true,
     ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
-    ...(raw?.autoCompactOverride !== undefined
-      ? { autoCompactOverride: raw.autoCompactOverride }
-      : {}),
+    ...(raw?.autoCompactOverride !== undefined ? { autoCompactOverride: raw.autoCompactOverride } : {}),
   };
 }
 
@@ -402,6 +402,7 @@ export function App({
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
   quotaManager,
   localConfigStore,
+  launchAutoCompact = null,
   statsStore,
   appVersion,
   agyVersion,
@@ -557,8 +558,6 @@ export function App({
   const pendingCompactRef = useRef<
     Map<string, { before: ContextUsage | null }>
   >(new Map());
-  const autoCompactOverrideRef = useRef(localConfig.autoCompactOverride);
-  autoCompactOverrideRef.current = localConfig.autoCompactOverride;
 
   const pendingAskQuestions = useMemo(
     () => findPendingAskQuestions(activeSession),
@@ -891,7 +890,7 @@ export function App({
               formatCompactFeedback(
                 pendingCompactEntry.before,
                 latest.contextUsage,
-                autoCompactOverrideRef.current,
+                launchAutoCompact,
               ),
             );
           }
@@ -917,8 +916,8 @@ export function App({
       activeSessionId,
       isTurnRunning,
       workspaceRoot,
-      quotaManager,
-      handleToggleQuota,
+      quotaManager, handleToggleQuota,
+      launchAutoCompact,
     ],
   );
 
@@ -1333,7 +1332,7 @@ export function App({
         <ContextPanel
           key="context"
           session={activeSession}
-          autoCompactOverride={localConfig.autoCompactOverride}
+          launchAutoCompact={launchAutoCompact}
           maxHeightRows={overlayBudgetRows}
           columns={columns}
           onClose={handleCloseContextPanel}
@@ -1348,6 +1347,7 @@ export function App({
           appVersion={appVersion}
           agyVersion={agyVersion}
           localConfig={localConfig}
+          launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}
           statsTurns={statsTurns}
           maxHeightRows={overlayBudgetRows}
@@ -1404,7 +1404,7 @@ export function App({
         modelId={activeSession.modelId}
         notice={exitNotice}
         quotaState={quotaState}
-        autoCompactOverride={localConfig.autoCompactOverride}
+        launchAutoCompact={launchAutoCompact}
       />
     </Box>
   );

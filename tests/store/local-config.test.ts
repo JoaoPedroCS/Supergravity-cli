@@ -222,4 +222,26 @@ describe("local-config", () => {
       defaultEffort: "xhigh",
     });
   });
+
+  it("keeps the previous effort when setDefaultEffort receives an invalid value", () => {
+    const f = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(f);
+    store.setDefaultEffort("high");
+    expect(store.setDefaultEffort("bogus" as never).defaultEffort).toBe("high");
+    expect(createLocalConfigStore(f).get().defaultEffort).toBe("high");
+  });
+
+  it("keeps the previous override when setAutoCompactOverride receives 150%", () => {
+    const f = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(f);
+    store.setAutoCompactOverride("80%");
+    expect(store.setAutoCompactOverride("150%").autoCompactOverride).toBe("80%");
+  });
+
+  it("loads a hand-edited autoCompactOverride of off as absent", () => {
+    const f = path.join(mk(), "config.json");
+    fs.writeFileSync(f, JSON.stringify({ autoCompactOverride: "off" }));
+    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, stickyHeader: true });
+    expect(createLocalConfigStore(f).get().autoCompactOverride).toBeUndefined();
+  });
 });

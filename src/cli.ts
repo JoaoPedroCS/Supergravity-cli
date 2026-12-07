@@ -27,6 +27,7 @@ import {
   createLocalStatsStore,
   type LocalStatsStore,
 } from "./store/local-stats.js";
+import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
   DISABLE_AUTOWRAP,
@@ -229,12 +230,14 @@ export async function main(
       cacheFilePath: resolveQuotaCachePath(env),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
-  const autoCompactOverride = localConfigStore.get().autoCompactOverride;
+  const launchAutoCompact = parseAutoCompactOverride(
+    localConfigStore.get().autoCompactOverride,
+  );
   const client = createClient({
     store,
     debugLogger,
     isolated: flags.isolated,
-    ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
+    ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
   });
 
   // Probe quota in parallel with `agy acp` boot and session creation.
@@ -351,6 +354,7 @@ export async function main(
         mouseEnabled,
         quotaManager,
         localConfigStore,
+        launchAutoCompact,
         statsStore,
         appVersion,
         ...(availability.version ? { agyVersion: availability.version } : {}),

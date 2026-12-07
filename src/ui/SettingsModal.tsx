@@ -5,6 +5,7 @@ import {
   computeAutoCompactPercent,
   parseAutoCompactOverride,
   resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
 } from "../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../domain/models.js";
 import type { LocalConfig } from "../store/local-config.js";
@@ -44,6 +45,7 @@ export interface SettingsModalProps {
   appVersion?: string;
   agyVersion?: string;
   localConfig: LocalConfig;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
   statsTurns: readonly TurnStatRecord[];
   maxHeightRows?: number;
@@ -342,7 +344,7 @@ interface ConfigSettingRow {
   searchText: string;
 }
 
-function buildConfigRows(localConfig: LocalConfig): ConfigSettingRow[] {
+function buildConfigRows(localConfig: LocalConfig, launchAutoCompact: ParsedAutoCompactOverride | null): ConfigSettingRow[] {
   return [
     {
       id: "quota",
@@ -369,7 +371,7 @@ function buildConfigRows(localConfig: LocalConfig): ConfigSettingRow[] {
       id: "autocompact",
       label: "Auto-compact threshold",
       value: localConfig.autoCompactOverride ?? "default (400K)",
-      note: "Applies on next launch",
+      ...(localConfig.autoCompactOverride !== launchAutoCompact?.normalized ? { note: "Applies on next launch" } : {}),
       searchText: "auto-compact threshold compact window",
     },
   ];
@@ -641,12 +643,12 @@ function formatSessionTokensText(session: SessionState): string {
 function UsageTabView({
   session,
   quotaState,
-  autoCompactOverride,
+  launchAutoCompact,
   contentBudget,
 }: {
   session: SessionState;
   quotaState: QuotaViewState | null;
-  autoCompactOverride?: string;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
 }): React.JSX.Element {
   if (contentBudget !== null && contentBudget <= 0) {
@@ -662,11 +664,8 @@ function UsageTabView({
     const pct = size > 0 ? formatContextPercent(used, size) : "0";
     contextLine = `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`;
     if (size > 0) {
-      const autoCompact = resolveAutoCompactWindow(size, autoCompactOverride);
-      const autoPct = computeAutoCompactPercent(
-        session.contextUsage,
-        autoCompactOverride,
-      );
+      const autoCompact = resolveAutoCompactWindow(size, launchAutoCompact);
+      const autoPct = computeAutoCompactPercent(session.contextUsage.used, autoCompact.windowTokens);
       autoCompactLine = `Auto-compact (${autoCompact.label}): ${autoPct}%${autoCompact.isOverride ? " (custom)" : ""}`;
     }
   }
@@ -1055,6 +1054,7 @@ export function SettingsModal({
   appVersion,
   agyVersion,
   localConfig,
+  launchAutoCompact,
   quotaState,
   statsTurns,
   maxHeightRows,
@@ -1090,8 +1090,8 @@ export function SettingsModal({
   }, [initialTab]);
 
   const allConfigRows = useMemo(
-    () => buildConfigRows(localConfig),
-    [localConfig],
+    () => buildConfigRows(localConfig, launchAutoCompact),
+    [localConfig, launchAutoCompact],
   );
   const filteredConfigRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1432,7 +1432,7 @@ export function SettingsModal({
             <UsageTabView
               session={session}
               quotaState={quotaState}
-              autoCompactOverride={localConfig.autoCompactOverride}
+              launchAutoCompact={launchAutoCompact}
               contentBudget={layout.contentBudget}
             />
           ) : (
