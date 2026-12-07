@@ -119,3 +119,8 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 | R5 | Stats lost-update race: two processes rewriting `stats.json` at once lost turns. Stats are now append-only `stats.jsonl` (`0o600` file, `0o700` dir, one JSON record per line, malformed/truncated lines skipped); the legacy `stats.json` is imported once on first load and left untouched | `4f76e33` |
 | R6 | Stats append after a crash-truncated last line glued the new record onto it, so the new turn was lost on load. Append now starts on a fresh line when the file does not end in a newline | `a507276` |
 | R7 | Legacy `stats.json` import ran on any `stats.jsonl` read error. It now runs only on ENOENT; other errors return `[]` without writing | `a507276` |
+
+## Batch 6
+| # | Bug / change | Commit |
+|---|---|---|
+| T1 / old #1 | Throwing in `sendPrompt` lost the prompt draft and its images. `PromptInputHandle.restore()` now puts the text and `[Image #N]` chips back when the send rejects (only if the input is still empty, never merging into a new draft) and the banner shows `Failed to send prompt: ...` | this commit (`fix(prompt): restore the draft and images when sendPrompt fails`) |

@@ -28,6 +28,12 @@ import { isSgrMouseSequence } from "./terminal.js";
 export interface PromptInputHandle {
   /** Clear the typed text and attached images; returns false if there was nothing to clear. */
   clear(): boolean;
+  /**
+   * Put a draft back (e.g. after a failed send). `text` is the text the user saw, with
+   * `[Image #N]` placeholders standing in for `images` in order. Returns false, changing
+   * nothing, when the input already holds a new draft.
+   */
+  restore(draft: { text: string; images?: PromptImage[] }): boolean;
 }
 
 export interface PromptInputProps {
@@ -211,6 +217,26 @@ function attachImage(state: InputState, image: PromptImage): InputState {
   };
 }
 
+/** Rebuild an input state from displayed text, turning `[Image #N]` placeholders back into chips. */
+function draftToState(text: string, images: readonly PromptImage[]): InputState {
+  const attached: ImageAttachment[] = [];
+  let value = sanitizeInput(text).replace(/\[Image #\d+\]/g, (match) => {
+    const image = images[attached.length];
+    if (!image) {
+      return match;
+    }
+    const id = attached.length + 1;
+    attached.push({ id, image });
+    return chipChar(id);
+  });
+  for (const image of images.slice(attached.length)) {
+    const id = attached.length + 1;
+    attached.push({ id, image });
+    value += `${chipChar(id)} `;
+  }
+  return { ...EMPTY_STATE, value, cursor: value.length, images: attached };
+}
+
 /** Remove one character; removing a chip also drops its image. */
 function deleteCharAt(state: InputState, index: number): InputState {
   const removedId = chipId(state.value[index]);
@@ -314,6 +340,14 @@ export function PromptInput({
           return false;
         }
         resetInput(EMPTY_STATE);
+        return true;
+      },
+      restore: (draft) => {
+        const current = stateRef.current;
+        if (current.value.length > 0 || current.images.length > 0) {
+          return false;
+        }
+        resetInput(draftToState(draft.text, draft.images ?? []));
         return true;
       },
     }),

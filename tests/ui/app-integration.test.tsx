@@ -745,6 +745,10 @@ describe("<App /> integration", () => {
       "Failed to send prompt: ACP client is not connected.",
     );
 
+    // The failed draft is restored; clear it so the left arrow opens the switcher.
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
     await act(async () => {
       instance.stdin.write("\u001b[D");
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1252,6 +1256,85 @@ describe("App image attachments", () => {
     });
     expect(readClipboardImage).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("Images aren't supported by this agy version");
+  });
+});
+
+describe("App keeps the draft when sendPrompt fails", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const image = { data: "QUFB", mimeType: "image/png" };
+
+  async function setup(sendPrompt: AcpClientLike["sendPrompt"]) {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({ supportsImagePrompts: () => true, sendPrompt });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          readClipboardImage: async () => image,
+        }),
+      );
+    });
+    return instance;
+  }
+  const write = (i: ReturnType<typeof render>, d: string) =>
+    act(async () => {
+      i.stdin.write(d);
+    });
+
+  it("restores the text and [Image #1] chip and shows the error", async () => {
+    const instance = await setup(
+      vi.fn(async () => {
+        throw new Error("Images are not supported");
+      }),
+    );
+    await write(instance, "what is this ");
+    await write(instance, "\u0016");
+    await write(instance, "\r");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("what is this");
+    expect(frame).toContain("[Image #1]");
+    expect(frame).toContain("Failed to send prompt: Images are not supported");
+  });
+
+  it("does not merge into a draft typed before the rejection lands", async () => {
+    let reject!: (e: Error) => void;
+    const instance = await setup(
+      vi.fn(() => new Promise<void>((_, rej) => (reject = rej))),
+    );
+    await write(instance, "old text");
+    await write(instance, "\r");
+    await write(instance, "new text");
+    await act(async () => {
+      reject(new Error("boom"));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("new text");
+    expect(frame).not.toContain("old text");
+    expect(frame).toContain("Failed to send prompt: boom");
+  });
+
+  it("leaves the prompt empty after a successful send", async () => {
+    const instance = await setup(vi.fn(async () => {}));
+    await write(instance, "hello there");
+    await write(instance, "\r");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("hello there");
   });
 });
 

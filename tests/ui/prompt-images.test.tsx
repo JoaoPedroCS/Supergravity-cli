@@ -393,3 +393,31 @@ describe("PromptInput Forward Delete (#9)", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("x");
   });
 });
+
+describe("PromptInput restore()", () => {
+  it("restores text and image chips only into an empty input", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({
+      ref,
+    } as Partial<PromptInputProps>);
+    let restored = false;
+    await act(async () => {
+      restored = ref.current!.restore({ text: "look [Image #1] now", images: [PNG_A] });
+    });
+    expect(restored).toBe(true);
+    expect(instance.lastFrame() ?? "").toContain("look [Image #1] now");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("look now", {
+      images: [PNG_A],
+      displayText: "look [Image #1] now",
+    });
+
+    await type("typed");
+    await act(async () => {
+      restored = ref.current!.restore({ text: "old" });
+    });
+    expect(restored).toBe(false);
+    expect(instance.lastFrame() ?? "").toContain("typed");
+    expect(instance.lastFrame() ?? "").not.toContain("old");
+  });
+});

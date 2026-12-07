@@ -335,6 +335,10 @@ export function App({
         })
         .catch((error) => {
           if (mountedRef.current) {
+            promptInputRef.current?.restore({
+              text: attachments?.displayText ?? text,
+              ...(attachments?.images ? { images: attachments.images } : {}),
+            });
             setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
           }
         })
