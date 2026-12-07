@@ -1057,3 +1057,51 @@ describe("session display title", () => {
     expect(emoji.text).toBe(`${"🚀".repeat(39)}…`);
   });
 });
+
+describe("task checklist statuses in SessionStore", () => {
+  it("preserves failed, skipped, and cancelled statuses and tolerates malformed updates", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-steps"));
+    store.beginTurn("s-steps", "work");
+
+    store.applySessionUpdate("s-steps", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-steps",
+      name: "update_steps",
+      title: "Run update_steps",
+      status: "in_progress",
+      args: {
+        steps: [
+          { title: "one", status: "done" },
+          { title: "two", status: "failed" },
+          { title: "three", status: "skipped" },
+          { title: "four", status: "cancelled" },
+          { title: "five", status: "bogus_status" },
+        ],
+      },
+    });
+
+    expect(store.getSession("s-steps")?.taskSteps).toEqual([
+      { title: "one", status: "done" },
+      { title: "two", status: "failed" },
+      { title: "three", status: "skipped" },
+      { title: "four", status: "cancelled" },
+      { title: "five", status: "pending" },
+    ]);
+
+    store.completeTurn("s-steps", "end_turn");
+    const s = store.getSession("s-steps")!;
+    expect(s.taskSteps).toBeNull();
+    const stepBlock = s.entries.flatMap((e) => e.blocks).find((b) => b.kind === "steps");
+    expect(stepBlock).toEqual({
+      kind: "steps",
+      steps: [
+        { title: "one", status: "done" },
+        { title: "two", status: "failed" },
+        { title: "three", status: "skipped" },
+        { title: "four", status: "cancelled" },
+        { title: "five", status: "pending" },
+      ],
+    });
+  });
+});

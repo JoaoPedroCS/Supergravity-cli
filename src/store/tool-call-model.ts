@@ -89,9 +89,17 @@ export function extractSubagent(
     : isRecord(toolCall.rawInput)
       ? toolCall.rawInput
       : {};
+  if (
+    toolCall.name === "swarm" &&
+    typeof args.action === "string" &&
+    args.action !== "add"
+  ) {
+    return null;
+  }
   const role =
     nonEmptyString(args.Role) ??
     nonEmptyString(args.TypeName) ??
+    nonEmptyString(args.name) ??
     nonEmptyString(args.toolSummary) ??
     nonEmptyString(toolCall.title) ??
     toolCall.name;

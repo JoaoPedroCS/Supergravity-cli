@@ -264,3 +264,116 @@ describe("task steps in the store", () => {
     expect(s.taskSteps).toBeNull();
   });
 });
+
+describe("live task-steps-live.json and swarm-live.json fixtures", () => {
+  const liveSteps = JSON.parse(
+    readFileSync(new URL("../fixtures/acp/task-steps-live.json", import.meta.url), "utf8"),
+  ) as {
+    updates: Array<Record<string, unknown>>;
+    replayUpdates: Array<Record<string, unknown>>;
+  };
+
+  const liveSwarm = JSON.parse(
+    readFileSync(new URL("../fixtures/acp/swarm-live.json", import.meta.url), "utf8"),
+  ) as { updates: Array<Record<string, unknown>> };
+
+  it("maps every status from task-steps-live.json and freezes them at turn end", () => {
+    const store = newStore();
+    store.beginTurn("s1", "go");
+    const snapshots: string[][] = [];
+    for (const u of liveSteps.updates) {
+      store.applySessionUpdate("s1", u);
+      if (u.sessionUpdate === "tool_call") {
+        snapshots.push(store.getSession("s1")!.taskSteps!.map((s) => s.status));
+      }
+    }
+    expect(snapshots).toEqual([
+      ["in_progress", "pending", "pending", "pending"],
+      ["done", "failed", "skipped", "in_progress"],
+      ["done", "failed", "skipped", "done"],
+    ]);
+
+    store.completeTurn("s1", "end_turn");
+    const s = store.getSession("s1")!;
+    expect(s.taskSteps).toBeNull();
+    const blocks = s.entries.flatMap((e) => e.blocks).filter((b) => b.kind === "steps");
+    expect(blocks).toHaveLength(1);
+    expect((blocks[0] as { steps: { status: string }[] }).steps.map((x) => x.status)).toEqual([
+      "done",
+      "failed",
+      "skipped",
+      "done",
+    ]);
+  });
+
+  it("restores checklist blocks on session/load replayUpdates", () => {
+    const store = newStore();
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "run steps" },
+    });
+    for (const u of liveSteps.replayUpdates) {
+      store.applySessionUpdate("s1", u);
+    }
+    store.finishLoad("s1", {} as never, { replayed: true });
+    const s = store.getSession("s1")!;
+    expect(s.taskSteps).toBeNull();
+    const blocks = [...s.entries, ...(s.activeTurn ? [s.activeTurn] : [])]
+      .flatMap((e) => e.blocks)
+      .filter((b) => b.kind === "steps") as { steps: { title: string; status: string }[] }[];
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.steps).toEqual([
+      { title: "Step 1", status: "done" },
+      { title: "Step 2", status: "failed" },
+      { title: "Step 3", status: "skipped" },
+      { title: "Step 4", status: "done" },
+    ]);
+  });
+
+  it("maps cancelled and degrades unknown or malformed step statuses safely to pending", () => {
+    const steps = extractSteps(
+      {
+        toolCallId: "t",
+        name: "update_steps",
+        title: "",
+        status: "in_progress",
+        locations: [],
+      },
+      {
+        args: {
+          steps: [
+            { title: "a", status: "cancelled" },
+            { title: "b", status: "failed" },
+            { title: "c", status: "skipped" },
+            { title: "d", status: "totally_unknown" },
+            { title: "e", status: 42 },
+            { title: "", status: "done" },
+            "not-an-object",
+          ],
+        },
+      },
+    );
+    expect(steps).toEqual([
+      { title: "a", status: "cancelled" },
+      { title: "b", status: "failed" },
+      { title: "c", status: "skipped" },
+      { title: "d", status: "pending" },
+      { title: "e", status: "pending" },
+    ]);
+  });
+
+  it("extracts swarm worker roles from swarm-live.json and skips action: title", () => {
+    const store = newStore();
+    store.beginTurn("s1", "/swarm");
+    for (const u of liveSwarm.updates) {
+      store.applySessionUpdate("s1", u);
+    }
+    const calls = store.getSession("s1")!.activeTurn?.toolCalls ?? [];
+    const swarmAgents = calls.filter((c) => c.name === "swarm" && c.subagent !== undefined);
+    expect(swarmAgents.map((c) => c.subagent?.role)).toEqual([
+      "worker-1",
+      "worker-2",
+      "monitor",
+    ]);
+  });
+});

@@ -14,7 +14,8 @@ import {
   type TaskStep,
   type ToolCallRecord,
 } from "../../src/types/acp.js";
-import { ActivityDock } from "../../src/ui/ActivityDock.js";
+import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
+import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import { computeFullHeaderRows, Header, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
@@ -751,6 +752,89 @@ describe("ActivityDock subagent strip", () => {
     expect(out).toContain("3/6 steps");
     expect(out).toContain("◇ Lister · working");
     expect(out).toContain("◇ Writer · working");
+  });
+
+  it("renders failed, skipped, and cancelled step statuses without throwing", async () => {
+    const mixed: TaskStep[] = [
+      { title: "ok", status: "done" },
+      { title: "bad", status: "failed" },
+      { title: "skip", status: "skipped" },
+      { title: "stop", status: "cancelled" },
+      { title: "run", status: "in_progress" },
+    ];
+    const out = await checklistFrame(<TaskChecklist maxRows={10} steps={mixed} />);
+    expect(out).toContain("1/5 steps");
+    expect(out).toContain("✓ ok");
+    expect(out).toContain("✗ bad");
+    expect(out).toContain("– skip");
+    expect(out).toContain("⊘ stop");
+    expect(out).toContain("● run");
+  });
+
+  it("caps 25 steps on a 50x16 terminal within dockMaxRows and preserves DOCK_MIN_CHAT_ROWS", async () => {
+    const steps25: TaskStep[] = Array.from({ length: 25 }, (_, i) => ({
+      title: `Step ${i + 1}: very long task description that would wrap on 50 cols`,
+      status: i < 10 ? "done" : i === 10 ? "in_progress" : "pending",
+    }));
+    const s = dockSession({ taskSteps: steps25 });
+    const wanted = activityDockRows(s);
+    const budget = useLayoutBudget({
+      rows: 16,
+      columns: 50,
+      hasMessages: true,
+      hasOverlay: false,
+      hasError: false,
+      mascotFitsWidth: false,
+      pendingPermission: null,
+      bannerRows: 0,
+      headerScrollsWithChat: true,
+      dockWantedRows: wanted,
+    });
+    // 16 total rows - 5 bottom chrome = 11 chatFreeRows; DOCK_MIN_CHAT_ROWS = 3 => dockMaxRows <= 8
+    expect(budget.dockMaxRows).toBeLessThanOrEqual(8);
+    expect(16 - 5 - budget.dockMaxRows).toBeGreaterThanOrEqual(3);
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<ActivityDock session={s} maxRows={budget.dockMaxRows} />);
+    });
+    const out = inst.lastFrame() ?? "";
+    const lines = out.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(budget.dockMaxRows);
+    expect(out).toContain("10/25 steps");
+    expect(out).toContain("Step 11");
+  });
+
+  it("renders SubagentStrip swarm checklist with header and keeps finished agents visible", async () => {
+    const swarmCalls: ToolCallRecord[] = [
+      {
+        toolCallId: "sw-1",
+        name: "swarm",
+        title: "Run swarm",
+        status: "completed",
+        locations: [],
+        subagent: { role: "worker-1" },
+      },
+      {
+        toolCallId: "sw-2",
+        name: "swarm",
+        title: "Run swarm",
+        status: "in_progress",
+        locations: [],
+        subagent: { role: "worker-2" },
+      },
+    ];
+    const out = await dockFrame(<SubagentStrip toolCalls={swarmCalls} maxRows={6} />);
+    expect(out).toContain("swarm 1/2 done");
+    expect(out).toContain("worker-1");
+    expect(out).toContain("worker-2");
+
+    const dockOut = await dockFrame(
+      <ActivityDock session={dockSession({ activeTurn: turn(swarmCalls) })} maxRows={6} />,
+    );
+    expect(dockOut).toContain("swarm 1/2 done");
+    expect(dockOut).toContain("worker-1");
+    expect(dockOut).toContain("worker-2");
   });
 });
 

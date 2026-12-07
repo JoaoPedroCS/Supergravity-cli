@@ -3,11 +3,26 @@ import { Box, Text } from "ink";
 import type { ToolCallRecord } from "../types/acp.js";
 import { useTheme } from "./theme.js";
 
-/** Subagent calls still running (pending or in progress). */
+/** Non-swarm subagent calls still running (pending or in progress). */
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
   return toolCalls.filter(
-    (tc) => tc.subagent !== undefined && (tc.status === "pending" || tc.status === "in_progress"),
+    (tc) =>
+      tc.subagent !== undefined &&
+      tc.name !== "swarm" &&
+      (tc.status === "pending" || tc.status === "in_progress"),
   );
+}
+
+/** Swarm agent calls (all statuses kept visible while the turn is active). */
+export function swarmSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
+  return toolCalls.filter((tc) => tc.subagent !== undefined && tc.name === "swarm");
+}
+
+/** Total rows the SubagentStrip wants (running subagents + swarm header/rows). */
+export function subagentStripRows(toolCalls: readonly ToolCallRecord[]): number {
+  const running = runningSubagents(toolCalls).length;
+  const swarm = swarmSubagents(toolCalls).length;
+  return running + (swarm > 0 ? 1 + swarm : 0);
 }
 
 export interface SubagentStripProps {
@@ -15,24 +30,93 @@ export interface SubagentStripProps {
   maxRows: number;
 }
 
-/** One `◇ <role> · working` line per running subagent; hidden when none. */
+function renderSwarmAgent(tc: ToolCallRecord, accent: string | undefined): React.JSX.Element {
+  const role = tc.subagent?.role ?? tc.name;
+  if (tc.status === "completed" || tc.status === "answered") {
+    return (
+      <Text key={tc.toolCallId} color="green" wrap="truncate-end">
+        {`✓ ${role} · done`}
+      </Text>
+    );
+  }
+  if (tc.status === "failed") {
+    return (
+      <Text key={tc.toolCallId} color="red" wrap="truncate-end">
+        {`✗ ${role} · failed`}
+      </Text>
+    );
+  }
+  return (
+    <Text key={tc.toolCallId} color={accent} wrap="truncate-end">
+      {`◇ ${role} · working`}
+    </Text>
+  );
+}
+
+/** Swarm checklist section + running subagent rows; hidden when empty. */
 export function SubagentStrip({
   toolCalls,
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
   const { accent } = useTheme();
   const running = runningSubagents(toolCalls);
-  if (running.length === 0 || maxRows < 1) return null;
-  const overflow = running.length > maxRows;
-  const shown = overflow ? running.slice(0, Math.max(0, maxRows - 1)) : running;
+  const swarm = swarmSubagents(toolCalls);
+  const totalWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  if (totalWanted === 0 || maxRows < 1) return null;
+
+  const swarmBudget =
+    swarm.length > 0
+      ? running.length > 0
+        ? Math.max(1, maxRows - Math.min(running.length, Math.max(1, maxRows - 1)))
+        : maxRows
+      : 0;
+  const swarmAvail = Math.max(0, swarmBudget - 1);
+  const swarmOverflow = swarm.length > swarmAvail;
+  const shownSwarm =
+    swarmBudget <= 1
+      ? []
+      : swarmOverflow
+        ? swarm.slice(0, Math.max(0, swarmAvail - 1))
+        : swarm;
+  const swarmUsed =
+    swarm.length > 0
+      ? 1 + shownSwarm.length + (swarmOverflow && swarmBudget > 1 ? 1 : 0)
+      : 0;
+  const swarmDone = swarm.filter(
+    (tc) => tc.status === "completed" || tc.status === "answered",
+  ).length;
+
+  const runningBudget = Math.max(0, maxRows - swarmUsed);
+  const runningOverflow = running.length > runningBudget;
+  const shownRunning = runningOverflow
+    ? running.slice(0, Math.max(0, runningBudget - 1))
+    : running.slice(0, runningBudget);
+
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {shown.map((tc) => (
+      {swarm.length > 0 ? (
+        <>
+          <Text dimColor wrap="truncate-end">
+            {`swarm ${swarmDone}/${swarm.length} done`}
+          </Text>
+          {shownSwarm.map((tc) => renderSwarmAgent(tc, accent))}
+          {swarmOverflow && swarmBudget > 1 ? (
+            <Text dimColor wrap="truncate-end">
+              {`+${swarm.length - shownSwarm.length} more agents`}
+            </Text>
+          ) : null}
+        </>
+      ) : null}
+      {shownRunning.map((tc) => (
         <Text key={tc.toolCallId} color={accent} wrap="truncate-end">
           {`◇ ${tc.subagent?.role ?? tc.name} · working`}
         </Text>
       ))}
-      {overflow ? <Text dimColor>{`+${running.length - shown.length} more subagents`}</Text> : null}
+      {runningOverflow && runningBudget > 0 ? (
+        <Text dimColor wrap="truncate-end">
+          {`+${running.length - shownRunning.length} more subagents`}
+        </Text>
+      ) : null}
     </Box>
   );
 }

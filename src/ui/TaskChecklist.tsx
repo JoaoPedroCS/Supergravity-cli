@@ -37,6 +37,31 @@ export function checklistWindow(
   return { start: active, end: Math.min(n, active + visible) };
 }
 
+function renderStep(
+  step: TaskStep,
+  key: string,
+  activeColor: string | undefined,
+): React.JSX.Element {
+  switch (step.status) {
+    case "done":
+      return <Text key={key} color="green" wrap="truncate-end">{`✓ ${step.title}`}</Text>;
+    case "in_progress":
+      return (
+        <Text key={key} bold color={activeColor} wrap="truncate-end">
+          {`● ${step.title}`}
+        </Text>
+      );
+    case "failed":
+      return <Text key={key} color="red" wrap="truncate-end">{`✗ ${step.title}`}</Text>;
+    case "skipped":
+      return <Text key={key} dimColor wrap="truncate-end">{`– ${step.title}`}</Text>;
+    case "cancelled":
+      return <Text key={key} dimColor wrap="truncate-end">{`⊘ ${step.title}`}</Text>;
+    case "pending":
+      return <Text key={key} dimColor wrap="truncate-end">{`○ ${step.title}`}</Text>;
+  }
+}
+
 export function TaskChecklist({
   steps,
   maxRows,
@@ -52,31 +77,21 @@ export function TaskChecklist({
   const omitted = hidden + later;
   return (
     <Box flexDirection="column" flexShrink={0}>
-      <Text dimColor>
+      <Text dimColor wrap="truncate-end">
         {`${done}/${total} steps`}
         {running ? " · Working..." : ""}
         {maxRows === 2 && omitted > 0 ? ` · +${omitted} hidden` : ""}
       </Text>
       {hidden > 0 && maxRows >= 3 ? (
-        <Text dimColor>
+        <Text dimColor wrap="truncate-end">
           {maxRows === 3 && later > 0
             ? `⋮ ${hidden} earlier · ${later} more`
             : `⋮ ${hidden} earlier`}
         </Text>
       ) : null}
-      {visible.map((step, i) =>
-        step.status === "done" ? (
-          <Text key={`${hidden + i}`} color="green">{`✓ ${step.title}`}</Text>
-        ) : step.status === "in_progress" ? (
-          <Text key={`${hidden + i}`} bold color={accentColor ?? accent}>
-            {`● ${step.title}`}
-          </Text>
-        ) : (
-          <Text key={`${hidden + i}`} dimColor>{`○ ${step.title}`}</Text>
-        ),
-      )}
+      {visible.map((step, i) => renderStep(step, `${hidden + i}`, accentColor ?? accent))}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
-        <Text dimColor>{`⋮ ${later} more`}</Text>
+        <Text dimColor wrap="truncate-end">{`⋮ ${later} more`}</Text>
       ) : null}
     </Box>
   );

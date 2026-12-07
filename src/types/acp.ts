@@ -66,8 +66,10 @@ export type ToolCallKind =
   | "other";
 
 export interface TaskStep {
+  id?: string;
   title: string;
-  status: "pending" | "in_progress" | "done";
+  description?: string;
+  status: "pending" | "in_progress" | "done" | "failed" | "skipped" | "cancelled";
 }
 
 export interface ToolCallRecord {

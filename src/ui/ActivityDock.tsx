@@ -3,7 +3,12 @@ import { Box, Text } from "ink";
 import type { SessionState } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import { TaskChecklist } from "./TaskChecklist.js";
-import { runningSubagents, SubagentStrip } from "./SubagentStrip.js";
+import {
+  runningSubagents,
+  SubagentStrip,
+  subagentStripRows,
+  swarmSubagents,
+} from "./SubagentStrip.js";
 
 export interface ActivityDockProps {
   session: SessionState;
@@ -16,7 +21,7 @@ function dockContent(session: SessionState): { stepCount: number; subagents: num
   const steps = session.taskSteps;
   return {
     stepCount: steps ? steps.length : 0,
-    subagents: runningSubagents(session.activeTurn?.toolCalls ?? []).length,
+    subagents: subagentStripRows(session.activeTurn?.toolCalls ?? []),
   };
 }
 
@@ -28,13 +33,21 @@ export function activityDockRows(session: SessionState): number {
 
 /** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
 export function dockSummary(session: SessionState): string {
-  const { subagents } = dockContent(session);
+  const calls = session.activeTurn?.toolCalls ?? [];
+  const running = runningSubagents(calls).length;
+  const swarm = swarmSubagents(calls);
   const parts: string[] = [];
   if (session.taskSteps && session.taskSteps.length > 0) {
     const { done, total } = stepProgress(session.taskSteps);
     parts.push(`${done}/${total} steps`);
   }
-  if (subagents > 0) parts.push(`${subagents} ${subagents === 1 ? "subagent" : "subagents"}`);
+  if (swarm.length > 0) {
+    const done = swarm.filter(
+      (tc) => tc.status === "completed" || tc.status === "answered",
+    ).length;
+    parts.push(`swarm ${done}/${swarm.length}`);
+  }
+  if (running > 0) parts.push(`${running} ${running === 1 ? "subagent" : "subagents"}`);
   return parts.join(" · ");
 }
 

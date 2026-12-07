@@ -4,6 +4,9 @@ import { isRecord } from "../util/guards.js";
 function mapStatus(status: unknown): TaskStep["status"] {
   if (status === "done" || status === "completed") return "done";
   if (status === "in_progress") return "in_progress";
+  if (status === "failed") return "failed";
+  if (status === "skipped") return "skipped";
+  if (status === "cancelled") return "cancelled";
   return "pending";
 }
 
@@ -14,7 +17,12 @@ function parseStepList(raw: unknown, titleKey: string): TaskStep[] | null {
     if (!isRecord(item)) continue;
     const title = item[titleKey];
     if (typeof title !== "string" || title.length === 0) continue;
-    steps.push({ title, status: mapStatus(item.status) });
+    const step: TaskStep = { title, status: mapStatus(item.status) };
+    if (typeof item.id === "string" && item.id.length > 0) step.id = item.id;
+    if (typeof item.description === "string" && item.description.length > 0) {
+      step.description = item.description;
+    }
+    steps.push(step);
   }
   return steps;
 }
