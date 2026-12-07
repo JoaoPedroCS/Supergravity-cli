@@ -86,10 +86,10 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Base64 image `data` payloads are redacted so the log stays small.
 - **Quota (`% used`):**
   - Runs only `agy usage --json` (agy 1.5.22+), never reading agy tokens or files. Env `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `BROWSER=false`; 30 s timeout, 1 MiB cap, one in-flight probe, 5-min background cadence (1-min floor after a turn).
-  - Shows `% used` (= 100 - remaining) for Gemini and Claude/GPT in `/quota [refresh|on|off]` and the `/usage` quota block. The StatusLine shows only the active model's pool as a ring plus `% used`. Unused buckets show `0% used (not started)`; invalid fractions are rejected.
+  - Shows `% used` (= 100 - remaining) for Gemini and Claude/GPT in `<SettingsModal />`'s Usage tab (opened by `/usage` or `/quota [refresh|on|off]`). The StatusLine shows only the active model's pool as a ring plus `% used`. Unused buckets show `0% used (not started)`; invalid fractions are rejected.
   - The last successful snapshot is cached in `quota-cache.json` in the state dir (0600), and the probe starts in parallel with agy startup, so the first `/usage` and StatusLine after launch are instant.
-  - StatusLine colors: yellow at >= 80% used, red at >= 95%, dim when older than 10 min. agy older than 1.5.22 is classified `too_old`: `/quota` says to run `agy update`, polling stops and the StatusLine shows nothing.
-  - `/quota off` disables probing (stored in `config.json`).
+  - StatusLine colors: yellow at >= 80% used, red at >= 95%, dim when older than 10 min. agy older than 1.5.22 is classified `too_old`: Usage / `/quota` says to run `agy update`, polling stops and the StatusLine shows nothing.
+  - `/quota off` (or toggling Quota polling in `/config`) disables probing (stored in `config.json`).
 - **Mode bar:** `<ModeBar />` sits under the prompt input; `Shift+Tab` cycles agy's permission modes via `session/set_config_option` (no prompt overhead, guarded against overlapping requests). It is hidden while a picker, modal or switcher is open, so bottom chrome is 5 rows normally and 4 with an overlay.
 - **Statuses and badges:**
 
@@ -104,14 +104,15 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
 
   Background sessions only update throttled badges.
 - **Layout:**
-  - The root is terminal columns × rows. The header, prompt box and status line never shrink; only the message viewport does. Resize is debounced by 50 ms, then the screen is cleared and redrawn.
+  - The root is terminal columns × rows. The prompt box and status line never shrink; only the message viewport does. Resize is debounced by 50 ms, then the screen is cleared and redrawn.
+  - `stickyHeader` (`config.json` / `/config`) controls header placement: `pinned` (default) keeps `<Header />` fixed above the chat viewport; `scroll with chat` renders `<Header />` at the top of `<ChatStream />` once the session has messages so the header scrolls up with the transcript.
   - The transcript scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Each turn is drawn in arrival order: thought, then text, then tool calls. Thoughts appear as a dimmed "Thinking…" block.
   - Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. `supportsHyperlinks()` no longer treats `COLORTERM=truecolor` as OSC 8 support. `file://` links show paths relative to the workspace.
 - **Status line:**
-  - Left: a rotating hint, or a transient notice. There is no `Turn:` usage field any more.
+  - Left: a rotating hint (including `/compact`), or a transient notice. There is no `Turn:` usage field any more.
   - Right: `Ctx: N%` and the quota ring.
-  - `Ctx:` measures against min(model window, 400K), the auto-compact window, so it can read above 100% on large-window models past 400K. `/context` and `/usage` show both the full-window line and an `Auto-compact (<window>K): N%` line that matches the status bar.
+  - `Ctx:` measures against `min(model window, autoCompactWindow)`, where `autoCompactWindow` defaults to `400K` or the configured `autoCompactOverride` (`AGY_CLI_AUTO_COMPACT_OVERRIDE`), so it can read above 100% on large-window models past the threshold. `StatusLine`, `<ContextPanel />`, `<SettingsModal />`, and `/compact` feedback all share this calculation.
   - The quota segment is a circular ring (`○ ◔ ◑ ◕ ●`) with `% used` for the active model's pool only (Gemini or Claude/GPT).
 - **Mascot:**
   - Shown on the welcome screen (an empty session) as the big genie, 34×24 cells from `genie_34x48.png`, only if it fits.
@@ -129,12 +130,13 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - ← on an empty input opens the Home screen.
 - **Slash commands never leak to the model:**
   - Text starting with `/` goes to agy only if agy advertised that command.
-  - Local commands: `/clear` (same as `/new`), `/model`, `/mode`, `/thought`, `/effort` (alias for `/thought`), `/usage`, `/context`, `/help`, `/rename <name>`, `/resume [text]`, `/color [name]`, and `/quota`.
+  - Local commands: `/clear` (same as `/new`), `/model`, `/mode`, `/thought`, `/effort` (alias for `/thought`), `/usage`, `/context`, `/config`, `/help`, `/rename <name>`, `/resume [text]`, `/color [name]`, and `/quota`.
+  - `/compact` (advertised by agy) is forwarded unchanged with zero prompt overhead; when the turn finishes with `end_turn`, Supergravity appends a local `[system]` feedback line (`Conversation compacted · context X% → Y%`, or `context Y%` / `Conversation compacted.`). `/compact` is also surfaced in the welcome and status hints.
   - Anything else shows "Unknown command: /x".
   - In the slash menu, Enter on a no-argument command runs it, Enter on a command with arguments inserts `/cmd `, and Tab completes. The menu has fixed columns and shows at most 8 rows.
 - **Pickers:**
-  - `/model` opens `<ModelPicker />`: a height-aware windowed vertical model list (`↑`/`↓`, `↑ N more` / `↓ N more`, condensed chrome on short 12–16 row terminals) with concise official model use-cases, an inline horizontal `<EffortBar />` (`←`/`→` for models supporting effort, `"Effort: fixed by model"` for Orchestrator presets, `"Effort: configured after selecting"` when a non-Orchestrator model's effort levels are unpopulated), and an inline cache-invalidation confirmation (`Enter`/`y` confirm, `Esc`/`n` back) when switching models in a session with history. Uses `session/set_model` and `session/set_config_option`.
-  - `/effort` and `/thought` open the horizontal `<EffortPicker />`: shows the active model name, model-supported levels only (with sourced Gemini/Claude descriptions and default markers), `←`/`→` painted `<EffortBar />`, `Enter` to apply to the current session only, and `s` to apply and save `defaultEffort` in `config.json` (applied at startup to the initial session when supported by its model), progressively condensing chrome on short terminals (12–16 rows). For fixed-effort models such as Orchestrator, explains that effort cannot be changed and points to `/model`.
+  - `/model` opens `<ModelPicker />`: a height-aware windowed vertical model list (`↑`/`↓`, `↑ N more` / `↓ N more`, condensed chrome on short 12–16 row terminals) with concise official model use-cases, an inline horizontal `<EffortBar />` (`←`/`→` for models supporting effort, `"Effort: configured after selecting"` when a non-Orchestrator model's effort levels are unpopulated), and an inline cache-invalidation confirmation (`Enter`/`y` confirm, `Esc`/`n` back) when switching models in a session with history. Orchestrator presets (`Neon`, `Carbon`, `Argon`) are grouped under a single `Orchestrator` row that opens a preset sub-view (`Enter`/`→`) showing each preset's read-only Planner and Executor breakdown (`Carbon`: `Gemini 4 Carbon (High)` + `Gemini 4 Hydrogen (High)`; `Neon`/`Argon`: `preset` effort, never inventing unpublished levels) while preserving mid-session confirmation. Uses `session/set_model` and `session/set_config_option`.
+  - `/effort` and `/thought` open the horizontal `<EffortPicker />`: shows the active model name, model-supported levels only (with sourced Gemini/Claude descriptions and default markers), `←`/`→` painted `<EffortBar />`, `Enter` to apply to the current session only, and `s` to apply and save `defaultEffort` in `config.json` (applied at startup to the initial session when supported by its model), progressively condensing chrome on short terminals (12–16 rows). When `$XDG_STATE_HOME/supergravity/stats.json` has `>= 5` recorded turns on the same base model for both the selected level and the model's default level, displays the measured token-spend multiplier (`≈N× vs <default> · your last K turns`). For fixed-effort models such as Orchestrator, explains that effort cannot be changed and points to `/model`.
   - `/mode` and `/color` open `<ConfigPicker />` with height-aware windowing (`↑`/`↓`, `↑ N more` / `↓ N more`, condensed chrome on short terminals). `/mode` uses `session/set_config_option`.
   - If a model or config change fails, a banner shows the error and the session is not marked as an error.
 - **Permission modal:**
@@ -162,7 +164,12 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Pasted image paths are checked by magic bytes (not the extension) for the MIME type, and are not read at all when agy doesn't support images (fail-fast).
   - Slash parsing uses the display text (with chips); a real slash command with an image shows "Images can't be attached to slash commands."
   - This only works when agy advertises `promptCapabilities.image`; otherwise a banner says "Images aren't supported by this agy version".
-- **`/usage` and `/context`:** run locally from per-turn `usage` and `usage_update`, showing the full-window line plus the `Auto-compact (<window>K): N%` line. `/usage` also shows the quota block (see Quota): `% used` per group, or "Quota is off. Run /quota on to turn it on." when off, or the `agy update` hint when agy is too old.
+- **`/context` panel:** `/context` opens the Esc-closable, height-aware `<ContextPanel />` pop-up (no `[system]` transcript spam) showing the active model name, character-cell occupancy grid (`█` used, `┆` auto-compact threshold, `░` free), exact tokens used / window size (`%`), free space, configured auto-compact window (`%`), and real ACP last-turn / session-total token breakdowns (never inventing categories).
+- **Tabbed settings modal (`/config`, `/usage`, `/quota`):** opens the 4-tab, Esc-closable, height-aware `<SettingsModal />` (`←`/`→` tab switching; never emits `[system]` transcript spam):
+  - **Status:** app and `agy` versions, session title and ID, workspace path, status, active model, effort, and mode.
+  - **Config:** searchable local settings (`config.json`): Quota polling (`on`/`off`), Default effort, Session header (`pinned` vs `scroll with chat`), and Auto-compact threshold (`default (400K)` or validated tokens / `K` / `M` / `%`, forwarded to `agy acp` as `AGY_CLI_AUTO_COMPACT_OVERRIDE` on next launch; no `"off"` value).
+  - **Usage:** session token totals, context window + auto-compact `%`, and account quota `% used` with `r` refresh (or `agy update` / quota-off hints).
+  - **Stats:** year activity heatmap, favorite model, total and breakdown tokens, sessions, active days, streaks, and per-model tokens/day (`t` cycles `All time` / `7d` / `30d`), backed by policy-safe `$XDG_STATE_HOME/supergravity/stats.json` (`0o600` atomic writes from ACP turn responses).
 
 ## Rulings made during implementation
 | Ruling | Why | Cost if wrong |

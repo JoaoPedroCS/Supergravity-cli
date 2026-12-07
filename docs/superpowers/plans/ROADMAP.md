@@ -18,7 +18,7 @@ Single source of truth for upcoming work, reconciling the previous `Next_Improve
 
 ---
 
-## Already Done (Shipped in Batches 3, 4, and 5A)
+## Already Done (Shipped in Batches 3, 4, 5A and 5B)
 
 ### Batch 3
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-3--rename-quota-used--mode-bar-b301660b385ff8):
@@ -37,62 +37,60 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5a--effort-model-
 - **5.1 `/effort` alias & horizontal effort picker:** `/effort` and `/thought` open `<EffortPicker />` with shared painted `<EffortBar />` (`←`/`→`, Claude palette vs. Gemini blue-to-gold), model-aware supported levels, sourced Gemini/Claude descriptions with default markers, fixed-effort Orchestrator guidance pointing to `/model`, session-only `Enter` apply, and explicit `s` save of `defaultEffort` to `config.json` (applied at startup when supported by the initial session's model). *(Note: measured per-level token multipliers from `stats.json` remain deferred to Batch 5B's Stats work in 5.4.)*
 - **5.2 Windowed `/model` picker, inline effort & mid-session guard:** `<ModelPicker />` renders a height-aware windowed model list (`↑`/`↓`, condensed chrome on 12–16 row terminals) with official model use-cases, inline `<EffortBar />` (`←`/`→`), and inline cache-invalidation confirmation when switching models in a session with history. Verified `agy v1.5.25` ACP exposes 8 base models in `configOptions[id="model"]` (including 3 Orchestrator presets) and omits `thought_level` for Orchestrator without Planner/Executor sub-controls. `<ConfigPicker />` (`/mode`, `/color`) gained the same height-aware windowing and short-terminal chrome, closing `BUGS_OPEN.md` #2.
 
----
-
-## Batch 5B — `/context` Pop-up, Tabbed `/config` Window & `/compact` Feedback
-
-Remaining interactive overlay panels and session diagnostics, built with height-aware layout.
-
-### 5.3 `/context` pop-up window *(Next Improvements #9)*
-- Opens an Esc-closable pop-up panel instead of appending a `[system]` message to the chat transcript.
-- Claude Code-style occupancy grid with model name, tokens used / window size (`%`), free space, and category breakdown beside it **only if** agy officially exposes real category numbers (verify `agy -p "/context"` / ACP capabilities before Batch 5B planning; never invent categories).
-- Note: Supergravity does not emit per-turn `[system]` context lines in the chat, so moving `/context` and `/usage` into pop-up panels keeps the transcript completely clean.
-
-### 5.4 Tabbed settings window (`/config`, `/usage`, `/quota`) *(Look & Feel #6 + Quota panel feedback)*
-- One Esc-closable modal window with `←`/`→` tab switching across four tabs:
-  - **Status:** version, session name & ID, cwd, login/agy status, active model & effort, mode.
-  - **Config:** Supergravity's own local settings (`config.json`) in a searchable list, including:
-    - Quota polling toggle (`/quota on|off`).
-    - Saved default effort (`defaultEffort`, persisted in `config.json` by Batch 5A).
-    - **Session header placement (`stickyHeader`):** choose between **pinned** at the top above the chat (current behavior) or **scroll with chat** (rendered at the top of the scrollable transcript so the mascot/path/model header scrolls up behind the conversation text and gives the full terminal height to messages).
-    - **Auto-compact threshold:** `default (400K)` or a custom value, passed to the spawned `agy acp` process as `AGY_CLI_AUTO_COMPACT_OVERRIDE` (documented in agy 1.5.15's changelog; present in the 1.5.25 binary). It accepts a token count (`300000`), `K`/`M` shorthand (`300K`, `1M`) or a percentage of the model window (`80%`). Validate the input before saving. It applies from the next launch, because a running `agy acp` process cannot change its environment. The status-bar `Ctx:` %, `/context` and `/usage` must use the configured window instead of the fixed 400K. Offer an "off" value only after a live test proves agy accepts one.
-  - **Usage:** full Gemini + Claude/GPT `% used` quota view with refresh (`r`), replacing chat-spam `[system]` messages for `/usage` and `/quota`.
-  - **Stats:** year activity heatmap, favorite model, total tokens, sessions, active days, streaks, input/output/cache tokens, and a "tokens per day" chart per model (All time / 7d / 30d), powered by Supergravity's own policy-safe `$XDG_STATE_HOME/supergravity/stats.json`. Each turn record stores model, effort and ACP-reported tokens, which also enables the measured effort token-spend multiplier (`≈N× vs <default> · your last K turns`, shown once both levels have ≥ 5 recorded turns on the same model; never invent official multipliers).
-
-### 5.5 `/compact` feedback & `/rewind` *(user request, 2026-12-06)*
-
-**`/compact` (already works, needs visible feedback):**
-- **Live-verified on agy 1.5.25 over ACP (2026-12-06):**
-  - agy advertises `compact` in `available_commands_update`, so Supergravity already forwards `/compact` unchanged.
-  - The turn ends with `end_turn`, after about 750–880 output tokens spent writing the summary.
-  - The next turn still remembered earlier facts and started with `cachedReadTokens: 0`, which shows the history was rewritten.
-  - `/compact <message>` guides the summary ([docs](https://antigravity.google/docs/commands/compact/)).
-- **Gap:** the compact turn sends **no `agent_message_chunk`**, so today the transcript shows an empty reply and you can't tell it worked. When a `/compact` turn ends, show a local status line such as `Conversation compacted · context 61% → 9%`, built from the `usage_update` before and after. Nothing is sent to agy.
-- Add `/compact` to the welcome/help hints. Auto-compact triggered by agy itself gives no ACP signal; if a later agy version adds one, show the same line.
-
-**`/rewind` (verify-first, blocked on agy):**
-- **Goal:** like Claude Code's rewind. `/rewind` (and `Esc Esc` on an empty prompt) opens a picker of your previous messages in this session. Choosing one returns the conversation to just before that message and puts its text back in the prompt for editing.
-- **What agy exposes today (1.5.25):**
-  - agy's own TUI has `/rewind`, but it is **not** advertised over ACP, so Supergravity must not send it (slash-command invariant).
-  - ACP offers `session/fork`, which was live-tested: it copies the **whole** conversation into a new session and has no documented "fork at turn N" parameter.
-  - The binary has internal names such as `forkAtStepIndex`, but they are undocumented, so we don't guess at them.
-- **Implementation rule:** build only on a documented ACP path, either agy advertising `rewind` or `session/fork` gaining a documented fork point. Rewind = fork at the chosen turn, then switch to the new session. The original session stays untouched in agy's history (never delete agy history), and the fork appears as a new session titled `<title> (rewind)`.
-- **Files:** a conversation rewind does **not** undo file edits. Say so in the picker. Restore files only if agy exposes file revert over ACP; Supergravity never rewrites workspace files itself.
-- **Until then:** re-check on every agy update with the ACP probe (`initialize` → `session/new` → read `available_commands_update` and `sessionCapabilities`). Keep this item out of any batch plan until the probe shows support.
-
-### 5.6 Orchestrator preset sub-view in `/model` *(user request, 2026-12-06)*
-- **Context (live-verified on `agy v1.5.25`):** `agy acp` exposes 3 fixed Orchestrator presets (`gemini-pro-orchestrator-neon` / `Orchestrator (Neon)`, `gemini-pro-orchestrator` / `Orchestrator (Carbon)`, `gemini-pro-orchestrator-argon` / `Orchestrator (Argon)`) and omits `thought_level` with no Planner/Executor config options over ACP.
-- **Grouped entry & preset selector:** in `<ModelPicker />`, group the Orchestrator presets under a single `Orchestrator` item. Navigating into `Orchestrator` opens the preset selector to choose among the 3 ACP-exposed presets (`Neon`, `Carbon`, `Argon`) and apply the chosen preset via `session/set_config_option` (keeping the mid-session cache-invalidation confirmation when the session has history).
-- **Read-only Planner & Executor breakdown:** for whichever preset is highlighted, display its **Planner** (model + effort) and **Executor** (model + effort) underneath, styled consistently with `<ModelPicker />` and `<EffortBar />` (same painted effort track/level colors and model styling, clearly marked read-only since ACP fixes them per preset).
-- **Accuracy rule:** populate the Planner/Executor model and effort levels only from officially published Antigravity docs/changelog (never invent effort levels; if a preset's exact effort level isn't published, label it `preset`).
+### Batch 5B — `/context` Pop-up, Tabbed `/config` Window, `/compact` Feedback & Orchestrator Presets
+Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5b--context-pop-up-tabbed-config-window-compact-feedback--orchestrator-presets-b6c8027278be15):
+- **5.3 `/context` pop-up:** Esc-closable `ContextPanel` with occupancy grid (`e93da05`).
+- **5.4 Tabbed settings window:** `SettingsModal` for `/config`, `/usage` and `/quota` with Status / Config / Usage / Stats tabs, `stickyHeader`, auto-compact override forwarded as `AGY_CLI_AUTO_COMPACT_OVERRIDE`, policy-safe stats store and measured effort multiplier (`b6c8027`, `baf69f1`, `f26aa33`, `5581cbc`).
+- **5.5 `/compact` feedback:** `Conversation compacted · context X% → Y%` line and hints (`9de0b26`).
+- **5.6 Orchestrator sub-view:** grouped presets with read-only Planner/Executor breakdown in `/model` (`278be15`).
 
 ---
 
-## Batch 6 — Agents View (`←`) & Session Color Labels
+## Remaining Work: Two Batches
 
-Workspace-level session management and high-contrast session identification.
+Everything not yet shipped is grouped into **two batches**. Items are grouped by the code they share, so each shared piece is built once:
 
-### 6.1 Reworked Agents view (`←`) *(Next Improvements #7)*
+| Shared piece | Built in | Used by |
+|---|---|---|
+| Refactor R: slash-command handler table, session-update handler table, transcript `blocks`, `fitLayout`, `runAgyCommand` | 6.1 | everything after it |
+| Session lifecycle in `client.ts` / `session-store.ts` (load, reload, fork, resume, close) | 6.2 | Agents view, `/reload`, `/fork`, `/add-dir`, input-loss fix |
+| `runAgyCommand` (bounded agy subprocess, as in `quota.ts`) | 6.1 → 6.3 | quota, `/remote-control` |
+| `session/new` + `initialize` metadata (tier, version, auth methods, window size) | 6.3 | Status tab, Usage tab, Agents view |
+| One parsed tool-call model (`name`, `kind`, `toolSummary`, `locations`, `exit_code`, `steps`, subagent role) | 6.4 | tool lines, file icons, `/focus`, task checklist, subagent strip |
+| One pinned "activity dock" above the prompt | 6.4 | task checklist and subagent strip |
+| One windowed dropdown component | 7.1 | slash menu (grouped) and `@` mentions |
+| Theme tokens per model (accent, intensity by effort, `NO_COLOR` fallback) | 7.2 | effort slider, user-message accent, pickers, header |
+| One shared animation clock (single timer, stops when nothing animates) | 7.3 | effort shimmer, thinking animation, mascot |
+
+**Why this order:**
+- Batch 6 changes data and behavior on top of the refactor.
+- Batch 7 is input and look. The theme comes last, so it is applied once across finished views instead of restyling them twice.
+
+**Existing plans:**
+- [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is step 6.1.
+- [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers the Agents view and color pills in 6.2. It must be extended with the rest of 6.2 and with 6.3–6.4 before Batch 6 starts.
+- Batch 7 gets its own plan when Batch 6 is done.
+
+---
+
+## Batch 6 — Foundation, Sessions & Live Activity
+
+### 6.1 Code-quality refactor *(prerequisite, [REFACTOR_PLAN.md](./REFACTOR_PLAN.md))*
+- A behavior-preserving restructuring from the two thermo-nuclear reviews:
+  - shared helpers, and a model/effort domain module;
+  - one ACP session-config parser, and a session-update handler table;
+  - transcript `blocks` as the single source, and an `App.tsx` decomposition (one `Overlay` value plus a slash handler table);
+  - `fitLayout`, and `runAgyCommand` with the `client.ts` split;
+  - every file under 1000 lines.
+- Run it first; every later item plugs into its tables instead of adding branches.
+
+### 6.2 Session lifecycle & Agents view
+All of these change how sessions are opened, reloaded, copied and closed in `client.ts` / `session-store.ts`, so they ship together.
+
+#### Fix: input lost when `sendPrompt` throws *(was `BUGS_OPEN.md` #1)*
+- Clear the prompt draft and its image chips only after `sendPrompt` succeeds; restore them on error (`src/acp/client.ts`, `src/ui/App.tsx`).
+
+#### Reworked Agents view (`←`) *(was 6.1)*
 - `←` shows **open sessions only**, grouped by state (`Needs input` / `Needs approval`, `Working`, `Idle` / `Done`). Past sessions are no longer listed here; `/resume` stays the dedicated way to bring a past session back into the view.
 - `Ctrl+X` cancels/closes a session and removes it from the view.
 - `+ New Session` stays, plus typing a prompt directly inside the Agents view and pressing Enter starts a new session with that prompt and opens it.
@@ -100,16 +98,143 @@ Workspace-level session management and high-contrast session identification.
 - Choosing a default model & effort in the Agents view applies to every new session until Supergravity restarts.
 - **Mascot rule:** big genie only on a new, blank session; in the Agents view when sessions are open, only the small genie in the top bar.
 
-### 6.2 Colored session labels (`/color`) *(Next Improvements #8)*
+#### Colored session labels (`/color`) *(was 6.2)*
 - Render a session's chosen color as a **background pill/label** behind its name characters (with readable contrasting foreground text) in both the header and the Agents view, instead of a trailing colored dot.
+
+#### Resumed `agy` session sync & `/reload` *(was 8.6)*
+- **Symptom:** resuming a session that was started in native `agy` loads its history, but if you continue chatting in that same session in native `agy`, the new messages and replies do not appear in Supergravity.
+- **Root causes found:**
+  1. `agy acp` does not live-stream turns made in a separate native `agy` TUI process over ACP.
+  2. In `src/acp/client.ts` (`loadSessionInternal`), calling `loadSession` on an already-open session (`isExisting === true`) adds it to `rehydratingSessions`, which silently drops all `REPLAY_CONTENT_UPDATES` (`agent_message_chunk`, `user_message_chunk`, `tool_call`, etc.). That suppression was intended only for crash recovery so existing entries aren't duplicated — it prevents an explicit reload from pulling newer messages.
+- **Fix & verification:**
+  1. **Verify live on `agy 1.5.25`:** confirm whether `session/load` (or `session/close` followed by `session/load`) replays newly persisted turns written by another `agy` process.
+  2. Keep `rehydratingSessions` replay-suppression **only** for crash recovery; add an explicit reload path (e.g. `/reload` and re-selecting an already-open session via `/resume`) that resets the local transcript for that session and replays the latest history from `agy acp`.
+  3. Surface a clear one-line note in `/resume` / `/help` that turns made in a separate native `agy` window require `/reload` (or re-resuming) to appear in Supergravity.
+
+#### `/fork`, `/add-dir` & `session/resume` *(was 8.9)*
+- **Live-verified:** `initialize` advertises `sessionCapabilities.fork`, `.resume` and `.additionalDirectories`. Supergravity uses none of them.
+- **`/fork`:**
+  - Calls `session/fork` to copy the whole current conversation into a new session, titled `<title> (fork)`, and switches to it. The original stays untouched.
+  - This is a full copy, not `/rewind`: ACP has no documented fork point (see the Watch List).
+  - Uses only the documented request shape. Before implementing, confirm the exact params against the ACP spec / SDK types.
+- **`/add-dir <path>`:**
+  - Adds an extra working folder to the session through the documented `additionalDirectories` session parameter, like Claude Code's `/add-dir`.
+  - Show the extra folders in the header and the Status tab.
+  - **Verify first** whether agy accepts the field only on `session/new` / `session/load` or also mid-session, and whether it persists on resume.
+  - If it works only at creation, `/add-dir` starts a new session with the folder added, and must say so.
+- **`session/resume` (verify-first):** test whether `resume` reopens a past session faster than `session/load` (no full replay), and whether it helps the sync bug above. Adopt it only if it is behaviorally equivalent.
+
+### 6.3 Account, agy & remote-control info
+All of these read agy metadata or run first-party agy subcommands, and they all show up in the Status tab (5.4) built in Batch 5B.
+
+#### Account tier, agy version & login method *(was 8.10)*
+- **Live-verified:**
+  - The `session/new` response carries `_meta.antigravity.tier = { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri }`.
+  - `initialize` returns `agentInfo.version` (`"1.5.25"`), `authMethods` (Google, Gemini Enterprise, API key, Agent Platform) and `agentCapabilities.auth.logout`.
+- **Use them:**
+  - Show the plan name (`Google AI Pro`) in the Status tab (5.4), next to the quota in the Usage tab, and optionally in the Agents view (6.2).
+  - Take the agy version shown in Status from `agentInfo.version` instead of a separate `agy --version` (the startup version gate stays as is).
+  - Optional `/logout` through the documented ACP logout method (confirm prompt first), only after verifying its exact request shape.
+- **Never use** `_meta.antigravity.systemPrompt.append` (it would add prompt text, against the zero-overhead rule), and don't build on the undocumented `_meta.antigravity.autoReview` flag.
+
+#### Remote-control support (`/remote-control`) *(was 8.5)*
+- Runs through the shared `runAgyCommand` from 6.1 (same bounds as the quota probe).
+- **Verified on `agy 1.5.25`:** `agy acp` does **not** accept `--remote-control`, but the `agy` CLI provides a first-party `agy remote-control` subcommand:
+  - `agy remote-control start [--name <name>] [--session]` — register and start the remote-control daemon
+  - `agy remote-control status` — show daemon status
+  - `agy remote-control stop` — stop and unregister the daemon
+- **Implementation:** add a policy-safe wrapper (similar to `src/acp/quota.ts`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, bounded timeout/output, no private file access) exposed via `/remote-control [start|status|stop]` (with optional `--name` / `--session` flags).
+- Show current remote-control state (connected / stopped) in the `/config` Status tab (5.4) and optionally a compact indicator in `StatusLine` when active.
+
+#### Clearer context-window labels *(was 8.12)*
+- `usage_update.size` reports the model's full window (`1,048,576` tokens for Gemini 4 Neon), while the status bar `Ctx:` %, `/context` and `/usage` measure against the 400K auto-compact threshold (or the configured value from 5.4).
+- Label both, e.g. `Ctx 31% of auto-compact (400K) · model window 1M`, so the two numbers never look contradictory.
+
+### 6.4 Live activity from tool calls
+- **Shared base:**
+  - One pure `parseToolCall(update)` in the store's handler table (6.1) turns every `tool_call` / `tool_call_update` into a typed model. All four items below read that model, so the fields are parsed once.
+  - One **activity dock** pinned above the prompt hosts the task checklist and the subagent strip.
+
+#### Richer tool-call lines *(was 8.8)*
+- **Live-verified on `agy 1.5.25`:** every `tool_call` / `tool_call_update` carries fields Supergravity ignores today:
+  - `name` plus `args`, including `args.toolSummary`, a plain-language description such as `"List files in workspace"` for `run_command`.
+  - `kind`: `execute`, `edit` or `other`.
+  - `locations: [{ path }]`: the files touched.
+  - `rawOutput.exit_code` on commands.
+  - Diff content `{ type: "diff", path, newText }` on edits.
+- **Use them:**
+  - Show `toolSummary` as the main label, with the raw command dimmed after it (or only in Detailed `/focus` view, below).
+  - Mark a non-zero `exit_code` in red with the code (`✗ exit 1`).
+  - Take file paths from `locations` / diff `path` for the file-type icons below, shown relative to the workspace.
+  - Choose an icon or verb by `kind` (`$` run, `✎` edit), falling back to today's title when a field is missing.
+- Read-only rendering of data agy already sends; nothing is sent back.
+
+#### Live task checklist (`update_steps`) *(was 8.7)*
+- **Goal:** like Claude Code's task list, show agy's multi-step plan as a live checklist under the current turn, with a progress header (`6/8 steps · Working...`).
+  - `✓` completed (green), `●` in progress (accent/theme color, bold), `○` pending (dim).
+  - Older completed steps collapse into `⋮ N earlier`.
+- **ACP transport (live-verified on `agy 1.5.25`, 2026-12-06):** agy does **not** send the ACP `plan` update. It reports the checklist as an `update_steps` tool call, sent again on every step change with the **whole** list:
+  ```json
+  {"sessionUpdate":"tool_call","name":"update_steps","kind":"other","title":"Run update_steps",
+   "args":{"steps":[{"title":"List files in folder","status":"done"},
+                    {"title":"Count lines in .txt files","status":"in_progress"},
+                    {"title":"Create summary.txt with counts","status":"pending"}]}}
+  ```
+  - Step `status` values seen: `pending`, `in_progress`, `done`. The same list is also in `rawInput.steps`. Read `args.steps`, falling back to `rawInput.steps`.
+  - Today these show up as plain `Run update_steps` tool lines. Once the checklist exists, hide those lines from the transcript.
+  - Also handle the standard ACP `plan` update (`entries: [{ content, priority, status }]`, `completed` = `done`) in case a later agy version switches to it.
+  - Unknown status values render as pending. A malformed payload falls back to today's plain tool line, never a crash.
+- **Rendering rules:**
+  - Keep one checklist per session in `session-store.ts`, replaced on every `update_steps` and never appended. Show it pinned above the prompt while the turn runs (sharing the slot with the subagent strip below), and freeze it into the transcript when the turn ends. Resumed history replays the last checklist of each turn the same way.
+  - Height-aware: window the list on short terminals and never overflow.
+  - The Agents view (6.2) may show `n/m` progress per session.
+  - Display only; never send anything back to agy (zero prompt overhead, `clientCapabilities: {}` unchanged).
+
+#### Live subagent visibility *(was 8.4)*
+- **Verify-first on `agy 1.5.25`:** probe a live turn that invokes a subagent (`invoke_subagent`, `run_workflow`, or `swarm`) over `agy acp` and record the exact `tool_call` / `tool_call_update` payloads (`name`, `title`, `status`, `rawInput` fields like `Role`/`TypeName`, and any `_meta` fields).
+- **UI:** while one or more subagent tool calls are `in_progress` or `pending` in the active session, render a compact live strip (e.g. directly above the prompt box or pinned at the bottom of the chat viewport) listing currently working subagents (role/name + live indicator), disappearing cleanly when none are running.
+- In Detailed view (`/focus`), subagent tool calls also show their role and status clearly in the transcript. Uses ACP `tool_call` / `tool_call_update` events only — never reads agy's internal files.
+
+#### File-type icons & `/focus` *(was 8.3)*
+- **File-type icons on edited/touched files:** in `ChatStream.tsx`, tool calls that edit, create, or reference files (and `file://` links where appropriate) render an extension-specific icon before the filename (e.g., `.py` Python, `.md` Markdown, `.ts`/`.tsx` TypeScript, `.js`/`.jsx` JavaScript, `.json`, `.sh`, `.rs`, `.go`, `.css`, `.html`, `.yml`/`.yaml`, plus a generic file/folder icon fallback).
+  - Default to Nerd Font glyphs with a clean Unicode/ASCII fallback mode (e.g. configurable `fileIcons: "nerd" | "unicode" | "off"` in `config.json` / `/config` so terminals without Nerd Fonts never show tofu boxes).
+- **`/focus` (chat detail toggle):** toggles the chat transcript between two verbosity modes (persisted in `config.json` and also toggleable via `/focus`):
+  - **Focused (less detailed):** collapses `ThoughtBlock` reasoning lines into a single dimmed summary (or hides them once the turn finishes), renders routine tool calls as compact single-line pills with file-type icons and status, and keeps user prompts and final assistant answers prominent.
+  - **Detailed (more detailed):** shows full `ThoughtBlock` reasoning, expanded tool-call details (file paths with icons, command/input summary, diff/output summary), and expanded subagent activity.
 
 ---
 
-## Batch 7 — Model-Driven Dynamic Theme & Animations
+## Batch 7 — Prompt, Commands & Visual Identity
 
-Cohesive visual identity applied once across all finished views and panels.
+### 7.1 Prompt & commands
+- **Shared base:** one windowed, fuzzy-filtered dropdown component under `PromptInput.tsx`, used by both the slash menu and `@` mentions. New commands register in the slash handler table from 6.1.
 
-### 7.1 Per-model dynamic theme & effort intensity *(Look & Feel #2, #3, #4)*
+#### `@` file & folder mentions *(was 8.1)*
+- **Inline picker:** typing `@` in `PromptInput.tsx` opens a height-aware, fuzzy-filtered dropdown of workspace files and folders (rooted at `workspaceRoot`, respecting `.gitignore` and skipping `.git/` and `node_modules/`).
+- **Keyboard flow:** `↑`/`↓` to navigate, `Tab` or `Enter` to insert the selected relative file or folder path (folders keep a trailing `/` so you can drill in), `Esc` to dismiss without altering text.
+- **ACP transport (verify-first):** `agy 1.5.25` advertises `promptCapabilities.embeddedContext: true`. Before writing the implementation plan, verify live on `agy acp` whether `@path` works best as plain path text or ACP `resource` / `resource_link` content blocks (for both files and folders), keeping zero extra wrapper text in prompts.
+
+#### Local productivity commands (`/init`, `/copy`, `/permissions`, `/plan`) *(was 8.2)*
+- **`/init`:** initializes or updates `AGENTS.md` in the workspace root by sending an explicit, user-triggered prompt to the active session asking `agy` to inspect the repository (structure, scripts, conventions, tests) and write/update `AGENTS.md`.
+  - If `AGENTS.md` already exists, ask for confirmation before sending the turn so existing instructions aren't overwritten by accident.
+  - Because this is an explicit user-invoked command (matching Claude Code's `/init`), it spends one normal agent turn; regular prompts remain zero-overhead.
+- **`/copy`:** copies the last assistant response (or lets the user pick a fenced code block / recent assistant reply if multiple exist) to the system clipboard using `wl-copy` on Wayland or `xclip -selection clipboard` on X11 (mirroring `src/input/clipboard.ts`). Shows a transient status-bar confirmation (`Copied to clipboard`).
+- **`/permissions`:** opens the ACP permission-mode picker (aliasing `/mode` and matching `ModeBar`: `default`, `accept-edits`, `auto`, `plan`). Fine-grained per-tool allow/deny rule editing is not exposed over ACP and is tracked in [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
+- **`/plan`:**
+  - Verified on `agy 1.5.25`: `agy acp` both advertises `/plan` in `available_commands_update` *and* exposes `plan` as an ACP session mode.
+  - With **no arguments** (`/plan`), switch the active session into ACP `plan` mode via `session/set_config_option` (updating `ModeBar` to `▸▸ plan mode on`, zero tokens).
+  - With **arguments** (`/plan <task>`), forward to `agy`'s advertised `/plan` command so the prompt runs in planning flow.
+- Note: `/memory` is intentionally not implemented here and is tracked in [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
+
+#### Grouped slash menu: Supergravity / agy / Skills *(was 8.11)*
+- agy advertises its own commands (`goal`, `compact`, `schedule`, `browser`, `plan`, `grill-me`, `teamwork`, `learn`, `boost`, `swarm`) **and** every skill it discovers, including the user's `~/.claude/skills` (e.g. `deslop`, `thermo-nuclear-code-quality-review`), in one flat `available_commands_update` list of about 30 entries.
+- In the slash menu, show three labeled groups: **Supergravity** (local), **agy** (built-in commands) and **Skills**. Truncate long skill descriptions to one line.
+- The built-in vs. skill split must come from data agy sends. If ACP carries no field that tells them apart, keep a small list of known built-in names and treat everything else as a skill. Never hide an advertised command.
+
+### 7.2 Model theme engine
+- **Shared base:** one `theme` module that maps the active model, plus its effort, to color tokens (accent, dim and intensity), with a `NO_COLOR` / no-truecolor fallback. Every view reads tokens from it instead of hard-coded colors (today's fixed cyan and the per-level effort palette).
+
+#### Per-model dynamic theme & effort intensity *(was 7.1)*
 - Replace fixed cyan with a theme driven by the active session's model; switching models updates the theme immediately.
 - Higher effort intensifies the active model's color (e.g. saturation/brightness scaling per effort level).
 - Unknown/future models fall back to agy's default blue.
@@ -129,68 +254,55 @@ Cohesive visual identity applied once across all finished views and panels.
 | Claude Haiku 5.5 | Claude orange family | light peach `#FDBA74` |
 | Any other model | agy's default | agy blue (as in agy's own prompt text) |
 
-### 7.2 Animated genie mascot *(Look & Feel #5)*
-- Animate the pixel genie with flowing gas animations **while working** and **when clicked** (using existing SGR mouse click coordinates when mouse reporting is enabled).
+#### Continuous effort slider & `xhigh` label *(was 5.7)*
+- **Problem today:** `<EffortBar />` (used in `/effort` and inline in `/model`) draws each level as `● Label` joined by short, broken `——` segments, with a different hard-coded color per level (`effort-catalog.ts`). It reads as a list of colored words, not as a slider.
+- **New look:** one **unbroken horizontal track** with a dot for each level. The level names sit **centered under** their dots (`low  medium  high  xhigh`), and `◂` / `▸` arrows at the ends show that `←`/`→` moves along the track.
+  - **Filled part** (from the first level up to and including the selected one): a solid line and filled dots `●` in a single accent color.
+  - **Selected level:** a highlighted dot and a bold label in the accent color.
+  - **Rest of the track:** a dim line and hollow dots `○`.
+  - The model's level description and `(current)` marker go on one line under the track.
+- **Color:** the accent is the active model's theme color from 7.2, so the bar matches the session theme. Until the theme engine lands, use a single fallback accent instead of today's per-level palette. Higher levels may get a brighter shade of that color (7.2 "effort intensity").
+- **Rename `Extra` → `xhigh`:** wherever a model offers the `xhigh` level, label it `xhigh` (matching agy's level id and Claude Code), not `Extra`. Applies to the effort picker, the `/model` inline bar, the Orchestrator sub-view (5.6) and the descriptions in `effort-catalog.ts`. Keep the other labels lowercase to match (`low`, `medium`, `high`).
+- **Layout:** the track width adapts to the available width, and only the levels the model supports are shown. On narrow terminals it falls back to a compact single-line form with no overflow.
 
-### 7.3 Themed thinking animations *(Look & Feel #7)*
-- Replace the static `"◆ Thinking..."` line with subtle, lively thinking animations tinted with the active model's theme color.
-
-### 7.4 Highlighted user messages *(user request, 2026-12-06)*
+#### Highlighted user messages *(was 7.4)*
 - Make your own messages stand out from agy's replies, like messaging apps do. Today a user entry is only a bold green `>` followed by plain text (`ChatStream.tsx`, `entry.role === "user"`).
 - **Left accent bar:** a solid vertical bar (`▌` or an Ink left-only border) in the highlight color, running down **every wrapped line** of the message, including image chips and multi-line pastes. It replaces the `>` marker.
 - **Text emphasis:** brighter or bold message text, optionally with a subtle background tint behind the message block. The tint must stay readable in both light and dark terminals, and no tint when color is unsupported or `NO_COLOR` is set.
-- **Color:** the active model's theme color from 7.1, falling back to agy blue for unknown models.
+- **Color:** the active model's theme color from 7.2, falling back to agy blue for unknown models.
 - **Constraints:** no extra horizontal overflow (the bar counts toward the wrap width); agy's replies, `[system]` lines and tool output keep their current look, so the contrast comes from your messages only. Applies to resumed history as well as live turns.
+
+### 7.3 Animations
+- **Shared base:** one animation clock (a single timer, throttled to Ink's render rate) that every animated element subscribes to. It stops when nothing visible animates, and everything is static with `NO_COLOR`, unsupported color or no TTY.
+
+#### Animated high-effort colors *(was 7.5)*
+- Like Claude Code's high-effort / "ultrathink" shimmer: when the selected or active effort is **`high`** or **`xhigh`**, its label and the filled part of the effort track (the effort slider in 7.2) get a subtle animated color sweep (a shimmer or gradient cycling through the model's theme color family). `xhigh` gets the stronger animation of the two.
+- **Where:** the `/effort` picker, the inline effort bar in `/model`, and the effort shown in the `StatusLine` / mode bar for the active session.
+- **Constraints:** reuse a single shared animation timer (no timer per component) and keep within Ink's render throttle. The animation stops whenever the bar isn't visible. Show static colors when `NO_COLOR` is set, color is unsupported, or the terminal is not a TTY.
+
+#### Themed thinking animations *(was 7.3)*
+- Replace the static `"◆ Thinking..."` line with subtle, lively thinking animations tinted with the active model's theme color.
+
+#### Animated genie mascot *(was 7.2)*
+- Animate the pixel genie with flowing gas animations **while working** and **when clicked** (using existing SGR mouse click coordinates when mouse reporting is enabled).
 
 ---
 
-## Batch 8 — Productivity Commands, `@` Mentions, Focus View & Live Sync
+## Watch List (blocked on agy, not in any batch)
+Re-check on every agy update with the ACP probe (`initialize` → `session/new` → a short multi-step prompt, reading `available_commands_update`, `sessionCapabilities` and every `session/update`).
 
-High-frequency workflow commands, workspace `@` file/folder mentions, readable chat verbosity controls with file icons, live subagent status, remote control, and resumed-session sync.
+#### `/rewind` *(was 5.5)*
+**`/rewind` (verify-first, blocked on agy):**
+- **Goal:** like Claude Code's rewind. `/rewind` (and `Esc Esc` on an empty prompt) opens a picker of your previous messages in this session. Choosing one returns the conversation to just before that message and puts its text back in the prompt for editing.
+- **What agy exposes today (1.5.25):**
+  - agy's own TUI has `/rewind`, but it is **not** advertised over ACP, so Supergravity must not send it (slash-command invariant).
+  - ACP offers `session/fork`, which was live-tested: it copies the **whole** conversation into a new session and has no documented "fork at turn N" parameter.
+  - The binary has internal names such as `forkAtStepIndex`, but they are undocumented, so we don't guess at them.
+- **Implementation rule:** build only on a documented ACP path, either agy advertising `rewind` or `session/fork` gaining a documented fork point. Rewind = fork at the chosen turn, then switch to the new session. The original session stays untouched in agy's history (never delete agy history), and the fork appears as a new session titled `<title> (rewind)`.
+- **Files:** a conversation rewind does **not** undo file edits. Say so in the picker. Restore files only if agy exposes file revert over ACP; Supergravity never rewrites workspace files itself.
+- **Until then:** re-check on every agy update with the ACP probe (`initialize` → `session/new` → read `available_commands_update` and `sessionCapabilities`). Keep this item out of any batch plan until the probe shows support.
 
-### 8.1 `@` file & folder mentions *(user request, 2026-12-06; deferred in `PROJECT_SCOPE.md`)*
-- **Inline picker:** typing `@` in `PromptInput.tsx` opens a height-aware, fuzzy-filtered dropdown of workspace files and folders (rooted at `workspaceRoot`, respecting `.gitignore` and skipping `.git/` and `node_modules/`).
-- **Keyboard flow:** `↑`/`↓` to navigate, `Tab` or `Enter` to insert the selected relative file or folder path (folders keep a trailing `/` so you can drill in), `Esc` to dismiss without altering text.
-- **ACP transport (verify-first):** `agy 1.5.25` advertises `promptCapabilities.embeddedContext: true`. Before writing the implementation plan, verify live on `agy acp` whether `@path` works best as plain path text or ACP `resource` / `resource_link` content blocks (for both files and folders), keeping zero extra wrapper text in prompts.
-
-### 8.2 Local productivity commands (`/init`, `/copy`, `/permissions`, `/plan`) *(user request, 2026-12-06)*
-- **`/init`:** initializes or updates `AGENTS.md` in the workspace root by sending an explicit, user-triggered prompt to the active session asking `agy` to inspect the repository (structure, scripts, conventions, tests) and write/update `AGENTS.md`.
-  - If `AGENTS.md` already exists, ask for confirmation before sending the turn so existing instructions aren't overwritten by accident.
-  - Because this is an explicit user-invoked command (matching Claude Code's `/init`), it spends one normal agent turn; regular prompts remain zero-overhead.
-- **`/copy`:** copies the last assistant response (or lets the user pick a fenced code block / recent assistant reply if multiple exist) to the system clipboard using `wl-copy` on Wayland or `xclip -selection clipboard` on X11 (mirroring `src/input/clipboard.ts`). Shows a transient status-bar confirmation (`Copied to clipboard`).
-- **`/permissions`:** opens the ACP permission-mode picker (aliasing `/mode` and matching `ModeBar`: `default`, `accept-edits`, `auto`, `plan`). Fine-grained per-tool allow/deny rule editing is not exposed over ACP and is tracked in [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
-- **`/plan`:**
-  - Verified on `agy 1.5.25`: `agy acp` both advertises `/plan` in `available_commands_update` *and* exposes `plan` as an ACP session mode.
-  - With **no arguments** (`/plan`), switch the active session into ACP `plan` mode via `session/set_config_option` (updating `ModeBar` to `▸▸ plan mode on`, zero tokens).
-  - With **arguments** (`/plan <task>`), forward to `agy`'s advertised `/plan` command so the prompt runs in planning flow.
-- Note: `/memory` is intentionally not implemented here and is tracked in [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
-
-### 8.3 Chat visibility, file-type icons & `/focus` *(user request, 2026-12-06)*
-- **File-type icons on edited/touched files:** in `ChatStream.tsx`, tool calls that edit, create, or reference files (and `file://` links where appropriate) render an extension-specific icon before the filename (e.g., `.py` Python, `.md` Markdown, `.ts`/`.tsx` TypeScript, `.js`/`.jsx` JavaScript, `.json`, `.sh`, `.rs`, `.go`, `.css`, `.html`, `.yml`/`.yaml`, plus a generic file/folder icon fallback).
-  - Default to Nerd Font glyphs with a clean Unicode/ASCII fallback mode (e.g. configurable `fileIcons: "nerd" | "unicode" | "off"` in `config.json` / `/config` so terminals without Nerd Fonts never show tofu boxes).
-- **`/focus` (chat detail toggle):** toggles the chat transcript between two verbosity modes (persisted in `config.json` and also toggleable via `/focus`):
-  - **Focused (less detailed):** collapses `ThoughtBlock` reasoning lines into a single dimmed summary (or hides them once the turn finishes), renders routine tool calls as compact single-line pills with file-type icons and status, and keeps user prompts and final assistant answers prominent.
-  - **Detailed (more detailed):** shows full `ThoughtBlock` reasoning, expanded tool-call details (file paths with icons, command/input summary, diff/output summary), and expanded subagent activity.
-
-### 8.4 Live subagent visibility *(user request, 2026-12-06)*
-- **Verify-first on `agy 1.5.25`:** probe a live turn that invokes a subagent (`invoke_subagent`, `run_workflow`, or `swarm`) over `agy acp` and record the exact `tool_call` / `tool_call_update` payloads (`name`, `title`, `status`, `rawInput` fields like `Role`/`TypeName`, and any `_meta` fields).
-- **UI:** while one or more subagent tool calls are `in_progress` or `pending` in the active session, render a compact live strip (e.g. directly above the prompt box or pinned at the bottom of the chat viewport) listing currently working subagents (role/name + live indicator), disappearing cleanly when none are running.
-- In Detailed view (`/focus`), subagent tool calls also show their role and status clearly in the transcript. Uses ACP `tool_call` / `tool_call_update` events only — never reads agy's internal files.
-
-### 8.5 Remote-control support (`/remote-control`) *(user request, 2026-12-06)*
-- **Verified on `agy 1.5.25`:** `agy acp` does **not** accept `--remote-control`, but the `agy` CLI provides a first-party `agy remote-control` subcommand:
-  - `agy remote-control start [--name <name>] [--session]` — register and start the remote-control daemon
-  - `agy remote-control status` — show daemon status
-  - `agy remote-control stop` — stop and unregister the daemon
-- **Implementation:** add a policy-safe wrapper (similar to `src/acp/quota.ts`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, bounded timeout/output, no private file access) exposed via `/remote-control [start|status|stop]` (with optional `--name` / `--session` flags).
-- Show current remote-control state (connected / stopped) in the `/config` Status tab (5.4) and optionally a compact indicator in `StatusLine` when active.
-
-### 8.6 Resumed `agy` session sync *(bug report, 2026-12-06)*
-- **Symptom:** resuming a session that was started in native `agy` loads its history, but if you continue chatting in that same session in native `agy`, the new messages and replies do not appear in Supergravity.
-- **Root causes found:**
-  1. `agy acp` does not live-stream turns made in a separate native `agy` TUI process over ACP.
-  2. In `src/acp/client.ts` (`loadSessionInternal`), calling `loadSession` on an already-open session (`isExisting === true`) adds it to `rehydratingSessions`, which silently drops all `REPLAY_CONTENT_UPDATES` (`agent_message_chunk`, `user_message_chunk`, `tool_call`, etc.). That suppression was intended only for crash recovery so existing entries aren't duplicated — it prevents an explicit reload from pulling newer messages.
-- **Fix & verification:**
-  1. **Verify live on `agy 1.5.25`:** confirm whether `session/load` (or `session/close` followed by `session/load`) replays newly persisted turns written by another `agy` process.
-  2. Keep `rehydratingSessions` replay-suppression **only** for crash recovery; add an explicit reload path (e.g. `/reload` and re-selecting an already-open session via `/resume`) that resets the local transcript for that session and replays the latest history from `agy acp`.
-  3. Surface a clear one-line note in `/resume` / `/help` that turns made in a separate native `agy` window require `/reload` (or re-resuming) to appear in Supergravity.
+#### Other signals to watch
+- **Auto-compact notice:** agy sends no ACP signal when it auto-compacts. If one appears, reuse the `/compact` feedback line.
+- **Standard ACP `plan` update:** agy 1.5.25 sends `update_steps` tool calls instead. The checklist in 6.4 already accepts both.
+- **Never build on:** `_meta.antigravity.systemPrompt.append` (prompt overhead) or the undocumented `_meta.antigravity.autoReview`.

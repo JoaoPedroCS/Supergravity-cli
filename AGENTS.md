@@ -4,7 +4,7 @@ A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli
 
 ## Read first
 - `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, and decisions.
-- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap for upcoming work (Batch 5B, Batch 6, Batch 7).
+- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap: the two remaining batches (6 and 7) and the agy watch list.
 - `docs/superpowers/plans/BUGS_OPEN.md` lists known bugs to fix next.
 - `docs/superpowers/plans/BUGS_FIXED.md` is the history of fixes, with commits.
 - `docs/superpowers/plans/UNSUPPORTED_COMMANDS.md` lists commands intentionally unsupported due to ACP/policy boundaries.
@@ -31,10 +31,12 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
   - `local-session-meta.ts`: `sessions.json`.
   - `session-title.ts`.
   - `state-dir.ts`: `supergravity/` state dir, one-time migration from `anti-friction/`.
-  - `local-config.ts`: `config.json` (e.g. `/quota off`, `defaultEffort`).
+  - `local-config.ts`: `config.json` (`quotaEnabled`, `defaultEffort`, `stickyHeader`, `autoCompactOverride`).
+  - `auto-compact.ts`: parsing and window resolution for `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
+  - `local-stats.ts`: policy-safe `stats.json` store and measured effort multiplier.
 - **`src/ui/`:**
   - `App.tsx` (root, layout, Ctrl+C) and `PromptInput.tsx` (editing, slash menu, image chips).
-  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`.
+  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx`.
   - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
   - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.
   - `effort-catalog.ts`, `slash-commands.ts`, `slash-menu-layout.ts`, `terminal.ts`.
