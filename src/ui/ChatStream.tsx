@@ -394,80 +394,71 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     );
   }
 
-  const thought = entry.thought?.trim() ?? "";
+  const hasThought = entry.blocks.some(
+    (block) => block.kind === "thought" && block.text.trim().length > 0,
+  );
   const isEmptyStreaming =
     isStreaming &&
     displayText.length === 0 &&
-    thought.length === 0 &&
+    !hasThought &&
     entry.toolCalls.length === 0;
 
-  if (entry.blocks && entry.blocks.length > 0) {
-    const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
-    let lastTextBlockIdx = -1;
-    for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
-      if (entry.blocks[i]?.kind === "text") {
-        lastTextBlockIdx = i;
-        break;
+  const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
+  let lastTextBlockIdx = -1;
+  for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
+    if (entry.blocks[i]?.kind === "text") {
+      lastTextBlockIdx = i;
+      break;
+    }
+  }
+
+  const renderedBlocks: Array<{ key: string; kind: string; node: React.JSX.Element }> = [];
+  for (let i = 0; i < entry.blocks.length; i += 1) {
+    const block = entry.blocks[i]!;
+    if (block.kind === "thought") {
+      const trimmedThought = block.text.trim();
+      if (trimmedThought.length > 0) {
+        renderedBlocks.push({
+          key: `blk-thought-${i}`,
+          kind: "thought",
+          node: <ThoughtBlock thought={trimmedThought} />,
+        });
+      }
+    } else if (block.kind === "text") {
+      const blockText =
+        stripChoices && i === lastTextBlockIdx
+          ? stripTrailingNumberedChoices(block.text)
+          : block.text;
+      if (blockText.length > 0) {
+        renderedBlocks.push({
+          key: `blk-text-${i}`,
+          kind: "text",
+          node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} />,
+        });
+      }
+    } else if (block.kind === "tool_call") {
+      const tc = toolMap.get(block.toolCallId);
+      if (tc) {
+        renderedBlocks.push({
+          key: `blk-tool-${tc.toolCallId}`,
+          kind: "tool_call",
+          node: <ToolCallPill toolCall={tc} />,
+        });
       }
     }
+  }
 
-    const renderedBlocks: Array<{ key: string; kind: string; node: React.JSX.Element }> = [];
-    for (let i = 0; i < entry.blocks.length; i += 1) {
-      const block = entry.blocks[i]!;
-      if (block.kind === "thought") {
-        const trimmedThought = block.text.trim();
-        if (trimmedThought.length > 0) {
-          renderedBlocks.push({
-            key: `blk-thought-${i}`,
-            kind: "thought",
-            node: <ThoughtBlock thought={trimmedThought} />,
-          });
-        }
-      } else if (block.kind === "text") {
-        const blockText =
-          stripChoices && i === lastTextBlockIdx
-            ? stripTrailingNumberedChoices(block.text)
-            : block.text;
-        if (blockText.length > 0) {
-          renderedBlocks.push({
-            key: `blk-text-${i}`,
-            kind: "text",
-            node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} />,
-          });
-        }
-      } else if (block.kind === "tool_call") {
-        const tc = toolMap.get(block.toolCallId);
-        if (tc) {
-          renderedBlocks.push({
-            key: `blk-tool-${tc.toolCallId}`,
-            kind: "tool_call",
-            node: <ToolCallPill toolCall={tc} />,
-          });
-        }
-      }
+  const placedToolCallIds = new Set(
+    entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+  );
+  for (const tc of entry.toolCalls) {
+    if (!placedToolCallIds.has(tc.toolCallId)) {
+      renderedBlocks.push({
+        key: `blk-tool-${tc.toolCallId}`,
+        kind: "tool_call",
+        node: <ToolCallPill toolCall={tc} />,
+      });
     }
-
-    return (
-      <Box flexDirection="row" marginBottom={1} gap={1}>
-        <Text bold color="cyan">
-          ◆
-        </Text>
-        <Box flexDirection="column" flexGrow={1}>
-          {isEmptyStreaming ? <Text dimColor>Thinking...</Text> : null}
-          {renderedBlocks.map((item, idx) => {
-            const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;
-            const needsGap =
-              prev !== undefined &&
-              !(prev.kind === "tool_call" && item.kind === "tool_call");
-            return (
-              <Box key={item.key} flexDirection="column" marginTop={needsGap ? 1 : 0}>
-                {item.node}
-              </Box>
-            );
-          })}
-        </Box>
-      </Box>
-    );
   }
 
   return (
@@ -477,22 +468,17 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
       </Text>
       <Box flexDirection="column" flexGrow={1}>
         {isEmptyStreaming ? <Text dimColor>Thinking...</Text> : null}
-        {thought.length > 0 ? <ThoughtBlock thought={thought} /> : null}
-        {displayText.length > 0 ? (
-          <Box marginTop={thought.length > 0 ? 1 : 0}>
-            <FormattedMarkdown text={displayText} linkOptions={linkOptions} />
-          </Box>
-        ) : null}
-        {entry.toolCalls.length > 0 ? (
-          <Box
-            flexDirection="column"
-            marginTop={displayText.length > 0 ? 1 : 0}
-          >
-            {entry.toolCalls.map((tc) => (
-              <ToolCallPill key={tc.toolCallId} toolCall={tc} />
-            ))}
-          </Box>
-        ) : null}
+        {renderedBlocks.map((item, idx) => {
+          const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;
+          const needsGap =
+            prev !== undefined &&
+            !(prev.kind === "tool_call" && item.kind === "tool_call");
+          return (
+            <Box key={item.key} flexDirection="column" marginTop={needsGap ? 1 : 0}>
+              {item.node}
+            </Box>
+          );
+        })}
       </Box>
     </Box>
   );

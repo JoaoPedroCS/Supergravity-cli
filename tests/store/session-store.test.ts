@@ -15,6 +15,7 @@ import type {
   SessionStatus,
   TurnUsage,
 } from "../../src/types/acp.js";
+import { assistantEntry } from "../helpers/entries.js";
 
 function makeSession(
   sessionId: string,
@@ -128,7 +129,10 @@ describe("SessionStore", () => {
     const bgState = store.getSession("s-bg");
     expect(bgState?.status).toBe("thinking");
     expect(bgState?.activeTurn?.text).toBe("Chunk 1 Chunk 2");
-    expect(bgState?.activeTurn?.thought).toBe("Thinking... ");
+    expect(bgState?.activeTurn?.blocks.find((b) => b.kind === "thought")).toEqual({
+      kind: "thought",
+      text: "Thinking... ",
+    });
 
     // Subsequent background completion triggers another trailing 150ms window.
     store.completeTurn("s-bg", "end_turn", { inputTokens: 100, outputTokens: 50 });
@@ -279,12 +283,12 @@ describe("SessionStore", () => {
     store.upsertSession(
       makeSession("s-working", {
         status: "working",
-        activeTurn: {
+        activeTurn: assistantEntry({
           id: "turn-w",
           role: "assistant",
           text: "partial output",
           toolCalls: [],
-        },
+        }),
       }),
     );
     store.upsertSession(makeSession("s-approval", { status: "idle" }));
@@ -1052,7 +1056,7 @@ describe("SessionStore local config and load helpers", () => {
     store.upsertSession(
       makeSession("s1", {
         status: "thinking",
-        activeTurn: { id: "t", role: "assistant", text: "partial", toolCalls: [] },
+        activeTurn: assistantEntry({ id: "t", role: "assistant", text: "partial", toolCalls: [] }),
       }),
     );
     store.finishLoad("s1", { ...META, modelId: "m" }, { replayed: false });

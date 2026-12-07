@@ -1,3 +1,4 @@
+import { assistantEntry } from "../helpers/entries.js";
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -45,12 +46,11 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
     thoughtLevel: "medium",
     availableThoughtLevels: [{ value: "medium", name: "Medium" }],
     availableCommands: [],
-    entries: Array.from({ length: 20 }, (_, i): TranscriptEntry => ({
-      id: `e-${i}`,
-      role: i % 2 === 0 ? "user" : "assistant",
-      text: `Message ${i + 1}`,
-      toolCalls: [],
-    })),
+    entries: Array.from({ length: 20 }, (_, i): TranscriptEntry =>
+      i % 2 === 0
+        ? { id: `e-${i}`, role: "user", text: `Message ${i + 1}`, toolCalls: [], blocks: [] }
+        : assistantEntry({ id: `e-${i}`, text: `Message ${i + 1}` }),
+    ),
     activeTurn: null,
     pendingPermission: null,
     turnUsage: { inputTokens: 500, outputTokens: 100 },
@@ -348,6 +348,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
                 role: "user",
                 text: "Refactor   the\nauthentication   middleware   for   sessions",
                 toolCalls: [],
+                blocks: [],
               },
             ],
           }),
@@ -384,6 +385,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
                 role: "user",
                 text: "Refactor the authentication middleware for sessions",
                 toolCalls: [],
+                blocks: [],
               },
             ],
           }),

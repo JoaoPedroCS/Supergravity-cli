@@ -110,11 +110,13 @@ export interface TranscriptEntry {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
-  /** Model reasoning (`agent_thought_chunk`), kept apart from the answer text. */
-  thought?: string;
   toolCalls: ToolCallRecord[];
-  /** Timeline of assistant turn events in arrival order (merges consecutive text/thought chunks). */
-  blocks?: TurnBlock[];
+  /**
+   * Timeline of assistant turn events in arrival order (merges consecutive text/thought
+   * chunks). Always `[]` for user and system entries. For assistant entries, `text` is the
+   * concatenation of the `text` blocks.
+   */
+  blocks: TurnBlock[];
   hideNumberedChoices?: boolean;
 }
 

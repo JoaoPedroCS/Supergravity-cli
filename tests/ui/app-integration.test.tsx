@@ -1,3 +1,4 @@
+import { assistantEntry } from "../helpers/entries.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -983,6 +984,7 @@ describe("<App /> integration", () => {
               role: "user",
               text: "Debug cache invalidation",
               toolCalls: [],
+              blocks: [],
             },
           ],
         }),
@@ -1869,7 +1871,7 @@ describe("<EffortPicker /> integration", () => {
               { value: "xhigh", name: "XHigh" },
             ],
             entries: hasHistory
-              ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }]
+              ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [], blocks: [] }]
               : [],
           }),
         );
@@ -2291,7 +2293,7 @@ describe("<ModelPicker /> integration", () => {
           "claude-opus-5-5": ["low", "medium", "high"],
         },
         entries: [
-          { id: "u-1", role: "user", text: "Existing message", toolCalls: [] },
+          { id: "u-1", role: "user", text: "Existing message", toolCalls: [], blocks: [] },
         ],
       }),
     );
@@ -2368,7 +2370,7 @@ describe("<ModelPicker /> integration", () => {
           { value: "xhigh", name: "XHigh" },
         ],
         entries: [
-          { id: "u-1", role: "user", text: "Existing message", toolCalls: [] },
+          { id: "u-1", role: "user", text: "Existing message", toolCalls: [], blocks: [] },
         ],
       }),
     );
@@ -2419,7 +2421,7 @@ describe("<ModelPicker /> integration", () => {
         modelThoughtLevels: Object.fromEntries(
           availableModels.map((m) => [m.modelId, ["low", "medium", "high"]]),
         ),
-        entries: [{ id: "u-1", role: "user", text: "Existing message", toolCalls: [] }],
+        entries: [{ id: "u-1", role: "user", text: "Existing message", toolCalls: [], blocks: [] }],
       }),
     );
     store.setActiveSession("s-1");
@@ -2677,7 +2679,7 @@ describe("<ModelPicker /> integration", () => {
           { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
         ],
         entries: [],
-        activeTurn: { id: "t-1", role: "user", text: "In flight prompt", toolCalls: [] },
+        activeTurn: { id: "t-1", role: "user", text: "In flight prompt", toolCalls: [], blocks: [] },
       }),
     );
     store.setActiveSession("s-1");
@@ -2750,7 +2752,7 @@ describe("<ModelPicker /> integration", () => {
           { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
         ],
         entries: [
-          { id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] },
+          { id: "u-1", role: "user", text: "Existing prompt", toolCalls: [], blocks: [] },
         ],
       }),
     );
@@ -3014,7 +3016,7 @@ describe("<ContextPanel /> integration", () => {
             totalTokens: 3000,
           },
           entries: hasHistory
-            ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }]
+            ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [], blocks: [] }]
             : [],
         }),
       );
@@ -3232,12 +3234,11 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
     try {
       const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
       const store = new SessionStore({ badgeThrottleMs: 0 });
-      const entries = Array.from({ length: 18 }, (_, i) => ({
-        id: `m-${i}`,
-        role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
-        text: `Scroll message ${i + 1}`,
-        toolCalls: [],
-      }));
+      const entries = Array.from({ length: 18 }, (_, i) =>
+        i % 2 === 0
+          ? { id: `m-${i}`, role: "user" as const, text: `Scroll message ${i + 1}`, toolCalls: [], blocks: [] }
+          : assistantEntry({ id: `m-${i}`, text: `Scroll message ${i + 1}` }),
+      );
       store.upsertSession(makeSession({ title: "Sticky Toggle Session", entries }));
       store.setActiveSession("s-1");
       const client = makeMockClient();
@@ -3364,7 +3365,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
       store.upsertSession(
         makeSession({
           contextUsage: { used: 300_000, size: 1_048_576 },
-          entries: [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }],
+          entries: [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [], blocks: [] }],
         }),
       );
       store.setActiveSession("s-1");

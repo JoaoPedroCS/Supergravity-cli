@@ -7,6 +7,7 @@ import {
 } from "../../src/store/session-updates.js";
 import { createSessionState } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
+import { assistantEntry } from "../helpers/entries.js";
 
 function makeCtx(): UpdateContext {
   let n = 0;
@@ -89,7 +90,6 @@ describe("SESSION_UPDATE_HANDLERS", () => {
       { sessionUpdate: "agent_thought_chunk", content: { text: "hmm" } },
     )!;
     expect(s.status).toBe("waiting_approval");
-    expect(s.activeTurn?.thought).toBe("hmm");
     expect(s.activeTurn?.blocks).toEqual([{ kind: "thought", text: "hmm" }]);
   });
 
@@ -121,12 +121,12 @@ describe("SESSION_UPDATE_HANDLERS", () => {
   });
 
   it("late tool_call_update patches a flushed entry without reopening a turn", () => {
-    const entry: TranscriptEntry = {
+    const entry: TranscriptEntry = assistantEntry({
       id: "x",
       role: "assistant",
       text: "",
       toolCalls: [{ toolCallId: "t1", name: "run", title: "run", status: "in_progress" }],
-    };
+    });
     const done: SessionState = { ...base(), status: "done", entries: [entry] };
     const s = run(done, {
       sessionUpdate: "tool_call_update",
@@ -194,7 +194,7 @@ describe("SESSION_UPDATE_HANDLERS", () => {
 
 describe("pure helpers", () => {
   it("flushActiveTurn only keeps turns with content", () => {
-    const empty: TranscriptEntry = { id: "a", role: "assistant", text: "", toolCalls: [] };
+    const empty: TranscriptEntry = assistantEntry({ id: "a", role: "assistant", text: "", toolCalls: [] });
     expect(flushActiveTurn([], empty)).toEqual([]);
     expect(flushActiveTurn([], { ...empty, text: "x" })).toHaveLength(1);
   });

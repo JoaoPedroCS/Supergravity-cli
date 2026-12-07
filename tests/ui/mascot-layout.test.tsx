@@ -1,3 +1,4 @@
+import { assistantEntry } from "../helpers/entries.js";
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -73,8 +74,8 @@ function spriteRowCount(lines: string[]): number {
 }
 
 const chatEntries = [
-  { id: "u1", role: "user" as const, text: "hello", toolCalls: [] },
-  { id: "a1", role: "assistant" as const, text: "hi there", toolCalls: [] },
+  { id: "u1", role: "user" as const, text: "hello", toolCalls: [], blocks: [] },
+  assistantEntry({ id: "a1", role: "assistant" as const, text: "hi there", toolCalls: [] }),
 ];
 
 describe("mascot layout", () => {

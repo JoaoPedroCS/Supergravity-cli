@@ -10,6 +10,7 @@ import {
 import { StatusLine } from "../../src/ui/StatusLine.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
+import { assistantEntry } from "../helpers/entries.js";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -136,14 +137,14 @@ describe("ChatStream", () => {
       Symbol.for("react.memo"),
     );
     const entries: TranscriptEntry[] = [
-      { id: "e1", role: "user", text: "History line", toolCalls: [] },
+      { id: "e1", role: "user", text: "History line", toolCalls: [], blocks: [] },
     ];
-    const turn = (text: string): TranscriptEntry => ({
+    const turn = (text: string): TranscriptEntry => (assistantEntry({
       id: "e2",
       role: "assistant",
       text,
       toolCalls: [],
-    });
+    }));
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -179,18 +180,19 @@ describe("ChatStream", () => {
       id: "e1",
       role: "user",
       toolCalls: [],
+      blocks: [],
       get text(): string {
         textReads += 1;
         return "History line";
       },
     } as unknown as TranscriptEntry;
     const entries = [historical];
-    const turn = (text: string): TranscriptEntry => ({
+    const turn = (text: string): TranscriptEntry => (assistantEntry({
       id: "e2",
       role: "assistant",
       text,
       toolCalls: [],
-    });
+    }));
     const el = (text: string) =>
       React.createElement(ChatStream, {
         entries,
@@ -220,8 +222,9 @@ describe("ChatStream", () => {
         role: "user",
         text: "Fix the bug",
         toolCalls: [],
+        blocks: [],
       },
-      {
+      assistantEntry({
         id: "e2",
         role: "assistant",
         text: "Done fixing.",
@@ -233,9 +236,9 @@ describe("ChatStream", () => {
             status: "completed",
           },
         ],
-      },
+      }),
     ];
-    const activeTurn: TranscriptEntry = {
+    const activeTurn: TranscriptEntry = assistantEntry({
       id: "e3",
       role: "assistant",
       text: "Running checks now",
@@ -259,7 +262,7 @@ describe("ChatStream", () => {
           status: "failed",
         },
       ],
-    };
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -283,13 +286,13 @@ describe("ChatStream", () => {
   });
 
   it("renders thoughts in a separate Thinking block, never glued to the answer", async () => {
-    const activeTurn: TranscriptEntry = {
+    const activeTurn: TranscriptEntry = assistantEntry({
       id: "t1",
       role: "assistant",
       thought: "let me check the file.",
       text: "Here is the fix",
       toolCalls: [],
-    };
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -312,12 +315,96 @@ describe("ChatStream", () => {
     expect(lines[answerIdx]).not.toContain("let me check");
   });
 
+  it("renders an explicit [thought, text] blocks timeline as Thinking then the answer", async () => {
+    const entry = assistantEntry({
+      text: "Final answer",
+      blocks: [
+        { kind: "thought", text: "pondering" },
+        { kind: "text", text: "Final answer" },
+      ],
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    const lines = (instance.lastFrame() ?? "").split("\n");
+    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
+    const thoughtIdx = lines.findIndex((l) => l.includes("pondering"));
+    const answerIdx = lines.findIndex((l) => l.includes("Final answer"));
+    expect(headerIdx).toBeGreaterThanOrEqual(0);
+    expect(thoughtIdx).toBeGreaterThan(headerIdx);
+    expect(answerIdx).toBeGreaterThan(thoughtIdx);
+  });
+
+  it("renders a tool-call pill for an entry with empty blocks", async () => {
+    const entry: TranscriptEntry = {
+      id: "t-empty",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [
+        { toolCallId: "tc-x", name: "run_command", title: "Run tests", status: "completed" },
+      ],
+    };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("[completed]");
+  });
+
+  it("renders a replayed assistant entry identically to a live one", async () => {
+    const chunks = ["Hello ", "there"];
+    const build = (): TranscriptEntry => {
+      const store = new SessionStore();
+      store.upsertSession(makeSession({ sessionId: "r1" }));
+      for (const text of chunks) {
+        store.applySessionUpdate("r1", {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        });
+      }
+      return store.getSession("r1")!.activeTurn!;
+    };
+    const frameOf = async (entry: TranscriptEntry): Promise<string> => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(ChatStream, {
+            entries: [entry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+          }),
+        );
+      });
+      return inst.lastFrame() ?? "";
+    };
+    const replayed = build();
+    const live = assistantEntry({ id: replayed.id, text: chunks.join("") });
+    expect(replayed.blocks).toEqual([{ kind: "text", text: "Hello there" }]);
+    expect(await frameOf(replayed)).toBe(await frameOf(live));
+    expect(await frameOf(replayed)).toContain("Hello there");
+  });
+
   it("scrolls with PageUp/PageDown and follows the tail while streaming", async () => {
     const entries: TranscriptEntry[] = Array.from({ length: 20 }, (_, i) => ({
       id: `m${i}`,
       role: "user" as const,
       text: `message ${i}`,
       toolCalls: [],
+      blocks: [],
     }));
     const view = (activeTurn: TranscriptEntry | null) =>
       React.createElement(
@@ -351,7 +438,7 @@ describe("ChatStream", () => {
     expect(frame).toMatch(/↓ \d+ more lines/);
 
     // New streamed content does not yank a scrolled-up view.
-    const streaming: TranscriptEntry = { id: "a1", role: "assistant", text: "streamed reply", toolCalls: [] };
+    const streaming: TranscriptEntry = assistantEntry({ id: "a1", role: "assistant", text: "streamed reply", toolCalls: [] });
     await act(async () => {
       instance.rerender(view(streaming));
       await tick();
@@ -370,14 +457,14 @@ describe("ChatStream", () => {
     expect(frame).not.toMatch(/more lines/);
 
     await act(async () => {
-      instance.rerender(view({ ...streaming, text: "streamed reply\nline two\nline three" }));
+      instance.rerender(view(assistantEntry({ id: "a1", text: "streamed reply\nline two\nline three" })));
       await tick();
     });
     expect(instance.lastFrame() ?? "").toContain("line three");
   });
 
   it("hides trailing numbered choices when hideTrailingChoices is true and restores them on Esc", async () => {
-    const pendingEntry: TranscriptEntry = {
+    const pendingEntry: TranscriptEntry = assistantEntry({
       id: "e1",
       role: "assistant",
       text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
@@ -390,7 +477,7 @@ describe("ChatStream", () => {
         },
       ],
       hideNumberedChoices: true,
-    };
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -427,7 +514,7 @@ describe("ChatStream", () => {
   });
 
   it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
-    const pendingEntry: TranscriptEntry = {
+    const pendingEntry: TranscriptEntry = assistantEntry({
       id: "e1",
       role: "assistant",
       text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
@@ -440,7 +527,7 @@ describe("ChatStream", () => {
         },
       ],
       hideNumberedChoices: true,
-    };
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -562,6 +649,7 @@ describe("ChatStream", () => {
       role: "user" as const,
       text: `WheelRow ${i + 1}`,
       toolCalls: [],
+      blocks: [],
     }));
     const tick = () => new Promise((r) => setTimeout(r, 20));
     let instance!: ReturnType<typeof render>;
@@ -606,12 +694,12 @@ describe("ChatStream", () => {
   });
 
   it("renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46)", async () => {
-    const entry: TranscriptEntry = {
+    const entry: TranscriptEntry = assistantEntry({
       id: "link-1",
       role: "assistant",
       text: "See [Docs](https://example.com/docs) and [App.tsx](file:///workspace/app/src/ui/App.tsx#L10-L20).",
       toolCalls: [],
-    };
+    });
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -657,6 +745,7 @@ describe("ChatStream", () => {
       role: "user" as const,
       text: `Transcript item ${i + 1}`,
       toolCalls: [],
+      blocks: [],
     }));
     const tick = () => new Promise((r) => setTimeout(r, 20));
 

@@ -13,7 +13,7 @@ function makeEntry(
   text: string,
   id = "e-1",
 ): TranscriptEntry {
-  return { id, role, text, toolCalls: [] };
+  return { id, role, text, toolCalls: [], blocks: [] };
 }
 
 describe("session-title helpers (#32)", () => {

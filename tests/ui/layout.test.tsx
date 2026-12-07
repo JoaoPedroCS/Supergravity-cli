@@ -1,3 +1,4 @@
+import { assistantEntry } from "../helpers/entries.js";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
@@ -52,12 +53,12 @@ function makeMockClient(): AcpClientLike {
 function makeLongEntries(count: number): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
   for (let i = 1; i <= count; i += 1) {
-    entries.push({
-      id: `e-${i}`,
-      role: i % 2 === 1 ? "user" : "assistant",
-      text: `Message line ${i}\nSecond line of message ${i}`,
-      toolCalls: [],
-    });
+    const text = `Message line ${i}\nSecond line of message ${i}`;
+    entries.push(
+      i % 2 === 1
+        ? { id: `e-${i}`, role: "user", text, toolCalls: [], blocks: [] }
+        : assistantEntry({ id: `e-${i}`, text }),
+    );
   }
   return entries;
 }

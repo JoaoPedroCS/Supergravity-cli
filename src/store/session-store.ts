@@ -355,12 +355,14 @@ export class SessionStore {
       role: "user",
       text: userText,
       toolCalls: [],
+      blocks: [],
     };
     const activeTurn: TranscriptEntry = {
       id: this.nextEntryId(),
       role: "assistant",
       text: "",
       toolCalls: [],
+      blocks: [],
     };
 
     this.commitSession(session, {
@@ -547,6 +549,7 @@ export class SessionStore {
         role: "system",
         text: reason,
         toolCalls: [],
+        blocks: [],
       };
 
       this.sessions.set(sessionId, {
@@ -579,6 +582,7 @@ export class SessionStore {
       role: "system",
       text,
       toolCalls: [],
+      blocks: [],
     };
     this.commitSession(session, {
       ...session,

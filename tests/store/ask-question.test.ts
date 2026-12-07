@@ -1,3 +1,4 @@
+import { assistantEntry } from "../helpers/entries.js";
 import { describe, expect, it } from "vitest";
 import {
   extractQuestions,
@@ -28,7 +29,7 @@ function sessionWith(
   return {
     ...createSessionState("s", "/w"),
     status,
-    entries: [{ id: "e", role: "assistant", text: "", toolCalls }],
+    entries: [assistantEntry({ id: "e", role: "assistant", text: "", toolCalls })],
   };
 }
 

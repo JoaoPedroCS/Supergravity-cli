@@ -46,9 +46,7 @@ export function deriveInFlightStatus(toolCalls: ToolCallRecord[]): "thinking" | 
 
 export function hasTurnContent(turn: TranscriptEntry): boolean {
   return (
-    turn.text.length > 0 ||
-    (turn.thought?.length ?? 0) > 0 ||
-    turn.toolCalls.length > 0
+    turn.text.length > 0 || turn.blocks.length > 0 || turn.toolCalls.length > 0
   );
 }
 
@@ -93,15 +91,15 @@ export function prepareActiveTurn(
       role,
       text: "",
       toolCalls: [],
+      blocks: [],
     },
   };
 }
 
 export function appendTurnBlock(
-  blocks: TurnBlock[] | undefined,
+  list: TurnBlock[],
   next: TurnBlock,
 ): TurnBlock[] {
-  const list = blocks ?? [];
   if (next.kind === "tool_call") {
     if (list.some((b) => b.kind === "tool_call" && b.toolCallId === next.toolCallId)) {
       return list;
@@ -252,7 +250,6 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
       kind === "thought"
         ? {
             ...turn,
-            thought: `${turn.thought ?? ""}${chunk}`,
             blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }),
           }
         : {
