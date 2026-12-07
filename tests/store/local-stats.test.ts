@@ -133,6 +133,28 @@ describe("local-stats", () => {
     expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
   });
 
+  it("appends on a fresh line after a crash-truncated last line", () => {
+    const dir = mk();
+    const filePath = path.join(dir, "stats.jsonl");
+    fs.writeFileSync(filePath, '{"ts":1,');
+    const store = createLocalStatsStore(filePath);
+    store.recordTurn(makeEvent({ ts: 5000, sessionId: "s-new" }));
+    expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-new"]);
+  });
+
+  it("does not import the legacy stats.json when stats.jsonl fails with a non-ENOENT error", () => {
+    const dir = mk();
+    const legacyPath = path.join(dir, "stats.json");
+    const filePath = path.join(dir, "stats.jsonl");
+    const legacyBytes = `${JSON.stringify([makeRecord({ ts: 1 })])}\n`;
+    fs.writeFileSync(legacyPath, legacyBytes);
+    fs.mkdirSync(filePath);
+
+    expect(loadLocalStats(filePath)).toEqual([]);
+    expect(fs.statSync(filePath).isDirectory()).toBe(true);
+    expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
+  });
+
   it("toTurnStatRecord clamps invalid counts and derives total tokens from usage", () => {
     expect(
       toTurnStatRecord(

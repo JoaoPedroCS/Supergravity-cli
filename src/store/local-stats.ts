@@ -254,8 +254,12 @@ export function loadLocalStats(
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return importLegacyStats(filePath, legacyPath);
+  } catch (error) {
+    // Only a missing file triggers the one-time legacy import; other failures
+    // (EISDIR, EACCES, ...) must not overwrite whatever sits at `filePath`.
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? importLegacyStats(filePath, legacyPath)
+      : [];
   }
   return parseJsonLines(raw);
 }
@@ -284,7 +288,21 @@ export function appendLocalStat(
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(filePath, "a", 0o600);
   try {
-    fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+    // A crash can leave a last line without "\n"; start on a fresh line so the
+    // new record is not glued onto the truncated one.
+    const { size } = fs.fstatSync(fd);
+    let prefix = "";
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      const readFd = fs.openSync(filePath, "r");
+      try {
+        fs.readSync(readFd, last, 0, 1, size - 1);
+      } finally {
+        fs.closeSync(readFd);
+      }
+      prefix = last[0] === 0x0a ? "" : "\n";
+    }
+    fs.writeSync(fd, `${prefix}${JSON.stringify(record)}\n`);
   } finally {
     fs.closeSync(fd);
   }
