@@ -7,6 +7,9 @@ describe("semver", () => {
     expect(compareSemver("1.5.3", "1.5.22")).toBeLessThan(0);
     expect(compareSemver("1.5.3", "1.5.3")).toBe(0);
     expect(compareSemver("x", "1.0.0")).toBe(0);
+    // A leading "v" must not turn a version gate into "equal".
+    expect(compareSemver("v1.5.20", "1.5.22")).toBeLessThan(0);
+    expect(parseSemver("v1.5.20")).toEqual([1, 5, 20]);
   });
   it("parses and extracts", () => {
     expect(parseSemver(" 1.2.3-beta")).toEqual([1, 2, 3]);

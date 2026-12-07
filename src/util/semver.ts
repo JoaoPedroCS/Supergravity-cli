@@ -1,5 +1,5 @@
 export function parseSemver(version: string): [number, number, number] | null {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(version.trim());
   if (!match) {
     return null;
   }
