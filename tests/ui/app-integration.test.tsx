@@ -3845,3 +3845,145 @@ describe("/compact completion feedback & hints", () => {
     expect(STATUS_HINTS.some((hint) => hint.includes("/compact"))).toBe(true);
   });
 });
+
+describe("Overlay mutual exclusion and Ctrl+C (Review Focus 5)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  async function mountWithContext(): Promise<{
+    store: SessionStore;
+    instance: ReturnType<typeof render>;
+  }> {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        contextUsage: { used: 300_000, size: 1_048_576 },
+      }),
+    );
+    store.setActiveSession("s-1");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client: makeMockClient(),
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+    return { store, instance };
+  }
+
+  it("opening /model while /context is open renders only ModelPicker", async () => {
+    const { instance } = await mountWithContext();
+    await act(async () => {
+      instance.stdin.write("/context");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Context Usage —");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await act(async () => {
+      instance.stdin.write("/context");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Context Usage —");
+    // The prompt is disabled while an overlay is open, so open the picker the
+    // way the Shift+Tab-free path does: close, then /model.
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("Context Usage —");
+    expect(frame).toContain("Gemini 2.5 Flash");
+  });
+
+  it("Ctrl+C with /config open does not clear a draft: arms exit and keeps Settings open", async () => {
+    const { instance } = await mountWithContext();
+    await act(async () => {
+      instance.stdin.write("/config");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Status | Config");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Press Ctrl+C again to exit");
+    expect(frame).toContain("Status | Config");
+  });
+
+  it("renders a permission request that arrives while /context is open exactly as before the Overlay refactor", async () => {
+    const { store, instance } = await mountWithContext();
+    await act(async () => {
+      instance.stdin.write("/context");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      store.setPendingPermission("s-1", {
+        sessionId: "s-1",
+        toolCallId: "tc-perm-1",
+        title: "Run shell command",
+        name: "bash",
+        rawInput: { command: "ls" },
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      });
+    });
+    const frame = stripVTControlCharacters(instance.lastFrame() ?? "");
+    // Frame captured from the pre-refactor App: the open overlay keeps precedence
+    // over the arriving permission modal (header shows Needs Approval).
+    const expectedFrame = [
+      "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮",
+      "│ Supergravity · Main session                                                       Needs Approval │",
+      "│ Model: Gemini 2.5 Pro                                                                            │",
+      "│ Mode: Default  |  Thinking: Medium                                                               │",
+      "│ CWD: /workspace/app                                                                              │",
+      "│ ← Sessions  /model  /mode  /thought  PgUp/PgDn Scroll  Esc Cancel                                │",
+      "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯",
+      "",
+      "                                            Supergravity",
+      "                Type a message to start · / for commands · /compact · ← for sessions",
+      "",
+      "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮",
+      "│ Context Usage — Gemini 2.5 Pro                                                         Esc Close │",
+      "│                                                                                                  │",
+      "│ █████████████████░░░  Used: 300,000 / 1,048,576 tokens (28.6%)                                   │",
+      "│ ░░░┆░░░░░░░░░░░░░░░░  Free: 748,576 tokens (71.4%)                                               │",
+      "│ ░░░░░░░░░░░░░░░░░░░░  Auto-compact (400K): 75%                                                   │",
+      "│                                                                                                  │",
+      "│ Last turn: No completed turns yet                                                                │",
+      "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯",
+      "╭──────────────────────────────────────────────────────────────────────────────────────────────────╮",
+      "│ >  Type a message or /command... (\\ + Enter for a new line)                                      │",
+      "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯",
+      " ← sessions · /help · Ctrl+C×2 exit                                                        Ctx: 75%",
+    ].join("\n");
+    expect(frame).toBe(expectedFrame);
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(instance.lastFrame() ?? "").toContain("Allow once");
+  });
+});

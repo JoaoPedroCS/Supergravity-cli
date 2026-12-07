@@ -1,0 +1,184 @@
+import React from "react";
+import type { QuotaViewState } from "../../acp/quota.js";
+import type { EffortLevel } from "../../domain/models.js";
+import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
+import type { LocalConfig } from "../../store/local-config.js";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import type { TurnStatRecord } from "../../store/local-stats.js";
+import type { SessionStore } from "../../store/session-store.js";
+import type { MascotState, SessionState } from "../../types/acp.js";
+import type { AcpClientLike } from "../App.js";
+import { ConfigPicker } from "../ConfigPicker.js";
+import { ContextPanel } from "../ContextPanel.js";
+import { EffortPicker } from "../EffortPicker.js";
+import { ModelPicker } from "../ModelPicker.js";
+import type { SessionAccentColor } from "../session-colors.js";
+import { SettingsModal } from "../SettingsModal.js";
+import type { Overlay } from "./overlay.js";
+import { SessionsOverlay } from "./SessionsOverlay.js";
+
+export interface OverlayHandlers {
+  /** Closes the open overlay and clears the banner error. */
+  onClose: () => void;
+  onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
+  onSelectConfig: (configId: string, value: string) => void;
+  onSelectColor: (color: SessionAccentColor | "default") => void;
+  onSelectEffort: (level: string, options: { saveAsDefault: boolean }) => void;
+  onToggleQuota: (enabled: boolean) => void;
+  onRefreshQuota: () => void;
+  onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
+  onChangeStickyHeader: (sticky: boolean) => void;
+  onChangeAutoCompactOverride: (override: string | undefined) => void;
+  onError: (message: string) => void;
+}
+
+export interface OverlayHostProps {
+  overlay: Overlay;
+  /** The active session; every overlay except `sessions` needs it. */
+  session: SessionState | null;
+  store: SessionStore;
+  client: AcpClientLike;
+  workspaceRoot: string;
+  columns: number;
+  /** Rows given to the full-screen sessions overlay. */
+  sessionsRows: number;
+  mascotState: MascotState;
+  /** Rows available to pickers and panels above the prompt. */
+  overlayBudgetRows: number;
+  hasMessages: boolean;
+  localConfig: LocalConfig;
+  localMeta: SessionLocalMetaMap;
+  accentColor: SessionAccentColor | undefined;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
+  quotaState: QuotaViewState | null;
+  statsTurns: readonly TurnStatRecord[];
+  appVersion?: string | undefined;
+  agyVersion?: string | undefined;
+  handlers: OverlayHandlers;
+}
+
+/** Renders the single open overlay; the caller decides it takes precedence over permission and ask-question modals. */
+export function OverlayHost({
+  overlay,
+  session,
+  store,
+  client,
+  workspaceRoot,
+  columns,
+  sessionsRows,
+  mascotState,
+  overlayBudgetRows,
+  hasMessages,
+  localConfig,
+  localMeta,
+  accentColor,
+  launchAutoCompact,
+  quotaState,
+  statsTurns,
+  appVersion,
+  agyVersion,
+  handlers,
+}: OverlayHostProps): React.JSX.Element {
+  switch (overlay.kind) {
+    case "sessions":
+      return (
+        <SessionsOverlay
+          store={store}
+          client={client}
+          workspaceRoot={workspaceRoot}
+          activeSessionId={session?.sessionId ?? null}
+          mascotState={mascotState}
+          columns={columns}
+          rows={sessionsRows}
+          initialFocus={overlay.focus}
+          resumeFilter={overlay.resumeFilter}
+          onClose={handlers.onClose}
+          onError={handlers.onError}
+        />
+      );
+    case "picker": {
+      if (!session) {
+        return <></>;
+      }
+      if (overlay.picker === "thought_level") {
+        return (
+          <EffortPicker
+            key="thought_level"
+            session={session}
+            savedDefaultEffort={localConfig.defaultEffort}
+            statsTurns={statsTurns}
+            maxHeightRows={overlayBudgetRows}
+            onSelect={handlers.onSelectEffort}
+            onClose={handlers.onClose}
+          />
+        );
+      }
+      if (overlay.picker === "model") {
+        return (
+          <ModelPicker
+            key="model"
+            session={session}
+            hasHistory={hasMessages}
+            maxHeightRows={overlayBudgetRows}
+            onSelect={handlers.onSelectModelAndEffort}
+            onClose={handlers.onClose}
+          />
+        );
+      }
+      return (
+        <ConfigPicker
+          key={overlay.picker}
+          kind={overlay.picker}
+          session={session}
+          currentColor={accentColor}
+          maxHeightRows={overlayBudgetRows}
+          onSelectModel={handlers.onSelectModelAndEffort}
+          onSelectConfig={handlers.onSelectConfig}
+          onSelectColor={handlers.onSelectColor}
+          onClose={handlers.onClose}
+        />
+      );
+    }
+    case "context":
+      if (!session) {
+        return <></>;
+      }
+      return (
+        <ContextPanel
+          key="context"
+          session={session}
+          launchAutoCompact={launchAutoCompact}
+          maxHeightRows={overlayBudgetRows}
+          columns={columns}
+          onClose={handlers.onClose}
+        />
+      );
+    case "settings":
+      if (!session) {
+        return <></>;
+      }
+      return (
+        <SettingsModal
+          key="settings"
+          initialTab={overlay.tab}
+          session={session}
+          overrideTitle={localMeta[session.sessionId]?.title}
+          workspaceRoot={workspaceRoot}
+          appVersion={appVersion}
+          agyVersion={agyVersion}
+          localConfig={localConfig}
+          launchAutoCompact={launchAutoCompact}
+          quotaState={quotaState}
+          statsTurns={statsTurns}
+          maxHeightRows={overlayBudgetRows}
+          columns={columns}
+          onToggleQuota={handlers.onToggleQuota}
+          onRefreshQuota={handlers.onRefreshQuota}
+          onChangeDefaultEffort={handlers.onChangeDefaultEffort}
+          onChangeStickyHeader={handlers.onChangeStickyHeader}
+          onChangeAutoCompactOverride={handlers.onChangeAutoCompactOverride}
+          onClose={handlers.onClose}
+        />
+      );
+  }
+}

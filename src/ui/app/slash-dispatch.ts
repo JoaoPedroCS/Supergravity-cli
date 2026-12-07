@@ -1,0 +1,199 @@
+import type { QuotaManager } from "../../acp/quota.js";
+import type { SessionStore } from "../../store/session-store.js";
+import type { SessionState } from "../../types/acp.js";
+import { errorMessage } from "../../util/guards.js";
+import type { AcpClientLike } from "../App.js";
+import {
+  normalizeSessionColor,
+  SESSION_ACCENT_COLORS,
+} from "../session-colors.js";
+import {
+  formatHelpText,
+  isAdvertisedCommand,
+  LOCAL_SLASH_COMMANDS,
+  type ParsedSlashCommand,
+  type PickerKind,
+} from "../slash-commands.js";
+import type { Overlay } from "./overlay.js";
+
+export interface SlashContext {
+  session: SessionState;
+  store: SessionStore;
+  client: AcpClientLike;
+  quotaManager?: QuotaManager;
+  workspaceRoot: string;
+  openOverlay(o: Overlay): void;
+  setBannerError(msg: string | null): void;
+  /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
+  setQuotaEnabled(enabled: boolean): void;
+}
+
+export type SlashHandler = (ctx: SlashContext, args: string) => void;
+
+type ResumeContext = Pick<SlashContext, "openOverlay" | "setBannerError">;
+
+/** `/resume [filter]` needs no active session, so it only depends on these two callbacks. */
+export function openResumeOverlay(ctx: ResumeContext, args: string): void {
+  const filter = args.trim() || undefined;
+  ctx.setBannerError(null);
+  ctx.openOverlay({
+    kind: "sessions",
+    focus: "resume",
+    ...(filter ? { resumeFilter: filter } : {}),
+  });
+}
+
+function openPicker(picker: PickerKind): SlashHandler {
+  return (ctx) => ctx.openOverlay({ kind: "picker", picker });
+}
+
+const startFreshSession: SlashHandler = (ctx) => {
+  void ctx.client
+    .createSession(ctx.session.cwd || ctx.workspaceRoot)
+    .then((newId) => {
+      ctx.store.setActiveSession(newId);
+    })
+    .catch((error) => {
+      ctx.setBannerError(`Failed to create session: ${errorMessage(error)}`);
+    });
+};
+
+function openUsage(ctx: SlashContext): void {
+  ctx.openOverlay({ kind: "settings", tab: "usage" });
+}
+
+const quotaHandler: SlashHandler = (ctx, args) => {
+  const { quotaManager } = ctx;
+  const sub = args.trim().toLowerCase();
+  if (sub === "") {
+    if (quotaManager) {
+      const current = quotaManager.getState();
+      if (current.enabled && !current.snapshot) {
+        void quotaManager.refresh().catch(() => {});
+      }
+    }
+    openUsage(ctx);
+  } else if (sub === "refresh") {
+    void quotaManager?.refresh({ force: true }).catch(() => {});
+    openUsage(ctx);
+  } else if (sub === "on") {
+    ctx.setQuotaEnabled(true);
+    void quotaManager?.refresh({ force: true }).catch(() => {});
+    openUsage(ctx);
+  } else if (sub === "off") {
+    ctx.setQuotaEnabled(false);
+    openUsage(ctx);
+  } else {
+    ctx.setBannerError("Usage: /quota [refresh|on|off]");
+  }
+};
+
+const renameHandler: SlashHandler = (ctx, args) => {
+  const { store, session } = ctx;
+  const nextTitle = args.replace(/[\r\n]+/g, " ").trim();
+  if (!nextTitle) {
+    store.appendSystemMessage(session.sessionId, "Usage: /rename <name>");
+    return;
+  }
+  try {
+    store.setSessionLocalTitle(session.sessionId, nextTitle);
+    store.appendSystemMessage(
+      session.sessionId,
+      `Renamed session to "${nextTitle}".`,
+    );
+  } catch (error) {
+    ctx.setBannerError(`Failed to save session title: ${errorMessage(error)}`);
+  }
+};
+
+const colorHandler: SlashHandler = (ctx, args) => {
+  const { store, session } = ctx;
+  const rawArg = args.trim();
+  if (!rawArg) {
+    ctx.openOverlay({ kind: "picker", picker: "color" });
+    return;
+  }
+  const normalized = normalizeSessionColor(rawArg);
+  if (normalized === null) {
+    const available = ["default", ...SESSION_ACCENT_COLORS].join(", ");
+    store.appendSystemMessage(
+      session.sessionId,
+      `Unknown color "${rawArg}". Available: ${available}.`,
+    );
+    return;
+  }
+  try {
+    if (normalized === "default") {
+      store.setSessionLocalColor(session.sessionId, undefined);
+      store.appendSystemMessage(
+        session.sessionId,
+        "Reset session color to default.",
+      );
+    } else {
+      store.setSessionLocalColor(session.sessionId, normalized);
+      store.appendSystemMessage(
+        session.sessionId,
+        `Set session color to ${normalized}.`,
+      );
+    }
+  } catch (error) {
+    ctx.setBannerError(`Failed to save session color: ${errorMessage(error)}`);
+  }
+};
+
+const pickerHandlers: Record<string, SlashHandler> = {};
+for (const cmd of LOCAL_SLASH_COMMANDS) {
+  if (cmd.pickerKind) {
+    pickerHandlers[cmd.name] = openPicker(cmd.pickerKind);
+  }
+}
+
+/** One entry per local command; `/compact` is not local and is forwarded to agy. */
+export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
+  ...pickerHandlers,
+  clear: startFreshSession,
+  new: startFreshSession,
+  help: (ctx) => {
+    ctx.store.appendSystemMessage(
+      ctx.session.sessionId,
+      formatHelpText(ctx.session.availableCommands),
+    );
+  },
+  usage: openUsage,
+  quota: quotaHandler,
+  context: (ctx) => ctx.openOverlay({ kind: "context" }),
+  config: (ctx) => ctx.openOverlay({ kind: "settings", tab: "config" }),
+  rename: renameHandler,
+  color: colorHandler,
+  resume: openResumeOverlay,
+};
+
+const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(
+  LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind && c.name !== "color").map(
+    (c) => c.name,
+  ),
+);
+
+/**
+ * Run a parsed slash command. Local commands are `"handled"`; anything else reaches agy
+ * (`"forward"`) only when agy advertised it, otherwise it is `"unknown"`.
+ */
+export function dispatchSlash(
+  ctx: SlashContext,
+  slash: ParsedSlashCommand,
+): "handled" | "forward" | "unknown" {
+  const handler = Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)
+    ? LOCAL_SLASH_HANDLERS[slash.name]
+    : undefined;
+  // A picker command with arguments (`/model x`) is not the picker shortcut: it is
+  // forwarded when agy advertises it, as before the handler table existed.
+  const pickerWithArgs =
+    slash.args.trim() !== "" && PICKER_COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
+  if (handler && !pickerWithArgs) {
+    handler(ctx, slash.args);
+    return "handled";
+  }
+  return isAdvertisedCommand(slash.name, ctx.session.availableCommands)
+    ? "forward"
+    : "unknown";
+}

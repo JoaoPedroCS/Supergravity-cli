@@ -35,7 +35,7 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
   - `auto-compact.ts`: parsing and window resolution for `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - `local-stats.ts`: policy-safe append-only `stats.jsonl` store and measured effort multiplier.
 - **`src/ui/`:**
-  - `App.tsx` (root, layout, Ctrl+C) and `PromptInput.tsx` (editing, slash menu, image chips).
+  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, layout/Ctrl+C/quota/config/session-action hooks) and `PromptInput.tsx` (editing, slash menu, image chips).
   - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx`.
   - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
   - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.

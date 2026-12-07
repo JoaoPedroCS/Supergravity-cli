@@ -1,0 +1,17 @@
+import type { SettingsTab } from "../SettingsModal.js";
+import type { PickerKind } from "../slash-commands.js";
+
+/**
+ * The single overlay that can be open over the chat. Opening one replaces whatever
+ * was open before, so overlays are mutually exclusive by construction.
+ */
+export type Overlay =
+  | { kind: "picker"; picker: PickerKind }
+  | { kind: "context" }
+  | { kind: "settings"; tab: SettingsTab }
+  | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string };
+
+/** Every open overlay takes over input: the prompt is disabled and Ctrl+C must not clear its draft. */
+export function isBlockingOverlay(overlay: Overlay | null): boolean {
+  return overlay !== null;
+}
