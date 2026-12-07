@@ -4,6 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import {
+  extractQuestions,
+  findLastPendingAskQuestion,
+} from "../../src/store/ask-question.js";
+import {
   SessionStore,
   mapStatusToBadge,
   mapStatusToMascot,
@@ -1104,5 +1108,30 @@ describe("SessionStore.resetTranscript", () => {
     expect(s?.activeTurn).toBeNull();
     expect(s?.title).toBe("Keep me");
     expect(() => store.resetTranscript("missing")).not.toThrow();
+  });
+});
+
+describe("ask_question helpers", () => {
+  const questions = [{ question: "Q?", options: ["a", "b"] }];
+  const ask = (toolCallId: string, status: string) => ({
+    toolCallId,
+    name: "ask_question",
+    title: "ask_question",
+    status,
+    questions,
+  });
+
+  it("only the latest ask counts: a newer answered ask masks an older pending one", () => {
+    expect(findLastPendingAskQuestion([ask("old", "pending")])?.toolCallId).toBe("old");
+    expect(findLastPendingAskQuestion([ask("old", "pending"), ask("new", "answered")])).toBeUndefined();
+  });
+
+  it("extractQuestions accepts args or rawInput and rejects malformed options", () => {
+    expect(
+      extractQuestions({ rawInput: { questions: [{ ...questions[0], is_multi_select: true }] } }),
+    ).toEqual([{ question: "Q?", options: ["a", "b"], is_multi_select: true }]);
+    expect(extractQuestions({ args: { questions } })).toEqual(questions);
+    expect(extractQuestions({ args: { questions: [{ question: "Q?", options: [1] }] } })).toBeUndefined();
+    expect(extractQuestions({})).toBeUndefined();
   });
 });

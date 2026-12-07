@@ -13,6 +13,7 @@ import {
   parseSgrMouseWheel,
   supportsHyperlinks,
 } from "../../src/ui/terminal.js";
+import { resolveColorMode } from "../../src/ui/theme.js";
 
 class FakeStdout extends EventEmitter {
   columns = 80;
@@ -128,5 +129,18 @@ describe("supportsHyperlinks (#11)", () => {
   it("honours opt-outs", () => {
     expect(supportsHyperlinks({ NO_HYPERLINKS: "1", WT_SESSION: "1" })).toBe(false);
     expect(supportsHyperlinks({ TERM: "dumb", WT_SESSION: "1" })).toBe(false);
+  });
+});
+
+describe("resolveColorMode", () => {
+  it.each([
+    [{ NO_COLOR: "1", COLORTERM: "truecolor" }, "none"],
+    [{ NO_COLOR: "", COLORTERM: "truecolor" }, "truecolor"],
+    [{ NO_COLOR: "" }, "ansi16"],
+    [{ TERM: "dumb", COLORTERM: "truecolor" }, "none"],
+    [{ COLORTERM: "24bit" }, "truecolor"],
+    [{}, "ansi16"],
+  ] as const)("%o -> %s", (env, mode) => {
+    expect(resolveColorMode(env)).toBe(mode);
   });
 });
