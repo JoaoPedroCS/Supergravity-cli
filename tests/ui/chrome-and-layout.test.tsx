@@ -33,6 +33,8 @@ import {
 import { ModelArt, resolveModelTileSpec } from "../../src/mascot/ModelArt.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
+import { Welcome } from "../../src/ui/Welcome.js";
+import { Box } from "ink";
 import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
@@ -1786,5 +1788,60 @@ describe("<Header /> ModelArt integration", () => {
     expect(updated).toContain("C");
     expect(updated).toContain("6");
     expect(updated).not.toContain("Neon");
+  });
+});
+
+describe("<Welcome /> ModelArt width fallbacks", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders Big art at 64 cols and Normal tile at 50 cols even when height fits only Normal tile", async () => {
+    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const neonBigLine = stripAnsi(MODEL_BIG_ART.neon.static.truecolor).split("\n")[1]!.trim();
+
+    let big!: ReturnType<typeof render>;
+    await act(async () => {
+      big = render(
+        <ThemeProvider modelId="gemini-4-neon">
+          <Box width={64} height={24}>
+            <Welcome
+              modelId="gemini-4-neon"
+              columns={64}
+              mascotState="idle"
+              showMascot={true}
+            />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(stripAnsi(big.lastFrame() ?? "")).toContain(neonBigLine);
+    });
+
+    let normal!: ReturnType<typeof render>;
+    await act(async () => {
+      normal = render(
+        <ThemeProvider modelId="gemini-4-neon">
+          <Box width={50} height={8}>
+            <Welcome
+              modelId="gemini-4-neon"
+              columns={50}
+              mascotState="idle"
+              showMascot={true}
+            />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    await vi.waitFor(() => {
+      const frame = normal.lastFrame() ?? "";
+      expect(frame).toContain("10");
+      expect(frame).toContain("Ne");
+      expect(frame).toContain("Neon");
+    });
+    expect(stripAnsi(normal.lastFrame() ?? "")).not.toContain(neonBigLine);
   });
 });

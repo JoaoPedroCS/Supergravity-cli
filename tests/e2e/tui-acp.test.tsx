@@ -736,4 +736,26 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("renders statusNotice from sessionless /help on both no-session and Agents screens", async () => {
+    const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").toContain("No active session"),
+    );
+
+    await typeAndSubmit(instance, "/help");
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity:");
+    });
+
+    // Opening the Agents view should keep the statusNotice visible in the footer.
+    await writeKeys(instance, ["\x1b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity · Agents");
+      expect(frame).toContain("Supergravity:");
+    });
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

@@ -244,9 +244,10 @@ export function App({
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });
-  const exitNoticeLine = exitNotice ? (
+  const footerNotice = exitNotice ?? statusNotice;
+  const exitNoticeLine = footerNotice ? (
     <Box flexShrink={0} paddingX={1}>
-      <Text dimColor>{exitNotice}</Text>
+      <Text dimColor>{footerNotice}</Text>
     </Box>
   ) : null;
 
@@ -626,7 +627,7 @@ export function App({
       client={client}
       workspaceRoot={workspaceRoot}
       columns={columns}
-      sessionsRows={Math.max(0, rows - bannerRows - (exitNotice ? 1 : 0))}
+      sessionsRows={Math.max(0, rows - bannerRows - (footerNotice ? 1 : 0))}
       mascotState={activeMascotState}
       mouseEnabled={mouseEnabled}
       overlayBudgetRows={overlayBudgetRows}
@@ -742,7 +743,7 @@ export function App({
           effort={activeSession.thoughtLevel}
           columns={columns}
           mascotState={activeMascotState}
-          showMascot={mascotFitsWidth}
+          showMascot={true}
           mouseEnabled={mouseEnabled}
         />
       )}

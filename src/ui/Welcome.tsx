@@ -1,7 +1,11 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
-import { ModelArt } from "../mascot/ModelArt.js";
-import { MODEL_BIG_ROWS } from "../mascot/model-art.generated.js";
+import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
+import {
+  MODEL_BIG_COLS,
+  MODEL_BIG_ROWS,
+  MODEL_NORMAL_ROWS,
+} from "../mascot/model-art.generated.js";
 import type { MascotState } from "../types/acp.js";
 import { useTheme } from "./theme.js";
 
@@ -34,7 +38,14 @@ export function Welcome({
   const { accent } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
-  const spriteFits = hasMeasured && height >= MODEL_BIG_ROWS + WELCOME_TEXT_ROWS;
+  const effectiveCols = columns ?? MODEL_BIG_COLS;
+  const artRows =
+    effectiveCols >= MODEL_BIG_COLS
+      ? MODEL_BIG_ROWS
+      : effectiveCols >= MODEL_ART_NORMAL_MIN_COLS
+        ? MODEL_NORMAL_ROWS
+        : 1;
+  const spriteFits = hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
 
   return (
     <Box
