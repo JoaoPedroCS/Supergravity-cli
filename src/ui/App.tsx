@@ -10,9 +10,8 @@ import { Box, Text, useApp, useInput, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
+import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
-  isValidEffortLevel,
-  type EffortLevel,
   type LocalConfig,
   type LocalConfigStore,
 } from "../store/local-config.js";

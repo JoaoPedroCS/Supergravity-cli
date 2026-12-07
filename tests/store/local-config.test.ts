@@ -2,13 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../src/domain/models.js";
 import {
-  VALID_EFFORT_LEVELS,
   createLocalConfigStore,
   loadLocalConfig,
   resolveConfigPath,
   saveLocalConfig,
-  type EffortLevel,
 } from "../../src/store/local-config.js";
 
 describe("local-config", () => {

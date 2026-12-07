@@ -3,23 +3,7 @@ import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
 import { writeFileAtomic } from "./atomic-file.js";
-
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
-
-export const VALID_EFFORT_LEVELS: readonly EffortLevel[] = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
-
-const VALID_EFFORT_SET: ReadonlySet<string> = new Set(VALID_EFFORT_LEVELS);
-
-/** Return true when `value` is one of the supported discrete effort levels. */
-export function isValidEffortLevel(value: unknown): value is EffortLevel {
-  return typeof value === "string" && VALID_EFFORT_SET.has(value);
-}
+import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
 export interface LocalConfig {
   quotaEnabled: boolean;

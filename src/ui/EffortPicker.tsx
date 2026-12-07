@@ -1,9 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import {
-  isValidEffortLevel,
-  type EffortLevel,
-} from "../store/local-config.js";
+import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
   computeEffortMultiplier,
   type TurnStatRecord,

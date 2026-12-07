@@ -6,11 +6,8 @@ import {
   parseAutoCompactOverride,
   resolveAutoCompactWindow,
 } from "../store/auto-compact.js";
-import {
-  VALID_EFFORT_LEVELS,
-  type EffortLevel,
-  type LocalConfig,
-} from "../store/local-config.js";
+import { VALID_EFFORT_LEVELS, type EffortLevel } from "../domain/models.js";
+import type { LocalConfig } from "../store/local-config.js";
 import {
   summarizeStats,
   type DailyActivityPoint,

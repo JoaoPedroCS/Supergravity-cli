@@ -1,3 +1,4 @@
+import { quotaPoolForModel } from "../domain/models.js";
 import type {
   QuotaBucket,
   QuotaErrorKind,
@@ -111,9 +112,10 @@ export function formatStatusLineQuota(
   const modelId = options.modelId ?? "";
   const groups = state.snapshot.groups;
   let target: QuotaGroup | undefined;
-  if (/claude|opus|sonnet|haiku|fable|gpt/i.test(modelId)) {
+  const pool = quotaPoolForModel(modelId);
+  if (pool === "third_party") {
     target = groups.find((g) => /claude|gpt|3p/i.test(g.name));
-  } else if (/gemini|orchestrator/i.test(modelId)) {
+  } else if (pool === "gemini") {
     target = groups.find((g) => /gemini/i.test(g.name));
   }
   let picked = target ? pickBucket(target) : null;

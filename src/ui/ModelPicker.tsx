@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { isValidEffortLevel } from "../store/local-config.js";
+import { isOrchestratorModel, isValidEffortLevel } from "../domain/models.js";
 import type {
   AvailableModel,
   AvailableThoughtLevel,
@@ -14,7 +14,6 @@ import {
   getEffortLevelsForModel,
   getModelUseCase,
   getOrchestratorPresetInfo,
-  isOrchestratorModel,
   type OrchestratorPresetInfo,
   type OrchestratorRoleSpec,
 } from "./effort-catalog.js";

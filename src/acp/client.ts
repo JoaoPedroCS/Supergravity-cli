@@ -27,7 +27,7 @@ import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { parseAutoCompactOverride } from "../store/auto-compact.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
-import { extractModelThoughtLevels } from "../ui/effort-catalog.js";
+import { extractModelThoughtLevels } from "../domain/models.js";
 import type {
   AvailableMode,
   AvailableModel,

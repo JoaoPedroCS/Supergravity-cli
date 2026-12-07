@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VALID_EFFORT_LEVELS } from "./local-config.js";
+import { baseModelId } from "../domain/models.js";
 import { resolveStatsPath } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
 import { writeFileAtomic } from "./atomic-file.js";
@@ -69,7 +69,6 @@ export const MIN_TURNS_FOR_EFFORT_MULTIPLIER = 5;
 const MAX_EFFORT_SAMPLE_TURNS = 20;
 const YEAR_HEATMAP_DAYS = 365;
 const MS_PER_DAY = 86_400_000;
-const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
 
 function parseNonNegativeNumber(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -146,10 +145,6 @@ function resolveTurnTokens(record: TurnStatRecord): number {
   return record.totalTokens > 0
     ? record.totalTokens
     : record.inputTokens + record.outputTokens + record.thoughtTokens;
-}
-
-function normalizeBaseModelId(modelId: string): string {
-  return modelId.trim().toLowerCase().replace(EFFORT_SUFFIX_RE, "");
 }
 
 function formatLocalDateKey(ts: number): string {
@@ -497,10 +492,10 @@ export function computeEffortMultiplier(
   }
   const normalizedTarget = targetLevel.trim().toLowerCase();
   const normalizedDefault = defaultLevel.trim().toLowerCase();
-  const baseModelId = normalizeBaseModelId(modelId);
+  const targetBaseId = baseModelId(modelId);
 
   if (
-    !baseModelId ||
+    !targetBaseId ||
     !normalizedTarget ||
     !normalizedDefault ||
     normalizedTarget === normalizedDefault
@@ -512,7 +507,7 @@ export function computeEffortMultiplier(
   const defaultMatches: TurnStatRecord[] = [];
 
   for (const turn of turns) {
-    if (normalizeBaseModelId(turn.modelId) !== baseModelId) {
+    if (baseModelId(turn.modelId) !== targetBaseId) {
       continue;
     }
     const effort = turn.effort.trim().toLowerCase();

@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { VALID_EFFORT_LEVELS } from "../../src/store/local-config.js";
+import {
+  isClaudeModel,
+  isOrchestratorModel,
+  VALID_EFFORT_LEVELS,
+} from "../../src/domain/models.js";
 import type { SessionState } from "../../src/types/acp.js";
 import {
-  extractModelThoughtLevels,
   getDefaultEffortForModel,
   getEffortDescription,
   getEffortLevelColor,
   getEffortLevelsForModel,
   getModelUseCase,
   getOrchestratorPresetInfo,
-  isClaudeModel,
-  isOrchestratorModel,
 } from "../../src/ui/effort-catalog.js";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -157,24 +158,6 @@ describe("effort-catalog", () => {
     expect(getModelUseCase("claude-opus-5-5")).toEqual(expect.any(String));
     expect(getModelUseCase("claude-sonnet-5-5")).toEqual(expect.any(String));
     expect(getModelUseCase("unverified-custom-model")).toBeNull();
-  });
-
-  it("extracts per-model thought levels ordered by VALID_EFFORT_LEVELS", () => {
-    const mapped = extractModelThoughtLevels(
-      [
-        { modelId: "gemini-4-neon-xhigh" },
-        { modelId: "gemini-4-neon-low" },
-        { modelId: "claude-opus-5-5-medium" },
-        { modelId: "gemini-pro-orchestrator-neon" },
-      ],
-      ["gemini-4-neon", "claude-opus-5-5", "gemini-pro-orchestrator-neon"],
-    );
-
-    expect(mapped).toEqual({
-      "gemini-4-neon": ["low", "xhigh"],
-      "claude-opus-5-5": ["medium"],
-      "gemini-pro-orchestrator-neon": [],
-    });
   });
 
   it("resolves effort levels for active vs other models and returns [] for Orchestrator", () => {
