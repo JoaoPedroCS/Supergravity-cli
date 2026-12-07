@@ -93,6 +93,19 @@ function pickBucket(group: QuotaGroup): { bucket: QuotaBucket; weekly: boolean }
   return { bucket: base, weekly: base.window === "weekly" };
 }
 
+/** Usage bar cells for `% used`: any use shows one cell, anything under 100 leaves one empty. */
+export function formatQuotaBar(
+  usedPercent: number,
+  width: number,
+): { filled: string; empty: string } {
+  const cells = Math.max(1, Math.floor(width));
+  const pct = Number.isFinite(usedPercent) ? Math.min(100, Math.max(0, usedPercent)) : 0;
+  let filled = Math.round((pct / 100) * cells);
+  if (pct > 0 && filled === 0) filled = 1;
+  if (pct < 100 && filled === cells) filled = cells - 1;
+  return { filled: "█".repeat(filled), empty: "░".repeat(cells - filled) };
+}
+
 export function formatQuotaRing(usedPercent: number): "○" | "◔" | "◑" | "◕" | "●" {
   const pct = Math.min(100, Math.max(0, usedPercent));
   if (pct <= 0) return "○";

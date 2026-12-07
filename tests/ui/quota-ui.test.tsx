@@ -9,6 +9,7 @@ import {
   QUOTA_STALE_MS,
   formatQuotaReport,
   formatResetTime,
+  formatQuotaBar,
   formatQuotaRing,
   formatStatusLineQuota,
   formatQuotaSummaryLine,
@@ -150,6 +151,16 @@ describe("quota-format", () => {
     const withErr = formatQuotaReport(makeState({ error: "timeout" }), NOW);
     expect(withErr).toContain("5h: 2% used");
     expect(withErr).toContain("Timed out");
+  });
+
+  it("formatQuotaBar fills cells by % used, never full below 100 or empty above 0", () => {
+    expect(formatQuotaBar(0, 10)).toEqual({ filled: "", empty: "░".repeat(10) });
+    expect(formatQuotaBar(100, 10)).toEqual({ filled: "█".repeat(10), empty: "" });
+    expect(formatQuotaBar(63, 10)).toEqual({ filled: "█".repeat(6), empty: "░".repeat(4) });
+    expect(formatQuotaBar(1, 10).filled).toBe("█");
+    expect(formatQuotaBar(99.9, 10).empty).toBe("░");
+    expect(formatQuotaBar(150, 4).filled).toBe("████");
+    expect(formatQuotaBar(-5, 4).empty).toBe("░░░░");
   });
 
   it("formatQuotaRing maps percent to glyph", () => {

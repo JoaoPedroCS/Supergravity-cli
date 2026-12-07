@@ -8,7 +8,9 @@ import {
   type ParsedAutoCompactOverride,
 } from "../../store/auto-compact.js";
 import type { SessionState } from "../../types/acp.js";
+import { useTheme } from "../theme.js";
 import {
+  formatQuotaBar,
   formatQuotaRing,
   formatResetTime,
   formatUpdatedAgo,
@@ -41,6 +43,45 @@ function formatBucketSummary(
   return `${formatQuotaRing(bucket.usedPercent)} ${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
 }
 
+const BAR_LABEL_WIDTH = 6;
+const BAR_MIN_WIDTH = 10;
+const BAR_MAX_WIDTH = 40;
+// Indent, label, spaces and the longest tail: " 100% used · resets in 6d 23h".
+const BAR_RESERVED_COLUMNS = 2 + BAR_LABEL_WIDTH + 1 + 30;
+
+/** Bar width that fits the modal's inner width next to the label and reset text. */
+export function usageBarWidth(innerColumns: number | null): number {
+  if (innerColumns === null || !Number.isFinite(innerColumns)) return 20;
+  return Math.min(
+    BAR_MAX_WIDTH,
+    Math.max(BAR_MIN_WIDTH, Math.floor(innerColumns) - BAR_RESERVED_COLUMNS),
+  );
+}
+
+function QuotaBarRow({
+  bucket,
+  barWidth,
+  accent,
+}: {
+  bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number];
+  barWidth: number;
+  accent: string | undefined;
+}): React.JSX.Element {
+  const severity = severityColor(bucket.usedPercent);
+  const { filled, empty } = formatQuotaBar(bucket.usedPercent, barWidth);
+  const label = formatBucketLabel(bucket.window, bucket.name).padEnd(BAR_LABEL_WIDTH);
+  const pct = `${bucket.usedPercent}%`.padStart(4);
+  return (
+    <Text wrap="truncate">
+      {`  ${label} `}
+      <Text color={severity ?? accent}>{filled}</Text>
+      <Text dimColor>{empty}</Text>
+      <Text color={severity}>{` ${pct} used`}</Text>
+      <Text dimColor>{` · ${formatResetTime(bucket.resetTime)}`}</Text>
+    </Text>
+  );
+}
+
 function formatSessionTokensText(session: SessionState): string {
   const totals = session.sessionUsage;
   if (!totals || totals.turns <= 0) {
@@ -67,13 +108,17 @@ export function UsageTabView({
   quotaState,
   launchAutoCompact,
   contentBudget,
+  innerColumns = null,
 }: {
   session: SessionState;
   accountTier?: AccountTier | null;
   quotaState: QuotaViewState | null;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
+  /** Usable width inside the modal border and padding; null falls back to a 20-cell bar. */
+  innerColumns?: number | null;
 }): React.JSX.Element {
+  const { accent } = useTheme();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -168,12 +213,15 @@ export function UsageTabView({
             {group.name}
           </Text>,
         );
+        const barWidth = usageBarWidth(innerColumns);
         for (const bucket of group.buckets) {
-          const color = severityColor(bucket.usedPercent);
           quotaNodes.push(
-            <Text key={`gb-${group.name}-${bucket.id}`} color={color} wrap="truncate">
-              {`  ${formatBucketSummary(bucket, true)}`}
-            </Text>,
+            <QuotaBarRow
+              key={`gb-${group.name}-${bucket.id}`}
+              bucket={bucket}
+              barWidth={barWidth}
+              accent={accent}
+            />,
           );
         }
       }

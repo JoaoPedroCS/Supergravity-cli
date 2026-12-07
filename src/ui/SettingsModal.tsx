@@ -281,6 +281,7 @@ export function SettingsModal({
               quotaState={quotaState}
               launchAutoCompact={launchAutoCompact}
               contentBudget={layout.contentBudget}
+              innerColumns={safeColumns - 2 - (layout.showBorder ? 2 : 0)}
             />
           ) : (
             <StatsTabView
