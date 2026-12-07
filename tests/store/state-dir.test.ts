@@ -6,6 +6,7 @@ import {
   migrateLegacyStateDir,
   resolveLegacyStateDir,
   resolveStateDir,
+  resolveStatsPath,
 } from "../../src/store/state-dir.js";
 
 describe("state-dir", () => {
@@ -22,6 +23,9 @@ describe("state-dir", () => {
   it("resolves under absolute XDG_STATE_HOME", () => {
     expect(resolveStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/supergravity");
     expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/anti-friction");
+    expect(resolveStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
+      path.join("/x/state", "supergravity", "stats.json"),
+    );
   });
 
   it("falls back to ~/.local/state when unset, blank or relative", () => {
@@ -31,6 +35,10 @@ describe("state-dir", () => {
     expect(resolveStateDir({ XDG_STATE_HOME: "rel" }, "/home/a")).toBe(expected);
     expect(resolveStateDir({ HOME: "/home/b" })).toBe(
       path.join("/home/b", ".local", "state", "supergravity"),
+    );
+    expect(resolveStatsPath({}, "/home/a")).toBe(path.join(expected, "stats.json"));
+    expect(resolveStatsPath({ HOME: "/home/b" })).toBe(
+      path.join("/home/b", ".local", "state", "supergravity", "stats.json"),
     );
   });
 

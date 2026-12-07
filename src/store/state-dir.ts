@@ -33,6 +33,14 @@ export function resolveQuotaCachePath(
   return path.join(resolveStateDir(env, homeDir), "quota-cache.json");
 }
 
+/** `<stateDir>/stats.json`: policy-safe local turn & token usage stats. */
+export function resolveStatsPath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir?: string,
+): string {
+  return path.join(resolveStateDir(env, homeDir), "stats.json");
+}
+
 /** Pre-rename state directory: `<stateHome>/anti-friction`. */
 export function resolveLegacyStateDir(
   env: NodeJS.ProcessEnv = process.env,

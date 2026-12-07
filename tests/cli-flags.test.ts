@@ -5,6 +5,7 @@ import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, parseCliFlags } from "../src/cli.js";
 import { saveLocalConfig } from "../src/store/local-config.js";
+import { loadLocalStats, type LocalStatsStore } from "../src/store/local-stats.js";
 import type { SessionStore } from "../src/store/session-store.js";
 import type { AppProps } from "../src/ui/App.js";
 
@@ -454,5 +455,170 @@ describe("cli flags", () => {
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
+  });
+
+  it("wires LocalStatsStore into SessionStore.onTurnCompleted and <App /> and survives stats write errors", async () => {
+    let capturedStore: SessionStore | null = null;
+    let capturedProps: (AppProps & { statsStore?: LocalStatsStore }) | null = null;
+    const renderSpy = vi.fn((node: React.ReactElement) => {
+      capturedProps = node.props as AppProps & { statsStore?: LocalStatsStore };
+      return {
+        unmount: vi.fn(),
+        waitUntilExit: async () => {},
+        rerender: vi.fn(),
+        cleanup: vi.fn(),
+        clear: vi.fn(),
+        waitUntilRenderFlush: async () => {},
+      };
+    });
+
+    await main(
+      [],
+      { XDG_STATE_HOME: tmpDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: ({ store }: { store: SessionStore }) => {
+          capturedStore = store;
+          return {
+            start: vi.fn(async () => {}),
+            stop: vi.fn(async () => {}),
+            createSession: vi.fn(async (cwd: string) => {
+              store.upsertSession({
+                sessionId: "s-stats",
+                cwd,
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+                modeId: "default",
+                availableModes: [{ id: "default", name: "Default" }],
+                thoughtLevel: "high",
+                availableThoughtLevels: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return "s-stats";
+            }),
+            listSessions: vi.fn(async () => []),
+            loadSession: vi.fn(async () => {}),
+            sendPrompt: vi.fn(async () => {}),
+            cancelTurn: vi.fn(async () => {}),
+            closeSession: vi.fn(async () => {}),
+            setModel: vi.fn(async () => {}),
+            setConfigOption: vi.fn(async () => {}),
+            resolvePermission: vi.fn(),
+          } as never;
+        },
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(),
+          getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as never,
+        stderr: vi.fn(),
+        stdout: makeStdout().stream,
+        render: renderSpy as never,
+      },
+    );
+
+    expect(capturedStore).not.toBeNull();
+    expect(capturedProps?.statsStore).toBeDefined();
+
+    capturedStore!.beginTurn("s-stats", "hello");
+    capturedStore!.completeTurn("s-stats", "end_turn", {
+      inputTokens: 100,
+      outputTokens: 200,
+      thoughtTokens: 50,
+    });
+
+    const statsPath = path.join(tmpDir, "supergravity", "stats.json");
+    const onDisk = loadLocalStats(statsPath);
+    expect(onDisk).toHaveLength(1);
+    expect(onDisk[0]).toMatchObject({
+      sessionId: "s-stats",
+      modelId: "gemini-4-neon",
+      effort: "high",
+      totalTokens: 350,
+    });
+    expect(capturedProps!.statsStore!.getTurns()).toHaveLength(1);
+
+    // Injecting a throwing statsStore must never crash completeTurn
+    let throwingSessionStore: SessionStore | null = null;
+    const throwingStatsStore: LocalStatsStore = {
+      getTurns: () => [],
+      recordTurn: () => {
+        throw new Error("read-only fs");
+      },
+      subscribe: () => () => {},
+    };
+    await main(
+      [],
+      { XDG_STATE_HOME: tmpDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: ({ store }: { store: SessionStore }) => {
+          throwingSessionStore = store;
+          return {
+            start: vi.fn(async () => {}),
+            stop: vi.fn(async () => {}),
+            createSession: vi.fn(async (cwd: string) => {
+              store.upsertSession({
+                sessionId: "s-fail",
+                cwd,
+                status: "idle",
+                modelId: "gemini-4-neon",
+                availableModels: [],
+                modeId: "default",
+                availableModes: [],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [],
+                availableCommands: [],
+                entries: [],
+                activeTurn: null,
+                pendingPermission: null,
+                turnUsage: null,
+                contextUsage: null,
+              });
+              return "s-fail";
+            }),
+            listSessions: vi.fn(async () => []),
+            loadSession: vi.fn(async () => {}),
+            sendPrompt: vi.fn(async () => {}),
+            cancelTurn: vi.fn(async () => {}),
+            closeSession: vi.fn(async () => {}),
+            setModel: vi.fn(async () => {}),
+            setConfigOption: vi.fn(async () => {}),
+            resolvePermission: vi.fn(),
+          } as never;
+        },
+        quotaManager: {
+          start: vi.fn(),
+          dispose: vi.fn(),
+          getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+          subscribe: () => () => {},
+        } as never,
+        statsStore: throwingStatsStore,
+        stderr: vi.fn(),
+        stdout: makeStdout().stream,
+        render: renderSpy as never,
+      },
+    );
+    throwingSessionStore!.beginTurn("s-fail", "hello");
+    expect(() =>
+      throwingSessionStore!.completeTurn("s-fail", "end_turn", {
+        inputTokens: 10,
+        outputTokens: 20,
+      }),
+    ).not.toThrow();
+    expect(throwingSessionStore!.getSession("s-fail")?.status).toBe("done");
   });
 });

@@ -14,6 +14,7 @@ import {
   isValidEffortLevel,
   type LocalConfigStore,
 } from "../store/local-config.js";
+import type { LocalStatsStore, TurnStatRecord } from "../store/local-stats.js";
 import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
@@ -102,10 +103,13 @@ export interface AppProps {
   quotaManager?: QuotaManager;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
+  /** Local persistent usage stats store (`stats.json`). */
+  statsStore?: LocalStatsStore;
 }
 
 export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
+const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
 
 function findPendingAskQuestions(
   session: SessionState | null,
@@ -379,6 +383,7 @@ export function App({
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
   quotaManager,
   localConfigStore,
+  statsStore,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -419,6 +424,20 @@ export function App({
     subscribeQuota,
     getQuotaSnapshot,
     getQuotaSnapshot,
+  );
+
+  const subscribeStats = useCallback(
+    (listener: () => void) => statsStore?.subscribe(listener) ?? (() => {}),
+    [statsStore],
+  );
+  const getStatsSnapshot = useCallback(
+    (): readonly TurnStatRecord[] => statsStore?.getTurns() ?? EMPTY_STATS_TURNS,
+    [statsStore],
+  );
+  const statsTurns = useSyncExternalStore(
+    subscribeStats,
+    getStatsSnapshot,
+    getStatsSnapshot,
   );
 
   // Refresh quota after the active session finishes a turn (the manager throttles).
@@ -1067,6 +1086,7 @@ export function App({
           key="thought_level"
           session={activeSession}
           savedDefaultEffort={localConfigStore?.get().defaultEffort}
+          statsTurns={statsTurns}
           maxHeightRows={overlayBudgetRows}
           onSelect={handleSelectEffort}
           onClose={handleClosePicker}

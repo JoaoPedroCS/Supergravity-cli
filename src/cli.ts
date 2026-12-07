@@ -11,7 +11,11 @@ import {
   resolveSessionsMetaPath,
   type LocalSessionMetaStore,
 } from "./store/local-session-meta.js";
-import { migrateLegacyStateDir, resolveQuotaCachePath } from "./store/state-dir.js";
+import {
+  migrateLegacyStateDir,
+  resolveQuotaCachePath,
+  resolveStatsPath,
+} from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
 import {
@@ -19,6 +23,10 @@ import {
   resolveConfigPath,
   type LocalConfigStore,
 } from "./store/local-config.js";
+import {
+  createLocalStatsStore,
+  type LocalStatsStore,
+} from "./store/local-stats.js";
 import { App, type AcpClientLike } from "./ui/App.js";
 import {
   DISABLE_AUTOWRAP,
@@ -50,6 +58,7 @@ export interface MainDeps {
   localMetaStore?: LocalSessionMetaStore;
   quotaManager?: QuotaManager;
   localConfigStore?: LocalConfigStore;
+  statsStore?: LocalStatsStore;
 }
 
 /**
@@ -213,7 +222,18 @@ export async function main(
   const localMetaStore =
     deps.localMetaStore ??
     createLocalSessionMetaStore(resolveSessionsMetaPath(env));
-  const store = new SessionStore({ localMetaStore });
+  const statsStore =
+    deps.statsStore ?? createLocalStatsStore(resolveStatsPath(env));
+  const store = new SessionStore({
+    localMetaStore,
+    onTurnCompleted: (record) => {
+      try {
+        statsStore.recordTurn(record);
+      } catch {
+        // Stats persistence errors must never break turn completion.
+      }
+    },
+  });
   const localConfigStore =
     deps.localConfigStore ?? createLocalConfigStore(resolveConfigPath(env));
   const quotaManager =
@@ -344,6 +364,7 @@ export async function main(
         mouseEnabled,
         quotaManager,
         localConfigStore,
+        statsStore,
       });
 
     inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);

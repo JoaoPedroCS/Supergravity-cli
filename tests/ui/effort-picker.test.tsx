@@ -1,5 +1,6 @@
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TurnStatRecord } from "../../src/store/local-stats.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 interface TrackedTextCall {
@@ -586,5 +587,134 @@ describe("EffortPicker", () => {
       );
     });
     expect((fixed80.lastFrame() ?? "").split("\n")).toHaveLength(5);
+  });
+
+  it("shows measured effort multiplier when >= 5 turns exist for both target and default, and hides on default or < 5 turns", async () => {
+    const statsTurns: TurnStatRecord[] = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 1000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "medium",
+        inputTokens: 200,
+        outputTokens: 200,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 100,
+        totalTokens: 500,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 2000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "high",
+        inputTokens: 400,
+        outputTokens: 400,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 200,
+        totalTokens: 1000,
+      })),
+      // Only 3 turns for xhigh -> < 5, should not show multiplier
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ts: 3000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "xhigh",
+        inputTokens: 600,
+        outputTokens: 600,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 300,
+        totalTokens: 1500,
+      })),
+    ];
+
+    const session = makeSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, {
+          session,
+          statsTurns,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        } as React.ComponentProps<typeof EffortPicker>),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("≈2× vs medium · your last 5 turns");
+
+    // Move left to medium (the model's default level) -> multiplier hidden
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
+
+    // Move right twice to xhigh (< 5 turns) -> multiplier hidden
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
+  });
+
+  it("fits within tight maxHeightRows (including 4-row budget for 12-row terminals) when both multiplier and savedDefaultEffort are present", async () => {
+    const statsTurns: TurnStatRecord[] = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 1000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "medium",
+        inputTokens: 200,
+        outputTokens: 200,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 100,
+        totalTokens: 500,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 2000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "high",
+        inputTokens: 400,
+        outputTokens: 400,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 200,
+        totalTokens: 1000,
+      })),
+    ];
+
+    const session = makeSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    for (const budget of [9, 7, 5, 4, 3, 2, 1]) {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          React.createElement(EffortPicker, {
+            session,
+            savedDefaultEffort: "xhigh",
+            statsTurns,
+            maxHeightRows: budget,
+            onSelect: vi.fn(),
+            onClose: vi.fn(),
+          } as React.ComponentProps<typeof EffortPicker>),
+        );
+      });
+      const frame = inst.lastFrame() ?? "";
+      expect(frame.split("\n").length).toBeLessThanOrEqual(budget);
+      expect(frame).toContain("● High");
+      if (budget >= 5) {
+        expect(frame).toContain("≈2× vs medium · your last 5 turns");
+        expect(frame).toContain("Saved default: xhigh");
+      }
+      if (budget >= 4) {
+        expect(frame).toContain("Saved default: xhigh");
+      }
+      await act(async () => {
+        inst.unmount();
+      });
+    }
   });
 });

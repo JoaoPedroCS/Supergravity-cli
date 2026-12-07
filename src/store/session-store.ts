@@ -23,6 +23,7 @@ import type {
   SessionLocalMeta,
   SessionLocalMetaMap,
 } from "./local-session-meta.js";
+import type { TurnStatRecord } from "./local-stats.js";
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
@@ -31,6 +32,8 @@ export interface SessionStoreOptions {
   localMetaStore?: LocalSessionMetaStore;
   /** Optional initial local metadata overrides (used when no `localMetaStore` is provided). */
   initialLocalMeta?: SessionLocalMetaMap;
+  /** Optional callback invoked when a turn completes with ACP-reported token usage. */
+  onTurnCompleted?: (record: TurnStatRecord) => void;
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
@@ -460,6 +463,7 @@ export class SessionStore {
   private readonly localMetaListeners = new Set<() => void>();
   private readonly badgeThrottleMs: number;
   private readonly localMetaStore?: LocalSessionMetaStore;
+  private readonly onTurnCompleted?: (record: TurnStatRecord) => void;
 
   private activeSessionId: string | null = null;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
@@ -470,6 +474,7 @@ export class SessionStore {
   constructor(options: SessionStoreOptions = {}) {
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
     this.localMetaStore = options.localMetaStore;
+    this.onTurnCompleted = options.onTurnCompleted;
     this.localMeta = options.localMetaStore
       ? { ...options.localMetaStore.getAll() }
       : options.initialLocalMeta
@@ -903,6 +908,38 @@ export class SessionStore {
       turnUsage: usage !== undefined ? usage : session.turnUsage,
       ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
     });
+
+    if (usage && this.onTurnCompleted) {
+      const nonNeg = (n: number | undefined): number =>
+        typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
+      const inputTokens = nonNeg(usage.inputTokens);
+      const outputTokens = nonNeg(usage.outputTokens);
+      const cachedReadTokens = nonNeg(usage.cachedReadTokens);
+      const cachedWriteTokens = nonNeg(usage.cachedWriteTokens);
+      const thoughtTokens = nonNeg(usage.thoughtTokens);
+      const totalTokens =
+        typeof usage.totalTokens === "number" &&
+        Number.isFinite(usage.totalTokens) &&
+        usage.totalTokens >= 0
+          ? usage.totalTokens
+          : inputTokens + outputTokens + thoughtTokens;
+      try {
+        this.onTurnCompleted({
+          ts: Date.now(),
+          sessionId: session.sessionId,
+          modelId: session.modelId,
+          effort: session.thoughtLevel,
+          inputTokens,
+          outputTokens,
+          cachedReadTokens,
+          cachedWriteTokens,
+          thoughtTokens,
+          totalTokens,
+        });
+      } catch {
+        // Stats persistence errors must never break turn completion.
+      }
+    }
   }
 
   setPendingPermission(sessionId: string, req: PendingPermission | null): void {

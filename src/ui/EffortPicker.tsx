@@ -4,6 +4,10 @@ import {
   isValidEffortLevel,
   type EffortLevel,
 } from "../store/local-config.js";
+import {
+  computeEffortMultiplier,
+  type TurnStatRecord,
+} from "../store/local-stats.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
 import {
   getDefaultEffortForModel,
@@ -24,6 +28,8 @@ export interface EffortBarProps {
 export interface EffortPickerProps {
   session: SessionState;
   savedDefaultEffort?: EffortLevel;
+  /** Optional recorded turn stats used to compute the measured effort multiplier. */
+  statsTurns?: readonly TurnStatRecord[];
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
   onSelect: (level: string, options: { saveAsDefault: boolean }) => void;
@@ -35,61 +41,84 @@ interface EffortPickerLayout {
   showTitle: boolean;
   showSpacers: boolean;
   showDescription: boolean;
+  showMultiplier: boolean;
   showSavedDefault: boolean;
 }
 
 function resolveEffortPickerLayout(options: {
   isFixedEffort: boolean;
+  hasMultiplier: boolean;
   hasSavedDefault: boolean;
   maxHeightRows?: number;
 }): EffortPickerLayout {
-  const { isFixedEffort, hasSavedDefault, maxHeightRows } = options;
+  const { isFixedEffort, hasMultiplier, hasSavedDefault, maxHeightRows } = options;
   if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
     return {
       showBorder: true,
       showTitle: true,
       showSpacers: true,
       showDescription: !isFixedEffort,
+      showMultiplier: hasMultiplier,
       showSavedDefault: hasSavedDefault,
     };
   }
 
   const budget = Math.max(1, Math.floor(maxHeightRows));
   const savedRows = hasSavedDefault ? 1 : 0;
+  const multiplierRows = hasMultiplier ? 1 : 0;
+  const extraRows = savedRows + multiplierRows;
   const contentRows = isFixedEffort ? 1 : 2;
-  const fullSpacerRows = isFixedEffort ? 1 + savedRows : 2;
+  const fullSpacerRows = isFixedEffort ? 1 + (extraRows > 0 ? 1 : 0) : 2;
 
   const tiers: Array<{ minBudget: number; layout: EffortPickerLayout }> = [
     {
-      minBudget: 3 + fullSpacerRows + contentRows + savedRows,
+      minBudget: 3 + fullSpacerRows + contentRows + extraRows,
       layout: {
         showBorder: true,
         showTitle: true,
         showSpacers: true,
         showDescription: !isFixedEffort,
+        showMultiplier: hasMultiplier,
         showSavedDefault: hasSavedDefault,
       },
     },
     {
-      minBudget: 3 + contentRows + savedRows,
+      minBudget: 3 + contentRows + extraRows,
       layout: {
         showBorder: true,
         showTitle: true,
         showSpacers: false,
         showDescription: !isFixedEffort,
+        showMultiplier: hasMultiplier,
         showSavedDefault: hasSavedDefault,
       },
     },
     {
-      minBudget: 1 + contentRows + savedRows,
+      minBudget: 1 + contentRows + extraRows,
       layout: {
         showBorder: false,
         showTitle: true,
         showSpacers: false,
         showDescription: !isFixedEffort,
+        showMultiplier: hasMultiplier,
         showSavedDefault: hasSavedDefault,
       },
     },
+    ...(hasMultiplier && hasSavedDefault
+      ? [
+          {
+            minBudget: 1 + contentRows + savedRows,
+            layout: {
+              showBorder: false,
+              showTitle: true,
+              showSpacers: false,
+              showDescription: !isFixedEffort,
+              showMultiplier: false,
+              showSavedDefault: hasSavedDefault,
+            },
+          },
+        ]
+      : []),
     {
       minBudget: 1 + contentRows,
       layout: {
@@ -97,6 +126,7 @@ function resolveEffortPickerLayout(options: {
         showTitle: true,
         showSpacers: false,
         showDescription: !isFixedEffort,
+        showMultiplier: false,
         showSavedDefault: false,
       },
     },
@@ -107,6 +137,7 @@ function resolveEffortPickerLayout(options: {
         showTitle: false,
         showSpacers: false,
         showDescription: !isFixedEffort,
+        showMultiplier: false,
         showSavedDefault: false,
       },
     },
@@ -119,6 +150,7 @@ function resolveEffortPickerLayout(options: {
       showTitle: false,
       showSpacers: false,
       showDescription: false,
+      showMultiplier: false,
       showSavedDefault: false,
     }
   );
@@ -192,6 +224,7 @@ export function EffortBar({
 export function EffortPicker({
   session,
   savedDefaultEffort,
+  statsTurns,
   maxHeightRows,
   onSelect,
   onClose,
@@ -287,8 +320,21 @@ export function EffortPicker({
   const descriptionText = rawDescription ? collapseWhitespace(rawDescription) : "";
   const isCurrentSelected =
     selectedLevel !== undefined && selectedLevel.value === session.thoughtLevel;
+  const defaultLevel = getDefaultEffortForModel(session.modelId);
+  const multiplierEstimate = useMemo(() => {
+    if (!selectedLevel || !statsTurns || statsTurns.length === 0) {
+      return null;
+    }
+    return computeEffortMultiplier(
+      statsTurns,
+      session.modelId,
+      selectedLevel.value,
+      defaultLevel,
+    );
+  }, [statsTurns, session.modelId, selectedLevel, defaultLevel]);
   const layout = resolveEffortPickerLayout({
     isFixedEffort,
+    hasMultiplier: multiplierEstimate !== null,
     hasSavedDefault: Boolean(savedDefaultEffort),
     maxHeightRows,
   });
@@ -346,6 +392,14 @@ export function EffortPicker({
                 {info?.isDefault ? <Text dimColor> (default)</Text> : null}
                 {isCurrentSelected ? <Text color="green"> (current)</Text> : null}
                 {descriptionText ? <Text> — {descriptionText}</Text> : null}
+              </Text>
+            </Box>
+          ) : null}
+
+          {multiplierEstimate && layout.showMultiplier ? (
+            <Box>
+              <Text dimColor wrap="truncate">
+                {multiplierEstimate.formatted}
               </Text>
             </Box>
           ) : null}

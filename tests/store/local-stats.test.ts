@@ -1,0 +1,466 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MIN_TURNS_FOR_EFFORT_MULTIPLIER,
+  computeEffortMultiplier,
+  createLocalStatsStore,
+  loadLocalStats,
+  saveLocalStats,
+  summarizeStats,
+  type TurnStatRecord,
+} from "../../src/store/local-stats.js";
+
+function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
+  return {
+    ts: new Date(2026, 11, 7, 12, 0, 0, 0).getTime(),
+    sessionId: "sess-1",
+    modelId: "gemini-4-neon",
+    effort: "medium",
+    inputTokens: 100,
+    outputTokens: 200,
+    cachedReadTokens: 20,
+    cachedWriteTokens: 0,
+    thoughtTokens: 50,
+    totalTokens: 350,
+    ...overrides,
+  };
+}
+
+function localDayTs(year: number, monthIndex: number, day: number, hour = 12): number {
+  return new Date(year, monthIndex, day, hour, 0, 0, 0).getTime();
+}
+
+describe("local-stats", () => {
+  const roots: string[] = [];
+  const mk = (): string => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "sg-stats-"));
+    roots.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const r of roots.splice(0)) {
+      fs.rmSync(r, { recursive: true, force: true });
+    }
+  });
+
+  it("returns [] without throwing when stats.json is missing, empty, malformed, or contains invalid entries", () => {
+    const dir = mk();
+    const filePath = path.join(dir, "stats.json");
+
+    expect(loadLocalStats(filePath)).toEqual([]);
+
+    for (const raw of ["", "{not json", "null", "42", "{}"]) {
+      fs.writeFileSync(filePath, raw);
+      expect(loadLocalStats(filePath)).toEqual([]);
+    }
+
+    const valid = makeRecord({ ts: 1700000000000, sessionId: "s-valid" });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify([
+        null,
+        "bad",
+        { ts: "nope", sessionId: "s1", modelId: "m1", effort: "low", totalTokens: 10 },
+        { ts: 1700000000001, sessionId: "", modelId: "m1", effort: "low", totalTokens: 10 },
+        { ts: 1700000000002, sessionId: "s2", modelId: "m1", effort: "low", totalTokens: -5 },
+        { ts: 1700000000003, sessionId: "s3", modelId: "m1", effort: "low" },
+        valid,
+      ]),
+    );
+
+    expect(loadLocalStats(filePath)).toEqual([valid]);
+  });
+
+  it("saveLocalStats writes atomically with 0o700 dir and 0o600 file permissions", () => {
+    const dir = path.join(mk(), "nested", "supergravity");
+    const filePath = path.join(dir, "stats.json");
+    const rec = makeRecord();
+
+    saveLocalStats([rec], filePath);
+
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(dir)).toEqual(["stats.json"]);
+    expect(loadLocalStats(filePath)).toEqual([rec]);
+  });
+
+  it("createLocalStatsStore performs read-merge-write across instances, preserves rapid turns, and notifies subscribers", () => {
+    const filePath = path.join(mk(), "stats.json");
+    const storeA = createLocalStatsStore(filePath);
+    const storeB = createLocalStatsStore(filePath);
+
+    const listenerA = vi.fn();
+    const unsubA = storeA.subscribe(listenerA);
+
+    const refBefore = storeA.getTurns();
+    expect(storeA.getTurns()).toBe(refBefore);
+
+    const turn1 = makeRecord({ ts: 1000, sessionId: "s-a", totalTokens: 100 });
+    const turn2 = makeRecord({ ts: 2000, sessionId: "s-b", totalTokens: 200 });
+    const turn3 = makeRecord({ ts: 3000, sessionId: "s-a", totalTokens: 300 });
+
+    storeA.recordTurn(turn1);
+    expect(listenerA).toHaveBeenCalledTimes(1);
+    expect(storeA.getTurns()).toEqual([turn1]);
+
+    // Sibling instance B records a turn; A should preserve it when A writes turn3.
+    storeB.recordTurn(turn2);
+    expect(loadLocalStats(filePath)).toEqual([turn1, turn2]);
+
+    storeA.recordTurn(turn3);
+    expect(listenerA).toHaveBeenCalledTimes(2);
+    expect(storeA.getTurns()).toEqual([turn1, turn2, turn3]);
+    expect(loadLocalStats(filePath)).toEqual([turn1, turn2, turn3]);
+
+    // Rapid turns with identical ts/session/model/tokens are all preserved.
+    const sameMs = makeRecord({ ts: 4000, sessionId: "s-rapid", totalTokens: 150 });
+    storeA.recordTurn(sameMs);
+    storeA.recordTurn(sameMs);
+    expect(storeA.getTurns()).toHaveLength(5);
+    expect(listenerA).toHaveBeenCalledTimes(4);
+
+    unsubA();
+    storeA.recordTurn(makeRecord({ ts: 5000 }));
+    expect(listenerA).toHaveBeenCalledTimes(4);
+  });
+
+  it("cleans up temp files when saveLocalStats fails on an unwritable path", () => {
+    const dir = mk();
+    const blocker = path.join(dir, "blocker");
+    fs.writeFileSync(blocker, "not-a-dir");
+    const badPath = path.join(blocker, "stats.json");
+    expect(() => saveLocalStats([makeRecord()], badPath)).toThrow();
+    expect(fs.readdirSync(dir)).toEqual(["blocker"]);
+  });
+
+  describe("summarizeStats", () => {
+    it("returns empty defaults for no turns", () => {
+      const now = localDayTs(2026, 11, 7);
+      expect(summarizeStats([], "all", now)).toEqual({
+        range: "all",
+        totalTokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 0,
+        turns: 0,
+        sessions: 0,
+        activeDays: 0,
+        currentStreakDays: 0,
+        longestStreakDays: 0,
+        favoriteModelId: null,
+        heatmap: [],
+        perModel: [],
+      });
+    });
+
+    it("filters all / 7d / 30d ranges, computes aggregates, favoriteModelId, heatmap, and perModel tokensPerDay", () => {
+      // Reference day: 2026-12-07 local time
+      const now = localDayTs(2026, 11, 7, 18);
+      const turns: TurnStatRecord[] = [
+        // Day 0 (2026-12-07): 2 turns across 2 models
+        makeRecord({
+          ts: localDayTs(2026, 11, 7, 9),
+          sessionId: "s-today",
+          modelId: "gemini-4-neon",
+          inputTokens: 100,
+          outputTokens: 200,
+          cachedReadTokens: 40,
+          cachedWriteTokens: 10,
+          thoughtTokens: 50,
+          totalTokens: 350,
+        }),
+        makeRecord({
+          ts: localDayTs(2026, 11, 7, 14),
+          sessionId: "s-today",
+          modelId: "claude-opus-5-5",
+          inputTokens: 300,
+          outputTokens: 400,
+          cachedReadTokens: 60,
+          cachedWriteTokens: 20,
+          thoughtTokens: 100,
+          totalTokens: 0, // fallback: 300 + 400 + 100 = 800
+        }),
+        // Day -6 (2026-12-01): inside 7d (today - 6 days .. today)
+        makeRecord({
+          ts: localDayTs(2026, 11, 1, 10),
+          sessionId: "s-6d",
+          modelId: "gemini-4-neon",
+          inputTokens: 100,
+          outputTokens: 150,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 50,
+          totalTokens: 300,
+        }),
+        // Day -7 (2026-11-30): outside 7d, inside 30d
+        makeRecord({
+          ts: localDayTs(2026, 10, 30, 10),
+          sessionId: "s-7d",
+          modelId: "gemini-4-neon",
+          inputTokens: 200,
+          outputTokens: 200,
+          cachedReadTokens: 10,
+          cachedWriteTokens: 0,
+          thoughtTokens: 0,
+          totalTokens: 400,
+        }),
+        // Day -29 (2026-11-08): inside 30d (today - 29 days .. today)
+        makeRecord({
+          ts: localDayTs(2026, 10, 8, 10),
+          sessionId: "s-29d",
+          modelId: "claude-opus-5-5",
+          inputTokens: 500,
+          outputTokens: 500,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 200,
+          totalTokens: 1200,
+        }),
+        // Day -30 (2026-11-07): outside 30d, inside 365d heatmap & all
+        makeRecord({
+          ts: localDayTs(2026, 10, 7, 10),
+          sessionId: "s-30d",
+          modelId: "claude-sonnet-5-5",
+          inputTokens: 100,
+          outputTokens: 100,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 0,
+          totalTokens: 200,
+        }),
+        // Day -400 (2025-11-02): outside 365d heatmap, inside all
+        makeRecord({
+          ts: localDayTs(2025, 10, 2, 10),
+          sessionId: "s-old",
+          modelId: "gemini-4-carbon",
+          inputTokens: 50,
+          outputTokens: 50,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 0,
+          totalTokens: 100,
+        }),
+      ];
+
+      const summary7d = summarizeStats(turns, "7d", now);
+      expect(summary7d.range).toBe("7d");
+      expect(summary7d.turns).toBe(3);
+      expect(summary7d.sessions).toBe(2);
+      expect(summary7d.activeDays).toBe(2);
+      expect(summary7d.inputTokens).toBe(500);
+      expect(summary7d.outputTokens).toBe(750);
+      expect(summary7d.cachedReadTokens).toBe(100);
+      expect(summary7d.cachedWriteTokens).toBe(30);
+      expect(summary7d.thoughtTokens).toBe(200);
+      expect(summary7d.totalTokens).toBe(350 + 800 + 300);
+      // gemini-4-neon has 2 turns (650 tokens), claude-opus-5-5 has 1 turn (800 tokens) -> favorite by highest turns
+      expect(summary7d.favoriteModelId).toBe("gemini-4-neon");
+      // perModel sorted by totalTokens descending, tokensPerDay = totalTokens / 7
+      expect(summary7d.perModel).toEqual([
+        { modelId: "claude-opus-5-5", totalTokens: 800, turns: 1, tokensPerDay: 800 / 7 },
+        { modelId: "gemini-4-neon", totalTokens: 650, turns: 2, tokensPerDay: 650 / 7 },
+      ]);
+      // Year heatmap covers last 365 days regardless of 7d numeric range
+      expect(summary7d.heatmap).toEqual([
+        { dateKey: "2026-11-07", tokens: 200, turns: 1 },
+        { dateKey: "2026-11-08", tokens: 1200, turns: 1 },
+        { dateKey: "2026-11-30", tokens: 400, turns: 1 },
+        { dateKey: "2026-12-01", tokens: 300, turns: 1 },
+        { dateKey: "2026-12-07", tokens: 1150, turns: 2 },
+      ]);
+
+      const summary30d = summarizeStats(turns, "30d", now);
+      expect(summary30d.turns).toBe(5);
+      expect(summary30d.sessions).toBe(4);
+      expect(summary30d.activeDays).toBe(4);
+      expect(summary30d.totalTokens).toBe(350 + 800 + 300 + 400 + 1200);
+      expect(summary30d.perModel[0]).toEqual({
+        modelId: "claude-opus-5-5",
+        totalTokens: 2000,
+        turns: 2,
+        tokensPerDay: 2000 / 30,
+      });
+
+      const summaryAll = summarizeStats(turns, "all", now);
+      expect(summaryAll.turns).toBe(7);
+      expect(summaryAll.sessions).toBe(6);
+      expect(summaryAll.totalTokens).toBe(350 + 800 + 300 + 400 + 1200 + 200 + 100);
+      // Span from 2025-11-02 to 2026-12-07 inclusive = 401 days
+      expect(summaryAll.perModel[0]).toEqual({
+        modelId: "claude-opus-5-5",
+        totalTokens: 2000,
+        turns: 2,
+        tokensPerDay: 2000 / 401,
+      });
+    });
+
+    it("tie-breaks favoriteModelId by highest totalTokens when turn counts are equal", () => {
+      const now = localDayTs(2026, 11, 7);
+      const turns = [
+        makeRecord({ ts: now, modelId: "gemini-4-neon", totalTokens: 500 }),
+        makeRecord({ ts: now, modelId: "claude-opus-5-5", totalTokens: 900 }),
+      ];
+      expect(summarizeStats(turns, "all", now).favoriteModelId).toBe("claude-opus-5-5");
+    });
+
+    it("computes currentStreakDays (ending today or yesterday) and longestStreakDays accurately", () => {
+      const now = localDayTs(2026, 11, 7, 15);
+
+      // Case 1: active streak ending today (Dec 5, 6, 7 = 3), plus earlier 4-day streak (Nov 10..13)
+      const turnsToday = [
+        localDayTs(2026, 10, 10),
+        localDayTs(2026, 10, 11),
+        localDayTs(2026, 10, 12),
+        localDayTs(2026, 10, 13),
+        localDayTs(2026, 11, 5),
+        localDayTs(2026, 11, 6),
+        localDayTs(2026, 11, 7),
+      ].map((ts) => makeRecord({ ts }));
+      const s1 = summarizeStats(turnsToday, "all", now);
+      expect(s1.currentStreakDays).toBe(3);
+      expect(s1.longestStreakDays).toBe(4);
+
+      // Case 2: active streak ending yesterday (Dec 5, 6 = 2) when today (Dec 7) has 0 turns
+      const turnsYesterday = [
+        localDayTs(2026, 11, 5),
+        localDayTs(2026, 11, 6),
+      ].map((ts) => makeRecord({ ts }));
+      const s2 = summarizeStats(turnsYesterday, "all", now);
+      expect(s2.currentStreakDays).toBe(2);
+      expect(s2.longestStreakDays).toBe(2);
+
+      // Case 3: gap yesterday & today -> current streak is 0, longest streak preserved
+      const turnsBroken = [
+        localDayTs(2026, 11, 3),
+        localDayTs(2026, 11, 4),
+        localDayTs(2026, 11, 5),
+      ].map((ts) => makeRecord({ ts }));
+      const s3 = summarizeStats(turnsBroken, "all", now);
+      expect(s3.currentStreakDays).toBe(0);
+      expect(s3.longestStreakDays).toBe(3);
+    });
+  });
+
+  describe("computeEffortMultiplier", () => {
+    it("returns null when defaultLevel is null, target equals default, fewer than 5 turns exist, or default mean <= 0", () => {
+      const turns = Array.from({ length: MIN_TURNS_FOR_EFFORT_MULTIPLIER }, (_, i) =>
+        makeRecord({ ts: 1000 + i, modelId: "gemini-4-neon", effort: "high", totalTokens: 2000 }),
+      ).concat(
+        Array.from({ length: MIN_TURNS_FOR_EFFORT_MULTIPLIER - 1 }, (_, i) =>
+          makeRecord({ ts: 2000 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 1000 }),
+        ),
+      );
+
+      expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", null)).toBeNull();
+      expect(computeEffortMultiplier(turns, "gemini-4-neon", "medium", "medium")).toBeNull();
+      // Only 4 medium turns -> < 5
+      expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium")).toBeNull();
+
+      // Add 5th medium turn, but all medium turns have 0 tokens -> defaultMean === 0 -> null
+      const zeroMediumTurns = Array.from({ length: 5 }, (_, i) =>
+        makeRecord({
+          ts: 1000 + i,
+          modelId: "gemini-4-neon",
+          effort: "high",
+          totalTokens: 2000,
+        }),
+      ).concat(
+        Array.from({ length: 5 }, (_, i) =>
+          makeRecord({
+            ts: 2000 + i,
+            modelId: "gemini-4-neon",
+            effort: "medium",
+            inputTokens: 0,
+            outputTokens: 0,
+            thoughtTokens: 0,
+            totalTokens: 0,
+          }),
+        ),
+      );
+      expect(computeEffortMultiplier(zeroMediumTurns, "gemini-4-neon", "high", "medium")).toBeNull();
+    });
+
+    it("computes ratio over most recent up to 20 turns per level on matching base model, ignoring other models", () => {
+      const turns: TurnStatRecord[] = [
+        // 5 baseline medium turns on gemini-4-neon: mean = 1000
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({
+            ts: 1000 + i,
+            modelId: "gemini-4-neon",
+            effort: "medium",
+            totalTokens: 1000,
+          }),
+        ),
+        // 6 target high turns on gemini-4-neon (case/suffix variants): mean = 2100 -> 2.1×
+        ...Array.from({ length: 6 }, (_, i) =>
+          makeRecord({
+            ts: 2000 + i,
+            modelId: i === 0 ? "Gemini-4-Neon-high" : "gemini-4-neon",
+            effort: "high",
+            totalTokens: i === 5 ? 0 : 2100,
+            inputTokens: 1000,
+            outputTokens: 700,
+            thoughtTokens: 400, // fallback for i===5 gives 2100
+          }),
+        ),
+        // Different model turns should be ignored completely
+        ...Array.from({ length: 10 }, (_, i) =>
+          makeRecord({
+            ts: 3000 + i,
+            modelId: "claude-opus-5-5",
+            effort: "high",
+            totalTokens: 99999,
+          }),
+        ),
+      ];
+
+      expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium")).toEqual({
+        ratio: 2.1,
+        targetTurns: 6,
+        defaultLevel: "medium",
+        formatted: "≈2.1× vs medium · your last 6 turns",
+      });
+
+      // Exact integer ratio trims trailing .0
+      const exactTurns: TurnStatRecord[] = [
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({ ts: 1000 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 500 }),
+        ),
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({ ts: 2000 + i, modelId: "gemini-4-neon", effort: "high", totalTokens: 1000 }),
+        ),
+      ];
+      expect(computeEffortMultiplier(exactTurns, "gemini-4-neon", "high", "medium")).toEqual({
+        ratio: 2,
+        targetTurns: 5,
+        defaultLevel: "medium",
+        formatted: "≈2× vs medium · your last 5 turns",
+      });
+
+      // Caps at most recent 20 turns by timestamp
+      const cappedTurns: TurnStatRecord[] = [
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({ ts: 100 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 1000 }),
+        ),
+        // 5 older outlier high turns (ts 200..204) should fall out of the 20-turn window
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({ ts: 200 + i, modelId: "gemini-4-neon", effort: "high", totalTokens: 50000 }),
+        ),
+        // 20 recent high turns (ts 300..319) with 1600 tokens -> 1.6×
+        ...Array.from({ length: 20 }, (_, i) =>
+          makeRecord({ ts: 300 + i, modelId: "gemini-4-neon", effort: "high", totalTokens: 1600 }),
+        ),
+      ];
+      expect(computeEffortMultiplier(cappedTurns, "gemini-4-neon", "high", "medium")).toEqual({
+        ratio: 1.6,
+        targetTurns: 20,
+        defaultLevel: "medium",
+        formatted: "≈1.6× vs medium · your last 20 turns",
+      });
+    });
+  });
+});

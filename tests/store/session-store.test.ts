@@ -925,3 +925,75 @@ describe("config_option_update orchestrator thought_level clearing", () => {
     expect(updated.availableThoughtLevels).toEqual(initialLevels);
   });
 });
+
+describe("SessionStore onTurnCompleted stats hook", () => {
+  it("invokes onTurnCompleted with normalized token counts when usage is provided, skips when null/undefined, and catches callback errors", () => {
+    const recorded: Array<Record<string, unknown>> = [];
+    const store = new SessionStore({
+      onTurnCompleted: (rec) => {
+        recorded.push(rec as unknown as Record<string, unknown>);
+      },
+    });
+    store.upsertSession(
+      makeSession("s-stats", {
+        modelId: "gemini-4-neon",
+        thoughtLevel: "high",
+      }),
+    );
+
+    // 1. Null / undefined usage must not emit
+    store.beginTurn("s-stats", "p1");
+    store.completeTurn("s-stats", "end_turn", undefined);
+    store.beginTurn("s-stats", "p2");
+    store.completeTurn("s-stats", "end_turn", null);
+    expect(recorded).toHaveLength(0);
+
+    // 2. Omitted totalTokens defaults to input + output + thought; negative values clamp to 0
+    store.beginTurn("s-stats", "p3");
+    store.completeTurn("s-stats", "end_turn", {
+      inputTokens: 120,
+      outputTokens: 80,
+      thoughtTokens: 40,
+      cachedReadTokens: -10,
+    });
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      sessionId: "s-stats",
+      modelId: "gemini-4-neon",
+      effort: "high",
+      inputTokens: 120,
+      outputTokens: 80,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 40,
+      totalTokens: 240,
+    });
+    expect(typeof recorded[0]?.ts).toBe("number");
+
+    // 3. Explicit totalTokens is preserved
+    store.beginTurn("s-stats", "p4");
+    store.completeTurn("s-stats", "end_turn", {
+      inputTokens: 10,
+      outputTokens: 20,
+      thoughtTokens: 5,
+      totalTokens: 50,
+    });
+    expect(recorded).toHaveLength(2);
+    expect(recorded[1]).toMatchObject({
+      totalTokens: 50,
+    });
+
+    // 4. Throwing callback never breaks completeTurn
+    const throwingStore = new SessionStore({
+      onTurnCompleted: () => {
+        throw new Error("disk full");
+      },
+    });
+    throwingStore.upsertSession(makeSession("s-err"));
+    throwingStore.beginTurn("s-err", "hi");
+    expect(() =>
+      throwingStore.completeTurn("s-err", "end_turn", { inputTokens: 10, outputTokens: 5 }),
+    ).not.toThrow();
+    expect(throwingStore.getSession("s-err")?.status).toBe("done");
+  });
+});

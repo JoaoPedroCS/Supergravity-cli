@@ -19,6 +19,7 @@ import {
   createLocalConfigStore,
   type LocalConfigStore,
 } from "../../src/store/local-config.js";
+import { createLocalStatsStore } from "../../src/store/local-stats.js";
 import { saveSessionMeta } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
@@ -1937,6 +1938,149 @@ describe("<EffortPicker /> integration", () => {
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("passes statsStore turns to <EffortPicker />, shows measured multiplier, and fits inside a 12-row terminal with savedDefaultEffort", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-app-stats-"));
+    try {
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      localConfigStore.setDefaultEffort("xhigh");
+
+      for (let i = 0; i < 5; i += 1) {
+        statsStore.recordTurn({
+          ts: 1000 + i,
+          sessionId: "s-1",
+          modelId: "gemini-4-neon",
+          effort: "medium",
+          inputTokens: 200,
+          outputTokens: 200,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 100,
+          totalTokens: 500,
+        });
+        statsStore.recordTurn({
+          ts: 2000 + i,
+          sessionId: "s-1",
+          modelId: "gemini-4-neon",
+          effort: "high",
+          inputTokens: 400,
+          outputTokens: 400,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 200,
+          totalTokens: 1000,
+        });
+      }
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          modelId: "gemini-4-neon",
+          availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          thoughtLevel: "high",
+          availableThoughtLevels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "XHigh" },
+          ],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      // 1. Standard height renders the measured multiplier inside EffortPicker
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+            statsStore,
+          } as React.ComponentProps<typeof App>),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("/effort");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      const standardFrame = instance.lastFrame() ?? "";
+      expect(standardFrame).toContain("≈2× vs medium · your last 5 turns");
+      expect(standardFrame).toContain("Saved default: xhigh");
+      await act(async () => {
+        instance.unmount();
+      });
+
+      // 2. 12-row terminal keeps PromptInput and StatusLine visible when both multiplier and savedDefaultEffort exist
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        columns: 80,
+        rows: 12,
+      });
+      let lastFrame = "";
+      stdout.on("data", (chunk: Buffer) => {
+        const text = stripVTControlCharacters(chunk.toString());
+        if (text.trim().length > 0) {
+          lastFrame = text;
+        }
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+
+      let tightInstance!: ReturnType<typeof inkRender>;
+      await act(async () => {
+        tightInstance = inkRender(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+            statsStore,
+          } as React.ComponentProps<typeof App>),
+          {
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            debug: true,
+            exitOnCtrlC: false,
+            patchConsole: false,
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      try {
+        await act(async () => {
+          stdin.write("/effort");
+        });
+        await act(async () => {
+          stdin.write("\r");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        });
+        const lines = lastFrame.split("\n");
+        expect(lines.length).toBeLessThanOrEqual(12);
+        expect(lastFrame).toContain("Effort — Gemini 4 Neon");
+        expect(lastFrame).toContain("Saved default: xhigh");
+        expect(lines[lines.length - 1]).toContain("Ctx:");
+        expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
+        expect(lines[lines.length - 3]).toContain("> ");
+      } finally {
+        await act(async () => {
+          tightInstance.unmount();
+          await tightInstance.waitUntilExit().catch(() => {});
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
