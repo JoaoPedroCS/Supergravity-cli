@@ -79,7 +79,7 @@ Everything not yet shipped is grouped into **two batches**. Items are grouped by
 
 **Existing plans:**
 - [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is done (prerequisite step, complete through `44cea35`).
-- **Next:** [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3, Tasks 1–15), written against the post-refactor module layout. Not started.
+- **Next:** [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3, Tasks 1–15), written against the post-refactor module layout. In progress: Tasks 1–3 done (`b058490`..`ab8773f`); next is Task 4.
 - Batch 7 gets its own plan when Batch 6 is done.
 
 ## Batch 6 — Sessions, Account Info & Live Activity

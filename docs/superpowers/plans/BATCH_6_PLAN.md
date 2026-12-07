@@ -68,7 +68,7 @@
 
 ## §6.1 Session lifecycle & Agents view
 
-### Task 1: Keep the draft when sending fails *(BUGS_OPEN.md #1)*
+### Task 1: Keep the draft when sending fails *(BUGS_OPEN.md #1)* — ✅ done `b058490`
 
 **Files:**
 - Modify: `src/ui/PromptInput.tsx`, `src/ui/App.tsx` (send path: `sendPrompt` is called in `App.tsx`; `ask_question` answers go through `src/ui/app/use-session-actions.ts`)
@@ -78,18 +78,18 @@
 - `PromptInputHandle` gains `restore(draft: { text: string; images?: PromptImage[] }): boolean`. It restores the text and image chips and returns `true` only when the input is empty (it never merges into a new draft).
 - The send path keeps `{ text, attachments }` until `sendPrompt` settles. On rejection it calls `promptInputRef.current?.restore(...)` and `setBannerError("Failed to send prompt: <errorMessage>")`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `client.sendPrompt` rejects with `Images are not supported` → the prompt frame shows the original text and `[Image #1]`, and the banner shows the error.
   - The user types `new text` before the rejection lands → the prompt shows `new text` only, and the banner shows the error (Review Focus 1).
   - A successful send leaves the prompt empty.
-- [ ] **Step 2: Run** `npx vitest run tests/ui/prompt-images.test.tsx tests/ui/app-integration.test.tsx`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement** `restore` and the rejection path.
-- [ ] **Step 4: Run** `npm test && npx tsc --noEmit`. Expected: all pass. Move `BUGS_OPEN.md` #1 to `BUGS_FIXED.md` in this commit.
-- [ ] **Step 5: Commit** `fix(prompt): restore the draft and images when sendPrompt fails`
+- [x] **Step 2: Run** `npx vitest run tests/ui/prompt-images.test.tsx tests/ui/app-integration.test.tsx`. Expected: new tests FAIL.
+- [x] **Step 3: Implement** `restore` and the rejection path.
+- [x] **Step 4: Run** `npm test && npx tsc --noEmit`. Expected: all pass. Move `BUGS_OPEN.md` #1 to `BUGS_FIXED.md` in this commit.
+- [x] **Step 5: Commit** `fix(prompt): restore the draft and images when sendPrompt fails`
 
 ---
 
-### Task 2: Session color pills (`/color`) via shared `<SessionLabel />`
+### Task 2: Session color pills (`/color`) via shared `<SessionLabel />` — ✅ done `af12482`, `21a3743`
 
 **Files:**
 - Modify: `src/ui/session-colors.ts`, `src/ui/Header.tsx` (`HeaderTitleRow` from R12), `src/ui/SessionSwitcher.tsx`
@@ -103,7 +103,7 @@
   - **Valid color:** `<Text backgroundColor={color} color={getSessionPillForeground(color)} bold>{` ${text} `}</Text>`.
   - **Otherwise:** `<Text bold={selected} color={selected ? "cyan" : undefined} dimColor={isPlaceholder}>{text}</Text>`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `getSessionPillForeground` covers all 7 colors.
   - `<SessionLabel text="Fix auth" color="blue" />` contains `" Fix auth "`. With an invalid color or no color it renders exactly `"Fix auth"`.
   - Forced-color ANSI:
@@ -111,14 +111,14 @@
     - a blue pill emits `\u001b[44m` and `\u001b[37m`.
   - `HeaderTitleRow` with `accentColor="magenta"` renders a magenta pill (`\u001b[45m`) with no `●`. The compact header at 40 columns stays on one line.
   - Agents rows render pills, and the `[Working]` badge keeps its state color.
-- [ ] **Step 2: Run** the listed tests. Expected: FAIL.
-- [ ] **Step 3: Implement.** Drop the trailing `●` and the `accentColor ??` override on badge colors.
-- [ ] **Step 4: Run** `npm test && npx tsc --noEmit`.
-- [ ] **Step 5: Commit** `feat(color): render session colors as background pills in header and Agents view`
+- [x] **Step 2: Run** the listed tests. Expected: FAIL.
+- [x] **Step 3: Implement.** Drop the trailing `●` and the `accentColor ??` override on badge colors.
+- [x] **Step 4: Run** `npm test && npx tsc --noEmit`.
+- [x] **Step 5: Commit** `feat(color): render session colors as background pills in header and Agents view`
 
 ---
 
-### Task 3: Dedicated `/resume` picker; past sessions leave the `←` view
+### Task 3: Dedicated `/resume` picker; past sessions leave the `←` view — ✅ done `ab8773f`
 
 **Files:**
 - Create: `src/ui/ResumePicker.tsx`
@@ -137,19 +137,21 @@
     - footer `↑/↓ navigate · Enter resume · Esc back`.
 - `SessionSwitcher` loses `pastSessions`, `initialFocus`, `resumeFilter`, `loadingPast` and `onResumeSession`. `SessionsOverlay` renders `ResumePicker` for `focus: "resume"` (it owns `listSessions`, filtering and loading) and the Agents view for `focus: "open"`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Move the `#35`, `#32` and `#33` past-session tests to `resume-picker.test.tsx`.
   - Enter calls `onResume(id, cwd)`, and Esc calls `onClose`.
   - 30 sessions at `rows={12}`: pressing `↓` ×29 shows the 30th title and the footer.
   - `←` does not call `client.listSessions`. `/resume` opens the picker and calls `listSessions` once. A resumed session becomes active and is listed in the Agents view.
-- [ ] **Step 2: Run** the listed tests. Expected: FAIL.
-- [ ] **Step 3: Implement.** Delete `buildOptimisticPastSession` if nothing else uses it.
-- [ ] **Step 4: Run** `npm test && npx tsc --noEmit`.
-- [ ] **Step 5: Commit** `feat(sessions): move past sessions to a dedicated /resume picker`
+- [x] **Step 2: Run** the listed tests. Expected: FAIL.
+- [x] **Step 3: Implement.** Delete `buildOptimisticPastSession` if nothing else uses it.
+- [x] **Step 4: Run** `npm test && npx tsc --noEmit`.
+- [x] **Step 5: Commit** `feat(sessions): move past sessions to a dedicated /resume picker`
 
 ---
 
 ### Task 4: Agents view grouping, quota line, windowing & mascot rule
+
+> **Carry-over from Task 3 review (minor):** cap `ResumePicker` row width (title + cwd can wrap and break the one-line-per-row window math; its `columns` prop is unused), and fix the mangled `SessionSwitcher` doc comment ("New Session action,  * pinned key hints footer…").
 
 **Files:**
 - Modify: `src/ui/SessionSwitcher.tsx`, `src/ui/quota-format.ts`, `src/ui/app/SessionsOverlay.tsx`

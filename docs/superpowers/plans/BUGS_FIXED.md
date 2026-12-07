@@ -123,4 +123,4 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 ## Batch 6
 | # | Bug / change | Commit |
 |---|---|---|
-| T1 / old #1 | Throwing in `sendPrompt` lost the prompt draft and its images. `PromptInputHandle.restore()` now puts the text and `[Image #N]` chips back when the send rejects (only if the input is still empty, never merging into a new draft) and the banner shows `Failed to send prompt: ...` | this commit (`fix(prompt): restore the draft and images when sendPrompt fails`) |
+| T1 / old #1 | Throwing in `sendPrompt` lost the prompt draft and its images. `PromptInputHandle.restore()` now puts the text and `[Image #N]` chips back when the send rejects (only if the input is still empty, never merging into a new draft) and the banner shows `Failed to send prompt: ...` | `b058490` |
