@@ -23,25 +23,38 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   1. Record fixtures from a real multi-step run that completes, fails and cancels steps.
   2. Extend `mapStatus`, `TaskStep` and the renderer to match, with tests on the captured payloads.
 
-## 2. Replace the mascot with a symbol per model
-- **Goal:** each model gets its own visual identity, such as a red neon-sign "NEON" for Gemini 4 Neon, with art for the other models and the presets.
-- **Sizes:**
-  - Logo on the welcome screen: half-block pixel art from a PNG, made with `scripts/generate-mascot.ts`.
-  - Glyph in the header, status line, pills and model picker: 1–2 cells in the model's theme color.
-- **Feasibility (2026-12-07):** previews are in `Mascot-look/neon-*preview.{png,ansi}`; view them with `cat`.
-  - A downscaled photo is readable only from 32×9 cells, and its glow is lost.
-  - Blocky pixel-art capitals hold up much better: readable at 32×5, with the tube outline visible at 64×9.
-  - 64×9 is a good welcome-logo size: under half the height of today's 34×24 genie.
-  - For scale, Claude Code's Clawd is about 9×3 cells.
-- **Recommendation:**
-  - Hand-draw each logo at its target pixel size and paint the glow in.
-  - Use only the glyph below about 40 columns, on short terminals, under `NO_COLOR` and in ansi16.
-  - Use original art only.
+## 2. Replace the genie with a model "element" tile
+- **Goal:** the mascot shows which model is running. Each Gemini model becomes its periodic-table tile: a dark square with the atomic number, a big symbol and the name, drawn in the model's theme color from `src/ui/theme.ts`.
+
+  | Model | Tile | Color |
+  |---|---|---|
+  | Gemini 4 Hydrogen | 1 · H · Hydrogen | `#EEF3FF` |
+  | Gemini 4 Carbon | 6 · C · Carbon | `#7A8491` |
+  | Gemini 4 Neon | 10 · Ne · Neon | `#FF2E4D` |
+  | Gemini 4 Argon | 18 · Ar · Argon | `#A970FF` |
+- **Size:** about as small as Claude Code's Clawd (9×3 cells), but a little narrower, because a terminal cell is about twice as tall as it is wide.
+  - Header tile: 7×3 cells, with the number, the symbol and the name, on a dark fill.
+  - An optional 8×4 tile adds the atomic mass, for the welcome screen.
+  - Draw it with text on a background color, not pixel art, so the letters stay sharp at this size.
+- **Layout:** use the compact header from idea 5, with the tile on the left and the info on the right, like Claude Code's header:
+  ```
+   10      Supergravity · Gemini 4 Neon · high
+   Ne      default mode · ~/Projects/Anti-friction
+   Neon    Ctx 12% · ◔ 34% used
+  ```
+  This replaces both genie sprites: the full genie on the welcome screen and the small one in the header and the Agents view.
+- **Keep it alive like the genie:** it should react as much as the genie does today.
+  - While a turn runs, the symbol glows like an excited gas tube. The brightness pulses through the shared `AnimationClock`, and `high`/`xhigh` effort makes it stronger.
+  - A click makes the tile flicker.
+  - Under `NO_COLOR` or without a TTY, the tile is static.
+  - The tile changes as soon as the model is switched.
+- **Fallbacks:**
+  - Without truecolor, use the nearest ansi256 or ansi16 color.
+  - On very narrow or short terminals, show only the symbol (`Ne`) in the model color.
 - **Open questions:**
-  - The glyph for each model.
-  - Whether third-party models get a logo or only a glyph.
-  - Whether the logo animates, for example flickering while thinking.
-  - Whether to delete the mascot or keep it behind a flag.
+  - Non-element models (Claude, GPT and the Orchestrator presets): an abbreviation in the same tile style (e.g. `Op` in Opus orange), or the preset's element (Neon, Carbon, Argon) in Orchestrator gold.
+  - Whether to keep the genie behind a config flag or delete it along with `scripts/generate-mascot.ts` and `pngjs`.
+  - The tile glyphs need no image assets, so the generator is only needed while the genie stays.
 
 ## 3. A header for the Agents view
 - **Goal:** replace the floating mascot in `SessionSwitcher.tsx` with a header bar.
@@ -49,7 +62,7 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
 - **Approach:**
   - Reuse `<Header />`'s compact mode or a shared header shell.
   - Keep the layout budget and the narrow-terminal fallbacks in sync.
-  - Pairs with idea 2.
+  - Pairs with idea 2: the Agents view can show the element tile.
 
 ## 4. Account commands without a session
 - **Goal:** `/usage`, `/quota`, `/config`, `/help` and similar commands work from the Agents view and the "No active session" screen.
@@ -67,4 +80,5 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   - Add `headerSize: full | small` to `config.json` and a row in the Config tab.
   - With `small`, the layout budget forces the compact header.
   - A single-line variant could be a third value.
+  - The small header is where the element tile from idea 2 goes.
   - Update `PROJECT_SCOPE.md` when it ships.
