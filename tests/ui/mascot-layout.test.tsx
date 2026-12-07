@@ -149,21 +149,21 @@ describe("mascot layout", () => {
     };
 
     const tallLines = await openHomeAt(100, 50);
-    expect(spriteRowCount(tallLines)).toBe(24);
+    expect(spriteRowCount(tallLines)).toBe(13);
     expect(tallLines).toHaveLength(50);
     expect(tallLines[tallLines.length - 2]).toContain("↑/↓ navigate");
-    expect(tallLines.join("\n")).toContain("Open Sessions");
+    expect(tallLines.join("\n")).toContain("+ New Session");
 
     const mediumLines = await openHomeAt(100, 30);
     expect(spriteRowCount(mediumLines)).toBe(13);
-    expect(mediumLines.join("\n")).toContain("Open Sessions");
+    expect(mediumLines.join("\n")).toContain("+ New Session");
 
     const shortLines = await openHomeAt(100, 24);
     expect(spriteRowCount(shortLines)).toBe(0);
-    expect(shortLines.join("\n")).toContain("Open Sessions");
+    expect(shortLines.join("\n")).toContain("+ New Session");
 
     const narrowLines = await openHomeAt(69, 50);
     expect(spriteRowCount(narrowLines)).toBe(0);
-    expect(narrowLines.join("\n")).toContain("Open Sessions");
+    expect(narrowLines.join("\n")).toContain("+ New Session");
   });
 });

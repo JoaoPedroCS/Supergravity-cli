@@ -5,6 +5,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState } from "../../types/acp.js";
@@ -23,6 +24,7 @@ export interface SessionsOverlayProps {
   rows: number;
   focus?: "open" | "resume";
   resumeFilter?: string;
+  quotaState?: QuotaViewState | null;
   onClose: () => void;
   onError: (message: string) => void;
 }
@@ -41,6 +43,7 @@ export function SessionsOverlay({
   rows,
   focus = "open",
   resumeFilter,
+  quotaState,
   onClose,
   onError,
 }: SessionsOverlayProps): React.JSX.Element {
@@ -190,6 +193,7 @@ export function SessionsOverlay({
       mascotState={mascotState}
       columns={columns}
       rows={rows}
+      quotaState={quotaState ?? null}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       onCancelSession={handleCancelSession}

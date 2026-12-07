@@ -464,7 +464,7 @@ describe("/rename (#33)", () => {
       expect(headerFrame).toContain("Auth Overhaul");
       expect(headerFrame).toContain('Renamed session to "Auth Overhaul".');
 
-      // Open SessionSwitcher (Left arrow on empty input) and verify Open Sessions shows it.
+      // Open SessionSwitcher (Left arrow on empty input) and verify the Agents view shows it.
       await act(async () => {
         instance.stdin.write("\u001b[D");
       });
@@ -936,7 +936,7 @@ describe("/color (#38)", () => {
       });
       expect(instance.lastFrame() ?? "").toContain("Set session color to magenta.");
 
-      // Open SessionSwitcher and confirm colored indicator renders in Open Sessions.
+      // Open SessionSwitcher and confirm colored indicator renders in the Agents view.
       await act(async () => {
         instance.stdin.write("\u001b[D");
       });

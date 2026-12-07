@@ -92,6 +92,7 @@ export function OverlayHost({
           rows={sessionsRows}
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
+          quotaState={quotaState}
           onClose={handlers.onClose}
           onError={handlers.onError}
         />

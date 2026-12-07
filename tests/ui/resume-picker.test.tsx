@@ -175,4 +175,32 @@ describe("ResumePicker", () => {
     expect(frame).toContain("↑/↓ navigate · Enter resume · Esc back");
     expect(frame.split("\n").length).toBeLessThanOrEqual(12);
   });
+
+  it("caps each row to one terminal line at narrow columns", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        mount({
+          columns: 50,
+          pastSessions: [
+            {
+              sessionId: "long-1",
+              cwd: "/very/long/path/to/some/deeply/nested/project/directory",
+              title: "An extremely long session title that would normally wrap around",
+            },
+            { sessionId: "long-2", cwd: "/repo", title: "Short" },
+          ],
+        }),
+        { columns: 50, rows: 30 },
+      );
+    });
+    const lines = (instance.lastFrame() ?? "").split("\n");
+    const rowLines = lines.filter(
+      (l) => l.includes("extremely") || l.includes("nested") || l.includes("Short"),
+    );
+    expect(rowLines).toHaveLength(2);
+    expect(lines.filter((l) => l.includes("›") || l.includes("Short"))).toHaveLength(2);
+    const first = lines.findIndex((l) => l.includes("extremely"));
+    expect(lines[first + 1]).toContain("Short");
+  });
 });

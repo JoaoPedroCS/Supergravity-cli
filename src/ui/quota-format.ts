@@ -141,3 +141,32 @@ export function formatStatusLineQuota(
   if (color) result.color = color;
   return result;
 }
+
+/** One-line summary of every quota group for the Agents view; `% used` only. */
+export function formatQuotaSummaryLine(
+  state: QuotaViewState | null | undefined,
+  now: number = Date.now(),
+): { text: string; color?: "yellow" | "red"; dim: boolean } | null {
+  if (!state || state.error === "too_old") return null;
+  if (!state.enabled) return { text: "Quota off · /quota on", dim: true };
+  if (!state.snapshot) return null;
+  const parts: string[] = [];
+  let worst = -1;
+  for (const group of state.snapshot.groups) {
+    const picked = pickBucket(group);
+    if (!picked) continue;
+    const pct = picked.bucket.usedPercent;
+    worst = Math.max(worst, pct);
+    parts.push(
+      `${formatQuotaRing(pct)} ${shortGroupName(group.name)} ${pct}% used${picked.weekly ? " (wk)" : ""}`,
+    );
+  }
+  if (parts.length === 0) return null;
+  const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
+    text: parts.join(" · "),
+    dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
+  };
+  const color = severityColor(worst);
+  if (color) result.color = color;
+  return result;
+}

@@ -493,7 +493,7 @@ describe("exit codes", () => {
       stdin.write("\u0003");
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
-    expect(stdoutText).toContain("Open Sessions");
+    expect(stdoutText).toContain("+ New Session");
     expect(stdoutText).toContain("Press Ctrl+C again to exit");
     await act(async () => {
       stdin.write("\u0003");
@@ -787,7 +787,7 @@ describe("<App /> integration", () => {
 
     expect(client.listSessions).not.toHaveBeenCalled();
     const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Open Sessions");
+    expect(frame).toContain("+ New Session");
     expect(frame).not.toContain("Resume Past Session");
     // Full-screen Home Screen replaces Header, PromptInput, and StatusLine
     expect(frame).not.toContain("Type a message to start");
@@ -801,7 +801,7 @@ describe("<App /> integration", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     const returnedFrame = instance.lastFrame() ?? "";
-    expect(returnedFrame).not.toContain("Open Sessions");
+    expect(returnedFrame).not.toContain("+ New Session");
     expect(returnedFrame).toContain("Type a message to start");
     expect(returnedFrame).toContain("Model: Gemini 2.5 Pro");
     expect(returnedFrame).toContain("Ctx: —");
@@ -873,7 +873,7 @@ describe("<App /> integration", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     const agents = instance.lastFrame() ?? "";
-    expect(agents).toContain("Open Sessions");
+    expect(agents).toContain("+ New Session");
     expect(agents).toContain("In-workspace session");
     expect(client.listSessions).toHaveBeenCalledTimes(1);
   });

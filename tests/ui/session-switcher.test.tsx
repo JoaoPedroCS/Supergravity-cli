@@ -26,7 +26,12 @@ vi.mock("ink", async (importOriginal) => {
   return { ...actual, Text: TrackedText };
 });
 
-const { SessionSwitcher } = await import("../../src/ui/SessionSwitcher.js");
+const {
+  SessionSwitcher,
+  groupAgentBadges,
+  selectAgentsMascotVariant,
+  AGENT_GROUP_LABELS,
+} = await import("../../src/ui/SessionSwitcher.js");
 
 function makeBadges(): BadgeSummary[] {
   return [
@@ -139,14 +144,15 @@ describe("SessionSwitcher", () => {
       );
     });
 
-    // Move down to second open session ("s-approval") and press Enter
+    // Grouped order is s-approval (needs input), s-working, New Session.
+    // Move down to the second row ("s-working") and press Enter
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSelectSession).toHaveBeenCalledWith("s-approval");
+    expect(onSelectSession).toHaveBeenCalledWith("s-working");
 
     // Move down to New Session and press Enter
     await act(async () => {
@@ -167,7 +173,7 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
-          badges: makeBadges().slice(0, 2),
+          badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
@@ -280,7 +286,7 @@ describe("SessionSwitcher", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("renders full 24-row mascot above sections with key hints pinned at the bottom in a tall terminal", async () => {
+  it("renders the 13-row small mascot above sections with key hints pinned at the bottom in a tall terminal", async () => {
     process.env.COLORTERM = "truecolor";
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -305,9 +311,9 @@ describe("SessionSwitcher", () => {
       .map((line, index) => (/[▀▄]/.test(line) ? index : -1))
       .filter((index) => index >= 0);
 
-    expect(mascotIndices).toHaveLength(24);
+    expect(mascotIndices).toHaveLength(13);
     const lastMascotLine = mascotIndices[mascotIndices.length - 1]!;
-    const openIdx = lines.findIndex((l) => l.includes("Open Sessions"));
+    const openIdx = lines.findIndex((l) => l.includes("Working"));
     const newIdx = lines.findIndex((l) => l.includes("+ New Session"));
     const hintIdx = lines.findIndex((l) => l.includes("↑/↓ navigate"));
 
@@ -360,7 +366,7 @@ describe("SessionSwitcher", () => {
     });
     const shortFrame = shortTerm.lastFrame() ?? "";
     expect(countMascotRows(shortFrame)).toBe(0);
-    expect(shortFrame).toContain("Open Sessions");
+    expect(shortFrame).toContain("+ New Session");
     expect(shortFrame).toContain("↑/↓ navigate");
     await act(async () => {
       shortTerm.unmount();
@@ -384,10 +390,10 @@ describe("SessionSwitcher", () => {
     });
     const narrowFrame = narrow.lastFrame() ?? "";
     expect(countMascotRows(narrowFrame)).toBe(0);
-    expect(narrowFrame).toContain("Open Sessions");
+    expect(narrowFrame).toContain("+ New Session");
   });
 
-  it("never renders raw UUIDs in Open Sessions (#32)", async () => {
+  it("never renders raw UUIDs in the Agents view (#32)", async () => {
     renderedTextProps.length = 0;
     const openUuidEmpty = "0b720136-543b-4c7d-9b3e-1234567890ab";
     const openUuidPrompt = "11111111-2222-3333-4444-555555555555";
@@ -446,7 +452,7 @@ describe("SessionSwitcher", () => {
     ).toBe(true);
   });
 
-  it("prefers localMeta overrideTitle in Open Sessions (#33)", async () => {
+  it("prefers localMeta overrideTitle in the Agents view (#33)", async () => {
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -535,5 +541,223 @@ describe("SessionSwitcher", () => {
           t.color === "green",
       ),
     ).toBe(true);
+  });
+
+  it("groups badges as needsInput, working, idle keeping store order and omitting empty groups", () => {
+    const groups = groupAgentBadges(makeBadges());
+    expect(groups.map((g) => g.key)).toEqual(["needsInput", "working", "idle"]);
+    expect(groups[0]!.badges.map((b) => b.sessionId)).toEqual([
+      "s-approval",
+      "s-input",
+      "s-error",
+    ]);
+    expect(groups[1]!.badges.map((b) => b.sessionId)).toEqual(["s-working"]);
+    expect(groups[2]!.badges.map((b) => b.sessionId)).toEqual([
+      "s-idle",
+      "s-interrupted",
+    ]);
+    expect(groupAgentBadges(makeBadges().slice(0, 1)).map((g) => g.key)).toEqual([
+      "working",
+    ]);
+    expect(groupAgentBadges([])).toEqual([]);
+  });
+
+  it("renders group headings and hides empty groups", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          columns: 100,
+          rows: 40,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain(AGENT_GROUP_LABELS.working);
+    expect(frame).not.toContain(AGENT_GROUP_LABELS.needsInput);
+    expect(frame).not.toContain(AGENT_GROUP_LABELS.idle);
+  });
+
+  it("keeps the cursor on a session when it moves to another group", async () => {
+    const onSelectSession = vi.fn();
+    const props = {
+      activeSessionId: "s-working",
+      columns: 100,
+      rows: 40,
+      onSelectSession,
+      onNewSession: vi.fn(),
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const base = makeBadges();
+    const initial = [base[0]!, base[3]!];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, { ...props, badges: initial }),
+      );
+    });
+    // order: s-working, s-idle; cursor starts on s-working
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: [
+            { ...base[0]!, badge: "Needs Input", status: "waiting_input" },
+            base[3]!,
+          ],
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("Needs input");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectSession).toHaveBeenCalledWith("s-working");
+  });
+
+  it("selects + New Session after the only session is closed", async () => {
+    vi.useFakeTimers();
+    const onNewSession = vi.fn();
+    const props = {
+      activeSessionId: "s-working",
+      columns: 100,
+      rows: 40,
+      onSelectSession: vi.fn(),
+      onNewSession,
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: makeBadges().slice(0, 1),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, { ...props, badges: [] }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+  });
+
+  it("windows 10 sessions at 12 rows keeping selection, footer and height in bounds", async () => {
+    const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
+      sessionId: `s-${i}`,
+      title: `Session number ${i}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: many,
+          activeSessionId: "s-0",
+          columns: 100,
+          rows: 12,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    for (let i = 0; i < 9; i++) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("› Session number 9");
+    expect(frame).toContain("↑/↓ navigate");
+    expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+  });
+
+  it("renders the quota line and step progress when provided", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges().slice(0, 1),
+          activeSessionId: "s-working",
+          columns: 100,
+          rows: 40,
+          stepProgress: { "s-working": { done: 2, total: 5 } },
+          quotaState: {
+            enabled: true,
+            loading: false,
+            error: null,
+            snapshot: {
+              fetchedAt: Date.now(),
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    {
+                      id: "a",
+                      window: "5h",
+                      remainingFraction: 0.58,
+                      usedFraction: 0.42,
+                      usedPercent: 42,
+                      resetTime: null,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Gem 42% used");
+    expect(frame).toContain("2/5");
+  });
+
+  it("selectAgentsMascotVariant never shows the full genie with open sessions", () => {
+    expect(
+      selectAgentsMascotVariant({ columns: 120, rows: 60, openCount: 2, listRows: 6 }),
+    ).toBe("small");
+    expect(
+      selectAgentsMascotVariant({ columns: 120, rows: 60, openCount: 0, listRows: 3 }),
+    ).toBe("full");
+    expect(
+      selectAgentsMascotVariant({ columns: 120, rows: 20, openCount: 2, listRows: 6 }),
+    ).toBe("none");
+    expect(
+      selectAgentsMascotVariant({ columns: 60, rows: 60, openCount: 2, listRows: 6 }),
+    ).toBe("none");
   });
 });

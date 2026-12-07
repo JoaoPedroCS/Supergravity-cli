@@ -9,11 +9,14 @@ import {
   MASCOT_FULL_ROWS,
   MASCOT_SMALL_ROWS,
 } from "../mascot/sprites.generated.js";
+import type { QuotaViewState } from "../acp/quota.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import { formatQuotaSummaryLine } from "./quota-format.js";
 import { SessionLabel } from "./SessionLabel.js";
+import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
 
 export interface SessionSwitcherProps {
   badges: BadgeSummary[];
@@ -26,6 +29,10 @@ export interface SessionSwitcherProps {
   columns?: number;
   /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
   rows?: number;
+  /** Existing quota state only; the Agents view never starts a probe. */
+  quotaState?: QuotaViewState | null;
+  /** Per-session checklist progress (`done/total`), rendered after the badge. */
+  stepProgress?: Record<string, { done: number; total: number }>;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
@@ -37,47 +44,87 @@ export interface SessionSwitcherProps {
 
 export type HomeMascotVariant = MascotVariant | "none";
 
+export type AgentGroupKey = "needsInput" | "working" | "idle";
+
+export const AGENT_GROUP_LABELS: Record<AgentGroupKey, string> = {
+  needsInput: "Needs input",
+  working: "Working",
+  idle: "Idle",
+};
+
+const AGENT_GROUP_ORDER: readonly AgentGroupKey[] = [
+  "needsInput",
+  "working",
+  "idle",
+];
+
+const BADGE_GROUP: Record<SessionBadge, AgentGroupKey> = {
+  "Needs Input": "needsInput",
+  "Needs Approval": "needsInput",
+  Error: "needsInput",
+  Working: "working",
+  Idle: "idle",
+  Interrupted: "idle",
+};
+
+/** Bucket badges by state: needs input, working, idle (empty groups omitted, store order kept). */
+export function groupAgentBadges(
+  badges: readonly BadgeSummary[],
+): Array<{ key: AgentGroupKey; badges: BadgeSummary[] }> {
+  return AGENT_GROUP_ORDER.map((key) => ({
+    key,
+    badges: badges.filter((b) => BADGE_GROUP[b.badge] === key),
+  })).filter((g) => g.badges.length > 0);
+}
+
 const MIN_HOME_LIST_ROWS = 8;
 const HOME_BORDER_ROWS = 2;
 const HOME_MASCOT_GAP_ROWS = 1;
 const HOME_FOOTER_ROWS = 2;
+const HOME_CHROME_ROWS =
+  HOME_BORDER_ROWS + HOME_MASCOT_GAP_ROWS + HOME_FOOTER_ROWS;
 
 /**
- * Choose the largest uncropped mascot variant (`"full"`, `"small"`, or `"none"`)
- * that fits above the session list, chrome, and pinned footer on the Home Screen.
+ * Choose the mascot for the Agents view. With no open sessions the large genie
+ * is allowed when it fits; with open sessions only the small genie is, so the
+ * list keeps its room.
  */
-export function selectHomeMascotVariant({
+export function selectAgentsMascotVariant({
   columns,
   rows,
-  badgeCount,
+  openCount,
+  listRows,
 }: {
   columns: number;
   rows: number;
-  badgeCount: number;
+  openCount: number;
+  listRows: number;
 }): HomeMascotVariant {
   if (columns < MASCOT_MIN_COLUMNS) {
     return "none";
   }
-
-  const openRows = badgeCount > 0 ? 2 + badgeCount : 0;
-  const newRows = 2;
-  const actualListRows = 1 + openRows + newRows;
-  const usableListRows = Math.max(MIN_HOME_LIST_ROWS, actualListRows);
-  const listAndChromeRows =
-    HOME_BORDER_ROWS + HOME_MASCOT_GAP_ROWS + usableListRows + HOME_FOOTER_ROWS;
-
-  if (rows >= listAndChromeRows + MASCOT_FULL_ROWS) {
+  if (openCount > 0) {
+    return rows >= MASCOT_SMALL_ROWS + HOME_CHROME_ROWS + MIN_HOME_LIST_ROWS
+      ? "small"
+      : "none";
+  }
+  const needed = HOME_CHROME_ROWS + Math.max(MIN_HOME_LIST_ROWS, listRows);
+  if (rows >= needed + MASCOT_FULL_ROWS) {
     return "full";
   }
-  if (rows >= listAndChromeRows + MASCOT_SMALL_ROWS) {
+  if (rows >= needed + MASCOT_SMALL_ROWS) {
     return "small";
   }
   return "none";
 }
 
-type SwitcherItem =
+type ListLine =
+  | { kind: "heading"; label: string }
   | { kind: "open"; badge: BadgeSummary }
+  | { kind: "pending" }
   | { kind: "new" };
+
+const NEW_KEY = "new";
 
 const BADGE_COLORS: Record<SessionBadge, string> = {
   Working: "cyan",
@@ -89,11 +136,15 @@ const BADGE_COLORS: Record<SessionBadge, string> = {
 };
 
 const REMOVE_CONFIRM_MS = 2000;
+const TITLE_ROWS = 1;
+const FOOTER_BLOCK_ROWS = 2;
 
 /**
- * Render the full-screen Home Screen / multi-session switcher with adaptive mascot
- * placement, live status badges, New Session action,  * pinned key hints footer, and Ctrl+X two-step teardown
- * (1st press cancels the turn, 2nd press within 2s closes and removes the session).
+ * Render the full-screen Agents view: open sessions grouped by state with live
+ * badges, a quota summary line, a windowed list that always keeps the selected
+ * row and the pinned key hints footer on screen, the New Session action, and
+ * Ctrl+X two-step teardown (1st press cancels the turn, 2nd press within 2s
+ * closes and removes the session).
  */
 export function SessionSwitcher({
   badges,
@@ -102,6 +153,8 @@ export function SessionSwitcher({
   mascotState = "idle",
   columns,
   rows,
+  quotaState,
+  stepProgress,
   onSelectSession,
   onNewSession,
   onCancelSession,
@@ -111,25 +164,36 @@ export function SessionSwitcher({
   const windowSize = useWindowSize();
   const effectiveColumns = columns ?? windowSize.columns;
   const effectiveRows = rows ?? windowSize.rows;
-  const mascotVariant = selectHomeMascotVariant({
-    columns: effectiveColumns,
-    rows: effectiveRows,
-    badgeCount: badges.length,
-  });
-  const items = useMemo<SwitcherItem[]>(() => {
-    const list: SwitcherItem[] = badges.map((badge) => ({
-      kind: "open",
-      badge,
-    }));
-    list.push({ kind: "new" });
-    return list;
-  }, [badges]);
 
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const groups = useMemo(() => groupAgentBadges(badges), [badges]);
+  const itemKeys = useMemo(
+    () => [...groups.flatMap((g) => g.badges.map((b) => b.sessionId)), NEW_KEY],
+    [groups],
+  );
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
   >(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastIndexRef = useRef(0);
+  const windowStartRef = useRef(0);
+
+  // Selection is keyed by item; when the selected item disappears, the item now
+  // at its old index (clamped) is selected.
+  const foundIndex = selectedKey === null ? 0 : itemKeys.indexOf(selectedKey);
+  const selectedIndex =
+    foundIndex >= 0
+      ? foundIndex
+      : Math.min(lastIndexRef.current, itemKeys.length - 1);
+  const resolvedKey = itemKeys[selectedIndex] ?? NEW_KEY;
+  lastIndexRef.current = selectedIndex;
+
+  useEffect(() => {
+    if (selectedKey !== null && selectedKey !== resolvedKey) {
+      setSelectedKey(resolvedKey);
+    }
+  }, [selectedKey, resolvedKey]);
 
   const clearConfirm = useCallback(() => {
     if (confirmTimerRef.current !== null) {
@@ -148,11 +212,6 @@ export function SessionSwitcher({
     };
   }, []);
 
-  const clampedIndex =
-    items.length > 0
-      ? ((selectedIndex % items.length) + items.length) % items.length
-      : 0;
-
   useInput((input, key) => {
     if (key.escape) {
       if (pendingRemoveSessionId !== null) {
@@ -163,32 +222,20 @@ export function SessionSwitcher({
       return;
     }
 
-    if (items.length === 0) {
-      return;
-    }
-
-    if (key.upArrow) {
+    if (key.upArrow || key.downArrow) {
       clearConfirm();
-      setSelectedIndex((prev) => (prev - 1 + items.length) % items.length);
-      return;
-    }
-
-    if (key.downArrow) {
-      clearConfirm();
-      setSelectedIndex((prev) => (prev + 1) % items.length);
-      return;
-    }
-
-    const current = items[clampedIndex];
-    if (!current) {
+      const delta = key.upArrow ? -1 : 1;
+      const next =
+        (selectedIndex + delta + itemKeys.length) % itemKeys.length;
+      setSelectedKey(itemKeys[next] ?? NEW_KEY);
       return;
     }
 
     if (input === "x" && key.ctrl) {
-      if (current.kind !== "open") {
+      if (resolvedKey === NEW_KEY) {
         return;
       }
-      const targetId = current.badge.sessionId;
+      const targetId = resolvedKey;
       if (pendingRemoveSessionId === targetId) {
         clearConfirm();
         onCloseSession(targetId);
@@ -207,15 +254,65 @@ export function SessionSwitcher({
 
     if (key.return) {
       clearConfirm();
-      if (current.kind === "open") {
-        onSelectSession(current.badge.sessionId);
-      } else {
+      if (resolvedKey === NEW_KEY) {
         onNewSession();
+      } else {
+        onSelectSession(resolvedKey);
       }
     }
   });
 
-  const newItemIndex = badges.length;
+  const lines = useMemo<ListLine[]>(() => {
+    const list: ListLine[] = [];
+    for (const group of groups) {
+      list.push({ kind: "heading", label: AGENT_GROUP_LABELS[group.key] });
+      for (const badge of group.badges) {
+        list.push({ kind: "open", badge });
+        if (pendingRemoveSessionId === badge.sessionId) {
+          list.push({ kind: "pending" });
+        }
+      }
+    }
+    list.push({ kind: "new" });
+    return list;
+  }, [groups, pendingRemoveSessionId]);
+
+  const quotaLine = formatQuotaSummaryLine(quotaState);
+  const quotaRows = quotaLine ? 1 : 0;
+  const mascotVariant = selectAgentsMascotVariant({
+    columns: effectiveColumns,
+    rows: effectiveRows,
+    openCount: badges.length,
+    listRows: lines.length + TITLE_ROWS + quotaRows,
+  });
+  const mascotRows =
+    mascotVariant === "none"
+      ? 0
+      : (mascotVariant === "full" ? MASCOT_FULL_ROWS : MASCOT_SMALL_ROWS) +
+        HOME_MASCOT_GAP_ROWS;
+  const listBudget = Math.max(
+    1,
+    effectiveRows -
+      HOME_BORDER_ROWS -
+      mascotRows -
+      TITLE_ROWS -
+      quotaRows -
+      FOOTER_BLOCK_ROWS,
+  );
+
+  const selectedLine = lines.findIndex((line) =>
+    line.kind === "new"
+      ? resolvedKey === NEW_KEY
+      : line.kind === "open" && line.badge.sessionId === resolvedKey,
+  );
+  const start = adjustScrollWindow(
+    windowStartRef.current,
+    Math.max(0, selectedLine),
+    lines.length,
+    listBudget,
+  );
+  windowStartRef.current = start;
+  const visible = lines.slice(start, start + listBudget);
 
   return (
     <Box
@@ -248,69 +345,96 @@ export function SessionSwitcher({
         <Text bold color="cyan">
           Sessions
         </Text>
+        {quotaLine ? (
+          <Text
+            wrap="truncate"
+            color={quotaLine.color}
+            dimColor={quotaLine.dim}
+          >
+            {quotaLine.text}
+          </Text>
+        ) : null}
 
-        {badges.length > 0 && (
-          <Box flexDirection="column" marginTop={1}>
-            <Text bold dimColor>
-              Open Sessions
-            </Text>
-            {badges.map((badge, idx) => {
-              const isSelected = idx === clampedIndex;
+        {visible.map((line, idx) => {
+          switch (line.kind) {
+            case "heading":
+              return (
+                <Text key={`h-${line.label}`} bold dimColor wrap="truncate">
+                  {line.label}
+                </Text>
+              );
+            case "pending":
+              return (
+                <Box key={`p-${start + idx}`} marginLeft={2}>
+                  <Text color="yellow" wrap="truncate">
+                    Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
+                  </Text>
+                </Box>
+              );
+            case "new": {
+              const isSelected = resolvedKey === NEW_KEY;
+              return (
+                <Box key="new" flexDirection="row" gap={1}>
+                  <Text color={isSelected ? "cyan" : undefined}>
+                    {isSelected ? "›" : " "}
+                  </Text>
+                  <Text
+                    bold={isSelected}
+                    color={isSelected ? "green" : undefined}
+                  >
+                    + New Session
+                  </Text>
+                </Box>
+              );
+            }
+            case "open": {
+              const { badge } = line;
+              const isSelected = badge.sessionId === resolvedKey;
               const isActive =
                 badge.isActive || badge.sessionId === activeSessionId;
               const displayTitle = resolveSessionDisplayTitle({
                 sessionId: badge.sessionId,
                 title: badge.title,
                 firstPrompt: badge.firstPrompt,
-                overrideTitle: localMeta?.[badge.sessionId]?.title ?? badge.overrideTitle,
+                overrideTitle:
+                  localMeta?.[badge.sessionId]?.title ?? badge.overrideTitle,
               });
-              const isPendingRemove =
-                pendingRemoveSessionId === badge.sessionId;
               const accentColor = resolveValidSessionColor(
                 localMeta?.[badge.sessionId]?.color,
               );
-
+              const progress = stepProgress?.[badge.sessionId];
+              const progressText = progress
+                ? `${progress.done}/${progress.total}`
+                : "";
+              const reserved =
+                2 +
+                (badge.badge.length + 3) +
+                (isActive ? 9 : 0) +
+                (progressText ? progressText.length + 1 : 0) +
+                2;
+              const titleText = truncateText(
+                displayTitle.text,
+                Math.max(8, effectiveColumns - 4 - reserved),
+              );
               return (
-                <Box key={badge.sessionId} flexDirection="column">
-                  <Box flexDirection="row" gap={1}>
-                    <Text color={isSelected ? "cyan" : undefined}>
-                      {isSelected ? "›" : " "}
-                    </Text>
-                    <SessionLabel
-                      text={displayTitle.text}
-                      color={accentColor}
-                      isPlaceholder={displayTitle.isPlaceholder}
-                      selected={isSelected}
-                    />
-                    <Text color={BADGE_COLORS[badge.badge]}>
-                      [{badge.badge}]
-                    </Text>
-                    {isActive && <Text color="green">(active)</Text>}
-                  </Box>
-                  {isPendingRemove && (
-                    <Box marginLeft={2}>
-                      <Text color="yellow">
-                        Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
-                      </Text>
-                    </Box>
-                  )}
+                <Box key={badge.sessionId} flexDirection="row" gap={1}>
+                  <Text color={isSelected ? "cyan" : undefined}>
+                    {isSelected ? "›" : " "}
+                  </Text>
+                  <SessionLabel
+                    text={titleText}
+                    color={accentColor}
+                    isPlaceholder={displayTitle.isPlaceholder}
+                    selected={isSelected}
+                  />
+                  <Text color={BADGE_COLORS[badge.badge]}>[{badge.badge}]</Text>
+                  {progressText ? <Text dimColor>{progressText}</Text> : null}
+                  {isActive && <Text color="green">(active)</Text>}
                 </Box>
               );
-            })}
-          </Box>
-        )}
-
-        <Box flexDirection="row" gap={1} marginTop={1}>
-          <Text color={clampedIndex === newItemIndex ? "cyan" : undefined}>
-            {clampedIndex === newItemIndex ? "›" : " "}
-          </Text>
-          <Text
-            bold={clampedIndex === newItemIndex}
-            color={clampedIndex === newItemIndex ? "green" : undefined}
-          >
-            + New Session
-          </Text>
-        </Box>
+            }
+          }
+        })}
       </Box>
 
       <Box flexShrink={0} marginTop={1}>

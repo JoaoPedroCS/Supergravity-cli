@@ -11,6 +11,7 @@ import {
   formatResetTime,
   formatQuotaRing,
   formatStatusLineQuota,
+  formatQuotaSummaryLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
 import type { QuotaManager, QuotaViewState, QuotaBucket } from "../../src/acp/quota.js";
@@ -60,6 +61,48 @@ function makeState(over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaVi
     ...over,
   };
 }
+
+describe("formatQuotaSummaryLine", () => {
+  it("returns null without state or when agy is too old", () => {
+    expect(formatQuotaSummaryLine(null, NOW)).toBeNull();
+    expect(formatQuotaSummaryLine(undefined, NOW)).toBeNull();
+    expect(
+      formatQuotaSummaryLine(makeState({ snapshot: null, error: "too_old" }), NOW),
+    ).toBeNull();
+  });
+
+  it("shows a dim off hint when quota is disabled", () => {
+    expect(formatQuotaSummaryLine(makeState({ enabled: false }), NOW)).toEqual({
+      text: "Quota off · /quota on",
+      dim: true,
+    });
+  });
+
+  it("joins every group as % used and colors by the worst severity", () => {
+    const state = makeState({}, NOW);
+    state.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 42, null)] },
+      { name: "Claude and GPT models", buckets: [bucket("5h", 85, null)] },
+    ];
+    const line = formatQuotaSummaryLine(state, NOW);
+    expect(line).toEqual({
+      text: "◑ Gem 42% used · ◕ Claude 85% used",
+      color: "yellow",
+      dim: false,
+    });
+  });
+
+  it("marks weekly buckets and dims stale snapshots", () => {
+    const state = makeState({}, NOW - QUOTA_STALE_MS - 1);
+    state.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 10, null), bucket("weekly", 96, null)] },
+    ];
+    const line = formatQuotaSummaryLine(state, NOW);
+    expect(line?.text).toBe("● Gem 96% used (wk)");
+    expect(line?.color).toBe("red");
+    expect(line?.dim).toBe(true);
+  });
+});
 
 describe("quota-format", () => {
   it("formatResetTime", () => {
@@ -315,6 +358,32 @@ async function setup(initial: QuotaViewState) {
     (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system");
   return { store, client, fake, instance, run, systemEntries };
 }
+
+describe("Agents view quota line", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("Left arrow shows the quota line and never creates a session", async () => {
+    const state = makeState({}, Date.now());
+    state.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 42, null)] },
+    ];
+    const t = await setup(state);
+    await act(async () => {
+      t.instance.stdin.write("\u001b[D");
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+    const frame = t.instance.lastFrame() ?? "";
+    expect(frame).toContain("Gem 42% used");
+    expect(t.client.createSession).not.toHaveBeenCalled();
+    expect(t.fake.manager.refresh).not.toHaveBeenCalled();
+  });
+});
 
 describe("App quota commands", () => {
   afterEach(async () => {

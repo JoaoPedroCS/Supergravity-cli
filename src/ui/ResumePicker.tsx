@@ -4,7 +4,7 @@ import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
-import { adjustScrollWindow } from "./slash-menu-layout.js";
+import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -38,11 +38,15 @@ export function ResumePicker({
   filter,
   loading,
   rows,
+  columns,
   onResume,
   onClose,
 }: ResumePickerProps): React.JSX.Element {
   const windowSize = useWindowSize();
   const effectiveRows = rows ?? windowSize.rows;
+  const effectiveColumns = columns ?? windowSize.columns;
+  // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
+  const rowWidth = Math.max(10, effectiveColumns - 6);
   const normalizedFilter = filter?.trim() ?? "";
   const needle = normalizedFilter.toLowerCase();
 
@@ -135,22 +139,43 @@ export function ResumePicker({
         ) : (
           visible.map(({ session, display }, idx) => {
             const isSelected = start + idx === clamped;
+            const pillPadding = resolveValidSessionColor(
+              localMeta?.[session.sessionId]?.color,
+            )
+              ? 2
+              : 0;
+            // " " gap + "· " prefix take 3 columns when a cwd is shown.
+            const titleBudget = Math.max(
+              6,
+              Math.min(
+                Array.from(display.text).length + pillPadding,
+                Math.ceil(rowWidth * 0.6),
+              ),
+            );
+            const titleText = truncateText(
+              display.text,
+              titleBudget - pillPadding,
+            );
+            const cwdBudget = rowWidth - titleBudget - 3;
+            const cwdText = truncateText(session.cwd, cwdBudget);
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? "cyan" : undefined}>
                   {isSelected ? "›" : " "}
                 </Text>
                 <SessionLabel
-                  text={display.text}
+                  text={titleText}
                   color={resolveValidSessionColor(
                     localMeta?.[session.sessionId]?.color,
                   )}
                   isPlaceholder={display.isPlaceholder}
                   selected={isSelected}
                 />
-                <Text dimColor wrap="truncate">
-                  · {session.cwd}
-                </Text>
+                {cwdText ? (
+                  <Text dimColor wrap="truncate">
+                    · {cwdText}
+                  </Text>
+                ) : null}
               </Box>
             );
           })
