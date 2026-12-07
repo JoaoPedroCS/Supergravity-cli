@@ -6,6 +6,7 @@ import {
   createAndActivateSession,
   type NewSessionDefaults,
 } from "../new-session.js";
+import { parseSlashCommand, type ParsedSlashCommand } from "../slash-commands.js";
 
 export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
 
@@ -18,6 +19,8 @@ export interface AgentsDraftDeps {
   onError: (message: string) => void;
   /** Put text back into the main prompt (used when `sendPrompt` rejects). */
   restorePrompt: (text: string) => void;
+  /** Route slash commands typed in the Agents draft; `"handled"` clears the draft. */
+  onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
 /**
@@ -51,6 +54,14 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
 
   const submit = useCallback(async (text: string): Promise<void> => {
     if (text.trimStart().startsWith("/")) {
+      const slash = parseSlashCommand(text);
+      if (slash && depsRef.current.onSessionlessSlash?.(slash) === "handled") {
+        if (mountedRef.current) {
+          setDraftState("");
+          setHint(null);
+        }
+        return;
+      }
       setHint(SLASH_DRAFT_HINT);
       return;
     }

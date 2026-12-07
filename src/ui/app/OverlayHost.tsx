@@ -19,6 +19,7 @@ import { InitConfirm } from "../InitConfirm.js";
 import { LogoutConfirm } from "../LogoutConfirm.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { SessionAccentColor } from "../session-colors.js";
+import type { ParsedSlashCommand } from "../slash-commands.js";
 import { SettingsModal } from "../SettingsModal.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
@@ -45,6 +46,7 @@ export interface OverlayHandlers {
   onRestorePrompt: (text: string) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
+  onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
 export interface OverlayHostProps {
@@ -122,6 +124,9 @@ export function OverlayHost({
           onClose={handlers.onClose}
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
+          {...(handlers.onSessionlessSlash
+            ? { onSessionlessSlash: handlers.onSessionlessSlash }
+            : {})}
         />
       );
     case "picker": {

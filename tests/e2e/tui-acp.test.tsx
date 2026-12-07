@@ -690,5 +690,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await flushMicrotasks();
     await typeAndSubmit(instance, "orphan");
     expect(instance.lastFrame() ?? "").toContain("No active session");
+
+    // With no active session, /config opens Settings on Config tab, /usage opens Usage tab,
+    // and /compact shows "No active session" without sending session/prompt
+    const promptsBeforeNoSession = server.prompts.length;
+    await typeAndSubmit(instance, "/config");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Quota polling:"));
+    await pressEsc(instance.stdin);
+
+    await typeAndSubmit(instance, "/usage");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("r Refresh quota"));
+    await pressEsc(instance.stdin);
+
+    await typeAndSubmit(instance, "/compact");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
+    expect(server.prompts).toHaveLength(promptsBeforeNoSession);
+    expect(server.invariantErrors).toEqual([]);
   });
 });

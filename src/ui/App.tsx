@@ -19,6 +19,7 @@ import type {
   ContextUsage,
   PromptAttachments,
   PromptImage,
+  SessionState,
 } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../input/clipboard.js";
@@ -39,6 +40,7 @@ import {
   formatCompactFeedback,
   isAdvertisedCommand,
   parseSlashCommand,
+  type ParsedSlashCommand,
   type PickerKind,
 } from "./slash-commands.js";
 import { StatusLine } from "./StatusLine.js";
@@ -47,9 +49,10 @@ import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import {
+  dispatchSessionlessSlash,
   dispatchSlash,
   openResumeOverlay,
-  type SlashContext,
+  type SessionlessSlashContext,
 } from "./app/slash-dispatch.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
@@ -372,6 +375,45 @@ export function App({
       sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
   });
 
+  const buildSlashContext = useCallback(
+    <S extends SessionState | null>(
+      session: S,
+    ): SessionlessSlashContext & { session: S } => ({
+      session,
+      store,
+      client,
+      ...(quotaManager ? { quotaManager } : {}),
+      ...(remoteControl ? { remoteControl } : {}),
+      workspaceRoot,
+      openOverlay: setOverlay,
+      setBannerError,
+      setQuotaEnabled: config.toggleQuota,
+      toggleChatDetail: () => {
+        const next = localConfig.chatDetail === "focused" ? "detailed" : "focused";
+        config.changeChatDetail(next);
+        return next;
+      },
+      showStatusNotice,
+      ...(writeClipboardText ? { writeClipboardText } : {}),
+      newSessionDefaults: newSessionDefaults.defaults,
+      sendInitPrompt,
+    }),
+    [
+      store,
+      client,
+      quotaManager,
+      remoteControl,
+      workspaceRoot,
+      config.toggleQuota,
+      config.changeChatDetail,
+      localConfig.chatDetail,
+      showStatusNotice,
+      writeClipboardText,
+      newSessionDefaults.defaults,
+      sendInitPrompt,
+    ],
+  );
+
   const handleSubmitPrompt = useCallback(
     (text: string, attachments?: PromptAttachments) => {
       const hasImages = (attachments?.images?.length ?? 0) > 0;
@@ -393,33 +435,20 @@ export function App({
       }
 
       if (!activeSessionId || !activeSession) {
+        if (slash !== null) {
+          setBannerError(null);
+          const outcome = dispatchSessionlessSlash(buildSlashContext(null), slash);
+          if (outcome === "handled") {
+            return;
+          }
+        }
         setBannerError("No active session");
         return;
       }
       setBannerError(null);
 
       if (slash !== null) {
-        const slashContext: SlashContext = {
-          session: activeSession,
-          store,
-          client,
-          ...(quotaManager ? { quotaManager } : {}),
-          ...(remoteControl ? { remoteControl } : {}),
-          workspaceRoot,
-          openOverlay: setOverlay,
-          setBannerError,
-          setQuotaEnabled: config.toggleQuota,
-          toggleChatDetail: () => {
-            const next = localConfig.chatDetail === "focused" ? "detailed" : "focused";
-            config.changeChatDetail(next);
-            return next;
-          },
-          showStatusNotice,
-          ...(writeClipboardText ? { writeClipboardText } : {}),
-          newSessionDefaults: newSessionDefaults.defaults,
-          sendInitPrompt,
-        };
-        const outcome = dispatchSlash(slashContext, slash);
+        const outcome = dispatchSlash(buildSlashContext(activeSession), slash);
         if (outcome === "handled") {
           return;
         }
@@ -447,12 +476,7 @@ export function App({
       activeSession,
       activeSessionId,
       isTurnRunning,
-      workspaceRoot,
-      quotaManager,
-      config.toggleQuota,
-      config.changeChatDetail,
-      localConfig.chatDetail,
-      sendInitPrompt,
+      buildSlashContext,
       sendPromptNow,
       promptQueue.enqueue,
     ],
@@ -589,6 +613,8 @@ export function App({
     onRestorePrompt: restorePrompt,
     onCopyTarget: handleCopyTarget,
     onConfirmInit: sendInitPrompt,
+    onSessionlessSlash: (slash: ParsedSlashCommand) =>
+      dispatchSessionlessSlash(buildSlashContext(null), slash),
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
@@ -651,9 +677,10 @@ export function App({
               No active session. Press ← to open Sessions or create a new one.
             </Text>
           </Box>
+          {overlay !== null ? renderOverlay(overlay) : null}
           <PromptInput
             ref={promptInputRef}
-            disabled={false}
+            disabled={hasOverlay}
             isTurnRunning={false}
             availableCommands={[]}
             workspaceRoot={workspaceRoot}

@@ -2,6 +2,9 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import type { BadgeSummary } from "../../src/types/acp.js";
+import { SessionStore } from "../../src/store/session-store.js";
+import type { AcpClientLike } from "../../src/ui/App.js";
+import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
 import { SessionSwitcher, groupAgentBadges } from "../../src/ui/SessionSwitcher.js";
 
 function makeBadges(): BadgeSummary[] {
@@ -595,6 +598,92 @@ describe("SessionSwitcher", () => {
       expect(frame).toContain("› /m");
       expect(frame).toContain("Slash commands run inside a session");
       expect(frame).toContain("Esc back");
+    });
+  });
+
+  describe("useAgentsDraft sessionless slash routing", () => {
+    function DraftHarness({
+      onSessionlessSlash,
+    }: {
+      onSessionlessSlash: (slash: { name: string; args: string; raw: string }) => "handled" | "needs_session" | "unknown";
+    }): React.JSX.Element {
+      const store = React.useMemo(() => new SessionStore(), []);
+      const client = React.useMemo(
+        () => ({ supportsImagePrompts: () => false }) as unknown as AcpClientLike,
+        [],
+      );
+      const agentsDraft = useAgentsDraft({
+        client,
+        store,
+        workspaceRoot: "/repo",
+        defaults: null,
+        closeOverlay: vi.fn(),
+        onError: vi.fn(),
+        restorePrompt: vi.fn(),
+        onSessionlessSlash,
+      });
+      return React.createElement(SessionSwitcher, {
+        badges: makeBadges().slice(0, 1),
+        activeSessionId: null,
+        draft: agentsDraft.draft,
+        draftHint: agentsDraft.hint,
+        onDraftChange: agentsDraft.setDraft,
+        onSubmitPrompt: (text: string) => void agentsDraft.submit(text),
+        onSelectSession: vi.fn(),
+        onNewSession: vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: vi.fn(),
+      });
+    }
+
+    it("clears draft for handled sessionless commands (/usage, /config) and shows hint for session-scoped commands (/compact, /fork)", async () => {
+      const onSessionlessSlash = vi.fn(
+        (slash: { name: string; args: string; raw: string }) =>
+          slash.name === "usage" || slash.name === "config"
+            ? ("handled" as const)
+            : ("needs_session" as const),
+      );
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(DraftHarness, { onSessionlessSlash }),
+        );
+      });
+
+      for (const cmd of ["/usage", "/config"]) {
+        await act(async () => {
+          instance.stdin.write(cmd);
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(onSessionlessSlash).toHaveBeenCalledWith(
+          expect.objectContaining({ name: cmd.slice(1) }),
+        );
+        const frame = instance.lastFrame() ?? "";
+        expect(frame).not.toContain(`› ${cmd}`);
+        expect(frame).not.toContain(SLASH_DRAFT_HINT);
+      }
+
+      for (const cmd of ["/compact", "/fork"]) {
+        await act(async () => {
+          instance.stdin.write(cmd);
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(onSessionlessSlash).toHaveBeenCalledWith(
+          expect.objectContaining({ name: cmd.slice(1) }),
+        );
+        const frame = instance.lastFrame() ?? "";
+        expect(frame).toContain(SLASH_DRAFT_HINT);
+        // Clear draft before next command
+        await act(async () => {
+          instance.stdin.write("\u001b");
+        });
+        await new Promise((r) => setTimeout(r, 60));
+      }
     });
   });
 

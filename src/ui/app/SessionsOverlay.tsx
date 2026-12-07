@@ -16,6 +16,7 @@ import { stepProgress } from "../../store/task-steps.js";
 import { SessionSwitcher } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
+import type { ParsedSlashCommand } from "../slash-commands.js";
 import {
   buildDefaultsTemplateSession,
   createAndActivateSession,
@@ -42,6 +43,7 @@ export interface SessionsOverlayProps {
   onError: (message: string) => void;
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string) => void;
+  onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
 /**
@@ -65,6 +67,7 @@ export function SessionsOverlay({
   onClose,
   onError,
   onRestorePrompt,
+  onSessionlessSlash,
 }: SessionsOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -168,6 +171,7 @@ export function SessionsOverlay({
     closeOverlay: onClose,
     onError,
     restorePrompt: (text) => onRestorePrompt?.(text),
+    ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
   });
 
   const [pickingDefaults, setPickingDefaults] = useState(false);
