@@ -1,0 +1,1119 @@
+import { cleanup, render } from "ink-testing-library";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import React from "react";
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ClipboardImageError } from "../../src/input/clipboard.js";
+import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
+import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
+import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import {
+  PromptInput,
+  type PromptInputHandle,
+  type PromptInputProps,
+} from "../../src/ui/PromptInput.js";
+
+// ---- slash menu, editing and submit ----
+function promptSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/workspace/supergravity",
+    title: "Test Session",
+    status: "idle",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      {
+        modelId: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        description: "Reasoning model",
+      },
+      {
+        modelId: "gemini-2.5-flash",
+        name: "Gemini 2.5 Flash",
+        description: "Fast model",
+      },
+    ],
+    modeId: "default",
+    availableModes: [
+      { id: "default", name: "Default", description: "Ask before edits" },
+      {
+        id: "accept-edits",
+        name: "Accept Edits",
+        description: "Auto-approve file edits",
+      },
+    ],
+    thoughtLevel: "low",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("PromptInput", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const sampleCommands: AvailableCommand[] = [
+    {
+      name: "goal",
+      description: "Run an autonomous goal",
+      input: { hint: "goal description" },
+    },
+    {
+      name: "compact",
+      description: "Compact conversation history",
+    },
+  ];
+
+  it("opens local pickers for /model, /mode, and /thought without calling onSubmit", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    for (const [cmd, expectedKind] of [
+      ["/model", "model"],
+      ["/mode", "mode"],
+      ["/thought", "thought_level"],
+      ["/effort", "thought_level"],
+    ] as const) {
+      await act(async () => {
+        instance.stdin.write(cmd);
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onOpenPicker).toHaveBeenCalledWith(expectedKind);
+    }
+
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("submits agent slash commands like /goal fix bug verbatim", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/goal fix bug");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/goal fix bug");
+    expect(onOpenPicker).not.toHaveBeenCalled();
+  });
+
+  it("runs a highlighted no-arg command immediately on Enter without sending partial text", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/" opens menu (/clear at 0, /new at 1); Down + Enter runs "/new" immediately, never "/".
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/new");
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("> /new");
+
+    // Partial no-arg agent command: "/com" + Enter runs "/compact" immediately, never "/com".
+    await act(async () => {
+      instance.stdin.write("/com");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(onSubmit).toHaveBeenLastCalledWith("/compact");
+  });
+
+  it("opens a highlighted picker command immediately on Enter and clears input", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/mo" highlights /model; Down moves to /mode; Enter opens the mode picker immediately.
+    await act(async () => {
+      instance.stdin.write("/mo");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("> /mo");
+
+    // Pressing Enter again does not submit anything since input was cleared.
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+  });
+
+  it("inserts '/<command> ' on Enter for commands with arguments and keeps cursor in input", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/goa" highlights /goal (has hint); Enter completes to "/goal " without submitting.
+    await act(async () => {
+      instance.stdin.write("/goa");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /goal");
+
+    // Typing arguments and pressing Enter submits the full command.
+    await act(async () => {
+      instance.stdin.write("fix bug");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/goal fix bug");
+
+    // Exact match for an arg-taking command ("/goal" + Enter) also completes without submitting.
+    await act(async () => {
+      instance.stdin.write("/goal");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("> /goal");
+  });
+
+  it("never submits typed text while the slash menu is open even when a turn is running", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: true,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/com");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    // The highlighted command is submitted (the App queues it mid-turn), never the partial "/com".
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/compact");
+    onSubmit.mockClear();
+
+    // Clearing and navigating "/" -> Down -> Down (/model) still opens picker during a turn.
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        instance.stdin.write("\u007f");
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenPicker).toHaveBeenCalledWith("model");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("completes highlighted suggestions with Tab without submitting", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // Tab on /mo + Down completes "/mode" into input without opening picker yet.
+    await act(async () => {
+      instance.stdin.write("/mo");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /mode");
+
+    // Next Enter opens the mode picker.
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+  });
+
+  it("submits a fully typed argument-less agent command on the first Enter", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("/compact");
+  });
+
+  it("inserts line breaks with \\+Enter and Alt+Enter, then submits the multi-line text", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("one\\");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("two");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b\r");
+    });
+    await act(async () => {
+      instance.stdin.write("three");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("one");
+    expect(frame).toContain("two");
+    expect(frame).toContain("three");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("one\ntwo\nthree");
+  });
+
+  it("inserts bracketed pastes verbatim with normalized line breaks", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[200~Error: boom\r\n  at a()\r  at b()\u001b[201~");
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("Error: boom\n  at a()\n  at b()");
+  });
+
+  it("invokes onCancel on Esc only when isTurnRunning is true", async () => {
+    const onCancel = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit: vi.fn(),
+          onCancel,
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(PromptInput, {
+          isTurnRunning: true,
+          availableCommands: [],
+          onSubmit: vi.fn(),
+          onCancel,
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+});
+
+// ---- prompt-dropdown ----
+const stripAnsi = (text: string): string =>
+  text.replace(/\x1b\[[0-9;]*m/g, "");
+
+async function renderDropdown(props: React.ComponentProps<typeof PromptDropdown>) {
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(React.createElement(PromptDropdown, props), {
+      columns: props.columns,
+    });
+  });
+  return instance;
+}
+
+describe("PromptDropdown", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders group headings only for groups with visible items", async () => {
+    const items: DropdownItem[] = [
+      { id: "clear", label: "/clear", description: "Start fresh", group: "Supergravity" },
+      { id: "compact", label: "/compact", description: "Compact context", group: "agy" },
+      { id: "deslop", label: "/deslop", description: "Clean code", group: "Skills", singleLineDescription: true },
+    ];
+
+    const { lastFrame } = await renderDropdown({
+      items,
+      selectedIndex: 0,
+      windowStart: 0,
+      columns: 80,
+    });
+
+    const text = stripAnsi(lastFrame() ?? "");
+    expect(text).toContain("Supergravity");
+    expect(text).toContain("agy");
+    expect(text).toContain("Skills");
+
+    // When only Skills are visible in the slice, Supergravity and agy headings are omitted.
+    const { lastFrame: skillsOnlyFrame } = await renderDropdown({
+      items,
+      selectedIndex: 2,
+      windowStart: 2,
+      maxVisible: 1,
+      columns: 80,
+    });
+    const skillsOnlyText = stripAnsi(skillsOnlyFrame() ?? "");
+    expect(skillsOnlyText).toContain("Skills");
+    expect(skillsOnlyText).not.toContain("Supergravity");
+    expect(skillsOnlyText).not.toContain("agy");
+  });
+
+  it("shrinks visible items when maxHeightRows is tight so short terminals never overflow", async () => {
+    const items: DropdownItem[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `item-${i}`,
+      label: `/item-${i}`,
+      description: `Item ${i}`,
+      group: i < 5 ? "Supergravity" : "agy",
+    }));
+
+    const { lastFrame } = await renderDropdown({
+      items,
+      selectedIndex: 4,
+      windowStart: 0,
+      maxVisible: 8,
+      maxHeightRows: 8,
+      columns: 80,
+    });
+
+    const lines = stripAnsi(lastFrame() ?? "")
+      .split("\n")
+      .filter((l) => l.length > 0);
+    expect(lines.length).toBeLessThanOrEqual(8);
+    expect(lines.join("\n")).toContain("❯ /item-4");
+  });
+
+  it("dismisses the slash dropdown on Esc in PromptInput without clearing '/hel' text", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: [],
+          onSubmit: vi.fn(),
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker: vi.fn(),
+        }),
+        { columns: 80, rows: 24 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/hel");
+    });
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("Show available commands");
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    const afterEsc = stripAnsi(instance.lastFrame() ?? "");
+    expect(afterEsc).toContain("> /hel");
+    expect(afterEsc).not.toContain("Show available commands");
+
+    // Typing another character reopens the dropdown.
+    await act(async () => {
+      instance.stdin.write("p");
+    });
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("Show available commands");
+  });
+});
+
+// ---- prompt-mentions ----
+const stripMentionAnsi = (text: string): string =>
+  text.replace(/\x1b\[[0-9;]*m/g, "");
+
+const SAMPLE_ENTRIES: WorkspaceEntry[] = [
+  { path: "src", isDir: true },
+  { path: "src/ui", isDir: true },
+  { path: "src/ui/App.tsx", isDir: false },
+  { path: "src/cli.ts", isDir: false },
+  { path: "README.md", isDir: false },
+];
+
+async function renderPrompt(overrides?: Partial<React.ComponentProps<typeof PromptInput>>) {
+  const onSubmit = vi.fn();
+  const onCancel = vi.fn();
+  const listWorkspaceEntries = vi.fn(async () => SAMPLE_ENTRIES);
+
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(
+      React.createElement(PromptInput, {
+        isTurnRunning: false,
+        availableCommands: [],
+        workspaceRoot: "/workspace",
+        fileIcons: "off",
+        listWorkspaceEntries,
+        onSubmit,
+        onCancel,
+        onOpenSwitcher: vi.fn(),
+        onOpenPicker: vi.fn(),
+        ...overrides,
+      }),
+      { columns: 80, rows: 24 },
+    );
+  });
+
+  return { instance, onSubmit, onCancel, listWorkspaceEntries };
+}
+
+async function flushAsync(ms = 35): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+describe("PromptInput @ mentions", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens dropdown on @, navigates with arrows, and completes a file with Tab/Enter without submitting", async () => {
+    const { instance, onSubmit } = await renderPrompt();
+
+    await act(async () => {
+      instance.stdin.write("check @");
+    });
+    await flushAsync();
+
+    const openFrame = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(openFrame).toContain("❯ src/");
+    expect(openFrame).toContain("README.md");
+
+    // Move down to README.md (index 4).
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ README.md");
+
+    // Tab inserts @README.md  and closes dropdown without submitting.
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    const afterTab = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(afterTab).toContain("> check @README.md ");
+    expect(afterTab).not.toContain("src/cli.ts");
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Now test Enter on a file completion.
+    await act(async () => {
+      instance.stdin.write("@cli");
+    });
+    await flushAsync();
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ src/cli.ts");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    const afterEnter = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(afterEnter).toContain("> check @README.md @src/cli.ts ");
+    expect(afterEnter).not.toContain("❯ src/cli.ts");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("selecting a folder inserts @dir/ without trailing space and keeps dropdown open filtered to dir/*", async () => {
+    const { instance, onSubmit } = await renderPrompt();
+
+    await act(async () => {
+      instance.stdin.write("@ui");
+    });
+    await flushAsync();
+
+    const frame = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(frame).toContain("❯ src/ui/");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    const afterFolder = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(afterFolder).toContain("> @src/ui/");
+    // Dropdown stays open filtered to children under src/ui/.
+    expect(afterFolder).toContain("src/ui/App.tsx");
+    expect(afterFolder).not.toContain("README.md");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("dismisses @ dropdown on Esc without altering text and submits plain @path text unchanged", async () => {
+    const { instance, onSubmit } = await renderPrompt();
+
+    await act(async () => {
+      instance.stdin.write("inspect @src/cli.ts");
+    });
+    await flushAsync();
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ src/cli.ts");
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+    });
+    await flushAsync();
+
+    const afterEsc = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(afterEsc).toContain("> inspect @src/cli.ts");
+    expect(afterEsc).not.toContain("❯ src/cli.ts");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("inspect @src/cli.ts");
+  });
+
+  it("never opens dropdown for email addresses like user@domain.com", async () => {
+    const { instance, listWorkspaceEntries } = await renderPrompt();
+
+    await act(async () => {
+      instance.stdin.write("email user@domain.com");
+    });
+    await flushAsync();
+
+    const frame = stripMentionAnsi(instance.lastFrame() ?? "");
+    expect(frame).toContain("> email user@domain.com");
+    expect(frame).not.toContain("src/cli.ts");
+    expect(listWorkspaceEntries).not.toHaveBeenCalled();
+  });
+});
+
+// ---- prompt-images ----
+const CTRL_V = "\u0016";
+const PNG_A: PromptImage = { data: "QUFB", mimeType: "image/png" };
+const PNG_B: PromptImage = { data: "QkJC", mimeType: "image/png" };
+
+afterEach(async () => {
+  await act(async () => {
+    cleanup();
+  });
+});
+
+async function renderInput(overrides: Partial<PromptInputProps> = {}) {
+  const props: PromptInputProps = {
+    isTurnRunning: false,
+    availableCommands: [],
+    onSubmit: vi.fn(),
+    onCancel: vi.fn(),
+    onOpenSwitcher: vi.fn(),
+    onOpenPicker: vi.fn(),
+    imagesSupported: true,
+    onAttachError: vi.fn(),
+    ...overrides,
+  };
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(React.createElement(PromptInput, props));
+  });
+  const type = async (text: string) => {
+    await act(async () => {
+      instance.stdin.write(text);
+    });
+  };
+  return { instance, props, type };
+}
+
+describe("PromptInput image attachments (Ctrl+V)", () => {
+  it("pastes a clipboard image as an [Image #N] chip and sends it with the stripped text", async () => {
+    const images = [PNG_A, PNG_B];
+    const readClipboardImage = vi.fn(async () => images.shift()!);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("compare ");
+    await type(CTRL_V);
+    await type("with ");
+    await type(CTRL_V);
+
+    expect(readClipboardImage).toHaveBeenCalledTimes(2);
+    expect(instance.lastFrame()).toContain("compare [Image #1] with [Image #2]");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("compare with", {
+      images: [PNG_A, PNG_B],
+      displayText: "compare [Image #1] with [Image #2] ",
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #");
+  });
+
+  it("sends an image on its own and restarts the numbering for the next prompt", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type(CTRL_V);
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("", {
+      images: [PNG_A],
+      displayText: "[Image #1] ",
+    });
+
+    await type(CTRL_V);
+    expect(instance.lastFrame()).toContain("[Image #1]");
+  });
+
+  it("Backspace on the chip removes the whole chip and its image", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("look ");
+    await type(CTRL_V);
+    await type("\u007f"); // the trailing space after the chip
+    await type("\u007f"); // the chip itself
+    expect(instance.lastFrame()).not.toContain("[Image");
+    expect(instance.lastFrame()).toContain("look");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("look ");
+  });
+
+  it("moves the cursor over a chip as one unit so text can't be typed inside it", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("look ");
+    await type(CTRL_V);
+    await type("\u001b[D"); // over the trailing space
+    await type("\u001b[D"); // over the whole chip
+    await type("x");
+    expect(instance.lastFrame()).toContain("look x[Image #1]");
+    await type("\u001b[C"); // over the whole chip again
+    await type("y");
+    expect(instance.lastFrame()).toContain("look x[Image #1]y");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("look xy", {
+      images: [PNG_A],
+      displayText: "look x[Image #1]y ",
+    });
+  });
+
+  it("treats typed [Image #N] text as plain text, never as the attached chip", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { props, type } = await renderInput({ readClipboardImage });
+
+    await type(CTRL_V);
+    await type("vs [Image #1]");
+    await type("\u007f"); // deletes the typed "]" only, not the attached image
+    await type("]");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("vs [Image #1]", {
+      images: [PNG_A],
+      displayText: "[Image #1] vs [Image #1]",
+      imagesFirst: true,
+    });
+  });
+
+  it("does not attach anything when agy lacks image support", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({
+      readClipboardImage,
+      imagesSupported: false,
+    });
+
+    await type(CTRL_V);
+    expect(readClipboardImage).not.toHaveBeenCalled();
+    expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
+    expect(instance.lastFrame()).not.toContain("[Image");
+  });
+
+  it("reports clipboard errors without touching the input", async () => {
+    const readClipboardImage = vi.fn(async () => {
+      throw new ClipboardImageError("No image in the clipboard");
+    });
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("hi");
+    await type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(props.onAttachError).toHaveBeenCalledWith("No image in the clipboard");
+    });
+    expect(instance.lastFrame()).toContain("hi");
+    expect(instance.lastFrame()).not.toContain("[Image");
+  });
+});
+
+describe("PromptInput pasted image paths", () => {
+  let dir: string;
+  let shot: string;
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeShot(): void {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-paste-"));
+    shot = path.join(dir, "my shot.png");
+    fs.writeFileSync(shot, bytes);
+  }
+
+  const paste = (text: string) => `\u001b[200~${text}\u001b[201~`;
+
+  it("attaches a bracketed-pasted image path (quoted, as dragged) as a chip", async () => {
+    makeShot();
+    const { instance, props, type } = await renderInput();
+
+    await type("see ");
+    await type(paste(`'${shot}'`));
+    expect(instance.lastFrame()).toContain("see [Image #1]");
+    expect(instance.lastFrame()).not.toContain(dir);
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("see", {
+      images: [{ data: bytes.toString("base64"), mimeType: "image/png" }],
+      displayText: "see [Image #1] ",
+    });
+  });
+
+  it("pastes the path as text and explains why when agy lacks image support", async () => {
+    makeShot();
+    const { instance, props, type } = await renderInput({ imagesSupported: false });
+    await type(paste(shot));
+    expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
+    expect(instance.lastFrame()).toContain("my shot.png");
+    expect(instance.lastFrame()).not.toContain("[Image");
+  });
+
+});
+
+describe("PromptInput clipboard races and empty paste", () => {
+  function deferred() {
+    let resolve!: (image: PromptImage) => void;
+    const promise = new Promise<PromptImage>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 100));
+
+  it("drops a late clipboard read after the input was cleared", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, type } = await renderInput({ readClipboardImage, ref });
+    await type("draft ");
+    await type(CTRL_V);
+    await act(async () => {
+      ref.current?.clear();
+    });
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("drops a late clipboard read after the prompt was submitted", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const { instance, type } = await renderInput({ readClipboardImage });
+    await type("go");
+    await type(CTRL_V);
+    await type("\r");
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("drops a late clipboard read after Enter ran a no-arg slash command", async () => {
+    const d = deferred();
+    const readClipboardImage = vi.fn(() => d.promise);
+    const { instance, props, type } = await renderInput({
+      readClipboardImage,
+      availableCommands: [{ name: "usage", description: "usage" }],
+    });
+    await type("/usage");
+    await type(CTRL_V);
+    await type("\r");
+    await act(async () => {
+      d.resolve(PNG_A);
+      await flush();
+    });
+    expect(props.onSubmit).toHaveBeenCalled();
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+  });
+
+  it("attaches the clipboard image on an empty bracketed paste", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, type } = await renderInput({ readClipboardImage });
+    await type("\u001b[200~\u001b[201~");
+    await act(async () => {
+      await flush();
+    });
+    expect(readClipboardImage).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame()).toContain("[Image #1]");
+  });
+
+});
+
+describe("PromptInput Forward Delete (#9)", () => {
+  const FWD_DELETE = "\u001b[3~";
+  const LEFT = "\u001b[D";
+
+  it("deletes the character at the cursor and is a no-op at the end", async () => {
+    const { instance, props, type } = await renderInput();
+    await type("abc");
+    await type(FWD_DELETE);
+    await type(LEFT);
+    await type(LEFT);
+    await type(FWD_DELETE); // deletes "b"
+    await type("X"); // cursor stayed at index 1
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("aXc");
+    expect(instance.lastFrame()).not.toContain("aXc");
+  });
+
+  it("removes a chip and its image only when the cursor sits on it", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+    await type(CTRL_V);
+    await type("x");
+    await type(LEFT); // before "x"
+    await type(LEFT); // between the chip and its trailing space
+    await type(FWD_DELETE); // removes the space (not the chip just before the cursor)
+    expect(instance.lastFrame()).toContain("[Image #1]");
+    await type(LEFT); // onto the chip
+    await type(FWD_DELETE);
+    expect(instance.lastFrame()).not.toContain("[Image");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("x");
+  });
+});
+
+describe("PromptInput restore()", () => {
+  it("restores text and image chips only into an empty input", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({
+      ref,
+    } as Partial<PromptInputProps>);
+    let restored = false;
+    await act(async () => {
+      restored = ref.current!.restore({ text: "look [Image #1] now", images: [PNG_A] });
+    });
+    expect(restored).toBe(true);
+    expect(instance.lastFrame() ?? "").toContain("look [Image #1] now");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("look now", {
+      images: [PNG_A],
+      displayText: "look [Image #1] now",
+    });
+
+    await type("typed");
+    await act(async () => {
+      restored = ref.current!.restore({ text: "old" });
+    });
+    expect(restored).toBe(false);
+    expect(instance.lastFrame() ?? "").toContain("typed");
+    expect(instance.lastFrame() ?? "").not.toContain("old");
+  });
+});
