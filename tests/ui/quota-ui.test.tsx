@@ -453,8 +453,15 @@ describe("App quota commands", () => {
 
     await run("/usage");
     expect(lastSystem()).toContain("Auto-compact (600K): 50%");
+    const systemCountAfterUsage = (store.getActiveSession()?.entries ?? []).filter(
+      (e) => e.role === "system",
+    ).length;
 
     await run("/context");
-    expect(lastSystem()).toContain("Auto-compact (600K): 50%");
+    expect(instance.lastFrame() ?? "").toContain("Context Usage —");
+    expect(instance.lastFrame() ?? "").toContain("Auto-compact (600K): 50%");
+    expect(
+      (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system").length,
+    ).toBe(systemCountAfterUsage);
   });
 });

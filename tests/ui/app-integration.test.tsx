@@ -2719,3 +2719,217 @@ describe("<ModelPicker /> integration", () => {
     expect(instance.lastFrame() ?? "").not.toContain("Select Model");
   });
 });
+
+describe("<ContextPanel /> integration", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens ContextPanel on /context without appending a [system] entry or calling sendPrompt, and closes on Esc", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-2.5-pro",
+        contextUsage: { used: 300_000, size: 1_048_576 },
+        turnUsage: {
+          inputTokens: 1500,
+          outputTokens: 300,
+          thoughtTokens: 90,
+          cachedReadTokens: 700,
+          cachedWriteTokens: 100,
+        },
+        sessionUsage: {
+          turns: 2,
+          inputTokens: 2500,
+          outputTokens: 500,
+          thoughtTokens: 140,
+          cachedReadTokens: 1200,
+          cachedWriteTokens: 100,
+          totalTokens: 3000,
+        },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/context");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(store.getActiveSession()?.entries).toHaveLength(0);
+
+    const openFrame = instance.lastFrame() ?? "";
+    expect(openFrame).toContain("Context Usage — Gemini 2.5 Pro");
+    expect(openFrame).toContain("300,000 / 1,048,576 tokens (28.6%)");
+    expect(openFrame).toContain("Free: 748,576 tokens (71.4%)");
+    expect(openFrame).toContain("Auto-compact (400K): 75%");
+    expect(openFrame).toContain("1,500 in");
+    expect(openFrame).toContain("Session totals (2 turns):");
+    // ModeBar hides while overlay is open
+    expect(openFrame).not.toContain("Shift+Tab");
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    const closedFrame = instance.lastFrame() ?? "";
+    expect(closedFrame).not.toContain("Context Usage —");
+    expect(store.getActiveSession()?.entries).toHaveLength(0);
+  });
+
+  it("opens ContextPanel when selected via partial slash menu (/con + Enter) and protects draft on Ctrl+C", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        contextUsage: { used: 40_000, size: 1_048_576 },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        { columns: 100, rows: 35 },
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/con");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Context Usage — Gemini 2.5 Pro");
+
+    // Typing while ContextPanel is open does not reach disabled PromptInput,
+    // and Ctrl+C arms exit instead of mutating PromptInput.
+    await act(async () => {
+      instance.stdin.write("should not appear");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("should not appear");
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Press Ctrl+C again to exit");
+  });
+
+  it("keeps PromptInput and StatusLine visible on a 12-row (80-col) terminal when /context opens on both Welcome and chat screens", async () => {
+    for (const hasHistory of [false, true]) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          contextUsage: { used: 300_000, size: 1_048_576 },
+          turnUsage: {
+            inputTokens: 1500,
+            outputTokens: 300,
+            thoughtTokens: 90,
+            cachedReadTokens: 700,
+          },
+          sessionUsage: {
+            turns: 2,
+            inputTokens: 2500,
+            outputTokens: 500,
+            thoughtTokens: 140,
+            cachedReadTokens: 1200,
+            cachedWriteTokens: 0,
+            totalTokens: 3000,
+          },
+          entries: hasHistory
+            ? [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }]
+            : [],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        columns: 80,
+        rows: 12,
+      });
+      let lastFrame = "";
+      stdout.on("data", (chunk: Buffer) => {
+        const text = stripVTControlCharacters(chunk.toString());
+        if (text.trim().length > 0) {
+          lastFrame = text;
+        }
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+
+      let instance!: ReturnType<typeof inkRender>;
+      await act(async () => {
+        instance = inkRender(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+          {
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            debug: true,
+            exitOnCtrlC: false,
+            patchConsole: false,
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      try {
+        await act(async () => {
+          stdin.write("/context");
+        });
+        await act(async () => {
+          stdin.write("\r");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        });
+
+        const lines = lastFrame.split("\n");
+        expect(lines.length).toBeLessThanOrEqual(12);
+        expect(lastFrame).toContain("Context Usage — Gemini 2.5 Pro");
+        expect(lastFrame).toContain("Auto-compact (400K): 75%");
+        expect(lastFrame).toContain("█");
+        expect(lines[lines.length - 1]).toContain("Ctx:");
+        expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
+        expect(lines[lines.length - 3]).toContain("> ");
+      } finally {
+        await act(async () => {
+          instance.unmount();
+          await instance.waitUntilExit().catch(() => {});
+        });
+      }
+    }
+  });
+});

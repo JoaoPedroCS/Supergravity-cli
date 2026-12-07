@@ -30,6 +30,7 @@ import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { ConfigPicker } from "./ConfigPicker.js";
+import { ContextPanel } from "./ContextPanel.js";
 import { EffortPicker } from "./EffortPicker.js";
 import { ModelPicker } from "./ModelPicker.js";
 import {
@@ -51,7 +52,6 @@ import { formatQuotaReport } from "./quota-format.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
-  formatContextText,
   formatHelpText,
   formatUsageText,
   isAdvertisedCommand,
@@ -517,6 +517,7 @@ export function App({
   const [switcherOptions, setSwitcherOptions] =
     useState<SessionSwitcherOptions | null>(null);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
+  const [contextPanelOpen, setContextPanelOpen] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const pendingAskQuestions = useMemo(
@@ -528,6 +529,7 @@ export function App({
     overlayOpen:
       switcherOptions !== null ||
       activePicker !== null ||
+      contextPanelOpen ||
       (activeSession?.pendingPermission ?? null) !== null ||
       pendingAskQuestions !== null,
     askOpen: pendingAskQuestions !== null,
@@ -543,6 +545,7 @@ export function App({
   useEffect(() => {
     if (!activeSessionId) {
       setActivePicker(null);
+      setContextPanelOpen(false);
     }
   }, [activeSessionId]);
 
@@ -559,6 +562,7 @@ export function App({
         const filter = slash.args.trim() || undefined;
         setBannerError(null);
         setActivePicker(null);
+        setContextPanelOpen(false);
         setSwitcherOptions({
           initialFocus: "resume",
           ...(filter ? { resumeFilter: filter } : {}),
@@ -640,10 +644,9 @@ export function App({
           return;
         }
         if (slash.name === "context") {
-          store.appendSystemMessage(
-            activeSessionId,
-            formatContextText(activeSession, localConfigStore?.get().autoCompactOverride),
-          );
+          setActivePicker(null);
+          setSwitcherOptions(null);
+          setContextPanelOpen(true);
           return;
         }
         if (slash.name === "rename") {
@@ -666,6 +669,7 @@ export function App({
         if (slash.name === "color") {
           const rawArg = slash.args.trim();
           if (!rawArg) {
+            setContextPanelOpen(false);
             setActivePicker("color");
             return;
           }
@@ -739,6 +743,7 @@ export function App({
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
     setActivePicker(null);
+    setContextPanelOpen(false);
     setSwitcherOptions({ initialFocus: "open" });
   }, []);
 
@@ -754,6 +759,7 @@ export function App({
       }
       setBannerError(null);
       setSwitcherOptions(null);
+      setContextPanelOpen(false);
       setActivePicker(kind);
     },
     [activeSessionId],
@@ -762,6 +768,11 @@ export function App({
   const handleClosePicker = useCallback(() => {
     setBannerError(null);
     setActivePicker(null);
+  }, []);
+
+  const handleCloseContextPanel = useCallback(() => {
+    setBannerError(null);
+    setContextPanelOpen(false);
   }, []);
 
   const handleSelectModelAndEffort = useCallback(
@@ -1008,6 +1019,7 @@ export function App({
     hasMessages && mascotFitsWidth && pendingPermission === null;
   const hasOverlay =
     activePicker !== null ||
+    contextPanelOpen ||
     pendingPermission !== null ||
     pendingAskQuestions !== null;
   const bottomChromeRows = hasOverlay
@@ -1111,6 +1123,15 @@ export function App({
           onSelectConfig={handleSelectConfig}
           onSelectColor={handleSelectColor}
           onClose={handleClosePicker}
+        />
+      ) : contextPanelOpen ? (
+        <ContextPanel
+          key="context"
+          session={activeSession}
+          autoCompactOverride={localConfigStore?.get().autoCompactOverride}
+          maxHeightRows={overlayBudgetRows}
+          columns={columns}
+          onClose={handleCloseContextPanel}
         />
       ) : pendingPermission !== null ? (
         <PermissionModal

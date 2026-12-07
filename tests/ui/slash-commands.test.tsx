@@ -944,7 +944,7 @@ describe("/context (#37)", () => {
     });
   });
 
-  it("renders context window usage and last turn in/out/thought/cached breakdown locally without calling sendPrompt", async () => {
+  it("opens ContextPanel locally with context occupancy, last-turn breakdown, and session totals without appending a [system] entry or calling sendPrompt", async () => {
     const store = new SessionStore();
     store.upsertSession(makeSession());
     store.setActiveSession("s-1");
@@ -986,6 +986,8 @@ describe("/context (#37)", () => {
       );
     });
 
+    const entriesBefore = store.getActiveSession()?.entries.length ?? 0;
+
     await act(async () => {
       instance.stdin.write("/context");
     });
@@ -994,19 +996,26 @@ describe("/context (#37)", () => {
     });
 
     expect(client.sendPrompt).not.toHaveBeenCalled();
-    const entries = store.getActiveSession()?.entries ?? [];
-    const lastSystem = [...entries].reverse().find((e) => e.role === "system");
-    expect(lastSystem).toBeDefined();
-    const text = lastSystem!.text;
-    expect(text).toContain("25,000 / 100,000 tokens (25%)");
-    // Shows ONLY last turn's breakdown (1,500 in, 300 out, 90 thought, 800 cached), not cumulative!
-    expect(text).toContain("1,500 in");
-    expect(text).toContain("300 out");
-    expect(text).toContain("90 thought");
-    expect(text).toContain("800 cached (700 read, 100 write)");
+    const entriesAfter = store.getActiveSession()?.entries ?? [];
+    expect(entriesAfter).toHaveLength(entriesBefore);
+    expect(entriesAfter.some((e) => e.role === "system")).toBe(false);
 
     const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Context Usage — Gemini 2.5 Pro");
     expect(frame).toContain("25,000 / 100,000 tokens (25%)");
+    expect(frame).toContain("Free: 75,000 tokens (75%)");
+    // Shows last turn's breakdown AND cumulative session totals in the panel
+    expect(frame).toContain("1,500 in");
+    expect(frame).toContain("300 out");
+    expect(frame).toContain("90 thought");
+    expect(frame).toContain("800 cached (700 read, 100 write)");
+    expect(frame).toContain("Session totals (2 turns):");
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("Context Usage —");
   });
 });
 

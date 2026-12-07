@@ -300,7 +300,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       "╭──────────────────────────────────────────────────────────────────────────────╮
       │ ↑ 6 more                                                                     │
       │   /usage                    Show session token totals and context usage      │
-      │   /context                  Show context window and last-turn token breakdo… │
+      │   /context                  Open context window occupancy panel              │
       │   /help                     Show available commands and shortcuts            │
       │   /rename <name>            Rename the current session locally               │
       │   /resume                   Resume a past session (optional: /resume <text>) │
@@ -323,7 +323,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
       │ ↑ 6 more                                                                                                             │
       │   /usage                           Show session token totals and context usage                                       │
-      │   /context                         Show context window and last-turn token breakdown                                 │
+      │   /context                         Open context window occupancy panel                                               │
       │   /help                            Show available commands and shortcuts                                             │
       │   /rename <name>                   Rename the current session locally                                                │
       │   /resume                          Resume a past session (optional: /resume <text>)                                  │
