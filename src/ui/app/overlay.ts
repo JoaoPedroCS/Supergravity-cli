@@ -1,3 +1,4 @@
+import type { CopyTarget } from "../copy-targets.js";
 import type { SettingsTab } from "../SettingsModal.js";
 import type { PickerKind } from "../slash-commands.js";
 
@@ -7,6 +8,7 @@ import type { PickerKind } from "../slash-commands.js";
  */
 export type Overlay =
   | { kind: "picker"; picker: PickerKind }
+  | { kind: "copy"; targets: readonly CopyTarget[] }
   | { kind: "context" }
   | { kind: "logout" }
   | { kind: "settings"; tab: SettingsTab }

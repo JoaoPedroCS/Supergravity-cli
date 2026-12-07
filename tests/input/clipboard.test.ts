@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   ClipboardImageError,
+  ClipboardWriteError,
   readClipboardImage,
+  writeClipboardText,
   type CommandRunner,
+  type WriteCommandRunner,
 } from "../../src/input/clipboard.js";
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -64,5 +67,49 @@ describe("readClipboardImage", () => {
     await expect(
       readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
     ).rejects.toThrow("Install wl-clipboard (wl-paste) or xclip to paste images");
+  });
+});
+
+function recordingWriteRunner(
+  impl: (cmd: string, args: readonly string[], input: string) => void | Error,
+): { run: WriteCommandRunner; calls: Array<[string, readonly string[], string]> } {
+  const calls: Array<[string, readonly string[], string]> = [];
+  const run: WriteCommandRunner = async (cmd, args, input) => {
+    calls.push([cmd, args, input]);
+    const result = impl(cmd, args, input);
+    if (result instanceof Error) {
+      throw result;
+    }
+  };
+  return { run, calls };
+}
+
+describe("writeClipboardText", () => {
+  it("writes text with wl-copy when WAYLAND_DISPLAY is set", async () => {
+    const { run, calls } = recordingWriteRunner(() => undefined);
+    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    expect(calls).toEqual([["wl-copy", [], "hi"]]);
+  });
+
+  it("writes text with xclip -selection clipboard when only DISPLAY is set", async () => {
+    const { run, calls } = recordingWriteRunner(() => undefined);
+    await writeClipboardText("hi", { env: { DISPLAY: ":0" }, run });
+    expect(calls).toEqual([["xclip", ["-selection", "clipboard"], "hi"]]);
+  });
+
+  it("falls back to xclip when wl-copy fails with ENOENT", async () => {
+    const { run, calls } = recordingWriteRunner((cmd) => (cmd === "wl-copy" ? enoent() : undefined));
+    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run });
+    expect(calls.map(([cmd]) => cmd)).toEqual(["wl-copy", "xclip"]);
+  });
+
+  it("throws ClipboardWriteError with install hint when both fail with ENOENT", async () => {
+    const { run } = recordingWriteRunner(() => enoent());
+    await expect(
+      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
+    ).rejects.toThrow(ClipboardWriteError);
+    await expect(
+      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
+    ).rejects.toThrow("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
   });
 });

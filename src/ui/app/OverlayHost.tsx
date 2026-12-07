@@ -11,6 +11,8 @@ import type { MascotState, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import { ConfigPicker } from "../ConfigPicker.js";
 import { ContextPanel } from "../ContextPanel.js";
+import { CopyPicker } from "../CopyPicker.js";
+import type { CopyTarget } from "../copy-targets.js";
 import { EffortPicker } from "../EffortPicker.js";
 import { LogoutConfirm } from "../LogoutConfirm.js";
 import { ModelPicker } from "../ModelPicker.js";
@@ -39,6 +41,7 @@ export interface OverlayHandlers {
   /** Close the logout confirm and show its outcome as the banner. */
   onLogoutResult: (message: string) => void;
   onRestorePrompt: (text: string) => void;
+  onCopyTarget: (target: CopyTarget) => void;
 }
 
 export interface OverlayHostProps {
@@ -169,6 +172,16 @@ export function OverlayHost({
           }}
           onClose={handlers.onClose}
           onResult={handlers.onLogoutResult}
+        />
+      );
+    case "copy":
+      return (
+        <CopyPicker
+          key="copy"
+          targets={overlay.targets}
+          maxHeightRows={overlayBudgetRows}
+          onSelect={handlers.onCopyTarget}
+          onClose={handlers.onClose}
         />
       );
     case "context":

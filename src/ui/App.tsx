@@ -21,9 +21,11 @@ import type {
   PromptImage,
 } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
+import { writeClipboardText as defaultWriteClipboardText } from "../input/clipboard.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
+import type { CopyTarget } from "./copy-targets.js";
 import { Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
@@ -78,6 +80,8 @@ export interface AppProps {
   mouseEnabled?: boolean;
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
+  /** Clipboard text writer for `/copy` (injectable for tests). */
+  writeClipboardText?: (text: string) => Promise<void>;
   /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
@@ -103,6 +107,8 @@ export interface AppProps {
   mouseEnabled?: boolean;
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
+  /** Clipboard text writer for `/copy` (injectable for tests). */
+  writeClipboardText?: (text: string) => Promise<void>;
   /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
@@ -121,6 +127,7 @@ export interface AppProps {
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
+const STATUS_NOTICE_DURATION_MS = 2000;
 
 function ErrorBanner({
   message,
@@ -151,6 +158,7 @@ export function App({
   workspaceRoot,
   mouseEnabled = true,
   readClipboardImage,
+  writeClipboardText,
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
   quotaManager,
   remoteControl,
@@ -200,12 +208,31 @@ export function App({
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (statusNoticeTimerRef.current) {
+        clearTimeout(statusNoticeTimerRef.current);
+      }
     };
+  }, []);
+  const showStatusNotice = useCallback((message: string) => {
+    if (statusNoticeTimerRef.current) {
+      clearTimeout(statusNoticeTimerRef.current);
+    }
+    setStatusNotice(message);
+    const timer = setTimeout(() => {
+      statusNoticeTimerRef.current = null;
+      if (mountedRef.current) {
+        setStatusNotice(null);
+      }
+    }, STATUS_NOTICE_DURATION_MS);
+    timer.unref?.();
+    statusNoticeTimerRef.current = timer;
   }, []);
   const pendingCompactRef = useRef<
     Map<string, { before: ContextUsage | null }>
@@ -305,6 +332,8 @@ export function App({
             config.changeChatDetail(next);
             return next;
           },
+          showStatusNotice,
+          ...(writeClipboardText ? { writeClipboardText } : {}),
           newSessionDefaults: newSessionDefaults.defaults,
         };
         const outcome = dispatchSlash(slashContext, slash);
@@ -467,6 +496,16 @@ export function App({
     };
     attempt(10);
   };
+  const handleCopyTarget = useCallback(
+    (target: CopyTarget) => {
+      closeOverlay();
+      const write = writeClipboardText ?? defaultWriteClipboardText;
+      void write(target.text)
+        .then(() => showStatusNotice("Copied to clipboard"))
+        .catch((error) => setBannerError(errorMessage(error)));
+    },
+    [closeOverlay, showStatusNotice, writeClipboardText],
+  );
   const overlayHandlers: OverlayHandlers = {
     onClose: closeOverlay,
     onChangeNewSessionDefaults: newSessionDefaults.setDefaults,
@@ -484,6 +523,7 @@ export function App({
     onError: setBannerError,
     onLogoutResult: setBannerError,
     onRestorePrompt: restorePrompt,
+    onCopyTarget: handleCopyTarget,
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
@@ -650,7 +690,7 @@ export function App({
       <StatusLine
         contextUsage={activeSession.contextUsage}
         modelId={activeSession.modelId}
-        notice={exitNotice}
+        notice={exitNotice ?? statusNotice}
         quotaState={quotaState}
         remoteActive={remoteStatus?.state === "active"}
         launchAutoCompact={launchAutoCompact}

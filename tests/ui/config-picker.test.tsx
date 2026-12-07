@@ -176,7 +176,7 @@ describe("PromptInput", () => {
     expect(frame).toContain("/plan");
     expect(frame).toContain("/thought");
     expect(frame).toContain("/effort");
-    expect(frame).toContain("↓ 16 more");
+    expect(frame).toContain("↓ 17 more");
 
     await act(async () => {
       instance.stdin.write("goa");

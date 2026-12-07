@@ -4526,4 +4526,90 @@ describe("App /reload", () => {
       expect(client.setConfigOption).not.toHaveBeenCalled();
     });
   });
+
+  describe("App /copy", () => {
+    it("/copy with 1 plain assistant reply writes it via writeClipboardText and displays Copied to clipboard in StatusLine", async () => {
+      const writeClipboardText = vi.fn(async () => {});
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          entries: [
+            { id: "u1", role: "user", text: "hi", toolCalls: [], blocks: [] },
+            { id: "a1", role: "assistant", text: "Plain answer", toolCalls: [], blocks: [] },
+          ],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            writeClipboardText,
+          }),
+        );
+      });
+
+      await typeSlash(instance, "/copy");
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(writeClipboardText).toHaveBeenCalledWith("Plain answer");
+      expect(instance.lastFrame() ?? "").toContain("Copied to clipboard");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("/copy with fenced code blocks opens CopyPicker; choosing a code block copies only its body and shows Copied to clipboard", async () => {
+      const writeClipboardText = vi.fn(async () => {});
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          entries: [
+            {
+              id: "a1",
+              role: "assistant",
+              text: "Try this:\n```ts\nconst x = 42;\n```",
+              toolCalls: [],
+              blocks: [],
+            },
+          ],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            writeClipboardText,
+          }),
+        );
+      });
+
+      await typeSlash(instance, "/copy");
+      const pickerFrame = instance.lastFrame() ?? "";
+      expect(pickerFrame).toContain("Last response");
+      expect(pickerFrame).toContain("Code block #1 (ts)");
+
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(writeClipboardText).toHaveBeenCalledWith("const x = 42;");
+      expect(instance.lastFrame() ?? "").toContain("Copied to clipboard");
+    });
+  });
 });

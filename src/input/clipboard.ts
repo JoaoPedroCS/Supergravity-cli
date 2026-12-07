@@ -1,12 +1,25 @@
 import { execFile } from "node:child_process";
 import type { PromptImage } from "../types/acp.js";
+import { errorMessage } from "../util/guards.js";
 
 /** Runs a command and resolves with its stdout bytes; rejects on spawn failure or non-zero exit. */
 export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<Buffer>;
 
+/** Runs a command with stdin text; rejects on spawn failure or non-zero exit. */
+export type WriteCommandRunner = (
+  cmd: string,
+  args: readonly string[],
+  input: string,
+) => Promise<void>;
+
 /** A clipboard read failed in a way the user should see. */
 export class ClipboardImageError extends Error {
   override name = "ClipboardImageError";
+}
+
+/** A clipboard write failed in a way the user should see. */
+export class ClipboardWriteError extends Error {
+  override name = "ClipboardWriteError";
 }
 
 /** Shown when the user tries to attach an image but agy did not advertise image prompts. */
@@ -19,6 +32,8 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 const WL_PASTE: [string, string[]] = ["wl-paste", ["--no-newline", "--type", "image/png"]];
 const XCLIP: [string, string[]] = ["xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]];
+const WL_COPY: [string, string[]] = ["wl-copy", []];
+const XCLIP_WRITE: [string, string[]] = ["xclip", ["-selection", "clipboard"]];
 
 const defaultRunner: CommandRunner = (cmd, args) =>
   new Promise((resolve, reject) => {
@@ -30,8 +45,31 @@ const defaultRunner: CommandRunner = (cmd, args) =>
     );
   });
 
+const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
+  new Promise((resolve, reject) => {
+    const child = execFile(
+      cmd,
+      [...args],
+      { timeout: CLIPBOARD_TIMEOUT_MS },
+      (error) => (error ? reject(error) : resolve()),
+    );
+    child.stdin?.end(input);
+  });
+
 function isMissingCommand(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+function selectClipboardCandidates(
+  env: NodeJS.ProcessEnv,
+  wayland: [string, string[]],
+  x11: [string, string[]],
+): Array<[string, string[]]> {
+  const candidates: Array<[string, string[]]> = [];
+  if (env.WAYLAND_DISPLAY) candidates.push(wayland);
+  if (env.DISPLAY) candidates.push(x11);
+  if (candidates.length === 0) candidates.push(wayland, x11);
+  return candidates;
 }
 
 /**
@@ -42,10 +80,7 @@ export async function readClipboardImage({
   env = process.env,
   run = defaultRunner,
 }: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {}): Promise<PromptImage> {
-  const candidates: Array<[string, string[]]> = [];
-  if (env.WAYLAND_DISPLAY) candidates.push(WL_PASTE);
-  if (env.DISPLAY) candidates.push(XCLIP);
-  if (candidates.length === 0) candidates.push(WL_PASTE, XCLIP);
+  const candidates = selectClipboardCandidates(env, WL_PASTE, XCLIP);
 
   for (const [cmd, args] of candidates) {
     let bytes: Buffer;
@@ -69,4 +104,28 @@ export async function readClipboardImage({
     return { data: bytes.toString("base64"), mimeType: "image/png" };
   }
   throw new ClipboardImageError("Install wl-clipboard (wl-paste) or xclip to paste images");
+}
+
+/**
+ * Write UTF-8 text to the system clipboard with `wl-copy` (Wayland) or `xclip` (X11).
+ * Throws a `ClipboardWriteError` when no tool is available or writing fails.
+ */
+export async function writeClipboardText(
+  text: string,
+  { env = process.env, run = defaultWriteRunner }: { env?: NodeJS.ProcessEnv; run?: WriteCommandRunner } = {},
+): Promise<void> {
+  const candidates = selectClipboardCandidates(env, WL_COPY, XCLIP_WRITE);
+
+  for (const [cmd, args] of candidates) {
+    try {
+      await run(cmd, args, text);
+      return;
+    } catch (error) {
+      if (isMissingCommand(error)) {
+        continue;
+      }
+      throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(error)}`);
+    }
+  }
+  throw new ClipboardWriteError("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
 }

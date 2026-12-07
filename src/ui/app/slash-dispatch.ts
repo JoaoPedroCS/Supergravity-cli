@@ -4,10 +4,12 @@ import path from "node:path";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
+import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
+import { extractCopyTargets } from "../copy-targets.js";
 import {
   normalizeSessionColor,
   SESSION_ACCENT_COLORS,
@@ -35,6 +37,10 @@ export interface SlashContext {
   setQuotaEnabled(enabled: boolean): void;
   /** Flips and persists `chatDetail` (`/focus`). */
   toggleChatDetail(): "focused" | "detailed";
+  /** Show a transient 2 s notice on the status line (never overrides `exitNotice`). */
+  showStatusNotice(message: string): void;
+  /** Clipboard text writer (injectable for tests). */
+  writeClipboardText?: (text: string) => Promise<void>;
   /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
   newSessionDefaults?: NewSessionDefaults | null;
 }
@@ -264,6 +270,22 @@ const focusHandler: SlashHandler = (ctx) => {
   ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
 };
 
+const copyHandler: SlashHandler = (ctx) => {
+  const targets = extractCopyTargets(ctx.session.entries);
+  if (targets.length === 0) {
+    ctx.showStatusNotice("Nothing to copy yet");
+    return;
+  }
+  if (targets.length === 1) {
+    const write = ctx.writeClipboardText ?? defaultWriteClipboardText;
+    void write(targets[0]!.text)
+      .then(() => ctx.showStatusNotice("Copied to clipboard"))
+      .catch((error) => ctx.setBannerError(errorMessage(error)));
+    return;
+  }
+  ctx.openOverlay({ kind: "copy", targets });
+};
+
 const planHandler: SlashHandler = (ctx) => {
   const hasPlan = (ctx.session.availableModes ?? []).some((m) => m.id === "plan");
   if (!hasPlan) {
@@ -307,6 +329,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   logout: logoutHandler,
   "remote-control": remoteControlHandler,
   focus: focusHandler,
+  copy: copyHandler,
   plan: planHandler,
 };
 
