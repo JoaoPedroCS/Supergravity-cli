@@ -29,6 +29,9 @@ import {
   resolveModelArtKey,
   type ModelArtKey,
 } from "../../src/mascot/model-art.generated.js";
+import { ModelArt, resolveModelTileSpec } from "../../src/mascot/ModelArt.js";
+import { AnimationClock } from "../../src/ui/animation-clock.js";
+import { ThemeProvider } from "../../src/ui/theme.js";
 import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
@@ -1404,5 +1407,171 @@ describe("model-art.generated", () => {
         }
       }
     }
+  });
+});
+
+describe("ModelArt", () => {
+  const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    cleanup();
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  it("size=\"small\" renders a 2-row, 4-col element tile", () => {
+    const cases: Array<{ modelId: string; top: string; bottom: string }> = [
+      { modelId: "gemini-4-neon", top: "10", bottom: "Ne" },
+      { modelId: "gemini-pro-orchestrator-neon", top: "OR", bottom: "Ne" },
+      { modelId: "claude-opus-5-5", top: "5.5", bottom: "Op" },
+    ];
+
+    for (const { modelId, top, bottom } of cases) {
+      const { lastFrame } = render(
+        <ThemeProvider modelId={modelId} colorMode="truecolor">
+          <ModelArt modelId={modelId} state="idle" size="small" />
+        </ThemeProvider>,
+      );
+      const lines = stripAnsi(lastFrame() ?? "").split("\n");
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(4);
+      }
+      expect(lines[0]).toContain(top);
+      expect(lines[1]).toContain(bottom);
+    }
+  });
+
+  it("size=\"normal\" renders a 3-row, 8-col periodic tile", () => {
+    const cases: Array<{ modelId: string; top: string; symbol: string; name: string }> = [
+      { modelId: "gemini-4-neon", top: "10", symbol: "Ne", name: "Neon" },
+      { modelId: "gemini-4-hydrogen", top: "1", symbol: "H", name: "Hydrogen" },
+      { modelId: "claude-opus-5-5", top: "5.5", symbol: "Op", name: "Opus" },
+    ];
+
+    for (const { modelId, top, symbol, name } of cases) {
+      const { lastFrame } = render(
+        <ThemeProvider modelId={modelId} colorMode="truecolor">
+          <ModelArt modelId={modelId} state="idle" size="normal" />
+        </ThemeProvider>,
+      );
+      const lines = stripAnsi(lastFrame() ?? "").split("\n");
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(8);
+      }
+      expect(lines[0]).toContain(top);
+      expect(lines[1]).toContain(symbol);
+      expect(lines[2]).toContain(name);
+    }
+  });
+
+  it("size=\"big\" renders 9-row Big logo at >=64 cols, Normal at <64 cols, and plain symbol at <40 cols", () => {
+    const big = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
+      </ThemeProvider>,
+    );
+    const bigLines = stripAnsi(big.lastFrame() ?? "").split("\n");
+    expect(bigLines).toHaveLength(9);
+
+    const normalFallback = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={63} />
+      </ThemeProvider>,
+    );
+    const normalLines = stripAnsi(normalFallback.lastFrame() ?? "").split("\n");
+    expect(normalLines).toHaveLength(3);
+    expect(normalLines[2]).toContain("Neon");
+
+    const symbolFallback = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={39} />
+      </ThemeProvider>,
+    );
+    const symbolText = stripAnsi(symbolFallback.lastFrame() ?? "").trim();
+    expect(symbolText).toBe("Ne");
+  });
+
+  it("unknown modelId renders a safe fallback without throwing", () => {
+    const spec = resolveModelTileSpec("future-model-9");
+    expect(spec.small.top.length).toBeGreaterThan(0);
+    expect(spec.normal.symbol.length).toBeGreaterThan(0);
+
+    const { lastFrame } = render(
+      <ThemeProvider modelId="future-model-9" colorMode="truecolor">
+        <ModelArt modelId="future-model-9" state="idle" size="normal" />
+      </ThemeProvider>,
+    );
+    const lines = stripAnsi(lastFrame() ?? "").split("\n");
+    expect(lines).toHaveLength(3);
+  });
+
+  it("under colorMode=\"none\" (NO_COLOR=1), renders static output with no animation subscription", () => {
+    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const { lastFrame } = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ModelArt
+          modelId="gemini-4-neon"
+          effort="xhigh"
+          state="working"
+          size="big"
+          columns={64}
+          clock={clock}
+        />
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).not.toMatch(/\x1b\[/);
+    expect(clock.getSubscriberCount()).toBe(0);
+  });
+
+  it("during state=\"working\" with high/xhigh effort advances pulse frames, and clicking inside triggers a flicker burst", async () => {
+    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const working = render(
+      <ThemeProvider modelId="gemini-4-neon" effort="xhigh" colorMode="truecolor">
+        <ModelArt
+          modelId="gemini-4-neon"
+          effort="xhigh"
+          state="working"
+          size="big"
+          columns={64}
+          clock={clock}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(clock.getSubscriberCount()).toBe(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    });
+    expect(clock.getTick()).toBeGreaterThanOrEqual(2);
+    expect(new Set(working.frames).size).toBeGreaterThanOrEqual(2);
+    working.unmount();
+
+    // Idle state with mouseEnabled: no subscription until clicked inside bounds.
+    const idleClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const idleTty = await renderTty(
+      <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
+        <ModelArt
+          modelId="gemini-4-neon"
+          effort="high"
+          state="idle"
+          size="big"
+          columns={64}
+          mouseEnabled={true}
+          clock={idleClock}
+        />
+      </ThemeProvider>,
+      { columns: 80, rows: 15 },
+    );
+    cleanups.push(() => idleTty.unmount());
+
+    expect(idleClock.getSubscriberCount()).toBe(0);
+    await act(async () => {
+      // SGR left-click at (x=5, y=3) inside the 64x9 box at top-left.
+      idleTty.stdin.write("\x1b[<0;5;3M");
+    });
+    expect(idleClock.getSubscriberCount()).toBe(1);
   });
 });
