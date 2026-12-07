@@ -537,6 +537,7 @@ export function App({
       columns={columns}
       sessionsRows={Math.max(0, rows - bannerRows - (exitNotice ? 1 : 0))}
       mascotState={activeMascotState}
+      mouseEnabled={mouseEnabled}
       overlayBudgetRows={overlayBudgetRows}
       hasMessages={hasMessages}
       localConfig={localConfig}
@@ -615,6 +616,7 @@ export function App({
       accentColor={activeAccentColor}
       showMascot={showHeaderMascot}
       compact={compactHeader}
+      mouseEnabled={mouseEnabled}
     />
   );
 
@@ -645,6 +647,7 @@ export function App({
         <Welcome
           mascotState={activeMascotState}
           showMascot={mascotFitsWidth}
+          mouseEnabled={mouseEnabled}
         />
       )}
 

@@ -29,6 +29,7 @@ export interface SessionsOverlayProps {
   workspaceRoot: string;
   activeSessionId: string | null;
   mascotState: MascotState;
+  mouseEnabled?: boolean;
   columns: number;
   rows: number;
   focus?: "open" | "resume";
@@ -53,6 +54,7 @@ export function SessionsOverlay({
   workspaceRoot,
   activeSessionId,
   mascotState,
+  mouseEnabled,
   columns,
   rows,
   focus = "open",
@@ -253,6 +255,7 @@ export function SessionsOverlay({
       activeSessionId={activeSessionId}
       localMeta={localMeta}
       mascotState={mascotState}
+      mouseEnabled={mouseEnabled}
       columns={columns}
       rows={rows}
       quotaState={quotaState ?? null}

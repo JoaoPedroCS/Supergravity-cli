@@ -27,6 +27,8 @@ export interface SessionSwitcherProps {
   localMeta?: SessionLocalMetaMap;
   /** Mascot mood/animation state (defaults to `"idle"`). */
   mascotState?: MascotState;
+  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
+  mouseEnabled?: boolean;
   /** Optional terminal columns override (defaults to `useWindowSize().columns`). */
   columns?: number;
   /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
@@ -170,6 +172,7 @@ export function SessionSwitcher({
   activeSessionId,
   localMeta,
   mascotState = "idle",
+  mouseEnabled,
   columns,
   rows,
   quotaState,
@@ -408,7 +411,11 @@ export function SessionSwitcher({
           flexShrink={0}
           marginBottom={1}
         >
-          <Mascot state={mascotState} variant={mascotVariant} />
+          <Mascot
+            state={mascotState}
+            variant={mascotVariant}
+            mouseEnabled={mouseEnabled}
+          />
         </Box>
       ) : null}
 

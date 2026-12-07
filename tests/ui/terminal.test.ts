@@ -7,6 +7,7 @@ import {
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
+  extractSgrMouseClicks,
   installResizeClear,
   isSgrMouseSequence,
   parseSgrMouseWheel,
@@ -92,6 +93,21 @@ describe("SGR mouse reporting helpers (#45)", () => {
     expect(isSgrMouseSequence("[<0;10;5M")).toBe(true);
     expect(isSgrMouseSequence("[<64;10;5M")).toBe(true);
     expect(isSgrMouseSequence("abc")).toBe(false);
+  });
+
+  it("extracts SGR left-button clicks and ignores releases, wheel, right-click, and plain text", () => {
+    expect(extractSgrMouseClicks("\x1b[<0;12;5M")).toEqual([{ x: 12, y: 5 }]);
+    expect(extractSgrMouseClicks("\x1b[<0;12;5m")).toEqual([]);
+    expect(extractSgrMouseClicks("\x1b[<64;12;5M")).toEqual([]);
+    expect(extractSgrMouseClicks("\x1b[<65;12;5M")).toEqual([]);
+    expect(extractSgrMouseClicks("\x1b[<2;12;5M")).toEqual([]);
+    expect(extractSgrMouseClicks("hello world")).toEqual([]);
+    expect(
+      extractSgrMouseClicks("abc\x1b[<0;3;4M\x1b[<64;3;4M\x1b[<0;8;9M\x1b[<0;8;9m"),
+    ).toEqual([
+      { x: 3, y: 4 },
+      { x: 8, y: 9 },
+    ]);
   });
 });
 

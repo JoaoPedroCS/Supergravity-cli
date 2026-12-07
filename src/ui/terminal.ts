@@ -62,6 +62,31 @@ export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> 
   return events;
 }
 
+export interface MouseClick {
+  x: number;
+  y: number;
+}
+
+/**
+ * Extract all SGR left-button mouse press coordinates (`1`-based `x`, `y`)
+ * from a raw stdin chunk, ignoring wheel, drag, right/middle-click, release,
+ * and non-mouse bytes.
+ */
+export function extractSgrMouseClicks(chunk: string): MouseClick[] {
+  const clicks: MouseClick[] = [];
+  for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
+    if (match[4] !== "M") {
+      continue;
+    }
+    const button = Number(match[1]);
+    // Bits 6 (64 = wheel), 5 (32 = motion/drag), and 0..1 (3 = button) must be 0 for a left press.
+    if ((button & 99) === 0) {
+      clicks.push({ x: Number(match[2]), y: Number(match[3]) });
+    }
+  }
+  return clicks;
+}
+
 const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|Tabby|WarpTerminal|rio)$/i;
 
 /**

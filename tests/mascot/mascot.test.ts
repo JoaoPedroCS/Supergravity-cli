@@ -88,9 +88,39 @@ describe("MASCOT_SPRITES", () => {
     }
   });
 
-  it("uses the same frames for every state for now", () => {
-    for (const state of ALL_MASCOT_STATES) {
+  it("provides 4 distinct flowing-gas frames for working/thinking and 1 static frame for other states", () => {
+    expect(MASCOT_SPRITES.idle.full.truecolor).toHaveLength(1);
+    expect(MASCOT_SPRITES.idle.small.truecolor).toHaveLength(1);
+
+    for (const state of ["waiting_approval", "waiting_input", "done", "error"] as const) {
       expect(MASCOT_SPRITES[state]).toEqual(MASCOT_SPRITES.idle);
+    }
+
+    for (const state of ["working", "thinking"] as const) {
+      for (const mode of ["truecolor", "ansi256"] as const) {
+        const fullFrames = MASCOT_SPRITES[state].full[mode];
+        const smallFrames = MASCOT_SPRITES[state].small[mode];
+        expect(fullFrames).toHaveLength(4);
+        expect(smallFrames).toHaveLength(4);
+        expect(fullFrames[0]).toBe(MASCOT_SPRITES.idle.full[mode][0]);
+        expect(smallFrames[0]).toBe(MASCOT_SPRITES.idle.small[mode][0]);
+        expect(new Set(fullFrames).size).toBe(4);
+        expect(new Set(smallFrames).size).toBe(4);
+        for (const frame of fullFrames) {
+          const lines = frame.split("\n");
+          expect(lines).toHaveLength(24);
+          for (const line of lines) {
+            expect(Array.from(stripAnsi(line))).toHaveLength(34);
+          }
+        }
+        for (const frame of smallFrames) {
+          const lines = frame.split("\n");
+          expect(lines).toHaveLength(13);
+          for (const line of lines) {
+            expect(Array.from(stripAnsi(line))).toHaveLength(18);
+          }
+        }
+      }
     }
   });
 });

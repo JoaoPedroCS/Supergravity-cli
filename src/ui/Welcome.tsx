@@ -9,6 +9,8 @@ export interface WelcomeProps {
   mascotState: MascotState;
   /** Whether the terminal is wide enough for the mascot at all. */
   showMascot: boolean;
+  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
+  mouseEnabled?: boolean;
 }
 
 // Title + hint lines shown under the sprite.
@@ -18,7 +20,11 @@ const WELCOME_TEXT_ROWS = 3;
  * Welcome screen for a session without messages: the full 34×24 genie sprite
  * (when it fits) above a short hint. Fills the transcript area.
  */
-export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.Element {
+export function Welcome({
+  mascotState,
+  showMascot,
+  mouseEnabled,
+}: WelcomeProps): React.JSX.Element {
   const { accent } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
@@ -34,7 +40,13 @@ export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.El
       alignItems="center"
       justifyContent="center"
     >
-      {showMascot && spriteFits ? <Mascot state={mascotState} variant="full" /> : null}
+      {showMascot && spriteFits ? (
+        <Mascot
+          state={mascotState}
+          variant="full"
+          mouseEnabled={mouseEnabled}
+        />
+      ) : null}
       <Box marginTop={showMascot && spriteFits ? 1 : 0}>
         <Text bold color={accent}>
           Supergravity

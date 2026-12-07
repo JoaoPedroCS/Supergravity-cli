@@ -140,19 +140,95 @@ export function renderHalfBlocks(grid: PixelGrid, mode: ColorMode): string {
   return lines.join("\n");
 }
 
+function isGenieGasPixel(px: Pixel): px is Rgb {
+  return px !== null && px.b > px.r + 20 && px.b >= px.g;
+}
+
+/**
+ * Create a flowing-gas animation frame by horizontally rippling blue genie-gas
+ * pixels in the lower swirl & wisps while keeping face, eyes, sparkles, and
+ * golden lamp pixels crisp and unshifted. Phase 0 returns the original grid.
+ */
+function createFlowingGasFrame(grid: PixelGrid, phase: number): PixelGrid {
+  if (phase === 0) {
+    return grid;
+  }
+
+  const height = grid.length;
+  const width = grid[0]?.length ?? 0;
+  const startY = Math.floor(height * 0.37);
+  const endY = Math.floor(height * 0.78);
+  const next: PixelGrid = grid.map((row) => [...row]);
+
+  for (let y = startY; y <= endY && y < height; y++) {
+    const srcRow = grid[y]!;
+    const dstRow = next[y]!;
+    const dx = Math.round(
+      Math.sin((y - startY) * 0.65 + (phase * Math.PI) / 2),
+    );
+    if (dx === 0) {
+      continue;
+    }
+
+    // Clear original gas positions in this row before writing shifted positions.
+    for (let x = 0; x < width; x++) {
+      if (isGenieGasPixel(srcRow[x] ?? null)) {
+        dstRow[x] = null;
+      }
+    }
+
+    for (let x = 0; x < width; x++) {
+      const px = srcRow[x] ?? null;
+      if (!isGenieGasPixel(px)) {
+        continue;
+      }
+      const targetX = x + dx;
+      if (targetX < 0 || targetX >= width) {
+        continue;
+      }
+      // Never overwrite non-gas pixels (e.g. gold sparkles or lamp).
+      if (dstRow[targetX] === null) {
+        dstRow[targetX] = px;
+      } else if (dstRow[x] === null) {
+        dstRow[x] = px;
+      }
+    }
+  }
+
+  return next;
+}
+
+const ACTIVE_FRAME_COUNT = 4;
+
 function loadHalfBlockFrames(pngPath: string): {
   cols: number;
   rows: number;
-  frames: { truecolor: string[]; ansi256: string[] };
+  staticFrames: { truecolor: string[]; ansi256: string[] };
+  activeFrames: { truecolor: string[]; ansi256: string[] };
 } {
   const png = PNG.sync.read(fs.readFileSync(pngPath));
   const grid = readPixelGrid(png);
+  const frame0Truecolor = renderHalfBlocks(grid, "truecolor");
+  const frame0Ansi256 = renderHalfBlocks(grid, "ansi256");
+
+  const activeTruecolor = [frame0Truecolor];
+  const activeAnsi256 = [frame0Ansi256];
+  for (let phase = 1; phase < ACTIVE_FRAME_COUNT; phase++) {
+    const shifted = createFlowingGasFrame(grid, phase);
+    activeTruecolor.push(renderHalfBlocks(shifted, "truecolor"));
+    activeAnsi256.push(renderHalfBlocks(shifted, "ansi256"));
+  }
+
   return {
     cols: png.width,
     rows: Math.ceil(png.height / 2),
-    frames: {
-      truecolor: [renderHalfBlocks(grid, "truecolor")],
-      ansi256: [renderHalfBlocks(grid, "ansi256")],
+    staticFrames: {
+      truecolor: [frame0Truecolor],
+      ansi256: [frame0Ansi256],
+    },
+    activeFrames: {
+      truecolor: activeTruecolor,
+      ansi256: activeAnsi256,
     },
   };
 }
@@ -183,21 +259,26 @@ function generateSpritesFile(): void {
     `export const MASCOT_SMALL_COLS = ${small.cols};`,
     `export const MASCOT_SMALL_ROWS = ${small.rows};`,
     "",
-    `const FULL: MascotSpriteFrames = ${JSON.stringify(full.frames, null, 2)};`,
+    `const FULL_STATIC: MascotSpriteFrames = ${JSON.stringify(full.staticFrames, null, 2)};`,
     "",
-    `const SMALL: MascotSpriteFrames = ${JSON.stringify(small.frames, null, 2)};`,
+    `const SMALL_STATIC: MascotSpriteFrames = ${JSON.stringify(small.staticFrames, null, 2)};`,
     "",
-    "const SAME_FOR_ALL_STATES: MascotStateSprites = { full: FULL, small: SMALL };",
+    `const FULL_ACTIVE: MascotSpriteFrames = ${JSON.stringify(full.activeFrames, null, 2)};`,
     "",
-    "// For now every state uses the same frames.",
+    `const SMALL_ACTIVE: MascotSpriteFrames = ${JSON.stringify(small.activeFrames, null, 2)};`,
+    "",
+    "const STATIC_FRAMES: MascotStateSprites = { full: FULL_STATIC, small: SMALL_STATIC };",
+    "",
+    "export const MASCOT_ACTIVE_FRAMES: MascotStateSprites = { full: FULL_ACTIVE, small: SMALL_ACTIVE };",
+    "",
     "export const MASCOT_SPRITES: Record<MascotState, MascotStateSprites> = {",
-    "  idle: SAME_FOR_ALL_STATES,",
-    "  thinking: SAME_FOR_ALL_STATES,",
-    "  working: SAME_FOR_ALL_STATES,",
-    "  waiting_approval: SAME_FOR_ALL_STATES,",
-    "  waiting_input: SAME_FOR_ALL_STATES,",
-    "  done: SAME_FOR_ALL_STATES,",
-    "  error: SAME_FOR_ALL_STATES,",
+    "  idle: STATIC_FRAMES,",
+    "  thinking: MASCOT_ACTIVE_FRAMES,",
+    "  working: MASCOT_ACTIVE_FRAMES,",
+    "  waiting_approval: STATIC_FRAMES,",
+    "  waiting_input: STATIC_FRAMES,",
+    "  done: STATIC_FRAMES,",
+    "  error: STATIC_FRAMES,",
     "};",
     "",
   ].join("\n");

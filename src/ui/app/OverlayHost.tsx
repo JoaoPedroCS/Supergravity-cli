@@ -57,6 +57,7 @@ export interface OverlayHostProps {
   /** Rows given to the full-screen sessions overlay. */
   sessionsRows: number;
   mascotState: MascotState;
+  mouseEnabled?: boolean;
   /** Rows available to pickers and panels above the prompt. */
   overlayBudgetRows: number;
   hasMessages: boolean;
@@ -84,6 +85,7 @@ export function OverlayHost({
   columns,
   sessionsRows,
   mascotState,
+  mouseEnabled,
   overlayBudgetRows,
   hasMessages,
   localConfig,
@@ -108,6 +110,7 @@ export function OverlayHost({
           workspaceRoot={workspaceRoot}
           activeSessionId={session?.sessionId ?? null}
           mascotState={mascotState}
+          mouseEnabled={mouseEnabled}
           columns={columns}
           rows={sessionsRows}
           focus={overlay.focus}

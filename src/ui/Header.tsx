@@ -27,6 +27,8 @@ export interface HeaderProps {
   showMascot?: boolean;
   /** Render a compact 2-line text-only header when vertical space is tight. */
   compact?: boolean;
+  /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
+  mouseEnabled?: boolean;
 }
 
 const STATUS_META: Record<SessionStatus, { label: string; color?: string }> = {
@@ -97,6 +99,7 @@ export function Header({
   accentColor,
   showMascot = true,
   compact = false,
+  mouseEnabled,
 }: HeaderProps): React.JSX.Element {
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
@@ -162,7 +165,13 @@ export function Header({
       paddingX={1}
       gap={2}
     >
-      {showMascot ? <Mascot state={mapStatusToMascot(session.status)} variant="small" /> : null}
+      {showMascot ? (
+        <Mascot
+          state={mapStatusToMascot(session.status)}
+          variant="small"
+          mouseEnabled={mouseEnabled}
+        />
+      ) : null}
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
         <HeaderTitleRow
           displayTitle={displayTitle}
