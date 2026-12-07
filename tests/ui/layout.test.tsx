@@ -156,4 +156,41 @@ describe("StatusLine rotating hint (#43)", () => {
     expect(frame).toContain("Press Ctrl+C again to exit");
     expect(frame).not.toContain("← sessions");
   });
+
+  it("pins the checklist above the prompt, hides update_steps pills and keeps the footer at 24 rows", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        status: "working",
+        entries: makeLongEntries(10),
+        activeTurn: assistantEntry({
+          toolCalls: [
+            { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "in_progress", locations: [] },
+          ],
+          blocks: [{ kind: "tool_call", toolCallId: "u1" }],
+        }),
+        taskSteps: [
+          { title: "alpha", status: "done" },
+          { title: "beta", status: "in_progress" },
+          { title: "gamma", status: "pending" },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client: makeMockClient(), workspaceRoot: "/workspace/app" }),
+        { columns: 100, rows: 24 },
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+    expect(frame).toContain("1/3 steps · Working...");
+    expect(frame).toContain("● beta");
+    expect(frame).not.toContain("Run update_steps");
+  });
 });

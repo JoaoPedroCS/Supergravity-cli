@@ -29,6 +29,7 @@ import {
   unwrapSessionUpdate,
   updateLatestEntry,
 } from "./session-updates.js";
+import { freezeTaskSteps } from "./task-steps.js";
 
 export interface TurnCompletedEvent {
   ts: number;
@@ -122,6 +123,7 @@ export function createSessionState(
     availableCommands: [],
     entries: [],
     activeTurn: null,
+    taskSteps: null,
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
@@ -352,9 +354,9 @@ export class SessionStore {
     if (!session) {
       return;
     }
-    const next: SessionState = { ...session, ...metadata };
+    const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
     if (!options.replayed) {
-      next.entries = flushActiveTurn(session.entries, session.activeTurn);
+      next.entries = flushActiveTurn(next.entries, next.activeTurn);
       next.activeTurn = null;
       next.status = "idle";
     } else if (session.status === "error") {
@@ -372,7 +374,7 @@ export class SessionStore {
     if (!session) {
       return;
     }
-    this.commitSession(session, { ...session, entries: [], activeTurn: null });
+    this.commitSession(session, { ...session, entries: [], activeTurn: null, taskSteps: null });
   }
 
   setActiveSession(id: string): void {
@@ -404,10 +406,11 @@ export class SessionStore {
   }
 
   beginTurn(sessionId: string, userText: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
+    const current = this.sessions.get(sessionId);
+    if (!current) {
       return;
     }
+    const session = freezeTaskSteps(current);
 
     const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
     const userEntry: TranscriptEntry = {
@@ -457,10 +460,11 @@ export class SessionStore {
     stopReason?: string | null,
     usage?: TurnUsage | null,
   ): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
+    const current = this.sessions.get(sessionId);
+    if (!current) {
       return;
     }
+    const session = freezeTaskSteps(current);
 
     const activeTurn = session.activeTurn;
     const normalizedStopReason = normalizeStopReason(stopReason);
@@ -603,7 +607,8 @@ export class SessionStore {
         activeWasInterrupted = true;
       }
 
-      const flushed = flushActiveTurn(session.entries, session.activeTurn);
+      const frozen = freezeTaskSteps(session);
+      const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
       const noticeEntry: TranscriptEntry = {
         id: this.nextEntryId(),
         role: "system",
@@ -617,6 +622,7 @@ export class SessionStore {
         status: "interrupted",
         entries: [...flushed, noticeEntry],
         activeTurn: null,
+        taskSteps: null,
         pendingPermission: null,
       });
     }
@@ -656,12 +662,14 @@ export class SessionStore {
       return;
     }
 
-    const flushed = flushActiveTurn(session.entries, session.activeTurn);
+    const frozen = freezeTaskSteps(session);
+    const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
     this.commitSession(session, {
       ...session,
       status: "error",
       entries: flushed,
       activeTurn: null,
+      taskSteps: null,
       pendingPermission: null,
       errorMessage: message,
     });
@@ -713,7 +721,8 @@ export class SessionStore {
       prev.title !== next.title ||
       prevFirstPrompt !== nextFirstPrompt ||
       prev.cwd !== next.cwd ||
-      prev.status !== next.status;
+      prev.status !== next.status ||
+      prev.taskSteps !== next.taskSteps;
     if (badgeChanged) {
       this.invalidateBadges();
       this.scheduleBadgeEmit();

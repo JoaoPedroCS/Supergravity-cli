@@ -40,6 +40,7 @@ describe("SESSION_UPDATE_HANDLERS", () => {
       "available_commands_update",
       "config_option_update",
       "current_mode_update",
+      "plan",
       "session_info_update",
       "tool_call",
       "tool_call_update",

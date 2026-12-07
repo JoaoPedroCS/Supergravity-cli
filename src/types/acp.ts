@@ -127,7 +127,8 @@ export interface PendingPermission {
 export type TurnBlock =
   | { kind: "thought"; text: string }
   | { kind: "text"; text: string }
-  | { kind: "tool_call"; toolCallId: string };
+  | { kind: "tool_call"; toolCallId: string }
+  | { kind: "steps"; steps: TaskStep[] };
 
 export interface TranscriptEntry {
   id: string;
@@ -198,6 +199,8 @@ export interface SessionState {
   availableCommands: AvailableCommand[];
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
+  /** Live task checklist (agy `update_steps` / ACP `plan`); replaced on every update. */
+  taskSteps: TaskStep[] | null;
   pendingPermission: PendingPermission | null;
   turnUsage: TurnUsage | null;
   sessionUsage?: SessionUsageTotals;

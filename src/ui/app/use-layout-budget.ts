@@ -9,6 +9,8 @@ const BOTTOM_CHROME_ROWS_OVERLAY = BOTTOM_CHROME_ROWS - 1;
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Minimum rows reserved for overlay pickers before falling back to compact header. */
 const MIN_OVERLAY_ROWS = 9;
+/** Chat rows the activity dock never takes. */
+const DOCK_MIN_CHAT_ROWS = 3;
 /** Smallest scrollable details area the permission modal keeps. */
 const MIN_PERMISSION_DETAIL_ROWS = 3;
 
@@ -24,6 +26,8 @@ export interface LayoutBudgetInput {
   bannerRows: number;
   /** The header lives inside the chat scrollback instead of the fixed layout. */
   headerScrollsWithChat: boolean;
+  /** Rows the activity dock would like (0 when it has nothing to show). */
+  dockWantedRows?: number;
 }
 
 export interface LayoutBudget {
@@ -31,6 +35,8 @@ export interface LayoutBudget {
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
+  /** Rows the activity dock may use; 0 while a modal/overlay is open. */
+  dockMaxRows: number;
 }
 
 /**
@@ -46,6 +52,7 @@ export function useLayoutBudget({
   pendingPermission,
   bannerRows,
   headerScrollsWithChat,
+  dockWantedRows = 0,
 }: LayoutBudgetInput): LayoutBudget {
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
@@ -82,7 +89,19 @@ export function useLayoutBudget({
       (pendingPermission?.options.length ?? 0) -
       1,
   );
+  // The dock gives up rows first: never while a modal/overlay is open, and it
+  // leaves the header, prompt, footer and a few chat rows intact.
+  const dockMaxRows = hasOverlay
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          dockWantedRows,
+          rows - headerRows - bottomChromeRows - bannerRows - DOCK_MIN_CHAT_ROWS,
+        ),
+      );
   return {
+    dockMaxRows,
     compactHeader,
     showHeaderMascot,
     overlayBudgetRows,

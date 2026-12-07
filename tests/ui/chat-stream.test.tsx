@@ -902,4 +902,29 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("Plain");
     expect(frame).not.toContain("·");
   });
+
+  it("hides update_steps pills and renders a frozen checklist block", async () => {
+    const entry: TranscriptEntry = {
+      id: "t-steps",
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "completed", locations: [] },
+      ],
+      blocks: [
+        { kind: "tool_call", toolCallId: "u1" },
+        { kind: "steps", steps: [{ title: "one", status: "done" }, { title: "two", status: "done" }] },
+      ],
+    };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, { entries: [entry], activeTurn: null, hideTrailingChoices: false }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toContain("update_steps");
+    expect(frame).toContain("2/2 steps");
+    expect(frame).toContain("✓ one");
+  });
 });

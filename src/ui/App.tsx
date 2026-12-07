@@ -25,6 +25,7 @@ import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { Header } from "./Header.js";
+import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { ModeBar } from "./ModeBar.js";
 import { PermissionModal } from "./PermissionModal.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
@@ -418,6 +419,7 @@ export function App({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    dockMaxRows,
   } = useLayoutBudget({
     rows,
     hasMessages,
@@ -427,6 +429,7 @@ export function App({
     pendingPermission,
     bannerRows,
     headerScrollsWithChat,
+    dockWantedRows: activeSession ? activityDockRows(activeSession) : 0,
   });
 
   const activeMascotState = activeSession
@@ -590,6 +593,12 @@ export function App({
           onDismiss={actions.dismissAskQuestion}
         />
       ) : null}
+
+      <ActivityDock
+        session={activeSession}
+        maxRows={dockMaxRows}
+        {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+      />
 
       <PromptInput
         ref={promptInputRef}

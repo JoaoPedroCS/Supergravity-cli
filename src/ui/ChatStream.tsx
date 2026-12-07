@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
+import { TaskChecklist } from "./TaskChecklist.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import type {
   ToolCallRecord,
@@ -331,6 +332,10 @@ function relativeToolPath(p: string, workspaceRoot?: string): string {
   return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : p;
 }
 
+/** Tool calls shown in the activity dock / frozen checklist instead of as pills. */
+const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(["update_steps"]);
+const FROZEN_CHECKLIST_ROWS = 12;
+
 function ToolCallPill({
   toolCall,
   workspaceRoot,
@@ -475,9 +480,15 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
           node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} />,
         });
       }
+    } else if (block.kind === "steps") {
+      renderedBlocks.push({
+        key: `blk-steps-${i}`,
+        kind: "steps",
+        node: <TaskChecklist steps={block.steps} maxRows={FROZEN_CHECKLIST_ROWS} />,
+      });
     } else if (block.kind === "tool_call") {
       const tc = toolMap.get(block.toolCallId);
-      if (tc) {
+      if (tc && !HIDDEN_TOOL_NAMES.has(tc.name)) {
         renderedBlocks.push({
           key: `blk-tool-${tc.toolCallId}`,
           kind: "tool_call",
@@ -491,7 +502,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
   );
   for (const tc of entry.toolCalls) {
-    if (!placedToolCallIds.has(tc.toolCallId)) {
+    if (!placedToolCallIds.has(tc.toolCallId) && !HIDDEN_TOOL_NAMES.has(tc.name)) {
       renderedBlocks.push({
         key: `blk-tool-${tc.toolCallId}`,
         kind: "tool_call",

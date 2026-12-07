@@ -12,6 +12,7 @@ import type { MascotState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
+import { stepProgress } from "../../store/task-steps.js";
 import { SessionSwitcher } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
@@ -76,6 +77,13 @@ export function SessionsOverlay({
     getBadgesSnapshot,
     getBadgesSnapshot,
   );
+
+  const stepProgressMap: Record<string, { done: number; total: number }> = {};
+  for (const sess of store.listSessions()) {
+    if (sess.taskSteps && sess.taskSteps.length > 0) {
+      stepProgressMap[sess.sessionId] = stepProgress(sess.taskSteps);
+    }
+  }
 
   const subscribeLocalMeta = useCallback(
     (listener: () => void) => store.subscribeLocalMeta(listener),
@@ -241,6 +249,7 @@ export function SessionsOverlay({
   return (
     <SessionSwitcher
       badges={badges}
+      stepProgress={stepProgressMap}
       activeSessionId={activeSessionId}
       localMeta={localMeta}
       mascotState={mascotState}

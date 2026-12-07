@@ -32,6 +32,7 @@ describe("useLayoutBudget", () => {
       showHeaderMascot: false,
       overlayBudgetRows: 15,
       permissionDetailRows: 6,
+      dockMaxRows: 0,
     });
   });
 
@@ -41,6 +42,7 @@ describe("useLayoutBudget", () => {
       showHeaderMascot: true,
       overlayBudgetRows: 20,
       permissionDetailRows: 11,
+      dockMaxRows: 0,
     });
   });
 
@@ -82,6 +84,7 @@ describe("useLayoutBudget", () => {
       showHeaderMascot: false,
       overlayBudgetRows: 13,
       permissionDetailRows: 3,
+      dockMaxRows: 0,
     });
   });
 
@@ -93,5 +96,16 @@ describe("useLayoutBudget", () => {
       showHeaderMascot: true,
       overlayBudgetRows: 19,
     });
+  });
+
+  it("gives the dock rows only when no modal is open and keeps the footer", () => {
+    expect(useLayoutBudget(input({ rows: 24, dockWantedRows: 9 })).dockMaxRows).toBe(9);
+    expect(useLayoutBudget(input({ rows: 24, dockWantedRows: 30 })).dockMaxRows).toBeLessThan(24 - 5 - 3);
+    expect(useLayoutBudget(input({ rows: 12, dockWantedRows: 9 })).dockMaxRows).toBe(0);
+    expect(useLayoutBudget(input({ rows: 24, dockWantedRows: 9, hasOverlay: true })).dockMaxRows).toBe(0);
+    expect(
+      useLayoutBudget(input({ rows: 24, dockWantedRows: 9, hasOverlay: true, pendingPermission: PERMISSION }))
+        .dockMaxRows,
+    ).toBe(0);
   });
 });

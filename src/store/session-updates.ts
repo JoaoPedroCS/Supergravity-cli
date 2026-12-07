@@ -12,6 +12,7 @@ import type {
 import { parseSessionConfig, parseSingleConfigValue } from "../acp/session-config.js";
 import { isRecord } from "../util/guards.js";
 import { parseToolCall } from "./tool-call-model.js";
+import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
 export interface UpdateContext {
   nextEntryId(): string;
@@ -93,6 +94,9 @@ export function appendTurnBlock(
     }
     return [...list, next];
   }
+  if (next.kind === "steps") {
+    return [...list, next];
+  }
   const last = list[list.length - 1];
   if (last && last.kind === next.kind) {
     return [
@@ -148,7 +152,10 @@ function applyConfigOptionsUpdate(u: Record<string, unknown>): Partial<SessionMe
   return patch;
 }
 
-const userMessageChunk: SessionUpdateHandler = (session, u, ctx) => {
+const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
+  // A new user turn closes the previous assistant turn (replay): freeze its checklist.
+  const session =
+    rawSession.activeTurn?.role === "assistant" ? freezeTaskSteps(rawSession) : rawSession;
   if (!isRecord(u.content)) {
     return null;
   }
@@ -253,15 +260,33 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     session.status === "waiting_approval"
       ? "waiting_approval"
       : deriveInFlightStatus(toolCalls);
+  const steps = extractSteps(updatedRecord, u);
+  const taskSteps =
+    steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
   return {
     ...session,
     status,
     entries,
+    taskSteps,
     activeTurn: {
       ...turn,
       toolCalls,
       blocks: appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }),
     },
+  };
+};
+
+const planUpdate: SessionUpdateHandler = (session, u, ctx) => {
+  const steps = stepsFromPlanEntries(u.entries);
+  if (steps === null) {
+    return null;
+  }
+  const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
+  return {
+    ...session,
+    entries,
+    activeTurn: turn,
+    taskSteps: steps.length > 0 ? steps : null,
   };
 };
 
@@ -271,6 +296,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   agent_thought_chunk: agentChunk("thought"),
   tool_call: toolCall,
   tool_call_update: toolCall,
+  plan: planUpdate,
   available_commands_update: (session, u) => {
     const commands = normalizeAvailableCommands(u.availableCommands);
     return commands ? { ...session, availableCommands: commands } : null;
