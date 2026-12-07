@@ -60,7 +60,8 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-6--sessions-accou
 - One ACP session-config parser, `SESSION_UPDATE_HANDLERS` table, transcript `blocks` as the single ordered source.
 - `App.tsx` split into `src/ui/app/*` (single `Overlay`, slash handler table), shared `fitLayout`, per-tab `src/ui/settings/*`, bounded `runAgyCommand` and the `client.ts` split.
 - Final-review fixes: stats append after a truncated line, legacy import only on ENOENT, original spawn-error text restored (`a507276`, `fce60e2`).
-- Every `src` file is under 1000 lines. Details in [REFACTOR_PLAN.md](./REFACTOR_PLAN.md).
+- Every `src` file is under 1000 lines.
+- **Done, plan deleted.** Tasks R1–R13 all shipped; `REFACTOR_PLAN.md` was removed once complete. Read it with `git show 573cc22:docs/superpowers/plans/REFACTOR_PLAN.md`.
 
 ---
 
@@ -85,7 +86,7 @@ Everything not yet shipped is Batch 7. Items are grouped by the code they share,
 - Batch 7 is input and look. The theme comes last, so it is applied once across finished views instead of restyling them twice.
 
 **Existing plans:**
-- [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is done (prerequisite step, complete through `44cea35`).
+- Refactor R is done (prerequisite step, complete through `44cea35`; plan deleted, see [Refactor R](#refactor-r--behavior-preserving-restructuring-555bd7344cea35)).
 - Batch 7 gets its own plan when it starts.
 
 ## Batch 7 — Prompt, Commands & Visual Identity
