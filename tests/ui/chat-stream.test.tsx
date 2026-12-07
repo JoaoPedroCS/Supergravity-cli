@@ -35,6 +35,8 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
@@ -42,9 +44,7 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
 describe("stripTrailingNumberedChoices", () => {
   it("strips bracketed and numbered trailing choices while keeping the preamble", () => {
     const bracketed = "Which color do you prefer?\n\n- [1] Red\n- [2] Blue";
-    expect(stripTrailingNumberedChoices(bracketed)).toBe(
-      "Which color do you prefer?",
-    );
+    expect(stripTrailingNumberedChoices(bracketed)).toBe("Which color do you prefer?");
 
     const dotted = "Pick one:\n1. Alpha\n2. Beta\n";
     expect(stripTrailingNumberedChoices(dotted)).toBe("Pick one:");
@@ -60,7 +60,6 @@ describe("stripTrailingNumberedChoices", () => {
     const nonTrailing = "Steps:\n1. First step\n2. Second step\n\nAll done!";
     expect(stripTrailingNumberedChoices(nonTrailing)).toBe(nonTrailing);
   });
-
 });
 
 describe("ChatStream", () => {
@@ -83,12 +82,13 @@ describe("ChatStream", () => {
       },
     } as unknown as TranscriptEntry;
     const entries = [historical];
-    const turn = (text: string): TranscriptEntry => (assistantEntry({
-      id: "e2",
-      role: "assistant",
-      text,
-      toolCalls: [],
-    }));
+    const turn = (text: string): TranscriptEntry =>
+      assistantEntry({
+        id: "e2",
+        role: "assistant",
+        text,
+        toolCalls: [],
+      });
     const el = (text: string) =>
       React.createElement(ChatStream, {
         entries,
@@ -214,7 +214,12 @@ describe("ChatStream", () => {
     expect(frame).toMatch(/↓ \d+ more lines/);
 
     // New streamed content does not yank a scrolled-up view.
-    const streaming: TranscriptEntry = assistantEntry({ id: "a1", role: "assistant", text: "streamed reply", toolCalls: [] });
+    const streaming: TranscriptEntry = assistantEntry({
+      id: "a1",
+      role: "assistant",
+      text: "streamed reply",
+      toolCalls: [],
+    });
     await act(async () => {
       instance.rerender(view(streaming));
       await tick();
@@ -233,7 +238,14 @@ describe("ChatStream", () => {
     expect(frame).not.toMatch(/more lines/);
 
     await act(async () => {
-      instance.rerender(view(assistantEntry({ id: "a1", text: "streamed reply\nline two\nline three" })));
+      instance.rerender(
+        view(
+          assistantEntry({
+            id: "a1",
+            text: "streamed reply\nline two\nline three",
+          }),
+        ),
+      );
       await tick();
     });
     expect(instance.lastFrame() ?? "").toContain("line three");
@@ -246,6 +258,7 @@ describe("ChatStream", () => {
       text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
       toolCalls: [
         {
+          locations: [],
           toolCallId: "tc-ask",
           name: "ask_question",
           title: "Ask question",
@@ -296,6 +309,7 @@ describe("ChatStream", () => {
       text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
       toolCalls: [
         {
+          locations: [],
           toolCallId: "tc-ask",
           name: "ask_question",
           title: "Ask question",
@@ -320,6 +334,7 @@ describe("ChatStream", () => {
       ...pendingEntry,
       toolCalls: [
         {
+          locations: [],
           toolCallId: "tc-ask",
           name: "ask_question",
           title: "Ask question",
@@ -363,6 +378,8 @@ describe("ChatStream", () => {
       pendingPermission: null,
       turnUsage: null,
       contextUsage: null,
+      additionalDirectories: [],
+      taskSteps: null,
     });
     store.setActiveSession("s-order");
     store.beginTurn("s-order", "Check files");
@@ -581,7 +598,13 @@ describe("ToolCallPill rich lines", () => {
     toolCalls: TranscriptEntry["toolCalls"],
     workspaceRoot?: string,
   ): Promise<string> {
-    const entry: TranscriptEntry = { id: "t-rich", role: "assistant", text: "", blocks: [], toolCalls };
+    const entry: TranscriptEntry = {
+      id: "t-rich",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls,
+    };
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -614,7 +637,15 @@ describe("ToolCallPill rich lines", () => {
 
   it("shows a red failure marker for a non-zero exit code", async () => {
     const frame = await frameFor([
-      { toolCallId: "r2", name: "run_command", title: "false", status: "completed", kind: "execute", locations: [], exitCode: 2 },
+      {
+        toolCallId: "r2",
+        name: "run_command",
+        title: "false",
+        status: "completed",
+        kind: "execute",
+        locations: [],
+        exitCode: 2,
+      },
     ]);
     expect(frame).toContain("✗ exit 2");
   });
@@ -645,17 +676,34 @@ describe("ToolCallPill rich lines", () => {
       role: "assistant",
       text: "",
       toolCalls: [
-        { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "completed", locations: [], rawInput: { steps: [{ title: "one", status: "done" }] } },
+        {
+          toolCallId: "u1",
+          name: "update_steps",
+          title: "Run update_steps",
+          status: "completed",
+          locations: [],
+          rawInput: { steps: [{ title: "one", status: "done" }] },
+        },
       ],
       blocks: [
         { kind: "tool_call", toolCallId: "u1" },
-        { kind: "steps", steps: [{ title: "one", status: "done" }, { title: "two", status: "done" }] },
+        {
+          kind: "steps",
+          steps: [
+            { title: "one", status: "done" },
+            { title: "two", status: "done" },
+          ],
+        },
       ],
     };
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
-        React.createElement(ChatStream, { entries: [entry], activeTurn: null, hideTrailingChoices: false }),
+        React.createElement(ChatStream, {
+          entries: [entry],
+          activeTurn: null,
+          hideTrailingChoices: false,
+        }),
       );
     });
     const frame = instance.lastFrame() ?? "";
@@ -699,16 +747,25 @@ describe("focused / detailed chat view and file icons", () => {
   }
 
   it("focused hides thought text of a finished turn; detailed shows it", async () => {
-    const focused = await frame({ entries: [thoughtEntry], chatDetail: "focused" });
+    const focused = await frame({
+      entries: [thoughtEntry],
+      chatDetail: "focused",
+    });
     expect(focused).not.toContain("secret reasoning");
     expect(focused).not.toContain("Thinking");
     expect(focused).toContain("final answer");
-    const detailed = await frame({ entries: [thoughtEntry], chatDetail: "detailed" });
+    const detailed = await frame({
+      entries: [thoughtEntry],
+      chatDetail: "detailed",
+    });
     expect(detailed).toContain("secret reasoning");
   });
 
   it("focused shows one dim Thinking line while the turn runs", async () => {
-    const out = await frame({ activeTurn: { ...thoughtEntry, text: "" }, chatDetail: "focused" });
+    const out = await frame({
+      activeTurn: { ...thoughtEntry, text: "" },
+      chatDetail: "focused",
+    });
     expect(out).toContain("✻ Thinking…");
     expect(out).not.toContain("secret reasoning");
   });
@@ -729,7 +786,13 @@ describe("focused / detailed chat view and file icons", () => {
   };
 
   it("detailed shows raw command and first 3 output lines; focused is one line", async () => {
-    const entry: TranscriptEntry = { id: "t-e", role: "assistant", text: "", blocks: [], toolCalls: [execCall] };
+    const entry: TranscriptEntry = {
+      id: "t-e",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [execCall],
+    };
     const detailed = await frame({ entries: [entry], chatDetail: "detailed" });
     const stripAnsiDetailed = detailed.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
     expect(stripAnsiDetailed).toContain("ls -la");
@@ -740,7 +803,6 @@ describe("focused / detailed chat view and file icons", () => {
     expect(focused).toContain("List files");
     expect(focused).not.toContain("ls -la");
   });
-
 });
 
 describe("ChatStream user message accent bar", () => {
@@ -783,7 +845,6 @@ describe("ChatStream user message accent bar", () => {
             hyperlinksEnabled: false,
           }),
         ),
-        { columns: 30, rows: 30 },
       );
     });
 
@@ -803,6 +864,4 @@ describe("ChatStream user message accent bar", () => {
     expect(joined).toContain("thirty");
     expect(joined).toContain("columns");
   });
-
 });
-

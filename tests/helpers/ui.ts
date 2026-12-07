@@ -101,7 +101,7 @@ export async function renderTty(
     setRawMode: () => stdin,
     ref: () => stdin,
     unref: () => stdin,
-  }) as PassThrough & NodeJS.ReadStream;
+  }) as unknown as PassThrough & NodeJS.ReadStream;
 
   let instance!: ReturnType<typeof inkRender>;
   await act(async () => {

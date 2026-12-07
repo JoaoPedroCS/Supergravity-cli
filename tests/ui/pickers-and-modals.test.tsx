@@ -19,9 +19,7 @@ import {
 } from "../../src/ui/SettingsModal.js";
 
 // ---- permission-modal ----
-function makePermission(
-  overrides: Partial<PendingPermission> = {},
-): PendingPermission {
+function makePermission(overrides: Partial<PendingPermission> = {}): PendingPermission {
   return {
     sessionId: "sess-1",
     toolCallId: "tc-1",
@@ -32,7 +30,11 @@ function makePermission(
       { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
       { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
       { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
-      { optionId: "reject_always", name: "Reject always", kind: "reject_always" },
+      {
+        optionId: "reject_always",
+        name: "Reject always",
+        kind: "reject_always",
+      },
     ],
     ...overrides,
   };
@@ -135,7 +137,10 @@ describe("PermissionModal narrow width", () => {
 
   it("counts wrapped title rows at narrow columns without truncating", async () => {
     const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
-    const shortPerm = makePermission({ title: "Run command", rawInput: undefined });
+    const shortPerm = makePermission({
+      title: "Run command",
+      rawInput: undefined,
+    });
     const longTitle = "Run ".repeat(25).trim();
     expect(longTitle.length).toBeGreaterThanOrEqual(99);
     const longPerm = makePermission({ title: longTitle, rawInput: undefined });
@@ -376,7 +381,11 @@ function modelSession(overrides: Partial<SessionState> = {}): SessionState {
       { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
       { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
       { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-      { modelId: "custom-model", name: "Custom Model", description: "Custom fallback desc" },
+      {
+        modelId: "custom-model",
+        name: "Custom Model",
+        description: "Custom fallback desc",
+      },
       { modelId: "bare-model", name: "Bare Model" },
     ],
     modeId: "default",
@@ -400,12 +409,13 @@ function modelSession(overrides: Partial<SessionState> = {}): SessionState {
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
 
 describe("ModelPicker", () => {
-
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -413,7 +423,10 @@ describe("ModelPicker", () => {
   });
 
   it("immediately selects a different model on empty session (hasHistory: false) without confirmation", async () => {
-    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "high",
+    });
     const onSelect = vi.fn();
     const onClose = vi.fn();
 
@@ -446,7 +459,10 @@ describe("ModelPicker", () => {
   });
 
   it("shows mid-session confirmation when switching to a different model with history, supports n/Esc back and Enter/y confirm", async () => {
-    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "high",
+    });
     const onSelect = vi.fn();
     const onClose = vi.fn();
 
@@ -513,7 +529,10 @@ describe("ModelPicker", () => {
   });
 
   it("immediately calls onSelect without confirmation when changing only effort on the current model even with history", async () => {
-    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "medium" });
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+    });
     const onSelect = vi.fn();
 
     let instance!: ReturnType<typeof render>;
@@ -545,9 +564,15 @@ describe("ModelPicker", () => {
       modelId: "gemini-4-neon",
       availableModels: [
         { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        {
+          modelId: "gemini-pro-orchestrator-neon",
+          name: "Orchestrator (Neon)",
+        },
         { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+        {
+          modelId: "gemini-pro-orchestrator-argon",
+          name: "Orchestrator (Argon)",
+        },
       ],
     });
     const onSelect = vi.fn();
@@ -639,9 +664,15 @@ describe("ModelPicker", () => {
       modelId: "gemini-4-neon",
       availableModels: [
         { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        {
+          modelId: "gemini-pro-orchestrator-neon",
+          name: "Orchestrator (Neon)",
+        },
         { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+        {
+          modelId: "gemini-pro-orchestrator-argon",
+          name: "Orchestrator (Argon)",
+        },
       ],
     });
     const onSelect = vi.fn();
@@ -713,7 +744,6 @@ describe("ModelPicker", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith("gemini-pro-orchestrator", undefined);
   });
-
 });
 
 // ---- effort-picker ----
@@ -744,6 +774,8 @@ function effortSession(overrides: Partial<SessionState> = {}): SessionState {
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
@@ -762,9 +794,7 @@ describe("EffortPicker", () => {
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
-      instance = render(
-        React.createElement(EffortPicker, { session, onSelect, onClose }),
-      );
+      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
     });
 
     await act(async () => {
@@ -786,9 +816,7 @@ describe("EffortPicker", () => {
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
-      instance = render(
-        React.createElement(EffortPicker, { session, onSelect, onClose }),
-      );
+      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
     });
 
     await act(async () => {
@@ -820,9 +848,7 @@ describe("EffortPicker", () => {
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
-      instance = render(
-        React.createElement(EffortPicker, { session, onSelect, onClose }),
-      );
+      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
     });
 
     expect(instance.lastFrame() ?? "").toContain(
@@ -890,7 +916,10 @@ describe("EffortPicker", () => {
       })),
     ];
 
-    const session = effortSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const session = effortSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "high",
+    });
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -918,7 +947,6 @@ describe("EffortPicker", () => {
     });
     expect(instance.lastFrame() ?? "").not.toContain("vs medium");
   });
-
 });
 
 // ---- config-picker ----
@@ -961,6 +989,8 @@ function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
@@ -1040,7 +1070,6 @@ describe("ConfigPicker", () => {
     expect(onSelectColor).toHaveBeenCalledWith("yellow");
     expect(onSelectConfig).not.toHaveBeenCalled();
   });
-
 });
 
 // ---- settings-modal ----
@@ -1081,6 +1110,8 @@ function settingsSession(overrides: Partial<SessionState> = {}): SessionState {
       totalTokens: 3150,
     },
     contextUsage: { used: 300_000, size: 1_048_576 },
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
@@ -1186,6 +1217,8 @@ function makeStatsTurns(): TurnStatRecord[] {
 
 function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalProps {
   const defaultConfig: LocalConfig = {
+    fileIcons: "unicode",
+    chatDetail: "detailed",
     quotaEnabled: true,
     stickyHeader: true,
   };
@@ -1278,7 +1311,13 @@ describe("<SettingsModal />", () => {
   it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {
     const props = makeProps({
       initialTab: "config",
-      localConfig: { quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" },
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        quotaEnabled: true,
+        stickyHeader: true,
+        autoCompactOverride: "600K",
+      },
     });
 
     let instance!: ReturnType<typeof render>;
@@ -1349,6 +1388,8 @@ describe("<SettingsModal />", () => {
     const props = makeProps({
       initialTab: "config",
       localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
         defaultEffort: "low",
@@ -1391,7 +1432,12 @@ describe("<SettingsModal />", () => {
       instance.rerender(
         React.createElement(SettingsModal, {
           ...props,
-          localConfig: { quotaEnabled: false, stickyHeader: false },
+          localConfig: {
+            quotaEnabled: false,
+            stickyHeader: false,
+            fileIcons: "unicode",
+            chatDetail: "detailed",
+          },
         }),
       );
     });
@@ -1403,7 +1449,12 @@ describe("<SettingsModal />", () => {
     const onClose = vi.fn();
     const props = makeProps({
       initialTab: "config",
-      localConfig: { quotaEnabled: true, stickyHeader: true },
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        quotaEnabled: true,
+        stickyHeader: true,
+      },
       onChangeAutoCompactOverride,
       onClose,
     });
@@ -1507,6 +1558,8 @@ describe("<SettingsModal />", () => {
     const props = makeProps({
       initialTab: "usage",
       localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
         quotaEnabled: true,
         stickyHeader: true,
         autoCompactOverride: "600K",
@@ -1596,7 +1649,7 @@ describe("<SettingsModal />", () => {
         });
         let inst!: ReturnType<typeof render>;
         await act(async () => {
-          inst = render(React.createElement(SettingsModal, props), { columns: 80 });
+          inst = render(React.createElement(SettingsModal, props));
         });
         const frame = inst.lastFrame() ?? "";
         const lines = frame.split("\n");
@@ -1607,5 +1660,4 @@ describe("<SettingsModal />", () => {
       }
     }
   });
-
 });

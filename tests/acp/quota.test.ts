@@ -13,7 +13,7 @@ import {
   type QuotaProbeResult,
 } from "../../src/acp/quota.js";
 import { formatStatusLineQuota } from "../../src/ui/quota-format.js";
-import type { LocalConfigStore } from "../../src/store/local-config.js";
+import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
 
 const fixture = fs.readFileSync(
   path.join(import.meta.dirname, "../fixtures/agy-usage-sample.json"),
@@ -53,14 +53,45 @@ function fakeSpawn() {
   return { children, calls, spawnImpl };
 }
 
+const cfg = (quotaEnabled: boolean): LocalConfig => ({
+  quotaEnabled,
+  stickyHeader: true,
+  fileIcons: "unicode",
+  chatDetail: "detailed",
+});
+
+/** A config store whose only meaningful operations are get and setQuotaEnabled. */
+function quotaStore(
+  get: () => LocalConfig,
+  setQuotaEnabled: (enabled: boolean) => LocalConfig,
+): LocalConfigStore {
+  return {
+    get,
+    setQuotaEnabled,
+    setDefaultEffort: get,
+    setStickyHeader: get,
+    setFileIcons: get,
+    setChatDetail: get,
+    setAutoCompactOverride: get,
+  };
+}
+
 describe("parseAgyUsageOutput", () => {
   it("inverts remaining into used percent and normalizes epoch resets", () => {
     const snap = parseAgyUsageOutput(fixture, 123)!;
     expect(snap.fetchedAt).toBe(123);
     expect(snap.groups.map((g) => g.name)).toEqual(["Gemini Models", "Claude and GPT models"]);
     const by = Object.fromEntries(snap.groups.flatMap((g) => g.buckets).map((b) => [b.id, b]));
-    expect(by["gemini-weekly"]).toMatchObject({ usedPercent: 1, resetTime: "2026-12-13T18:03:01Z", window: "weekly" });
-    expect(by["gemini-5h"]).toMatchObject({ usedPercent: 2, resetTime: "2026-12-06T23:03:01Z", window: "5h" });
+    expect(by["gemini-weekly"]).toMatchObject({
+      usedPercent: 1,
+      resetTime: "2026-12-13T18:03:01Z",
+      window: "weekly",
+    });
+    expect(by["gemini-5h"]).toMatchObject({
+      usedPercent: 2,
+      resetTime: "2026-12-06T23:03:01Z",
+      window: "5h",
+    });
     expect(by["3p-weekly"]).toMatchObject({ usedPercent: 0, resetTime: null });
     expect(by["3p-5h"]).toMatchObject({ usedPercent: 0, resetTime: null });
   });
@@ -70,7 +101,12 @@ describe("parseAgyUsageOutput", () => {
     expect(parseAgyUsageOutput("not json")).toBeNull();
     expect(parseAgyUsageOutput(usage([ok], { status: "ERROR" }))).toBeNull();
     expect(
-      parseAgyUsageOutput(JSON.stringify({ status: "SUCCESS", command: { name: "x", data: { groups: [] } } })),
+      parseAgyUsageOutput(
+        JSON.stringify({
+          status: "SUCCESS",
+          command: { name: "x", data: { groups: [] } },
+        }),
+      ),
     ).toBeNull();
     expect(parseAgyUsageOutput(JSON.stringify({ status: "SUCCESS" }))).toBeNull();
     expect(parseAgyUsageOutput(usage([]))).toBeNull();
@@ -87,8 +123,17 @@ describe("parseAgyUsageOutput", () => {
       ]),
     )!;
     const [a, b] = snap.groups[0]!.buckets;
-    expect(a).toMatchObject({ usedPercent: 100, usedFraction: 1, window: "5h", name: "N" });
-    expect(b).toMatchObject({ usedPercent: 0, usedFraction: 0, window: "weekly" });
+    expect(a).toMatchObject({
+      usedPercent: 100,
+      usedFraction: 1,
+      window: "5h",
+      name: "N",
+    });
+    expect(b).toMatchObject({
+      usedPercent: 0,
+      usedFraction: 0,
+      window: "weekly",
+    });
   });
 });
 
@@ -127,7 +172,10 @@ describe("probeAgyQuota", () => {
 
   it("short-circuits too_old by version without spawning", async () => {
     const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl, agyVersion: "1.5.20" });
+    const { promise } = probeAgyQuota({
+      spawnImpl: f.spawnImpl,
+      agyVersion: "1.5.20",
+    });
     expect(await promise).toEqual({ ok: false, error: "too_old" });
     expect(f.calls).toHaveLength(0);
   });
@@ -166,7 +214,6 @@ describe("probeAgyQuota", () => {
     f.children[1]!.exit(0);
     expect(await p2.promise).toEqual({ ok: false, error: "error" });
   });
-
 });
 
 describe("QuotaManager", () => {
@@ -174,7 +221,10 @@ describe("QuotaManager", () => {
   let clock = 0;
   let enabled = true;
   let store: LocalConfigStore;
-  let pending: { resolve: (r: QuotaProbeResult) => void; abort: ReturnType<typeof vi.fn> }[];
+  let pending: {
+    resolve: (r: QuotaProbeResult) => void;
+    abort: ReturnType<typeof vi.fn>;
+  }[];
   let probe: any;
 
   const make = () => new QuotaManager({ configStore: store, probe, now: () => clock });
@@ -184,13 +234,13 @@ describe("QuotaManager", () => {
     clock = 1_000_000;
     enabled = true;
     pending = [];
-    store = {
-      get: () => ({ quotaEnabled: enabled }),
-      setQuotaEnabled: vi.fn((v: boolean) => {
+    store = quotaStore(
+      () => cfg(enabled),
+      vi.fn((v: boolean) => {
         enabled = v;
-        return { quotaEnabled: v };
+        return cfg(v);
       }),
-    };
+    );
     probe = vi.fn(() => {
       let resolve!: (r: QuotaProbeResult) => void;
       const promise = new Promise<QuotaProbeResult>((r) => (resolve = r));
@@ -380,7 +430,10 @@ describe("quota cache", () => {
       JSON.stringify({
         fetchedAt: 1,
         groups: [
-          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: "NaN" }] },
+          {
+            name: "G",
+            buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: "NaN" }],
+          },
         ],
       }),
     ],
@@ -389,7 +442,10 @@ describe("quota cache", () => {
       JSON.stringify({
         fetchedAt: 1,
         groups: [
-          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: 140 }] },
+          {
+            name: "G",
+            buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: 140 }],
+          },
         ],
       }),
     ],
@@ -405,7 +461,10 @@ describe("quota cache", () => {
       JSON.stringify({
         fetchedAt: 1,
         groups: [
-          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], remainingFraction: 1.5 }] },
+          {
+            name: "G",
+            buckets: [{ ...valid.groups[0]!.buckets[0], remainingFraction: 1.5 }],
+          },
         ],
       }),
     ],
@@ -414,7 +473,10 @@ describe("quota cache", () => {
       JSON.stringify({
         fetchedAt: 1,
         groups: [
-          { name: "G", buckets: [{ ...valid.groups[0]!.buckets[0], usedFraction: -0.1 }] },
+          {
+            name: "G",
+            buckets: [{ ...valid.groups[0]!.buckets[0], usedFraction: -0.1 }],
+          },
         ],
       }),
     ],
@@ -428,13 +490,14 @@ describe("quota cache", () => {
 
   describe("QuotaManager integration", () => {
     let enabled = true;
-    const store = (): LocalConfigStore => ({
-      get: () => ({ quotaEnabled: enabled }),
-      setQuotaEnabled: (v: boolean) => {
-        enabled = v;
-        return { quotaEnabled: v };
-      },
-    });
+    const store = (): LocalConfigStore =>
+      quotaStore(
+        () => cfg(enabled),
+        (v: boolean) => {
+          enabled = v;
+          return cfg(v);
+        },
+      );
     beforeEach(() => {
       enabled = true;
     });
@@ -458,7 +521,11 @@ describe("quota cache", () => {
       saveCachedQuotaSnapshot(valid, file);
       enabled = false;
       const probe = vi.fn();
-      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe });
+      const m = new QuotaManager({
+        configStore: store(),
+        cacheFilePath: file,
+        probe,
+      });
       m.start();
       expect(probe).not.toHaveBeenCalled();
       expect(m.getState().snapshot).toBeNull();
@@ -469,7 +536,9 @@ describe("quota cache", () => {
       const now = valid.fetchedAt + 10 * 60 * 1000 + 1;
       saveCachedQuotaSnapshot(valid, file);
       const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
-      expect(formatStatusLineQuota(m.getState(), { now })).toMatchObject({ dim: true });
+      expect(formatStatusLineQuota(m.getState(), { now })).toMatchObject({
+        dim: true,
+      });
       expect(formatStatusLineQuota(m.getState(), { now: valid.fetchedAt + 1000 })).toMatchObject({
         dim: false,
       });
@@ -486,10 +555,17 @@ describe("quota cache", () => {
 
     it("persists a successful probe snapshot", async () => {
       const probe = vi.fn(() => ({
-        promise: Promise.resolve<QuotaProbeResult>({ ok: true, snapshot: valid }),
+        promise: Promise.resolve<QuotaProbeResult>({
+          ok: true,
+          snapshot: valid,
+        }),
         abort: vi.fn(),
       }));
-      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe });
+      const m = new QuotaManager({
+        configStore: store(),
+        cacheFilePath: file,
+        probe,
+      });
       await m.refresh({ force: true });
       expect(loadCachedQuotaSnapshot(file)).toEqual(valid);
       m.dispose();
@@ -499,10 +575,17 @@ describe("quota cache", () => {
       fs.writeFileSync(path.join(dir, "blocker"), "x");
       const blocked = path.join(dir, "blocker", "quota-cache.json");
       const probe = vi.fn(() => ({
-        promise: Promise.resolve<QuotaProbeResult>({ ok: true, snapshot: valid }),
+        promise: Promise.resolve<QuotaProbeResult>({
+          ok: true,
+          snapshot: valid,
+        }),
         abort: vi.fn(),
       }));
-      const m = new QuotaManager({ configStore: store(), cacheFilePath: blocked, probe });
+      const m = new QuotaManager({
+        configStore: store(),
+        cacheFilePath: blocked,
+        probe,
+      });
       await m.refresh({ force: true });
       expect(m.getState().snapshot).toEqual(valid);
       m.dispose();

@@ -11,11 +11,7 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
 import { App, type AppProps } from "../../src/ui/App.js";
-import {
-  createConnectedClient,
-  FakeAgyServer,
-  type FakeAgyHandlers,
-} from "../helpers/fake-agy.js";
+import { createConnectedClient, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
@@ -67,7 +63,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           workspaceRoot: "/workspace/app",
           ...appOverrides,
         }),
-        { columns: 100, rows: 32 },
       );
     });
     return { server, store, client, sessionId, instance };
@@ -105,7 +100,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           if (text.startsWith("/compact")) {
             child.notify("session/update", {
               sessionId: msg.params?.sessionId,
-              update: { sessionUpdate: "usage_update", used: 60_000, size: 1_048_576 },
+              update: {
+                sessionUpdate: "usage_update",
+                used: 60_000,
+                size: 1_048_576,
+              },
             });
           }
           child.respond(msg.id!, { stopReason: "end_turn" });
@@ -114,7 +113,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       {
         workspaceRoot: workspace,
         launchAutoCompact: parseAutoCompactOverride("600K"),
-        readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+        readClipboardImage: async () => ({
+          data: "QUFB",
+          mimeType: "image/png",
+        }),
       },
     );
 
@@ -172,7 +174,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     fs.writeFileSync(path.join(workspace, "AGENTS.md"), "# Existing\n");
     await typeAndSubmit(instance, "/init");
-    expect(instance.lastFrame() ?? "").toContain("AGENTS.md already exists. Update it with /init? y/N");
+    expect(instance.lastFrame() ?? "").toContain(
+      "AGENTS.md already exists. Update it with /init? y/N",
+    );
     await writeKeys(instance, ["n"]);
     expect(server.prompts).toHaveLength(5);
     await typeAndSubmit(instance, "/init");
@@ -209,7 +213,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         else child.respond(msg.id!, { stopReason: "cancelled" });
       },
     });
-    store.applySessionUpdate(sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
+    store.applySessionUpdate(sessionId!, {
+      sessionUpdate: "usage_update",
+      used: 300_000,
+      size: 1_048_576,
+    });
 
     await typeAndSubmit(instance, "/compact");
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
@@ -240,15 +248,26 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       onSessionList: (msg, child) => {
         child.respond(msg.id!, {
           sessions: [
-            { sessionId: "past-in", cwd: "/workspace/app/sub", title: "In-workspace" },
-            { sessionId: "past-out", cwd: "/workspace/other", title: "Other project" },
+            {
+              sessionId: "past-in",
+              cwd: "/workspace/app/sub",
+              title: "In-workspace",
+            },
+            {
+              sessionId: "past-out",
+              cwd: "/workspace/other",
+              title: "Other project",
+            },
           ],
         });
       },
       onSessionLoad: (msg, child) => {
         child.notify("session/update", {
           sessionId: msg.params?.sessionId,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Past reply" } },
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Past reply" },
+          },
         });
         child.respond(msg.id!, {});
       },
@@ -265,7 +284,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         activeTurnIds.set(sid, msg.id!);
         child.notify("session/update", {
           sessionId: sid,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `stream:${sid}` } },
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `stream:${sid}` },
+          },
         });
         if (!msg.params?.prompt || JSON.stringify(msg.params.prompt).includes("explain")) {
           child.respond(msg.id!, { stopReason: "end_turn" });
@@ -291,7 +313,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // Clear slash draft (Ctrl+C never clears a draft under an overlay) and submit a real
     // prompt from the Agents view: createSession -> setModel -> sendPrompt
-    await writeKeys(instance, Array.from({ length: "/model".length }, () => "\u007f"));
+    await writeKeys(
+      instance,
+      Array.from({ length: "/model".length }, () => "\u007f"),
+    );
     server.requests.length = 0;
     await typeAndSubmit(instance, "explain parallel");
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
@@ -349,7 +374,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           child.requestClient("perm-1", "session/request_permission", {
             sessionId: msg.params?.sessionId,
             toolCall: { toolCallId: "tc-1", title: "Run shell", name: "bash" },
-            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+            options: [
+              {
+                optionId: "allow_once",
+                name: "Allow once",
+                kind: "allow_once",
+              },
+            ],
           });
           return;
         }
@@ -362,12 +393,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
               name: "ask_question",
               title: "Ask",
               status: "pending",
-              args: { questions: [{ question: "Color?", options: ["Red", "Blue"] }] },
+              args: {
+                questions: [{ question: "Color?", options: ["Red", "Blue"] }],
+              },
             },
           });
           child.notify("session/update", {
             sessionId: msg.params?.sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Color?\n- [1] Red\n- [2] Blue" } },
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Color?\n- [1] Red\n- [2] Blue" },
+            },
           });
         }
         child.respond(msg.id!, { stopReason: "end_turn" });
@@ -439,7 +475,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
       {
         localConfigStore: cfgStore,
-        readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+        readClipboardImage: async () => ({
+          data: "QUFB",
+          mimeType: "image/png",
+        }),
       },
     );
 
@@ -495,7 +534,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const cfgStore = createLocalConfigStore(path.join(dir, "config.json"));
     const writeClipboardText = vi.fn(async () => {});
 
-    let quotaState = { enabled: true, loading: false, snapshot: null as unknown, error: null };
+    let quotaState = {
+      enabled: true,
+      loading: false,
+      snapshot: null as unknown,
+      error: null,
+    };
     const quotaListeners = new Set<() => void>();
     const quotaManager = {
       start: vi.fn(),
@@ -537,9 +581,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     } as unknown as QuotaManager;
 
     const remoteControl: RemoteControl = {
-      status: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "active", instanceName: "box", checkedAt: 1 })),
-      start: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "active", checkedAt: 1 })),
-      stop: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "inactive", checkedAt: 1 })),
+      status: vi.fn(async (): Promise<RemoteControlStatus> => ({
+        state: "active",
+        instanceName: "box",
+        checkedAt: 1,
+      })),
+      start: vi.fn(async (): Promise<RemoteControlStatus> => ({
+        state: "active",
+        checkedAt: 1,
+      })),
+      stop: vi.fn(async (): Promise<RemoteControlStatus> => ({
+        state: "inactive",
+        checkedAt: 1,
+      })),
       getLast: () => null,
       refreshIfStale: async () => {},
       subscribe: () => () => {},
@@ -550,7 +604,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         onSessionPrompt: (msg, child) => {
           child.notify("session/update", {
             sessionId: msg.params?.sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer\n```ts\nconst a = 1;\n```" } },
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "Answer\n```ts\nconst a = 1;\n```",
+              },
+            },
           });
           child.respond(msg.id!, { stopReason: "end_turn" });
         },
@@ -581,9 +641,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await pressEsc(instance.stdin);
     await typeAndSubmit(instance, "/remote-control start --name box --session");
-    await vi.waitFor(() => expect(remoteControl.start).toHaveBeenCalledWith({ name: "box", session: true }));
+    await vi.waitFor(() =>
+      expect(remoteControl.start).toHaveBeenCalledWith({
+        name: "box",
+        session: true,
+      }),
+    );
     await typeAndSubmit(instance, "/add-dir sub");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.additionalDirectories).toEqual([sub]));
+    await vi.waitFor(() =>
+      expect(store.getSession(sessionId!)?.additionalDirectories).toEqual([sub]),
+    );
     await typeAndSubmit(instance, "/add-dir sub");
     expect(instance.lastFrame() ?? "").toContain("Already added");
 

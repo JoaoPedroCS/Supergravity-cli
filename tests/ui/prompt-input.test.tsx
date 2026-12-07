@@ -55,6 +55,8 @@ function promptSession(overrides: Partial<SessionState> = {}): SessionState {
     pendingPermission: null,
     turnUsage: null,
     contextUsage: null,
+    additionalDirectories: [],
+    taskSteps: null,
     ...overrides,
   };
 }
@@ -508,19 +510,15 @@ describe("PromptInput", () => {
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
-
 });
 
 // ---- prompt-dropdown ----
-const stripAnsi = (text: string): string =>
-  text.replace(/\x1b\[[0-9;]*m/g, "");
+const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 
 async function renderDropdown(props: React.ComponentProps<typeof PromptDropdown>) {
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(React.createElement(PromptDropdown, props), {
-      columns: props.columns,
-    });
+    instance = render(React.createElement(PromptDropdown, props));
   });
   return instance;
 }
@@ -534,9 +532,25 @@ describe("PromptDropdown", () => {
 
   it("renders group headings only for groups with visible items", async () => {
     const items: DropdownItem[] = [
-      { id: "clear", label: "/clear", description: "Start fresh", group: "Supergravity" },
-      { id: "compact", label: "/compact", description: "Compact context", group: "agy" },
-      { id: "deslop", label: "/deslop", description: "Clean code", group: "Skills", singleLineDescription: true },
+      {
+        id: "clear",
+        label: "/clear",
+        description: "Start fresh",
+        group: "Supergravity",
+      },
+      {
+        id: "compact",
+        label: "/compact",
+        description: "Compact context",
+        group: "agy",
+      },
+      {
+        id: "deslop",
+        label: "/deslop",
+        description: "Clean code",
+        group: "Skills",
+        singleLineDescription: true,
+      },
     ];
 
     const { lastFrame } = await renderDropdown({
@@ -601,7 +615,6 @@ describe("PromptDropdown", () => {
           onOpenSwitcher: vi.fn(),
           onOpenPicker: vi.fn(),
         }),
-        { columns: 80, rows: 24 },
       );
     });
 
@@ -628,8 +641,7 @@ describe("PromptDropdown", () => {
 });
 
 // ---- prompt-mentions ----
-const stripMentionAnsi = (text: string): string =>
-  text.replace(/\x1b\[[0-9;]*m/g, "");
+const stripMentionAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
 
 const SAMPLE_ENTRIES: WorkspaceEntry[] = [
   { path: "src", isDir: true },
@@ -659,7 +671,6 @@ async function renderPrompt(overrides?: Partial<React.ComponentProps<typeof Prom
         onOpenPicker: vi.fn(),
         ...overrides,
       }),
-      { columns: 80, rows: 24 },
     );
   });
 
@@ -975,13 +986,14 @@ describe("PromptInput pasted image paths", () => {
 
   it("pastes the path as text and explains why when agy lacks image support", async () => {
     makeShot();
-    const { instance, props, type } = await renderInput({ imagesSupported: false });
+    const { instance, props, type } = await renderInput({
+      imagesSupported: false,
+    });
     await type(paste(shot));
     expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
     expect(instance.lastFrame()).toContain("my shot.png");
     expect(instance.lastFrame()).not.toContain("[Image");
   });
-
 });
 
 describe("PromptInput clipboard races and empty paste", () => {
@@ -1053,7 +1065,6 @@ describe("PromptInput clipboard races and empty paste", () => {
     expect(readClipboardImage).toHaveBeenCalledTimes(1);
     expect(instance.lastFrame()).toContain("[Image #1]");
   });
-
 });
 
 describe("PromptInput Forward Delete (#9)", () => {
@@ -1098,7 +1109,10 @@ describe("PromptInput restore()", () => {
     } as Partial<PromptInputProps>);
     let restored = false;
     await act(async () => {
-      restored = ref.current!.restore({ text: "look [Image #1] now", images: [PNG_A] });
+      restored = ref.current!.restore({
+        text: "look [Image #1] now",
+        images: [PNG_A],
+      });
     });
     expect(restored).toBe(true);
     expect(instance.lastFrame() ?? "").toContain("look [Image #1] now");

@@ -25,10 +25,13 @@ async function mountQueue(sessions = 1) {
   store.setActiveSession(ids[0]!);
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }), {
-      columns: 100,
-      rows: 35,
-    });
+    instance = render(
+      React.createElement(App, {
+        store,
+        client,
+        workspaceRoot: "/workspace/app",
+      }),
+    );
   });
   const settle = async () => {
     await act(async () => {

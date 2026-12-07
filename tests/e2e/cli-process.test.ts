@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,20 +7,12 @@ import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
-import {
-  EXIT_CODE_SIGINT,
-  EXIT_CODE_SIGTERM,
-  main,
-} from "../../src/cli.js";
+import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
 import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
-import {
-  DISABLE_SGR_MOUSE,
-  ENABLE_AUTOWRAP,
-  ENABLE_SGR_MOUSE,
-} from "../../src/ui/terminal.js";
+import { DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, ENABLE_SGR_MOUSE } from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { makeSession } from "../helpers/ui.js";
 
@@ -69,7 +62,7 @@ describe("CLI real subprocess & terminal contract", () => {
     };
   }
 
-const PTY_WRAPPER = `
+  const PTY_WRAPPER = `
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 master, slave = pty.openpty()
@@ -134,7 +127,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     child.stderr?.on("data", (d) => {
       stderr += String(d);
     });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    const exited = new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
@@ -154,7 +150,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     child.stderr?.on("data", (d) => {
       stderr += String(d);
     });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    const exited = new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
@@ -163,7 +162,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   it("handles --help and -v without touching agy, and fails fast on old agy or auth error", async () => {
     const { recordFile, env } = makeEnv();
 
-    const help = spawnCli(["--help"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    const help = spawnCli(["--help"], {
+      ...env,
+      FAKE_AGY_RECORD_FILE: recordFile,
+    });
     expect((await help.exited).code).toBe(0);
     expect(help.getStdout()).toContain("--process-per-session");
     expect(fs.existsSync(recordFile)).toBe(false);
@@ -186,11 +188,21 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
     fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
     saveLocalConfig(
-      { quotaEnabled: true, stickyHeader: true, defaultEffort: "high", autoCompactOverride: "600K" },
+      {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        quotaEnabled: true,
+        stickyHeader: true,
+        defaultEffort: "high",
+        autoCompactOverride: "600K",
+      },
       path.join(stateHome, "supergravity", "config.json"),
     );
 
-    const proc = spawnCliTty(["--process-per-session"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    const proc = spawnCliTty(["--process-per-session"], {
+      ...env,
+      FAKE_AGY_RECORD_FILE: recordFile,
+    });
     await vi.waitFor(
       () => {
         const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
@@ -207,13 +219,24 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       .readFileSync(recordFile, "utf8")
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { event: string; args?: string[]; autoCompactOverride?: string; method?: string; params?: Record<string, unknown> });
+      .map(
+        (l) =>
+          JSON.parse(l) as {
+            event: string;
+            args?: string[];
+            autoCompactOverride?: string;
+            method?: string;
+            params?: Record<string, unknown>;
+          },
+      );
 
     expect(records.find((r) => r.event === "spawn")).toMatchObject({
       args: ["acp", "--process-per-session"],
       autoCompactOverride: "600K",
     });
-    expect(records.some((r) => r.method === "session/set_config_option" && r.params?.value === "high")).toBe(true);
+    expect(
+      records.some((r) => r.method === "session/set_config_option" && r.params?.value === "high"),
+    ).toBe(true);
 
     const logPath = proc.getStderr().match(/Supergravity debug log: (.+)/)?.[1];
     expect(logPath).toBeTruthy();
@@ -226,27 +249,31 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(proc.getStdout()).toContain(ENABLE_AUTOWRAP);
   });
 
-  it("supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown", { timeout: 10_000 }, async () => {
-    const { recordFile, env } = makeEnv();
-    const proc = spawnCliTty(["--no-mouse"], {
-      ...env,
-      FAKE_AGY_RECORD_FILE: recordFile,
-      FAKE_AGY_IGNORE_SIGTERM: "1",
-    });
-    await vi.waitFor(
-      () => {
-        const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
-        expect(text).toContain("session/new");
-      },
-      { timeout: 5000 },
-    );
+  it(
+    "supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown",
+    { timeout: 10_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty(["--no-mouse"], {
+        ...env,
+        FAKE_AGY_RECORD_FILE: recordFile,
+        FAKE_AGY_IGNORE_SIGTERM: "1",
+      });
+      await vi.waitFor(
+        () => {
+          const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+          expect(text).toContain("session/new");
+        },
+        { timeout: 5000 },
+      );
 
-    proc.child.kill("SIGTERM");
-    const res = await proc.exited;
-    expect(res.code).toBe(EXIT_CODE_SIGTERM);
-    expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
-    expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
-  });
+      proc.child.kill("SIGTERM");
+      const res = await proc.exited;
+      expect(res.code).toBe(EXIT_CODE_SIGTERM);
+      expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
+      expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
+    },
+  );
 
   it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-"));
@@ -265,7 +292,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       ({
         start: () => events.push("quota.start"),
         dispose: () => {},
-        getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+        getState: () => ({
+          enabled: true,
+          loading: false,
+          snapshot: null,
+          error: null,
+        }),
         subscribe: () => () => {},
       }) as unknown as QuotaManager;
 
@@ -288,33 +320,50 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         );
       },
     });
-    const ordered = main([], { XDG_STATE_HOME: stateDir }, {
-      checkAgyAvailability: async () => {
-        events.push("check");
-        await checkGate;
-        return { ok: true, version: "1.5.25" };
+    const ordered = main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        checkAgyAvailability: async () => {
+          events.push("check");
+          await checkGate;
+          return { ok: true, version: "1.5.25" };
+        },
+        resolveWorkspaceRoot: async () => {
+          events.push("resolve");
+          return "/workspace/app";
+        },
+        createClient: (options) =>
+          new AcpClient({
+            ...options,
+            spawnFn: slowServer.spawnFn,
+            killGraceMs: 30,
+          }),
+        quotaManager: quotaStub(events),
+        stderr: () => {},
+        stdout: quiet as unknown as NodeJS.WriteStream,
+        render: fakeRender,
       },
-      resolveWorkspaceRoot: async () => {
-        events.push("resolve");
-        return "/workspace/app";
-      },
-      createClient: (options) => new AcpClient({ ...options, spawnFn: slowServer.spawnFn, killGraceMs: 30 }),
-      quotaManager: quotaStub(events),
-      stderr: () => {},
-      stdout: quiet as unknown as NodeJS.WriteStream,
-      render: fakeRender,
-    });
+    );
     await vi.waitFor(() => expect(events).toEqual(["check", "resolve"]));
     releaseCheck();
-    await vi.waitFor(() => expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]));
+    await vi.waitFor(() =>
+      expect(events).toEqual(["check", "resolve", "quota.start", "agy.initialize"]),
+    );
     releaseInit();
     await ordered;
 
     // defaultEffort equal to the session's level sends nothing; a rejected change never
     // blocks startup.
-    const runWithDefault = async (defaultEffort: string, rejectConfig: boolean) => {
+    const runWithDefault = async (defaultEffort: EffortLevel, rejectConfig: boolean) => {
       saveLocalConfig(
-        { quotaEnabled: true, stickyHeader: true, defaultEffort },
+        {
+          quotaEnabled: true,
+          stickyHeader: true,
+          fileIcons: "unicode",
+          chatDetail: "detailed",
+          defaultEffort,
+        },
         path.join(stateDir, "supergravity", "config.json"),
       );
       const server = new FakeAgyServer({
@@ -324,25 +373,40 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         },
       });
       let rendered = 0;
-      await main([], { XDG_STATE_HOME: stateDir }, {
-        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-        resolveWorkspaceRoot: async () => "/workspace/app",
-        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
-        quotaManager: quotaStub([]),
-        stderr: () => {},
-        stdout: quiet as unknown as NodeJS.WriteStream,
-        render: () => {
-          rendered += 1;
-          return fakeRender();
+      await main(
+        [],
+        { XDG_STATE_HOME: stateDir },
+        {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          createClient: (options) =>
+            new AcpClient({
+              ...options,
+              spawnFn: server.spawnFn,
+              killGraceMs: 30,
+            }),
+          quotaManager: quotaStub([]),
+          stderr: () => {},
+          stdout: quiet as unknown as NodeJS.WriteStream,
+          render: () => {
+            rendered += 1;
+            return fakeRender();
+          },
         },
-      });
+      );
       return {
         rendered,
         configCalls: server.requests.filter((r) => r.method === "session/set_config_option").length,
       };
     };
-    expect(await runWithDefault("medium", false)).toEqual({ rendered: 1, configCalls: 0 });
-    expect(await runWithDefault("high", true)).toEqual({ rendered: 1, configCalls: 1 });
+    expect(await runWithDefault("medium", false)).toEqual({
+      rendered: 1,
+      configCalls: 0,
+    });
+    expect(await runWithDefault("high", true)).toEqual({
+      rendered: 1,
+      configCalls: 1,
+    });
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -352,7 +416,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     const events: string[] = [];
     let capturedStore!: SessionStore;
 
-    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 90, rows: 24 });
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 90,
+      rows: 24,
+    });
     let written = "";
     stdout.on("data", (c: Buffer) => {
       written += c.toString();
@@ -364,7 +432,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       unref: () => stdin,
     });
     const server = new FakeAgyServer();
-    const quotaState = { enabled: true, loading: false, snapshot: null, error: null };
+    const quotaState = {
+      enabled: true,
+      loading: false,
+      snapshot: null,
+      error: null,
+    };
     const quota = {
       start: () => events.push("quota.start"),
       dispose: () => events.push("quota.dispose"),
@@ -375,35 +448,46 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       notifyTurnCompleted: vi.fn(),
     } as unknown as QuotaManager;
 
-    const done = main([], { XDG_STATE_HOME: stateDir }, {
-      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-      resolveWorkspaceRoot: async () => "/workspace/app",
-      createClient: (options) => {
-        capturedStore = options.store;
-        const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
-        const origStop = c.stop.bind(c);
-        c.stop = async () => {
-          events.push("client.stop");
-          await origStop();
-        };
-        return c;
+    const done = main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: (options) => {
+          capturedStore = options.store;
+          const c = new AcpClient({
+            ...options,
+            spawnFn: server.spawnFn,
+            killGraceMs: 30,
+          });
+          const origStop = c.stop.bind(c);
+          c.stop = async () => {
+            events.push("client.stop");
+            await origStop();
+          };
+          return c;
+        },
+        quotaManager: quota,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        render: (node, opts) =>
+          inkRender(node, {
+            ...opts,
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            patchConsole: false,
+          }),
       },
-      quotaManager: quota,
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      render: (node, opts) =>
-        inkRender(node, {
-          ...opts,
-          stdout: stdout as unknown as NodeJS.WriteStream,
-          stdin: stdin as unknown as NodeJS.ReadStream,
-          patchConsole: false,
-        }),
-    });
+    );
 
     await vi.waitFor(() => expect(written).toContain("\u001b[?1049h"));
     expect(written).toContain("\u001b[?25l");
 
     capturedStore.beginTurn("s-1", "hi");
-    capturedStore.completeTurn("s-1", "end_turn", { inputTokens: 100, outputTokens: 200 });
+    capturedStore.completeTurn("s-1", "end_turn", {
+      inputTokens: 100,
+      outputTokens: 200,
+    });
     expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1);
 
     // Double Ctrl+C exits Ink with 130
@@ -415,7 +499,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
     expect(process.exitCode).toBe(EXIT_CODE_SIGINT);
     expect(written).toContain("\u001b[?1049l");
-    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(written.lastIndexOf("\u001b[?1049l"));
+    expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(
+      written.lastIndexOf("\u001b[?1049l"),
+    );
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
 
     // Throwing statsStore must not break completeTurn
@@ -428,29 +514,42 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     };
     const server2 = new FakeAgyServer();
     let store2!: SessionStore;
-    await main([], { XDG_STATE_HOME: stateDir }, {
-      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
-      resolveWorkspaceRoot: async () => "/workspace/app",
-      createClient: (options) => {
-        store2 = options.store;
-        return new AcpClient({ ...options, spawnFn: server2.spawnFn, killGraceMs: 30 });
+    await main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        createClient: (options) => {
+          store2 = options.store;
+          return new AcpClient({
+            ...options,
+            spawnFn: server2.spawnFn,
+            killGraceMs: 30,
+          });
+        },
+        statsStore: throwingStats,
+        quotaManager: quota,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        render: () =>
+          ({
+            unmount: () => {},
+            waitUntilExit: async () => 0,
+            rerender: () => {},
+            cleanup: () => {},
+            clear: () => {},
+            waitUntilRenderFlush: async () => {},
+          }) as never,
       },
-      statsStore: throwingStats,
-      quotaManager: quota,
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      render: () =>
-        ({
-          unmount: () => {},
-          waitUntilExit: async () => 0,
-          rerender: () => {},
-          cleanup: () => {},
-          clear: () => {},
-          waitUntilRenderFlush: async () => {},
-        }) as never,
-    });
+    );
     store2.upsertSession(makeSession({ sessionId: "s-x" }));
     store2.beginTurn("s-x", "hi");
-    expect(() => store2.completeTurn("s-x", "end_turn", { inputTokens: 1, outputTokens: 2 })).not.toThrow();
+    expect(() =>
+      store2.completeTurn("s-x", "end_turn", {
+        inputTokens: 1,
+        outputTokens: 2,
+      }),
+    ).not.toThrow();
     expect(store2.getSession("s-x")?.status).toBe("done");
   });
 });
