@@ -442,7 +442,7 @@ describe("header mascot protection and compact fallback (#42)", () => {
       });
       expect(
         renderedTextProps.some(
-          (t) => t.children === "Color Session" && t.color === "magenta",
+          (t) => t.children === " Color Session " && t.color === "white",
         ),
       ).toBe(true);
       await act(async () => {

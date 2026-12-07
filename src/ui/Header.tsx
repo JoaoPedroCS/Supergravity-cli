@@ -9,6 +9,7 @@ import {
 } from "../store/session-title.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import { SessionLabel } from "./SessionLabel.js";
 
 /** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
@@ -56,9 +57,11 @@ function HeaderTitleRow({
             Supergravity
           </Text>
           <Text dimColor> · </Text>
-          <Text color={accentColor} dimColor={displayTitle.isPlaceholder}>
-            {displayTitle.text}
-          </Text>
+          <SessionLabel
+            text={displayTitle.text}
+            color={accentColor}
+            isPlaceholder={displayTitle.isPlaceholder}
+          />
         </Text>
       </Box>
       <Box flexShrink={0}>

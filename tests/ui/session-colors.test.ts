@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  getSessionPillForeground,
   normalizeSessionColor,
   resolveValidSessionColor,
   SESSION_ACCENT_COLORS,
@@ -43,5 +44,14 @@ describe("session-colors (#38)", () => {
     expect(resolveValidSessionColor("reset")).toBeUndefined();
     expect(resolveValidSessionColor("invalid")).toBeUndefined();
     expect(resolveValidSessionColor(undefined)).toBeUndefined();
+  });
+
+  it("picks a readable pill foreground for every color", () => {
+    for (const c of ["cyan", "green", "yellow", "white"] as const) {
+      expect(getSessionPillForeground(c)).toBe("black");
+    }
+    for (const c of ["magenta", "blue", "red"] as const) {
+      expect(getSessionPillForeground(c)).toBe("white");
+    }
   });
 });

@@ -50,3 +50,17 @@ export function resolveValidSessionColor(
   }
   return normalized;
 }
+
+const DARK_FOREGROUND_COLORS: ReadonlySet<SessionAccentColor> = new Set([
+  "cyan",
+  "green",
+  "yellow",
+  "white",
+]);
+
+/** Readable foreground for a session color pill background. */
+export function getSessionPillForeground(
+  color: SessionAccentColor,
+): "black" | "white" {
+  return DARK_FOREGROUND_COLORS.has(color) ? "black" : "white";
+}

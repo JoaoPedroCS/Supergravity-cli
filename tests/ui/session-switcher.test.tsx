@@ -837,22 +837,10 @@ describe("SessionSwitcher", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Colored Open");
     expect(frame).toContain("Colored Past");
-    expect(frame).toContain("●");
+    expect(frame).not.toContain("●");
+    expect(frame).toContain(" Colored Open ");
 
-    // Open session badge [Idle] and indicator dot use magenta; invalid color falls back to default ("green" for Idle).
-    expect(
-      renderedTextProps.some(
-        (t) =>
-          Array.isArray(t.children) &&
-          t.children.join("") === "[Idle]" &&
-          t.color === "magenta",
-      ),
-    ).toBe(true);
-    expect(
-      renderedTextProps.some(
-        (t) => t.children === "●" && t.color === "magenta",
-      ),
-    ).toBe(true);
+    // Badge keeps its state color (green for Idle) regardless of the session color pill.
     expect(
       renderedTextProps.some(
         (t) =>
@@ -861,15 +849,10 @@ describe("SessionSwitcher", () => {
           t.color === "green",
       ),
     ).toBe(true);
-    // Past session shows yellow indicator dot and yellow title.
+    // Past session renders a yellow pill (black foreground).
     expect(
       renderedTextProps.some(
-        (t) => t.children === "●" && t.color === "yellow",
-      ),
-    ).toBe(true);
-    expect(
-      renderedTextProps.some(
-        (t) => t.children === "Colored Past" && t.color === "yellow",
+        (t) => t.children === " Colored Past " && t.color === "black",
       ),
     ).toBe(true);
   });

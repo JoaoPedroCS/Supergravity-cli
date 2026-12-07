@@ -75,7 +75,9 @@ describe("ANSI accent color rendering (#38)", () => {
       );
     });
     const headerFrame = headerInst.lastFrame() ?? "";
-    expect(headerFrame).toContain("\x1b[32mColored Session");
+    expect(headerFrame).toContain("\x1b[42m");
+    expect(headerFrame).toContain(" Colored Session ");
+    expect(headerFrame).not.toContain("●");
     await act(async () => {
       headerInst.unmount();
     });
@@ -110,7 +112,9 @@ describe("ANSI accent color rendering (#38)", () => {
       );
     });
     const switcherFrame = switcherInst.lastFrame() ?? "";
-    expect(switcherFrame).toContain("\x1b[33m[Idle]");
-    expect(switcherFrame).toContain("\x1b[33m●");
+    expect(switcherFrame).toContain("\x1b[32m[Idle]");
+    expect(switcherFrame).toContain("\x1b[43m");
+    expect(switcherFrame).toContain("\x1b[30m");
+    expect(switcherFrame).not.toContain("●");
   });
 });

@@ -13,6 +13,7 @@ import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import { SessionLabel } from "./SessionLabel.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -357,17 +358,15 @@ export function SessionSwitcher({
                     <Text color={isSelected ? "cyan" : undefined}>
                       {isSelected ? "›" : " "}
                     </Text>
-                    <Text
-                      bold={isSelected}
-                      color={accentColor ?? (isSelected ? "cyan" : undefined)}
-                      dimColor={displayTitle.isPlaceholder}
-                    >
-                      {displayTitle.text}
-                    </Text>
-                    <Text color={accentColor ?? BADGE_COLORS[badge.badge]}>
+                    <SessionLabel
+                      text={displayTitle.text}
+                      color={accentColor}
+                      isPlaceholder={displayTitle.isPlaceholder}
+                      selected={isSelected}
+                    />
+                    <Text color={BADGE_COLORS[badge.badge]}>
                       [{badge.badge}]
                     </Text>
-                    {accentColor ? <Text color={accentColor}>●</Text> : null}
                     {isActive && <Text color="green">(active)</Text>}
                   </Box>
                   {isPendingRemove && (
@@ -430,14 +429,12 @@ export function SessionSwitcher({
                     <Text color={isSelected ? "cyan" : undefined}>
                       {isSelected ? "›" : " "}
                     </Text>
-                    <Text
-                      bold={isSelected}
-                      color={accentColor ?? (isSelected ? "cyan" : undefined)}
-                      dimColor={displayTitle.isPlaceholder}
-                    >
-                      {displayTitle.text}
-                    </Text>
-                    {accentColor ? <Text color={accentColor}>●</Text> : null}
+                    <SessionLabel
+                      text={displayTitle.text}
+                      color={accentColor}
+                      isPlaceholder={displayTitle.isPlaceholder}
+                      selected={isSelected}
+                    />
                     <Text dimColor>{session.cwd}</Text>
                   </Box>
                 );

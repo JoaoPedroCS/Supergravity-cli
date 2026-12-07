@@ -949,7 +949,7 @@ describe("/color (#38)", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(instance.lastFrame() ?? "").toContain("●");
+      expect(instance.lastFrame() ?? "").toContain(" Renamed Colored ");
 
       await act(async () => {
         instance.unmount();
