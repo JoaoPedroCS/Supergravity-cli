@@ -14,7 +14,8 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 
 ## Commands
 - `npm test` — vitest, full suite
-- `npx tsc --noEmit` — typecheck
+- `npx tsc --noEmit` — typecheck `src/`
+- `npm run typecheck` — typecheck `src/` and `tests/` (`tsconfig.test.json`); keep it at 0 errors
 - `npm run build` — `src/` → `dist/`
 - `npm run dev` — run from source (tsx)
 - `npm start` — run `dist/cli.js`
@@ -86,8 +87,18 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - **Exit codes:** Ctrl+C → 130 (double press), SIGTERM → 143.
 - **Permission modal:** never truncates what is being approved.
 
+## Tests
+- 20 files mirroring the layers: `tests/{acp,store,input,ui,e2e}`. Add a test to the existing file for its area; don't start a new file per component.
+- **Spine:** `tests/helpers/fake-agy.ts` (`FakeAgyServer`, `createConnectedClient`) runs the real `AcpClient` over NDJSON streams and records `invariantErrors` (non-empty `clientCapabilities`, an unadvertised slash command reaching `session/prompt`, an image sent without `promptCapabilities.image`). Every test that uses it asserts `server.invariantErrors` is empty.
+  - `tests/acp/protocol.test.ts`: wire fidelity, parallel sessions, crash recovery, persistence across processes.
+  - `tests/e2e/tui-acp.test.tsx`: real `<App />` over the real client.
+  - `tests/e2e/cli-process.test.ts`: spawns `src/cli.ts` with `tests/helpers/fake-agy-bin.mjs` on `PATH` (exit codes, terminal restore, startup gates).
+- Test UI behavior through the fake agy rather than a hand-written `AcpClientLike` mock. Never `vi.mock("ink")` to spy on props; assert on the rendered frame or on the JSON-RPC frames agy receives.
+- `tests/helpers/ui.ts`: `makeSession`, `renderTty` (real Ink render with real `columns`/`rows`; ink-testing-library ignores sizes), `waitForFrame`, `pressEsc`, `flushMicrotasks`. `tests/helpers/setup.ts` sets `IS_REACT_ACT_ENVIRONMENT`.
+- Cut, don't keep: tests of constants, colors, ANSI trivia, animation frames or exact copy that a user would not notice changing.
+
 ## Working rules
 - Work directly on `master`. Never create branches or worktrees.
 - Use one commit per fix. Never add `Co-Authored-By` or any AI attribution.
-- Use TDD: write a failing test first, then run the full suite plus `tsc` before committing.
+- Use TDD: write a failing test first, then run the full suite, `tsc` and `npm run typecheck` before committing.
 - Ink rendering is throttled. In real-render tests (`inkRender` + PassThrough), wait about 100 ms before you assert on stdout.

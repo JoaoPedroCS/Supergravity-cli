@@ -152,3 +152,16 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 | T13 | Animated flowing genie gas in `<Mascot />` while working and on SGR mouse click | `5ee3168` |
 | T14 | Resolved parked Batch 6 ACP/lifecycle fixes: `reloadingSessions` `try/finally` guard, `additionalDirectories` capability-absent test, failed `/fork` copy cleanup, `/logout` re-send guard, and stale `⇄ remote` status refresh | `85b6018` |
 | T15 | Resolved parked Batch 6 UI/layout fixes: wrapped title rows in `permissionModalRows`, `warning` closure narrowing in `use-agents-draft.ts`, Agents view `selectedKey` pinning when sessions arrive and after defaults picker closes, windowed `ActivityDock` with subagents, and `TaskChecklist` `maxRows` 2–3 collapse marker | `252baed` |
+
+## Test-suite rethink (`ba78cba`..`23b4f52`)
+The suite went from 80 files / ~27.8k lines / ~860 tests to 20 files / ~13.0k lines / ~410 tests, built around a fake `agy acp` that runs the real `AcpClient` over JSON-RPC. Writing the new spine found these bugs:
+| # | Bug | Commit |
+|---|---|---|
+| S1 | `/quota off` then `/quota on` did not probe again until the 1-minute floor passed | `ba78cba` |
+| S2 | Version gates rejected `v1.5.22`-style versions (no leading `v` accepted) | `3f096ea` |
+| S3 | A quoted `@"folder with spaces/` mention closed the dropdown | `8039793` |
+| S4 | OSC 8 link URLs kept control characters, so a crafted link could inject terminal escapes | `88bab47` |
+| S5 | `isUnderRoot` compared a symlinked cwd against its resolved path and rejected files inside the workspace | `62677e5` |
+| S6 | `/copy` via `xclip` could hang on inherited stdio and crash on EPIPE | `d625c50` |
+| S7 | `--process-per-session` was documented as an alias of `--isolated` but did nothing; the auth-error regex matched inside words (`designing` hit `sign in`), turning unrelated startup errors into a login hint | `5d66317` |
+| S8 | Dead exports removed: `readJsonFile`, `resolveLegacyStatsPath`, `redactDebugPayload` | `a5187f4`, `c263f05` |

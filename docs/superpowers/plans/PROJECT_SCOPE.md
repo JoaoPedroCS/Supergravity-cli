@@ -11,7 +11,7 @@ Supergravity (npm `supergravity-cli`, binaries `sgy` and `supergravity-cli`; for
 - Node 24+, TypeScript 7 (ESM), React 19 and Ink 8.
 - `@agentclientprotocol/sdk` 2.12+, using the `unstable` `client()` plus `ndJsonStream`.
 - `pngjs`, used only by the build-time sprite generator.
-- vitest with ink-testing-library.
+- vitest with ink-testing-library; tests run the real `AcpClient` against an in-process fake `agy acp` over JSON-RPC (`tests/helpers/fake-agy.ts`), and `npm run typecheck` checks the tests too.
 
 ## Goals, non-goals, anti-goals
 - **Goals:**
