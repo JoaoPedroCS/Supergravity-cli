@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import {
   buildOccupancyGrid,
+  type GridCell,
   ContextPanel,
 } from "../../src/ui/ContextPanel.js";
 import type { SessionState } from "../../src/types/acp.js";
@@ -37,27 +38,31 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
+const GLYPHS = { used: "█", threshold: "┆", free: "░" } as const;
+const toLines = (grid: readonly (readonly GridCell[])[]): string[] =>
+  grid.map((row) => row.map((cell) => GLYPHS[cell]).join(""));
+
 describe("buildOccupancyGrid", () => {
   it("builds a default 20x3 (60-cell) grid proportional to occupancy", () => {
-    const empty = buildOccupancyGrid(0, 1_000_000, 1_000_000);
+    const empty = toLines(buildOccupancyGrid(0, 1_000_000, 1_000_000));
     expect(empty).toHaveLength(3);
     expect(empty.every((row) => Array.from(row).length === 20)).toBe(true);
     expect(empty.join("")).toBe("░".repeat(60));
 
-    const quarter = buildOccupancyGrid(250_000, 1_000_000, 1_000_000);
+    const quarter = toLines(buildOccupancyGrid(250_000, 1_000_000, 1_000_000));
     expect(quarter).toHaveLength(3);
     const quarterChars = Array.from(quarter.join(""));
     expect(quarterChars.filter((c) => c === "█")).toHaveLength(15);
     expect(quarterChars.filter((c) => c === "░")).toHaveLength(45);
     expect(quarterChars.filter((c) => c === "┆")).toHaveLength(0);
 
-    const full = buildOccupancyGrid(1_000_000, 1_000_000, 1_000_000);
+    const full = toLines(buildOccupancyGrid(1_000_000, 1_000_000, 1_000_000));
     expect(full.join("")).toBe("█".repeat(60));
   });
 
   it("places a threshold marker (┆) when autoCompactWindow is distinct from 100% and omits it at 100%", () => {
     // 40% auto-compact threshold (400K / 1M), 25% used
-    const withThreshold = buildOccupancyGrid(250_000, 1_000_000, 400_000);
+    const withThreshold = toLines(buildOccupancyGrid(250_000, 1_000_000, 400_000));
     const chars = Array.from(withThreshold.join(""));
     expect(chars).toHaveLength(60);
     expect(chars.filter((c) => c === "█")).toHaveLength(15);
@@ -66,18 +71,27 @@ describe("buildOccupancyGrid", () => {
     expect(chars.filter((c) => c === "░")).toHaveLength(44);
 
     // 200K model window with autoCompactWindow clamped to 200K (== 100%) -> no marker
-    const noMarker = buildOccupancyGrid(50_000, 200_000, 200_000);
+    const noMarker = toLines(buildOccupancyGrid(50_000, 200_000, 200_000));
     expect(noMarker.join("")).not.toContain("┆");
   });
 
   it("supports compact 20x1 grid and guards invalid/zero sizes safely", () => {
     const compact = buildOccupancyGrid(500_000, 1_000_000, 1_000_000, 20, 1);
     expect(compact).toHaveLength(1);
-    expect(compact[0]).toBe("█".repeat(10) + "░".repeat(10));
+    expect(toLines(compact)[0]).toBe("█".repeat(10) + "░".repeat(10));
 
     const zeroSize = buildOccupancyGrid(100, 0, 400_000);
     expect(zeroSize).toHaveLength(3);
-    expect(zeroSize.join("")).toBe("░".repeat(60));
+    expect(toLines(zeroSize).join("")).toBe("░".repeat(60));
+  });
+
+  it("returns semantic cells rather than glyphs", () => {
+    expect(buildOccupancyGrid(500, 1000, 800, 10, 1)).toEqual([
+      [
+        "used", "used", "used", "used", "used",
+        "free", "free", "free", "threshold", "free",
+      ],
+    ]);
   });
 });
 

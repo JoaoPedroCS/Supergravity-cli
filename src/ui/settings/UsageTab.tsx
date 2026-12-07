@@ -1,0 +1,256 @@
+import React from "react";
+import { Box, Text } from "ink";
+import type { QuotaErrorKind, QuotaViewState } from "../../acp/quota.js";
+import {
+  computeAutoCompactPercent,
+  resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
+} from "../../store/auto-compact.js";
+import type { SessionState } from "../../types/acp.js";
+import {
+  formatQuotaRing,
+  formatResetTime,
+  formatUpdatedAgo,
+} from "../quota-format.js";
+import {
+  formatContextPercent,
+  formatTokenCount,
+  severityColor,
+} from "../token-format.js";
+
+const QUOTA_ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
+  auth: "Sign in by running `agy` in a terminal",
+  timeout: "Timed out reading quota from agy",
+  error: "Couldn't read quota from agy",
+};
+
+function formatBucketLabel(windowName: string, fallbackName?: string): string {
+  if (windowName === "5h") return "5h";
+  if (windowName === "weekly") return "Weekly";
+  return fallbackName ?? windowName;
+}
+
+function formatBucketSummary(
+  bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number],
+  withColon: boolean,
+): string {
+  const label = formatBucketLabel(bucket.window, bucket.name);
+  const sep = withColon ? ": " : " ";
+  return `${formatQuotaRing(bucket.usedPercent)} ${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
+}
+
+function formatSessionTokensText(session: SessionState): string {
+  const totals = session.sessionUsage;
+  if (!totals || totals.turns <= 0) {
+    return "Session tokens: no completed turns yet";
+  }
+  const parts = [
+    `${formatTokenCount(totals.inputTokens)} in`,
+    `${formatTokenCount(totals.outputTokens)} out`,
+  ];
+  const cachedTotal = totals.cachedReadTokens + totals.cachedWriteTokens;
+  if (cachedTotal > 0) {
+    parts.push(`${formatTokenCount(cachedTotal)} cached`);
+  }
+  if (totals.thoughtTokens > 0) {
+    parts.push(`${formatTokenCount(totals.thoughtTokens)} thought`);
+  }
+  const turnLabel = totals.turns === 1 ? "1 turn" : `${totals.turns} turns`;
+  return `Session tokens (${turnLabel}): ${parts.join(" · ")}`;
+}
+
+export function UsageTabView({
+  session,
+  quotaState,
+  launchAutoCompact,
+  contentBudget,
+}: {
+  session: SessionState;
+  quotaState: QuotaViewState | null;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
+  contentBudget: number | null;
+}): React.JSX.Element {
+  if (contentBudget !== null && contentBudget <= 0) {
+    return <Box />;
+  }
+
+  const sessionLine = formatSessionTokensText(session);
+  let contextLine = "Context window: —";
+  let autoCompactLine: string | null = null;
+  if (session.contextUsage) {
+    const used = Math.max(0, session.contextUsage.used);
+    const size = session.contextUsage.size;
+    const pct = size > 0 ? formatContextPercent(used, size) : "0";
+    contextLine = `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`;
+    if (size > 0) {
+      const autoCompact = resolveAutoCompactWindow(size, launchAutoCompact);
+      const autoPct = computeAutoCompactPercent(
+        session.contextUsage.used,
+        autoCompact.windowTokens,
+      );
+      autoCompactLine = `Auto-compact (${autoCompact.label}): ${autoPct}%${autoCompact.isOverride ? " (custom)" : ""}`;
+    }
+  }
+  const combinedContextLine = autoCompactLine
+    ? `${contextLine} · ${autoCompactLine}`
+    : contextLine;
+
+  const estimatedFullQuotaRows = quotaState?.snapshot
+    ? quotaState.snapshot.groups.reduce(
+        (sum, g) => sum + 1 + g.buckets.length,
+        1 + (quotaState.error ? 1 : 0),
+      )
+    : 1;
+  const estimatedFullRows =
+    estimatedFullQuotaRows + 1 + 2 + (autoCompactLine ? 1 : 0);
+  const isCompact =
+    contentBudget !== null && contentBudget < estimatedFullRows;
+  const isUltraCompact = contentBudget !== null && contentBudget < 5;
+
+  const quotaNodes: React.JSX.Element[] = [];
+  if (!quotaState) {
+    quotaNodes.push(
+      <Text key="q-unavail" dimColor wrap="truncate">
+        Account quota: unavailable
+      </Text>,
+    );
+  } else if (!quotaState.enabled) {
+    quotaNodes.push(
+      <Text key="q-off" dimColor wrap="truncate">
+        Quota is off. Enable in Config or run /quota on.
+      </Text>,
+    );
+  } else if (quotaState.error === "too_old") {
+    quotaNodes.push(
+      <Text key="q-old" color="yellow" wrap="truncate">
+        Quota needs agy 1.5.22 or newer. Run `agy update`.
+      </Text>,
+    );
+  } else if (quotaState.snapshot) {
+    const { snapshot } = quotaState;
+    if (isUltraCompact) {
+      const groupSummaries = snapshot.groups.map((group) => {
+        const bucketsStr = group.buckets
+          .map((b) => formatBucketSummary(b, false))
+          .join(" · ");
+        return `${group.name}: ${bucketsStr}`;
+      });
+      quotaNodes.push(
+        <Text key="q-ultra" wrap="truncate">
+          {groupSummaries.join(" | ")}
+        </Text>,
+      );
+    } else if (isCompact) {
+      for (const group of snapshot.groups) {
+        const bucketsStr = group.buckets
+          .map((b) => formatBucketSummary(b, true))
+          .join(" · ");
+        quotaNodes.push(
+          <Text key={`g-${group.name}`} wrap="truncate">
+            <Text bold>{group.name}: </Text>
+            <Text>{bucketsStr}</Text>
+          </Text>,
+        );
+      }
+      quotaNodes.push(
+        <Text key="q-upd" dimColor wrap="truncate">
+          {`${formatUpdatedAgo(snapshot.fetchedAt)}${quotaState.loading ? " (refreshing…)" : ""}`}
+        </Text>,
+      );
+    } else {
+      for (const group of snapshot.groups) {
+        quotaNodes.push(
+          <Text key={`gh-${group.name}`} bold wrap="truncate">
+            {group.name}
+          </Text>,
+        );
+        for (const bucket of group.buckets) {
+          const color = severityColor(bucket.usedPercent);
+          quotaNodes.push(
+            <Text key={`gb-${group.name}-${bucket.id}`} color={color} wrap="truncate">
+              {`  ${formatBucketSummary(bucket, true)}`}
+            </Text>,
+          );
+        }
+      }
+      quotaNodes.push(
+        <Text key="q-upd" dimColor wrap="truncate">
+          {`${formatUpdatedAgo(snapshot.fetchedAt)}${quotaState.loading ? " (refreshing…)" : ""}`}
+        </Text>,
+      );
+      if (quotaState.error) {
+        quotaNodes.push(
+          <Text key="q-err" color="yellow" wrap="truncate">
+            {`Last refresh failed: ${QUOTA_ERROR_MESSAGES[quotaState.error]}`}
+          </Text>,
+        );
+      }
+    }
+  } else if (quotaState.loading) {
+    quotaNodes.push(
+      <Text key="q-load" dimColor wrap="truncate">
+        Checking account quota...
+      </Text>,
+    );
+  } else if (quotaState.error) {
+    quotaNodes.push(
+      <Text key="q-err" color="yellow" wrap="truncate">
+        {QUOTA_ERROR_MESSAGES[quotaState.error]}
+      </Text>,
+    );
+  } else {
+    quotaNodes.push(
+      <Text key="q-empty" dimColor wrap="truncate">
+        Quota not loaded yet. Press r to refresh.
+      </Text>,
+    );
+  }
+
+  if (isUltraCompact) {
+    const updatedText = quotaState?.snapshot
+      ? ` · ${formatUpdatedAgo(quotaState.snapshot.fetchedAt)}`
+      : "";
+    const rows: React.JSX.Element[] = [
+      ...quotaNodes,
+      <Text key="s-tok" wrap="truncate">
+        {`${sessionLine}${updatedText}`}
+      </Text>,
+      <Text key="s-ctx" wrap="truncate">
+        {combinedContextLine}
+      </Text>,
+    ].slice(0, contentBudget);
+    return (
+      <Box flexDirection="column" overflow="hidden">
+        {rows}
+      </Box>
+    );
+  }
+
+  if (isCompact) {
+    const rows: React.JSX.Element[] = [
+      ...quotaNodes,
+      <Text key="s-tok" wrap="truncate">
+        {sessionLine}
+      </Text>,
+      <Text key="s-ctx" wrap="truncate">
+        {combinedContextLine}
+      </Text>,
+    ].slice(0, contentBudget);
+    return (
+      <Box flexDirection="column" overflow="hidden">
+        {rows}
+      </Box>
+    );
+  }
+
+  return (
+    <Box flexDirection="column" overflow="hidden">
+      {quotaNodes}
+      <Box flexDirection="column" marginTop={1} overflow="hidden">
+        <Text wrap="truncate">{sessionLine}</Text>
+        <Text wrap="truncate">{contextLine}</Text>
+        {autoCompactLine ? <Text wrap="truncate">{autoCompactLine}</Text> : null}
+      </Box>
+    </Box>
+  );
+}

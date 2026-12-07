@@ -13,6 +13,7 @@ import {
   formatSessionTotalsLine,
   severityColor,
 } from "./token-format.js";
+import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 
 export const DEFAULT_GRID_COLS = 20;
@@ -39,9 +40,17 @@ interface ContextPanelLayout {
   showSessionTotals: boolean;
 }
 
+export type GridCell = "used" | "threshold" | "free";
+
+const GRID_GLYPHS: Record<GridCell, string> = {
+  used: "█",
+  threshold: "┆",
+  free: "░",
+};
+
 /**
- * Build a character-cell occupancy grid (`█` used, `┆` auto-compact threshold when
- * distinct from 100%, `░` free) with `rows` lines of `cols` cells.
+ * Build an occupancy grid of `rows` lines of `cols` cells: `used`, `threshold`
+ * (auto-compact marker, only when distinct from 100%) or `free`.
  */
 export function buildOccupancyGrid(
   used: number,
@@ -49,13 +58,13 @@ export function buildOccupancyGrid(
   autoCompactWindow: number,
   cols: number = DEFAULT_GRID_COLS,
   rows: number = DEFAULT_GRID_ROWS,
-): string[] {
+): GridCell[][] {
   const safeCols =
     Number.isFinite(cols) && cols > 0 ? Math.floor(cols) : DEFAULT_GRID_COLS;
   const safeRows =
     Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : DEFAULT_GRID_ROWS;
   const totalCells = safeCols * safeRows;
-  const cells = Array.from({ length: totalCells }, () => "░");
+  const cells = Array.from<GridCell>({ length: totalCells }).fill("free");
 
   if (Number.isFinite(size) && size > 0) {
     const safeUsed = Number.isFinite(used) ? Math.max(0, used) : 0;
@@ -63,7 +72,7 @@ export function buildOccupancyGrid(
     const usedCells =
       safeUsed > 0 ? Math.max(1, Math.min(totalCells, rawUsed)) : 0;
     for (let i = 0; i < usedCells; i += 1) {
-      cells[i] = "█";
+      cells[i] = "used";
     }
     if (
       Number.isFinite(autoCompactWindow) &&
@@ -74,13 +83,13 @@ export function buildOccupancyGrid(
         totalCells - 1,
         Math.max(0, Math.round((autoCompactWindow / size) * totalCells)),
       );
-      cells[thresholdIdx] = "┆";
+      cells[thresholdIdx] = "threshold";
     }
   }
 
-  const lines: string[] = [];
+  const lines: GridCell[][] = [];
   for (let r = 0; r < safeRows; r += 1) {
-    lines.push(cells.slice(r * safeCols, (r + 1) * safeCols).join(""));
+    lines.push(cells.slice(r * safeCols, (r + 1) * safeCols));
   }
   return lines;
 }
@@ -143,11 +152,6 @@ function resolveContextPanelLayout(options: {
     showTurnUsage: true,
     showSessionTotals: hasSessionTotals,
   };
-  if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
-    return full;
-  }
-
-  const budget = Math.max(1, Math.floor(maxHeightRows));
   const compactBase: ContextPanelLayout = {
     showBorder: false,
     showTitle: true,
@@ -172,27 +176,28 @@ function resolveContextPanelLayout(options: {
     { ...compactBase, showTitle: false, inlineGridWithUsed: true, showAutoCompact: false },
   ];
 
-  const matched = candidates.find(
+  return fitLayout(
+    candidates,
     (candidate) =>
-      estimateContextPanelRows(candidate, { hasContextUsage, isWide }) <= budget,
+      estimateContextPanelRows(candidate, { hasContextUsage, isWide }),
+    maxHeightRows,
   );
-  return matched ?? candidates[candidates.length - 1]!;
 }
 
 function OccupancyGridRow({
   line,
   usedColor,
 }: {
-  line: string;
+  line: readonly GridCell[];
   usedColor: string;
 }): React.JSX.Element {
-  const segments: Array<{ kind: string; text: string }> = [];
-  for (const ch of line) {
+  const segments: Array<{ kind: GridCell; text: string }> = [];
+  for (const cell of line) {
     const prev = segments[segments.length - 1];
-    if (prev && prev.kind === ch) {
-      prev.text += ch;
+    if (prev && prev.kind === cell) {
+      prev.text += GRID_GLYPHS[cell];
     } else {
-      segments.push({ kind: ch, text: ch });
+      segments.push({ kind: cell, text: GRID_GLYPHS[cell] });
     }
   }
 
@@ -202,13 +207,13 @@ function OccupancyGridRow({
         <Text
           key={idx}
           color={
-            seg.kind === "█"
+            seg.kind === "used"
               ? usedColor
-              : seg.kind === "┆"
+              : seg.kind === "threshold"
                 ? "yellow"
                 : undefined
           }
-          dimColor={seg.kind === "░"}
+          dimColor={seg.kind === "free"}
         >
           {seg.text}
         </Text>
@@ -263,7 +268,7 @@ export function ContextPanel({
     maxHeightRows,
   });
 
-  let gridLines: string[] = [];
+  let gridLines: GridCell[][] = [];
   let usedLine = "";
   let freeLine = "";
   let autoCompactLine = "";
@@ -343,14 +348,14 @@ export function ContextPanel({
           <>
             {layout.inlineGridWithUsed ? (
               <Box flexDirection="row" gap={2} overflow="hidden">
-                <OccupancyGridRow line={gridLines[0] ?? ""} usedColor={usedColor} />
+                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} />
                 <Box flexShrink={1} overflow="hidden">
                   <Text wrap="truncate">{compactSummaryLine}</Text>
                 </Box>
               </Box>
             ) : (
               <>
-                <OccupancyGridRow line={gridLines[0] ?? ""} usedColor={usedColor} />
+                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} />
                 <Text wrap="truncate">{compactSummaryLine}</Text>
               </>
             )}

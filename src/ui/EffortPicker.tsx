@@ -12,6 +12,7 @@ import {
   getEffortLevelColor,
   getEffortLevelsForModel,
 } from "./effort-catalog.js";
+import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 
 export interface EffortBarProps {
@@ -42,6 +43,35 @@ interface EffortPickerLayout {
   showSavedDefault: boolean;
 }
 
+function measureEffortPickerRows(
+  layout: EffortPickerLayout,
+  isFixedEffort: boolean,
+): number {
+  const spacer = layout.showSpacers ? 1 : 0;
+  let rows = 0;
+  if (layout.showBorder) {
+    rows += 2;
+  }
+  if (layout.showTitle) {
+    rows += 1;
+  }
+  if (isFixedEffort) {
+    rows += spacer + 1;
+  } else {
+    rows += spacer + 1;
+    if (layout.showDescription) {
+      rows += spacer + 1;
+    }
+    if (layout.showMultiplier) {
+      rows += 1;
+    }
+  }
+  if (layout.showSavedDefault) {
+    rows += (isFixedEffort ? spacer : 0) + 1;
+  }
+  return rows;
+}
+
 function resolveEffortPickerLayout(options: {
   isFixedEffort: boolean;
   hasMultiplier: boolean;
@@ -49,107 +79,40 @@ function resolveEffortPickerLayout(options: {
   maxHeightRows?: number;
 }): EffortPickerLayout {
   const { isFixedEffort, hasMultiplier, hasSavedDefault, maxHeightRows } = options;
-  if (maxHeightRows === undefined || !Number.isFinite(maxHeightRows)) {
-    return {
-      showBorder: true,
-      showTitle: true,
-      showSpacers: true,
-      showDescription: !isFixedEffort,
-      showMultiplier: hasMultiplier,
-      showSavedDefault: hasSavedDefault,
-    };
-  }
+  const full: EffortPickerLayout = {
+    showBorder: true,
+    showTitle: true,
+    showSpacers: true,
+    showDescription: !isFixedEffort,
+    showMultiplier: hasMultiplier,
+    showSavedDefault: hasSavedDefault,
+  };
+  const noSpacers = { ...full, showSpacers: false };
+  const borderless = { ...noSpacers, showBorder: false };
+  const noMultiplier = { ...borderless, showMultiplier: false };
+  const noSavedDefault = { ...noMultiplier, showSavedDefault: false };
+  const noTitle = { ...noSavedDefault, showTitle: false };
+  const bareMinimum: EffortPickerLayout = {
+    showBorder: false,
+    showTitle: false,
+    showSpacers: false,
+    showDescription: false,
+    showMultiplier: false,
+    showSavedDefault: false,
+  };
 
-  const budget = Math.max(1, Math.floor(maxHeightRows));
-  const savedRows = hasSavedDefault ? 1 : 0;
-  const multiplierRows = hasMultiplier ? 1 : 0;
-  const extraRows = savedRows + multiplierRows;
-  const contentRows = isFixedEffort ? 1 : 2;
-  const fullSpacerRows = isFixedEffort ? 1 + (extraRows > 0 ? 1 : 0) : 2;
-
-  const tiers: Array<{ minBudget: number; layout: EffortPickerLayout }> = [
-    {
-      minBudget: 3 + fullSpacerRows + contentRows + extraRows,
-      layout: {
-        showBorder: true,
-        showTitle: true,
-        showSpacers: true,
-        showDescription: !isFixedEffort,
-        showMultiplier: hasMultiplier,
-        showSavedDefault: hasSavedDefault,
-      },
-    },
-    {
-      minBudget: 3 + contentRows + extraRows,
-      layout: {
-        showBorder: true,
-        showTitle: true,
-        showSpacers: false,
-        showDescription: !isFixedEffort,
-        showMultiplier: hasMultiplier,
-        showSavedDefault: hasSavedDefault,
-      },
-    },
-    {
-      minBudget: 1 + contentRows + extraRows,
-      layout: {
-        showBorder: false,
-        showTitle: true,
-        showSpacers: false,
-        showDescription: !isFixedEffort,
-        showMultiplier: hasMultiplier,
-        showSavedDefault: hasSavedDefault,
-      },
-    },
-    ...(hasMultiplier && hasSavedDefault
-      ? [
-          {
-            minBudget: 1 + contentRows + savedRows,
-            layout: {
-              showBorder: false,
-              showTitle: true,
-              showSpacers: false,
-              showDescription: !isFixedEffort,
-              showMultiplier: false,
-              showSavedDefault: hasSavedDefault,
-            },
-          },
-        ]
-      : []),
-    {
-      minBudget: 1 + contentRows,
-      layout: {
-        showBorder: false,
-        showTitle: true,
-        showSpacers: false,
-        showDescription: !isFixedEffort,
-        showMultiplier: false,
-        showSavedDefault: false,
-      },
-    },
-    {
-      minBudget: 2,
-      layout: {
-        showBorder: false,
-        showTitle: false,
-        showSpacers: false,
-        showDescription: !isFixedEffort,
-        showMultiplier: false,
-        showSavedDefault: false,
-      },
-    },
-  ];
-
-  const matched = tiers.find((tier) => budget >= tier.minBudget);
-  return (
-    matched?.layout ?? {
-      showBorder: false,
-      showTitle: false,
-      showSpacers: false,
-      showDescription: false,
-      showMultiplier: false,
-      showSavedDefault: false,
-    }
+  return fitLayout(
+    [
+      full,
+      noSpacers,
+      borderless,
+      noMultiplier,
+      noSavedDefault,
+      noTitle,
+      bareMinimum,
+    ],
+    (layout) => measureEffortPickerRows(layout, isFixedEffort),
+    maxHeightRows,
   );
 }
 

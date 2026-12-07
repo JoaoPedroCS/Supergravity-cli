@@ -163,7 +163,7 @@ function resolveTurnTokens(record: TurnStatRecord): number {
     : record.inputTokens + record.outputTokens + record.thoughtTokens;
 }
 
-function formatLocalDateKey(ts: number): string {
+export function formatLocalDateKey(ts: number): string {
   const d = new Date(ts);
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, "0");

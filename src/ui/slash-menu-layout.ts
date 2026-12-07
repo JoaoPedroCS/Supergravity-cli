@@ -1,3 +1,5 @@
+import { fitLayout } from "./fit-layout.js";
+
 /** Maximum number of command rows shown at once in the slash menu. */
 export const MAX_VISIBLE_SUGGESTIONS = 8;
 
@@ -254,10 +256,19 @@ export function resolvePickerChromeLayout(options: {
   const budget = Math.max(1, Math.floor(maxHeightRows));
   const footerRows = hasFooter ? 1 : 0;
 
-  // Tier 1: full chrome (border + title + list spacer + optional footer spacer + footer).
-  const fullBaseChrome = 4 + (hasFooter ? 2 : 0);
-  if (budget >= fullBaseChrome + 3) {
-    return pickWindowCapacity(itemCount, budget, fullBaseChrome, {
+  type ChromeFlags = Omit<PickerChromeLayout, "maxVisibleItems">;
+  interface ChromeCandidate {
+    flags: ChromeFlags;
+    chromeRows: number;
+    /** Fewest list rows (items + indicators) this tier is allowed to show. */
+    minListRows: number;
+    /** Tier 4 folds the up/down indicators into one row when windowing. */
+    combinedIndicators: boolean;
+  }
+
+  const full: ChromeCandidate = {
+    // Border + title + list spacer + optional footer spacer + footer.
+    flags: {
       showBorder: true,
       showTitle: true,
       showListSpacer: true,
@@ -265,47 +276,52 @@ export function resolvePickerChromeLayout(options: {
       showFooter: hasFooter,
       combineIndicators: false,
       showIndicators: true,
-    });
-  }
-
-  // Tier 2: drop marginTop spacers while keeping outer border, title, and footer.
-  const noSpacerBaseChrome = 3 + footerRows;
-  if (budget >= noSpacerBaseChrome + 3) {
-    return pickWindowCapacity(itemCount, budget, noSpacerBaseChrome, {
-      showBorder: true,
-      showTitle: true,
+    },
+    chromeRows: 4 + (hasFooter ? 2 : 0),
+    minListRows: 3,
+    combinedIndicators: false,
+  };
+  // Drop marginTop spacers while keeping outer border, title, and footer.
+  const noSpacers: ChromeCandidate = {
+    ...full,
+    flags: {
+      ...full.flags,
       showListSpacer: false,
       showFooterSpacer: false,
-      showFooter: hasFooter,
-      combineIndicators: false,
-      showIndicators: true,
-    });
-  }
+    },
+    chromeRows: 3 + footerRows,
+  };
+  // Borderless and spacerless, keeping title, footer, and separate up/down lines.
+  const borderless: ChromeCandidate = {
+    ...noSpacers,
+    flags: { ...noSpacers.flags, showBorder: false },
+    chromeRows: 1 + footerRows,
+  };
+  // Item + indicator + title/footer, with up/down combined into one row.
+  const combined: ChromeCandidate = {
+    ...borderless,
+    minListRows: 2,
+    combinedIndicators: true,
+  };
 
-  // Tier 3: borderless and spacerless, keeping title, footer, and separate ↑/↓ lines.
-  const borderlessBaseChrome = 1 + footerRows;
-  if (budget >= borderlessBaseChrome + 3) {
-    return pickWindowCapacity(itemCount, budget, borderlessBaseChrome, {
-      showBorder: false,
-      showTitle: true,
-      showListSpacer: false,
-      showFooterSpacer: false,
-      showFooter: hasFooter,
-      combineIndicators: false,
-      showIndicators: true,
-    });
-  }
-
-  // Tier 4: combine ↑/↓ into a single indicator row when budget allows item + indicator + title/footer.
-  if (budget >= borderlessBaseChrome + 2) {
-    const unwindowedCap = budget - borderlessBaseChrome;
+  const chosen = fitLayout(
+    [full, noSpacers, borderless, combined],
+    (candidate) => candidate.chromeRows + candidate.minListRows,
+    budget,
+  );
+  if (chosen.chromeRows + chosen.minListRows <= budget) {
+    if (!chosen.combinedIndicators) {
+      return pickWindowCapacity(
+        itemCount,
+        budget,
+        chosen.chromeRows,
+        chosen.flags,
+      );
+    }
+    const unwindowedCap = budget - chosen.chromeRows;
     const needsWindow = itemCount > unwindowedCap;
     return {
-      showBorder: false,
-      showTitle: true,
-      showListSpacer: false,
-      showFooterSpacer: false,
-      showFooter: hasFooter,
+      ...chosen.flags,
       combineIndicators: needsWindow,
       showIndicators: needsWindow,
       maxVisibleItems: needsWindow ? Math.max(1, unwindowedCap - 1) : unwindowedCap,

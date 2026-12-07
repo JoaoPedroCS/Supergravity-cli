@@ -1,0 +1,245 @@
+import React from "react";
+import { Box, Text } from "ink";
+import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
+import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
+import type { LocalConfig } from "../../store/local-config.js";
+import { adjustScrollWindow } from "../slash-menu-layout.js";
+
+export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [
+  undefined,
+  ...VALID_EFFORT_LEVELS,
+];
+
+export interface ConfigListLayout {
+  showTopLine: boolean;
+  listBudget: number | null;
+  windowCap: number;
+}
+
+export function resolveConfigListLayout({
+  rowCount,
+  editingAutoCompact,
+  editError,
+  searchQueryLength,
+  searchFocused,
+  contentBudget,
+}: {
+  rowCount: number;
+  editingAutoCompact: boolean;
+  editError: string | null;
+  searchQueryLength: number;
+  searchFocused: boolean;
+  contentBudget: number | null;
+}): ConfigListLayout {
+  const showTopLine =
+    editingAutoCompact ||
+    contentBudget === null ||
+    contentBudget >= 4 ||
+    searchQueryLength > 0 ||
+    searchFocused;
+
+  const topLinesCount =
+    (showTopLine ? 1 : 0) +
+    (editingAutoCompact &&
+    editError &&
+    (contentBudget === null || contentBudget >= 2)
+      ? 1
+      : 0);
+
+  const listBudget =
+    contentBudget === null ? null : Math.max(0, contentBudget - topLinesCount);
+
+  const windowCap =
+    listBudget === null || rowCount <= listBudget
+      ? Math.max(1, rowCount)
+      : Math.max(1, listBudget - 1);
+
+  return { showTopLine, listBudget, windowCap };
+}
+
+export interface ConfigSettingRow {
+  id: "quota" | "effort" | "header" | "autocompact";
+  label: string;
+  value: string;
+  note?: string;
+  searchText: string;
+}
+
+export function buildConfigRows(
+  localConfig: LocalConfig,
+  launchAutoCompact: ParsedAutoCompactOverride | null,
+): ConfigSettingRow[] {
+  return [
+    {
+      id: "quota",
+      label: "Quota polling",
+      value: localConfig.quotaEnabled ? "on" : "off",
+      note: "Poll account quota via agy usage",
+      searchText: "quota polling usage",
+    },
+    {
+      id: "effort",
+      label: "Default effort",
+      value: localConfig.defaultEffort ?? "default",
+      note: "Default reasoning effort on launch",
+      searchText: "default effort thought reasoning",
+    },
+    {
+      id: "header",
+      label: "Session header",
+      value: localConfig.stickyHeader ? "pinned" : "scroll with chat",
+      note: "Keep header pinned or scroll with chat",
+      searchText: "session header sticky pinned scroll",
+    },
+    {
+      id: "autocompact",
+      label: "Auto-compact threshold",
+      value: localConfig.autoCompactOverride ?? "default (400K)",
+      ...(localConfig.autoCompactOverride !== launchAutoCompact?.normalized
+        ? { note: "Applies on next launch" }
+        : {}),
+      searchText: "auto-compact threshold compact window",
+    },
+  ];
+}
+
+export function ConfigTabView({
+  rows,
+  selectedIndex,
+  windowStart,
+  searchQuery,
+  searchFocused,
+  editingAutoCompact,
+  editBuffer,
+  editError,
+  contentBudget,
+  listLayout,
+}: {
+  rows: readonly ConfigSettingRow[];
+  selectedIndex: number;
+  windowStart: number;
+  searchQuery: string;
+  searchFocused: boolean;
+  editingAutoCompact: boolean;
+  editBuffer: string;
+  editError: string | null;
+  contentBudget: number | null;
+  listLayout: ConfigListLayout;
+}): React.JSX.Element {
+  if (contentBudget !== null && contentBudget <= 0) {
+    return <Box />;
+  }
+
+  const { showTopLine, listBudget, windowCap } = listLayout;
+
+  let visibleRows: readonly ConfigSettingRow[] = rows;
+  let aboveCount = 0;
+  let belowCount = 0;
+
+  if (listBudget !== null && rows.length > 0) {
+    if (listBudget === 0) {
+      visibleRows = [];
+    } else if (rows.length <= listBudget) {
+      visibleRows = rows;
+    } else if (listBudget === 1) {
+      const idx = Math.max(0, Math.min(selectedIndex, rows.length - 1));
+      visibleRows = [rows[idx]!];
+    } else {
+      const clampedStart = adjustScrollWindow(
+        windowStart,
+        selectedIndex,
+        rows.length,
+        windowCap,
+      );
+      visibleRows = rows.slice(clampedStart, clampedStart + windowCap);
+      aboveCount = clampedStart;
+      belowCount = Math.max(0, rows.length - (clampedStart + visibleRows.length));
+    }
+  }
+
+  const indicatorParts = [
+    aboveCount > 0 ? `↑ ${aboveCount} more` : null,
+    belowCount > 0 ? `↓ ${belowCount} more` : null,
+  ].filter(Boolean);
+  const indicatorLine = indicatorParts.join(" · ");
+
+  return (
+    <Box flexDirection="column" overflow="hidden">
+      {showTopLine ? (
+        editingAutoCompact ? (
+          <Box flexDirection="column" overflow="hidden">
+            <Text wrap="truncate">
+              <Text bold color="cyan">
+                Auto-compact threshold:{" "}
+              </Text>
+              <Text>{editBuffer}</Text>
+              <Text inverse> </Text>
+              {editError && contentBudget === 1 ? (
+                <Text color="red">{` · ${editError}`}</Text>
+              ) : (
+                <Text dimColor>
+                  {"  (Enter save · Esc cancel · Applies on next launch)"}
+                </Text>
+              )}
+            </Text>
+            {editError && (contentBudget === null || contentBudget >= 2) ? (
+              <Text color="red" wrap="truncate">
+                {editError}
+              </Text>
+            ) : null}
+          </Box>
+        ) : (
+          <Text wrap="truncate">
+            <Text dimColor>Search: </Text>
+            <Text>
+              {searchQuery.length > 0
+                ? searchQuery
+                : searchFocused
+                  ? ""
+                  : "(type or / to filter)"}
+            </Text>
+            {searchFocused ? <Text inverse> </Text> : null}
+          </Text>
+        )
+      ) : null}
+
+      {listBudget === 0 ? null : rows.length === 0 ? (
+        <Text dimColor wrap="truncate">
+          {`No settings match "${searchQuery}".`}
+        </Text>
+      ) : (
+        <Box flexDirection="column" overflow="hidden">
+          {visibleRows.map((item) => {
+            const actualIndex = rows.indexOf(item);
+            const isSelected = actualIndex === selectedIndex;
+            const showNote =
+              item.id === "autocompact" ||
+              (contentBudget === null || contentBudget >= 5);
+            return (
+              <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">
+                <Box flexShrink={0}>
+                  <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                    {`${isSelected ? "❯" : " "} ${item.label}: `}
+                  </Text>
+                  <Text color={isSelected ? "green" : undefined}>{item.value}</Text>
+                </Box>
+                {showNote && item.note ? (
+                  <Box flexShrink={1} overflow="hidden">
+                    <Text dimColor wrap="truncate">
+                      {`· ${item.note}`}
+                    </Text>
+                  </Box>
+                ) : null}
+              </Box>
+            );
+          })}
+          {indicatorLine ? (
+            <Text dimColor wrap="truncate">
+              {indicatorLine}
+            </Text>
+          ) : null}
+        </Box>
+      )}
+    </Box>
+  );
+}
