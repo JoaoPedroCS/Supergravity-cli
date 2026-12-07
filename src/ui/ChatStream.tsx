@@ -8,6 +8,8 @@ import { iconForPath } from "./file-icons.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import { useTheme } from "./theme.js";
+import type { AnimationClock } from "./animation-clock.js";
+import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import type {
   ToolCallRecord,
   ToolCallStatus,
@@ -46,6 +48,8 @@ export interface ChatStreamProps {
   fileIcons?: FileIconMode;
   /** `focused` collapses thoughts and tool details; `detailed` is the full view (default). */
   chatDetail?: ChatDetail;
+  /** Optional animation clock override (primarily for tests). */
+  clock?: AnimationClock;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -451,13 +455,19 @@ function ToolCallPill({
 /**
  * Render model reasoning as a separate dimmed "Thinking…" block, never mixed into the answer.
  */
-function ThoughtBlock({ thought }: { thought: string }): React.JSX.Element {
+function ThoughtBlock({
+  thought,
+  isStreaming = false,
+  clock,
+}: {
+  thought: string;
+  isStreaming?: boolean;
+  clock?: AnimationClock;
+}): React.JSX.Element {
   const lines = thought.trim().split(/\r?\n/);
   return (
     <Box flexDirection="column">
-      <Text dimColor italic>
-        ✻ Thinking…
-      </Text>
+      <ThinkingIndicator active={isStreaming} clock={clock} />
       <Box flexDirection="column" paddingLeft={2}>
         {lines.map((line, i) => (
           <Text key={i} dimColor italic>
@@ -474,11 +484,13 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
   stripChoices,
   isStreaming = false,
   linkOptions,
+  clock,
 }: {
   entry: TranscriptEntry;
   stripChoices: boolean;
   isStreaming?: boolean;
   linkOptions: LinkRenderOptions;
+  clock?: AnimationClock;
 }): React.JSX.Element {
   const { userBar } = useTheme();
   const displayText = stripChoices
@@ -543,18 +555,20 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
           renderedBlocks.push({
             key: `blk-thought-${i}`,
             kind: "thought",
-            node: (
-              <Text dimColor italic>
-                ✻ Thinking…
-              </Text>
-            ),
+            node: <ThinkingIndicator active={isStreaming} clock={clock} />,
           });
         }
       } else if (trimmedThought.length > 0) {
         renderedBlocks.push({
           key: `blk-thought-${i}`,
           kind: "thought",
-          node: <ThoughtBlock thought={trimmedThought} />,
+          node: (
+            <ThoughtBlock
+              thought={trimmedThought}
+              isStreaming={isStreaming}
+              clock={clock}
+            />
+          ),
         });
       }
     } else if (block.kind === "text") {
@@ -617,7 +631,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
         ◆
       </Text>
       <Box flexDirection="column" flexGrow={1}>
-        {isEmptyStreaming ? <Text dimColor>Thinking...</Text> : null}
+        {isEmptyStreaming ? <ThinkingIndicator active={true} clock={clock} /> : null}
         {renderedBlocks.map((item, idx) => {
           const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;
           const needsGap =
@@ -651,6 +665,7 @@ export const ChatStream = memo(function ChatStream({
   hyperlinksEnabled,
   fileIcons = "unicode",
   chatDetail = "detailed",
+  clock,
 }: ChatStreamProps): React.JSX.Element {
   const linkOptions = useMemo<LinkRenderOptions>(
     () => ({
@@ -757,6 +772,7 @@ export const ChatStream = memo(function ChatStream({
                 (holdLastEntry && index === entries.length - 1)
               }
               linkOptions={linkOptions}
+              clock={clock}
             />
           ))}
           {activeTurn ? (
@@ -767,6 +783,7 @@ export const ChatStream = memo(function ChatStream({
               }
               isStreaming={true}
               linkOptions={linkOptions}
+              clock={clock}
             />
           ) : null}
         </Box>

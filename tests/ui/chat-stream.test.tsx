@@ -23,6 +23,7 @@ const {
 } = await import("../../src/ui/ChatStream.js");
 const { StatusLine } = await import("../../src/ui/StatusLine.js");
 const { ThemeProvider } = await import("../../src/ui/theme.js");
+const { AnimationClock } = await import("../../src/ui/animation-clock.js");
 const { SessionStore } = await import("../../src/store/session-store.js");
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -1244,6 +1245,73 @@ describe("ChatStream user message accent bar", () => {
     expect(resumedFrame).toBe(liveFrame);
     expect(stripAnsi(resumedFrame)).toContain("▌ Resume check");
     expect(stripAnsi(resumedFrame)).toContain("▌ second line");
+  });
+
+  it("renders themed thinking indicator for streaming empty assistant turn and drops subscribers on completion", async () => {
+    const clock = new AnimationClock({ enabled: true, intervalMs: 100 });
+    const emptyStreamingTurn: TranscriptEntry = {
+      id: "turn-streaming",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [],
+    };
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(
+          ThemeProvider,
+          { modelId: "gemini-4-neon", effort: "high", colorMode: "truecolor" },
+          React.createElement(ChatStream, {
+            entries: [],
+            activeTurn: emptyStreamingTurn,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+            clock,
+          } as never),
+        ),
+      );
+    });
+
+    const streamingFrame = inst.lastFrame() ?? "";
+    expect(stripAnsi(streamingFrame)).toContain("✦ Thinking…");
+    expect(streamingFrame).toContain("\x1b[38;2;");
+    expect(clock.getSubscriberCount()).toBe(1);
+
+    const finishedTurn: TranscriptEntry = {
+      id: "turn-streaming",
+      role: "assistant",
+      text: "Done.",
+      blocks: [
+        { kind: "thought", text: "Completed reasoning" },
+        { kind: "text", text: "Done." },
+      ],
+      toolCalls: [],
+    };
+
+    await act(async () => {
+      inst.rerender(
+        React.createElement(
+          ThemeProvider,
+          { modelId: "gemini-4-neon", effort: "high", colorMode: "truecolor" },
+          React.createElement(ChatStream, {
+            entries: [finishedTurn],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+            clock,
+          } as never),
+        ),
+      );
+    });
+
+    const finishedFrame = inst.lastFrame() ?? "";
+    expect(stripAnsi(finishedFrame)).toContain("✻ Thinking…");
+    expect(stripAnsi(finishedFrame)).toContain("Done.");
+    expect(clock.getSubscriberCount()).toBe(0);
   });
 });
 
