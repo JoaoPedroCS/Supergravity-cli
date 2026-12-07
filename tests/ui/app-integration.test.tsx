@@ -1834,7 +1834,8 @@ describe("<EffortPicker /> integration", () => {
 
       const pickerFrame = instance.lastFrame() ?? "";
       expect(pickerFrame).toContain("Effort — Gemini 4 Neon");
-      expect(pickerFrame).toContain("● Medium");
+      expect(pickerFrame).toContain("medium");
+      expect(pickerFrame).toContain("xhigh");
       expect(client.sendPrompt).not.toHaveBeenCalled();
 
       // Move right from Medium -> High and press Enter (session-only)
@@ -2114,8 +2115,7 @@ describe("<EffortPicker /> integration", () => {
           const openLines = lastFrame.split("\n");
           expect(openLines.length).toBeLessThanOrEqual(12);
           expect(lastFrame).toContain("Effort — Gemini 4 Neon");
-          expect(lastFrame).toContain("● Low");
-          expect(lastFrame).toContain("Saved default: high");
+          expect(lastFrame).toContain("low (current)");
           expect(openLines[openLines.length - 1]).toContain("Ctx:");
           expect(openLines[openLines.length - 2]).toMatch(/^╰─+╯$/);
           expect(openLines[openLines.length - 3]).toContain("> ");
@@ -2130,7 +2130,7 @@ describe("<EffortPicker /> integration", () => {
           expect(noticeLines[noticeLines.length - 1]).toContain("Press Ctrl+C again to exit");
           expect(noticeLines[noticeLines.length - 1]).toContain("Ctx:");
           expect(noticeLines[noticeLines.length - 3]).toContain("> ");
-          expect(lastFrame).toContain("Saved default: high");
+          expect(lastFrame).toContain("low (current)");
         } finally {
           await act(async () => {
             instance.unmount();
@@ -2275,7 +2275,7 @@ describe("<EffortPicker /> integration", () => {
         const lines = lastFrame.split("\n");
         expect(lines.length).toBeLessThanOrEqual(12);
         expect(lastFrame).toContain("Effort — Gemini 4 Neon");
-        expect(lastFrame).toContain("Saved default: xhigh");
+        expect(lastFrame).toContain("high (current)");
         expect(lines[lines.length - 1]).toContain("Ctx:");
         expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
         expect(lines[lines.length - 3]).toContain("> ");

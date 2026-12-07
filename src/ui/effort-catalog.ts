@@ -6,13 +6,14 @@ import {
   type EffortLevel,
 } from "../domain/models.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
+import { resolveModelTheme } from "./theme.js";
 
 const EFFORT_LABELS: Record<EffortLevel, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra",
-  max: "Max",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  max: "max",
 };
 
 const GEMINI_DESCRIPTIONS: Record<EffortLevel, string> = {
@@ -30,24 +31,6 @@ const CLAUDE_DESCRIPTIONS: Record<EffortLevel, string> = {
   xhigh: "Deeper reasoning at higher token spend; long-running agentic and coding work",
   max: "Hardest problems; diminishing returns and prone to overthinking",
 };
-
-const GEMINI_LEVEL_COLORS: Record<EffortLevel, string> = {
-  low: "#38BDF8",
-  medium: "#60A5FA",
-  high: "#A78BFA",
-  xhigh: "#F7BC1B",
-  max: "#F59E0B",
-};
-
-const CLAUDE_LEVEL_COLORS: Record<EffortLevel, string> = {
-  low: "#86EFAC",
-  medium: "#E5A97C",
-  high: "#D97757",
-  xhigh: "#F97316",
-  max: "#EF4444",
-};
-
-const UNKNOWN_LEVEL_COLOR = "#94A3B8";
 
 /** Concise official model use-cases from Antigravity and Claude docs only. */
 const OFFICIAL_MODEL_USE_CASES: Readonly<Record<string, string>> = {
@@ -211,14 +194,9 @@ export function getEffortDescription(
   };
 }
 
-/** Return the per-level palette color (Claude warm palette vs. Gemini blue-to-gold). */
-export function getEffortLevelColor(level: string, modelId: string): string {
-  const normalized = level.trim().toLowerCase();
-  if (!isValidEffortLevel(normalized)) {
-    return UNKNOWN_LEVEL_COLOR;
-  }
-  const palette = isClaudeModel(modelId) ? CLAUDE_LEVEL_COLORS : GEMINI_LEVEL_COLORS;
-  return palette[normalized];
+/** Return the themed accent color for a model and effort level. */
+export function getEffortLevelColor(level: string, modelId: string): string | undefined {
+  return resolveModelTheme(modelId, level).accent;
 }
 
 /** Return the concise official use-case for a known model, or `null` when unpublished. */

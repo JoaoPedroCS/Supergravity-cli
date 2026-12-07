@@ -1,4 +1,5 @@
 import React, { act } from "react";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -39,6 +40,7 @@ vi.mock("ink", async (importOriginal) => {
 });
 
 const { cleanup, render } = await import("ink-testing-library");
+const { render: inkRender } = await import("ink");
 const { ModelPicker } = await import("../../src/ui/ModelPicker.js");
 const { getEffortLevelColor } = await import("../../src/ui/effort-catalog.js");
 
@@ -165,26 +167,28 @@ describe("ModelPicker", () => {
 
     // Active model starts at session.thoughtLevel ("high")
     let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("● High");
-    expect(frame).toContain("○ Extra");
+    expect(frame).toContain("high");
+    expect(frame).toContain("xhigh");
+    expect(frame).not.toContain("Extra");
 
-    // Move down to Claude Opus 5.5 -> shows only Low / Medium / High (no Extra / Max), initialized to medium default
+    // Move down to Claude Opus 5.5 -> shows only low / medium / high (no xhigh / max), initialized to medium default
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
     frame = instance.lastFrame() ?? "";
     expect(frame).toContain("❯ Claude Opus 5.5");
-    expect(frame).toContain("● Medium");
-    expect(frame).toContain("○ High");
+    expect(frame).toContain("medium");
+    expect(frame).toContain("high");
     expect(frame).not.toContain("Extra");
-    expect(frame).not.toContain("Max");
+    expect(frame).not.toContain("xhigh");
+    expect(frame).not.toContain("max");
 
-    // Right arrow changes Opus effort to High
+    // Right arrow changes Opus effort to high
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
     frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("● High");
+    expect(frame).toContain("●━━━━━━●━━━━━━◉");
 
     // Move down to Orchestrator -> shows grouped row + preset footer and ignores ← while → opens preset sub-view
     await act(async () => {
@@ -200,11 +204,11 @@ describe("ModelPicker", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("Enter / → Choose Orchestrator preset (fixed effort)");
 
-    // Moving back up to Claude Opus preserves its per-model chosen effort ("High")
+    // Moving back up to Claude Opus preserves its per-model chosen effort ("high")
     await act(async () => {
       instance.stdin.write("\u001b[A");
     });
-    expect(instance.lastFrame() ?? "").toContain("● High");
+    expect(instance.lastFrame() ?? "").toContain("●━━━━━━●━━━━━━◉");
   });
 
   it("immediately selects a different model on empty session (hasHistory: false) without confirmation", async () => {
@@ -281,7 +285,7 @@ describe("ModelPicker", () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
-    expect(instance.lastFrame() ?? "").toContain("● High");
+    expect(instance.lastFrame() ?? "").toContain("high");
 
     // Press Enter again -> confirmation, then Esc -> returns to list
     await act(async () => {
@@ -429,7 +433,7 @@ describe("ModelPicker", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toMatch(/^│ .*Custom Multiline.*First line Second line Third line.*│$/m);
-    expect(frame.split("\n")).toHaveLength(8);
+    expect(frame.split("\n")).toHaveLength(9);
   });
 
   it("shows 'Effort: configured after selecting' for non-Orchestrator models without mapped levels and preset footer only for Orchestrator", async () => {
@@ -598,7 +602,7 @@ describe("ModelPicker", () => {
     expect(frame).toContain("❯ Carbon");
     expect(frame).toContain("Gemini 4 Carbon");
     expect(frame).toContain("Gemini 4 Hydrogen");
-    expect(frame).toContain("● High");
+    expect(frame).toContain("● high");
     expect(frame).toContain("(read-only)");
     expect(frame).not.toContain("Gemini 4 Neon");
 
@@ -610,12 +614,12 @@ describe("ModelPicker", () => {
     ).toBe(true);
     expect(
       trackedTextCalls.some(
-        (c) => c.text === "High" && c.color === highColorCarbon && c.bold === true,
+        (c) => c.text === "high" && c.color === highColorCarbon && c.bold === true,
       ),
     ).toBe(true);
     expect(
       trackedTextCalls.some(
-        (c) => c.text === "High" && c.color === highColorHydrogen && c.bold === true,
+        (c) => c.text === "high" && c.color === highColorHydrogen && c.bold === true,
       ),
     ).toBe(true);
 
@@ -953,5 +957,65 @@ describe("ModelPicker", () => {
     expect(unknownFrame).toContain("Preset-managed");
     expect(unknownFrame).toContain("○ preset");
     expect(unknownFrame).toContain("(read-only)");
+  });
+
+  it("shows lowercase xhigh in inline effort bar, updates on ←/→, and fits 12-row and 40-col terminals with zero overflow", async () => {
+    const session = makeSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 40, rows: 12 });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => {},
+      ref: () => {},
+      unref: () => {},
+    });
+    let output = "";
+    stdout.on("data", (chunk: Buffer | string) => {
+      output += chunk.toString();
+    });
+
+    let inst!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      inst = inkRender(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          maxHeightRows: 6,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          patchConsole: false,
+        },
+      );
+      await new Promise((r) => setTimeout(r, 120));
+    });
+
+    const stripAnsi = (s: string) => s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    const clean1 = stripAnsi(output);
+    expect(clean1).not.toContain("Extra");
+    const renderedLines1 = clean1.split("\n").filter((l) => l.trim().length > 0);
+    expect(renderedLines1.length).toBeLessThanOrEqual(6);
+    for (const line of renderedLines1) {
+      expect(line.length).toBeLessThanOrEqual(40);
+    }
+
+    output = "";
+    await act(async () => {
+      stdin.write("\u001b[C");
+      await new Promise((r) => setTimeout(r, 120));
+    });
+    const clean2 = stripAnsi(output);
+    expect(clean2).toContain("xhigh");
+    expect(clean2).not.toContain("Extra");
+    const renderedLines2 = clean2.split("\n").filter((l) => l.trim().length > 0);
+    for (const line of renderedLines2) {
+      expect(line.length).toBeLessThanOrEqual(40);
+    }
+
+    await act(async () => {
+      inst.unmount();
+    });
   });
 });

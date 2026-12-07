@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, useStdout } from "ink";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
   computeEffortMultiplier,
@@ -14,7 +14,26 @@ import {
 } from "./effort-catalog.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTheme } from "./theme.js";
+import { resolveModelTheme, useTheme } from "./theme.js";
+
+export interface EffortTrackSegment {
+  kind: "arrow_left" | "arrow_right" | "dot" | "connector";
+  filled: boolean;
+  selected: boolean;
+  text: string;
+  levelIndex: number;
+}
+
+export interface EffortLabelCell {
+  text: string;
+  filled: boolean;
+  selected: boolean;
+  levelIndex: number;
+}
+
+export type EffortSliderLayout =
+  | { mode: "track"; trackSegments: EffortTrackSegment[]; labelCells: EffortLabelCell[] }
+  | { mode: "compact"; trackSegments: EffortTrackSegment[]; selectedLabel: string };
 
 export interface EffortBarProps {
   levels: readonly AvailableThoughtLevel[];
@@ -22,6 +41,8 @@ export interface EffortBarProps {
   currentValue?: string;
   modelId: string;
   isFocused?: boolean;
+  maxWidth?: number;
+  compact?: boolean;
 }
 
 export interface EffortPickerProps {
@@ -42,6 +63,7 @@ interface EffortPickerLayout {
   showDescription: boolean;
   showMultiplier: boolean;
   showSavedDefault: boolean;
+  compactBar: boolean;
 }
 
 function measureEffortPickerRows(
@@ -59,7 +81,7 @@ function measureEffortPickerRows(
   if (isFixedEffort) {
     rows += spacer + 1;
   } else {
-    rows += spacer + 1;
+    rows += spacer + (layout.compactBar ? 1 : 2);
     if (layout.showDescription) {
       rows += spacer + 1;
     }
@@ -87,12 +109,14 @@ function resolveEffortPickerLayout(options: {
     showDescription: !isFixedEffort,
     showMultiplier: hasMultiplier,
     showSavedDefault: hasSavedDefault,
+    compactBar: false,
   };
   const noSpacers = { ...full, showSpacers: false };
   const borderless = { ...noSpacers, showBorder: false };
   const noMultiplier = { ...borderless, showMultiplier: false };
   const noSavedDefault = { ...noMultiplier, showSavedDefault: false };
   const noTitle = { ...noSavedDefault, showTitle: false };
+  const compactNoTitle = { ...noTitle, compactBar: true };
   const bareMinimum: EffortPickerLayout = {
     showBorder: false,
     showTitle: false,
@@ -100,6 +124,7 @@ function resolveEffortPickerLayout(options: {
     showDescription: false,
     showMultiplier: false,
     showSavedDefault: false,
+    compactBar: true,
   };
 
   return fitLayout(
@@ -110,6 +135,7 @@ function resolveEffortPickerLayout(options: {
       noMultiplier,
       noSavedDefault,
       noTitle,
+      compactNoTitle,
       bareMinimum,
     ],
     (layout) => measureEffortPickerRows(layout, isFixedEffort),
@@ -126,8 +152,209 @@ function resolveEffortLabel(
     : level.name || infoLabel;
 }
 
+function buildCompactSegments(
+  count: number,
+  clampedIndex: number,
+  connectorWidth: number,
+  includeArrows: boolean,
+): EffortTrackSegment[] {
+  const segments: EffortTrackSegment[] = [];
+  if (includeArrows) {
+    segments.push({
+      kind: "arrow_left",
+      filled: false,
+      selected: false,
+      text: "◂ ",
+      levelIndex: -1,
+    });
+  }
+  for (let i = 0; i < count; i += 1) {
+    if (i > 0 && connectorWidth > 0) {
+      const connFilled = i <= clampedIndex;
+      segments.push({
+        kind: "connector",
+        filled: connFilled,
+        selected: false,
+        text: (connFilled ? "━" : "─").repeat(connectorWidth),
+        levelIndex: i,
+      });
+    }
+    const isSelected = i === clampedIndex;
+    const isFilled = i <= clampedIndex;
+    segments.push({
+      kind: "dot",
+      filled: isFilled,
+      selected: isSelected,
+      text: isSelected ? "◉" : isFilled ? "●" : "○",
+      levelIndex: i,
+    });
+  }
+  if (includeArrows) {
+    segments.push({
+      kind: "arrow_right",
+      filled: false,
+      selected: false,
+      text: " ▸",
+      levelIndex: -1,
+    });
+  }
+  return segments;
+}
+
 /**
- * Horizontal painted effort bar shared by `<EffortPicker />` and `<ModelPicker />`.
+ * Compute the 2-row continuous slider layout or 1-row compact fallback for `<EffortBar />`.
+ */
+export function buildEffortSliderLayout(
+  labels: readonly string[],
+  selectedIndex: number,
+  maxWidth: number,
+  forceCompact = false,
+): EffortSliderLayout {
+  if (labels.length === 0) {
+    return { mode: "compact", trackSegments: [], selectedLabel: "" };
+  }
+
+  const clampedIndex = Math.max(0, Math.min(selectedIndex, labels.length - 1));
+  const effectiveMaxWidth = Number.isFinite(maxWidth)
+    ? Math.max(1, Math.floor(maxWidth))
+    : 80;
+
+  if (!forceCompact) {
+    const minLabelGap = 2;
+    const dotCols: number[] = [];
+    const labelStarts: number[] = [];
+
+    for (let i = 0; i < labels.length; i += 1) {
+      const label = labels[i]!;
+      const half = Math.floor(label.length / 2);
+      if (i === 0) {
+        const dot0 = Math.max(2, half);
+        dotCols.push(dot0);
+        labelStarts.push(dot0 - half);
+      } else {
+        const prevEnd = labelStarts[i - 1]! + labels[i - 1]!.length;
+        const dotFromLabel = prevEnd + minLabelGap + half;
+        const dotFromTrack = dotCols[i - 1]! + 2;
+        const dotI = Math.max(dotFromLabel, dotFromTrack);
+        dotCols.push(dotI);
+        labelStarts.push(dotI - half);
+      }
+    }
+
+    const lastDot = dotCols[labels.length - 1]!;
+    const lastLabelEnd =
+      labelStarts[labels.length - 1]! + labels[labels.length - 1]!.length;
+    const totalWidth = Math.max(lastDot + 3, lastLabelEnd);
+
+    if (totalWidth <= effectiveMaxWidth) {
+      const trackSegments: EffortTrackSegment[] = [
+        {
+          kind: "arrow_left",
+          filled: false,
+          selected: false,
+          text: `${" ".repeat(Math.max(0, dotCols[0]! - 2))}◂ `,
+          levelIndex: -1,
+        },
+      ];
+
+      for (let i = 0; i < labels.length; i += 1) {
+        if (i > 0) {
+          const gap = dotCols[i]! - dotCols[i - 1]! - 1;
+          const connFilled = i <= clampedIndex;
+          trackSegments.push({
+            kind: "connector",
+            filled: connFilled,
+            selected: false,
+            text: (connFilled ? "━" : "─").repeat(gap),
+            levelIndex: i,
+          });
+        }
+        const isSelected = i === clampedIndex;
+        const isFilled = i <= clampedIndex;
+        trackSegments.push({
+          kind: "dot",
+          filled: isFilled,
+          selected: isSelected,
+          text: isSelected ? "◉" : isFilled ? "●" : "○",
+          levelIndex: i,
+        });
+      }
+
+      trackSegments.push({
+        kind: "arrow_right",
+        filled: false,
+        selected: false,
+        text: " ▸",
+        levelIndex: -1,
+      });
+
+      const labelCells: EffortLabelCell[] = [];
+      let cursor = 0;
+      for (let i = 0; i < labels.length; i += 1) {
+        const start = labelStarts[i]!;
+        if (start > cursor) {
+          labelCells.push({
+            text: " ".repeat(start - cursor),
+            filled: false,
+            selected: false,
+            levelIndex: -1,
+          });
+        }
+        const label = labels[i]!;
+        labelCells.push({
+          text: label,
+          filled: i <= clampedIndex,
+          selected: i === clampedIndex,
+          levelIndex: i,
+        });
+        cursor = start + label.length;
+      }
+
+      return { mode: "track", trackSegments, labelCells };
+    }
+  }
+
+  let selectedLabel = labels[clampedIndex] ?? "";
+  let trackSegments = buildCompactSegments(labels.length, clampedIndex, 2, true);
+  const measureWidth = (segs: EffortTrackSegment[], lbl: string): number =>
+    segs.reduce((acc, s) => acc + s.text.length, 0) + (lbl ? 1 + lbl.length : 0);
+
+  if (measureWidth(trackSegments, selectedLabel) > effectiveMaxWidth) {
+    trackSegments = buildCompactSegments(labels.length, clampedIndex, 1, true);
+  }
+  if (measureWidth(trackSegments, selectedLabel) > effectiveMaxWidth) {
+    trackSegments = buildCompactSegments(labels.length, clampedIndex, 1, false);
+  }
+  const trackOnlyWidth = trackSegments.reduce((acc, s) => acc + s.text.length, 0);
+  const labelBudget = effectiveMaxWidth - trackOnlyWidth - 1;
+  if (labelBudget <= 0) {
+    selectedLabel = "";
+  } else if (selectedLabel.length > labelBudget) {
+    selectedLabel =
+      labelBudget >= 2 ? `${selectedLabel.slice(0, labelBudget - 1)}…` : selectedLabel.slice(0, labelBudget);
+  }
+
+  if (trackOnlyWidth > effectiveMaxWidth) {
+    let remaining = effectiveMaxWidth;
+    const clipped: EffortTrackSegment[] = [];
+    for (const seg of trackSegments) {
+      if (remaining <= 0) break;
+      if (seg.text.length <= remaining) {
+        clipped.push(seg);
+        remaining -= seg.text.length;
+      } else {
+        clipped.push({ ...seg, text: seg.text.slice(0, remaining) });
+        remaining = 0;
+      }
+    }
+    trackSegments = clipped;
+  }
+
+  return { mode: "compact", trackSegments, selectedLabel };
+}
+
+/**
+ * Horizontal continuous effort slider shared by `<EffortPicker />` and `<ModelPicker />`.
  */
 export function EffortBar({
   levels,
@@ -135,46 +362,99 @@ export function EffortBar({
   currentValue,
   modelId,
   isFocused = true,
+  maxWidth,
+  compact = false,
 }: EffortBarProps): React.JSX.Element {
+  const { stdout } = useStdout();
   if (levels.length === 0) {
     return <Box />;
   }
 
   const clampedIndex = Math.max(0, Math.min(selectedIndex, levels.length - 1));
+  const selectedLevel = levels[clampedIndex]!;
+  const selectedAccent = resolveModelTheme(modelId, selectedLevel.value).accent;
+  const labels = levels.map((level) => {
+    const info = getEffortDescription(level.value, modelId);
+    return resolveEffortLabel(level, info.label);
+  });
+  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const effectiveMaxWidth = maxWidth ?? stdoutColumns;
+  const slider = buildEffortSliderLayout(labels, clampedIndex, effectiveMaxWidth, compact);
 
-  return (
-    <Box flexDirection="row" flexShrink={0}>
-      {levels.map((level, index) => {
-        const info = getEffortDescription(level.value, modelId);
-        const label = resolveEffortLabel(level, info.label);
-        const levelColor = getEffortLevelColor(level.value, modelId);
-        const isPainted = index <= clampedIndex;
-        const isSelected = index === clampedIndex;
-        const isCurrent = currentValue !== undefined && level.value === currentValue;
-        const activeColor = isFocused && isPainted ? levelColor : undefined;
+  const renderTrackSegment = (seg: EffortTrackSegment, idx: number): React.JSX.Element => {
+    if (seg.kind === "arrow_left" || seg.kind === "arrow_right") {
+      return (
+        <Text key={`seg-${idx}`} dimColor={true}>
+          {seg.text}
+        </Text>
+      );
+    }
+    const useAccent = isFocused && seg.filled;
+    return (
+      <Text
+        key={`seg-${idx}`}
+        color={useAccent ? selectedAccent : undefined}
+        dimColor={!isFocused || !seg.filled}
+      >
+        {seg.text}
+      </Text>
+    );
+  };
 
-        return (
-          <Box key={level.value} flexDirection="row" flexShrink={0}>
-            {index > 0 ? (
-              <Text color={activeColor} dimColor={!isFocused || !isPainted}>
-                {isPainted ? " ━━ " : " ── "}
-              </Text>
-            ) : null}
-            <Text color={activeColor} dimColor={!isFocused || !isPainted}>
-              {isPainted ? "●" : "○"}
-            </Text>
+  if (slider.mode === "compact") {
+    const arrowRightIdx = slider.trackSegments.findIndex((s) => s.kind === "arrow_right");
+    const beforeArrow =
+      arrowRightIdx >= 0 ? slider.trackSegments.slice(0, arrowRightIdx) : slider.trackSegments;
+    const arrowRight =
+      arrowRightIdx >= 0 ? slider.trackSegments.slice(arrowRightIdx) : [];
+    const isCurrent = currentValue !== undefined && selectedLevel.value === currentValue;
+
+    return (
+      <Box flexDirection="row" flexShrink={0}>
+        {beforeArrow.map(renderTrackSegment)}
+        {slider.selectedLabel ? (
+          <>
             <Text> </Text>
             <Text
-              color={isFocused && isSelected ? levelColor : undefined}
-              bold={isFocused && isSelected}
+              color={isFocused ? selectedAccent : undefined}
+              bold={isFocused}
               underline={isCurrent}
-              dimColor={!isFocused || !isPainted}
+              dimColor={!isFocused}
             >
-              {label}
+              {slider.selectedLabel}
             </Text>
-          </Box>
-        );
-      })}
+          </>
+        ) : null}
+        {arrowRight.map((seg, idx) => renderTrackSegment(seg, beforeArrow.length + idx))}
+      </Box>
+    );
+  }
+
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      <Box flexDirection="row" flexShrink={0}>
+        {slider.trackSegments.map(renderTrackSegment)}
+      </Box>
+      <Box flexDirection="row" flexShrink={0}>
+        {slider.labelCells.map((cell, idx) => {
+          if (cell.levelIndex < 0) {
+            return <Text key={`lbl-${idx}`}>{cell.text}</Text>;
+          }
+          const level = levels[cell.levelIndex]!;
+          const isCurrent = currentValue !== undefined && level.value === currentValue;
+          return (
+            <Text
+              key={`lbl-${idx}`}
+              color={isFocused && cell.selected ? selectedAccent : undefined}
+              bold={isFocused && cell.selected}
+              underline={isCurrent}
+              dimColor={!isFocused || !cell.filled}
+            >
+              {cell.text}
+            </Text>
+          );
+        })}
+      </Box>
     </Box>
   );
 }
@@ -294,12 +574,15 @@ export function EffortPicker({
     );
   }, [statsTurns, session.modelId, selectedLevel, defaultLevel]);
   const { accent } = useTheme();
+  const { stdout } = useStdout();
   const layout = resolveEffortPickerLayout({
     isFixedEffort,
     hasMultiplier: multiplierEstimate !== null,
     hasSavedDefault: Boolean(savedDefaultEffort),
     maxHeightRows,
   });
+  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const barMaxWidth = Math.max(12, stdoutColumns - (layout.showBorder ? 4 : 2));
 
   return (
     <Box
@@ -342,6 +625,8 @@ export function EffortPicker({
               selectedIndex={clampedIndex}
               currentValue={session.thoughtLevel}
               modelId={session.modelId}
+              maxWidth={barMaxWidth}
+              compact={layout.compactBar}
             />
           </Box>
 

@@ -69,85 +69,102 @@ describe("effort-catalog", () => {
     expect(getDefaultEffortForModel("gemini-pro-orchestrator")).toBeNull();
   });
 
-  it("returns exact official descriptions, Extra label for xhigh, accurate isDefault flags, and no invented multipliers", () => {
+  it("returns exact official descriptions, lowercase labels including xhigh, accurate isDefault flags, and no invented multipliers", () => {
     expect(getEffortDescription("low", "gemini-4-neon")).toEqual({
-      label: "Low",
+      label: "low",
       description:
         "Faster responses, lighter reasoning: quick lookups, syntax checks, straightforward edits",
       isDefault: false,
     });
     expect(getEffortDescription("medium", "gemini-4-neon")).toEqual({
-      label: "Medium",
+      label: "medium",
       description: "Balanced speed and reasoning for everyday software work",
       isDefault: true,
     });
     expect(getEffortDescription("high", "gemini-4-neon")).toEqual({
-      label: "High",
+      label: "high",
       description: "Deeper reasoning: complex architecture, subtle bugs, multi-file refactors",
       isDefault: false,
     });
     expect(getEffortDescription("xhigh", "gemini-4-neon")).toEqual({
-      label: "Extra",
+      label: "xhigh",
       description: "Extra-high reasoning, only on models that offer it",
       isDefault: false,
     });
     expect(getEffortDescription("max", "gemini-4-neon")).toEqual({
-      label: "Max",
+      label: "max",
       description: "Highest reasoning budget, only on models that offer it",
       isDefault: false,
     });
 
     expect(getEffortDescription("low", "claude-opus-5-5")).toEqual({
-      label: "Low",
+      label: "low",
       description:
         "Quick exchanges you review each time: brainstorming, first sketch, small change like a rename",
       isDefault: false,
     });
     expect(getEffortDescription("medium", "claude-opus-5-5")).toEqual({
-      label: "Medium",
+      label: "medium",
       description: "Day-to-day work with a clear scope, like a new feature",
       isDefault: true,
     });
     expect(getEffortDescription("high", "claude-opus-5-5")).toEqual({
-      label: "High",
+      label: "high",
       description: "Work where verification matters or edge cases are likely, like fixing a bug",
       isDefault: false,
     });
     expect(getEffortDescription("high", "claude-sonnet-5-5").isDefault).toBe(true);
     expect(getEffortDescription("medium", "claude-sonnet-5-5").isDefault).toBe(false);
     expect(getEffortDescription("xhigh", "claude-sonnet-5-5")).toEqual({
-      label: "Extra",
+      label: "xhigh",
       description: "Deeper reasoning at higher token spend; long-running agentic and coding work",
       isDefault: false,
     });
     expect(getEffortDescription("max", "claude-opus-5-5")).toEqual({
-      label: "Max",
+      label: "max",
       description: "Hardest problems; diminishing returns and prone to overthinking",
       isDefault: false,
     });
 
     for (const model of ["gemini-4-neon", "claude-opus-5-5"]) {
       for (const level of VALID_EFFORT_LEVELS) {
-        const desc = getEffortDescription(level, model).description;
-        expect(desc).not.toMatch(/\d+[x×]/i);
+        const info = getEffortDescription(level, model);
+        expect(info.label).toBe(info.label.toLowerCase());
+        expect(info.label).not.toBe("Extra");
+        expect(info.description).not.toMatch(/\d+[x×]/i);
       }
     }
   });
 
-  it("returns distinct per-level colors with blue-to-gold hexes for Gemini and Claude palette for Claude", () => {
-    const geminiColors = VALID_EFFORT_LEVELS.map((l) =>
-      getEffortLevelColor(l, "gemini-4-neon"),
-    );
-    expect(geminiColors).toEqual(["#38BDF8", "#60A5FA", "#A78BFA", "#F7BC1B", "#F59E0B"]);
-    expect(new Set(geminiColors).size).toBe(5);
+  it("delegates getEffortLevelColor to resolveModelTheme accent", () => {
+    const prevColorterm = process.env.COLORTERM;
+    const prevNoColor = process.env.NO_COLOR;
+    const prevTerm = process.env.TERM;
+    process.env.COLORTERM = "truecolor";
+    delete process.env.NO_COLOR;
+    process.env.TERM = "xterm-256color";
+    try {
+      expect(getEffortLevelColor("medium", "gemini-4-neon")).toBe("#FF2E4D");
+      const geminiColors = VALID_EFFORT_LEVELS.map((l) =>
+        getEffortLevelColor(l, "gemini-4-neon"),
+      );
+      expect(geminiColors[0]).toBeTruthy();
+      expect(geminiColors[1]).toBe("#FF2E4D");
 
-    const claudeColors = VALID_EFFORT_LEVELS.map((l) =>
-      getEffortLevelColor(l, "claude-opus-5-5"),
-    );
-    expect(new Set(claudeColors).size).toBe(5);
-    expect(claudeColors).not.toEqual(geminiColors);
-    for (const c of claudeColors) {
-      expect(c).toBeTruthy();
+      const claudeColors = VALID_EFFORT_LEVELS.map((l) =>
+        getEffortLevelColor(l, "claude-opus-5-5"),
+      );
+      expect(claudeColors).not.toEqual(geminiColors);
+      for (const c of claudeColors) {
+        expect(c).toBeTruthy();
+      }
+    } finally {
+      if (prevColorterm === undefined) delete process.env.COLORTERM;
+      else process.env.COLORTERM = prevColorterm;
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+      if (prevTerm === undefined) delete process.env.TERM;
+      else process.env.TERM = prevTerm;
     }
   });
 
@@ -180,9 +197,9 @@ describe("effort-catalog", () => {
       session.availableThoughtLevels,
     );
     expect(getEffortLevelsForModel(session, "claude-opus-5-5")).toEqual([
-      { value: "low", name: "Low" },
-      { value: "medium", name: "Medium" },
-      { value: "high", name: "High" },
+      { value: "low", name: "low" },
+      { value: "medium", name: "medium" },
+      { value: "high", name: "high" },
     ]);
     expect(getEffortLevelsForModel(session, "gemini-pro-orchestrator-neon")).toEqual([]);
     expect(getEffortLevelsForModel(session, "unmapped-model")).toEqual([]);

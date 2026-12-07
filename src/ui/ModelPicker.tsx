@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, useStdout } from "ink";
 import { isOrchestratorModel, isValidEffortLevel } from "../domain/models.js";
 import type {
   AvailableModel,
@@ -475,12 +475,21 @@ export function ModelPicker({
   const safeMaxVisibleModels = Number.isFinite(maxVisibleModels)
     ? Math.max(1, Math.floor(maxVisibleModels))
     : DEFAULT_MAX_VISIBLE_MODELS;
+  const compactEffortBar =
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows) && Math.floor(maxHeightRows) < 8;
+  const listBudgetRows =
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows) && !compactEffortBar
+      ? Math.max(1, Math.floor(maxHeightRows) - 1)
+      : maxHeightRows;
   const listLayout = resolvePickerChromeLayout({
     itemCount: topLevelItems.length,
     fallbackMaxVisible: safeMaxVisibleModels,
-    maxHeightRows,
+    maxHeightRows: listBudgetRows,
     hasFooter: true,
   });
+  const { stdout } = useStdout();
+  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const effortBarMaxWidth = Math.max(12, stdoutColumns - 8 - (listLayout.showBorder ? 4 : 2));
   const subLayout = resolveOrchestratorSubViewLayout({
     presetCount: orchestratorPresets.length,
     fallbackMaxVisible: safeMaxVisibleModels,
@@ -919,6 +928,8 @@ export function ModelPicker({
                   }
                   modelId={focusedModel.modelId}
                   isFocused={true}
+                  maxWidth={effortBarMaxWidth}
+                  compact={compactEffortBar}
                 />
               </Box>
             ) : (

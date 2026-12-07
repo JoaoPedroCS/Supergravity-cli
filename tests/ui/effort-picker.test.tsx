@@ -91,7 +91,7 @@ describe("EffortBar", () => {
     });
   });
 
-  it("renders offered levels in a single horizontal row with painted track up to selectedIndex", async () => {
+  it("renders continuous 2-row slider at 70 cols with centered lowercase labels aligned under dots", async () => {
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -105,32 +105,59 @@ describe("EffortBar", () => {
           selectedIndex: 1,
           currentValue: "medium",
           modelId: "gemini-4-neon",
+          maxWidth: 70,
         }),
+        { columns: 70 },
       );
     });
 
     const frame = instance.lastFrame() ?? "";
     const lines = frame.split("\n").filter((l) => l.trim().length > 0);
-    expect(lines).toHaveLength(1);
-    const barLine = lines[0]!;
-    expect(barLine).toContain("● Low");
-    expect(barLine).toContain("━━");
-    expect(barLine).toContain("● Medium");
-    expect(barLine).toContain("──");
-    expect(barLine).toContain("○ High");
-    expect(barLine).toContain("○ Extra");
-    expect(barLine).not.toContain("Max");
+    expect(lines).toHaveLength(2);
+    const trackLine = lines[0]!;
+    const labelLine = lines[1]!;
 
-    // Verify palette colors, bold highlight on selected label, underline on current, and dim after selectedIndex
-    const lowDot = trackedTextCalls.find((c) => c.text === "●" && c.color === getEffortLevelColor("low", "gemini-4-neon"));
-    const medTrack = trackedTextCalls.find((c) => c.text === " ━━ ");
-    const medLabel = trackedTextCalls.find((c) => c.text === "Medium");
-    const highLabel = trackedTextCalls.find((c) => c.text === "High");
-    const dimTrack = trackedTextCalls.find((c) => c.text === " ── ");
+    expect(trackLine).toContain("◂");
+    expect(trackLine).toContain("▸");
+    expect(trackLine).toContain("●");
+    expect(trackLine).toContain("━");
+    expect(trackLine).toContain("◉");
+    expect(trackLine).toContain("─");
+    expect(trackLine).toContain("○");
+
+    expect(labelLine).toContain("low");
+    expect(labelLine).toContain("medium");
+    expect(labelLine).toContain("high");
+    expect(labelLine).toContain("xhigh");
+    expect(labelLine).not.toContain("Extra");
+    expect(labelLine).not.toContain("max");
+
+    // Verify each label is centered directly under its dot column
+    const dotCols: number[] = [];
+    for (let i = 0; i < trackLine.length; i += 1) {
+      const ch = trackLine[i];
+      if (ch === "●" || ch === "◉" || ch === "○") {
+        dotCols.push(i);
+      }
+    }
+    expect(dotCols).toHaveLength(4);
+    for (const [idx, lbl] of ["low", "medium", "high", "xhigh"].entries()) {
+      const start = labelLine.indexOf(lbl);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const center = start + Math.floor(lbl.length / 2);
+      expect(center).toBe(dotCols[idx]);
+    }
+
+    const accent = getEffortLevelColor("medium", "gemini-4-neon");
+    const lowDot = trackedTextCalls.find((c) => c.text === "●" && c.color === accent);
+    const medTrack = trackedTextCalls.find((c) => c.text.includes("━"));
+    const medLabel = trackedTextCalls.find((c) => c.text === "medium");
+    const highLabel = trackedTextCalls.find((c) => c.text === "high");
+    const dimTrack = trackedTextCalls.find((c) => c.text.includes("─"));
     expect(lowDot).toBeDefined();
-    expect(medTrack?.color).toBe(getEffortLevelColor("medium", "gemini-4-neon"));
+    expect(medTrack?.color).toBe(accent);
     expect(medLabel).toMatchObject({
-      color: getEffortLevelColor("medium", "gemini-4-neon"),
+      color: accent,
       bold: true,
       underline: true,
       dimColor: false,
@@ -141,6 +168,34 @@ describe("EffortBar", () => {
       dimColor: true,
     });
     expect(dimTrack?.dimColor).toBe(true);
+  });
+
+  it("falls back to compact single-line form at 24 cols with zero wrapping or overflow", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortBar, {
+          levels: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "XHigh" },
+          ],
+          selectedIndex: 2,
+          currentValue: "high",
+          modelId: "gemini-4-neon",
+          maxWidth: 24,
+        }),
+        { columns: 24 },
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    const lines = frame.split("\n").filter((l) => l.trim().length > 0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.length).toBeLessThanOrEqual(24);
+    expect(lines[0]).toContain("high");
+    expect(lines[0]).toContain("◉");
   });
 
   it("handles empty levels and unfocused state without throwing", async () => {
@@ -181,13 +236,14 @@ describe("EffortPicker", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Gemini 4 Neon");
-    const barLine = frame.split("\n").find((line) => line.includes("● Low"));
-    expect(barLine).toBeDefined();
-    expect(barLine).toContain("● Medium");
-    expect(barLine).toContain("○ High");
-    expect(barLine).toContain("○ Extra");
-    expect(barLine).not.toContain("Max");
+    expect(frame).toContain("low");
+    expect(frame).toContain("medium");
+    expect(frame).toContain("high");
+    expect(frame).toContain("xhigh");
+    expect(frame).not.toContain("Extra");
+    expect(frame).not.toContain("max");
     expect(frame).toContain("(default)");
+    expect(frame).toContain("(current)");
     expect(frame).toContain("Balanced speed and reasoning for everyday software work");
   });
 
@@ -214,10 +270,11 @@ describe("EffortPicker", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Claude Opus 5.5");
-    expect(frame).toContain("Low");
-    expect(frame).toContain("Medium");
-    expect(frame).toContain("High");
+    expect(frame).toContain("low");
+    expect(frame).toContain("medium");
+    expect(frame).toContain("high");
     expect(frame).not.toContain("Extra");
+    expect(frame).not.toContain("xhigh");
     expect(frame).not.toContain("Max");
     expect(frame).toContain("(default)");
     expect(frame).toContain("Day-to-day work with a clear scope, like a new feature");
@@ -236,16 +293,14 @@ describe("EffortPicker", () => {
       );
     });
 
-    // Right -> High
+    // Right -> high
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
     let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("● High");
-    expect(frame).toContain("○ Extra");
-    expect(frame).toContain("Deeper reasoning: complex architecture, subtle bugs, multi-file refactors");
+    expect(frame).toContain("high — Deeper reasoning: complex architecture, subtle bugs, multi-file refactors");
 
-    // Right -> Extra, then another Right stays clamped at Extra (does not wrap)
+    // Right -> xhigh, then another Right stays clamped at xhigh (does not wrap)
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
@@ -253,19 +308,16 @@ describe("EffortPicker", () => {
       instance.stdin.write("\u001b[C");
     });
     frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("● Extra");
-    expect(frame).toContain("Extra-high reasoning, only on models that offer it");
+    expect(frame).toContain("xhigh — Extra-high reasoning, only on models that offer it");
 
-    // Left 3 times -> Low, then another Left stays clamped at Low
+    // Left 3 times -> low, then another Left stays clamped at low
     for (let i = 0; i < 4; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[D");
       });
     }
     frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("● Low");
-    expect(frame).toContain("○ Medium");
-    expect(frame).toContain("Faster responses, lighter reasoning: quick lookups, syntax checks, straightforward edits");
+    expect(frame).toContain("low — Faster responses, lighter reasoning: quick lookups, syntax checks, straightforward edits");
   });
 
   it("calls onSelect(level, { saveAsDefault: false }) on Enter", async () => {
@@ -437,8 +489,8 @@ describe("EffortPicker", () => {
     expect(frame).toContain(
       "Effort can't be changed for Orchestrator (Neon). Use /model to switch models.",
     );
-    expect(frame).not.toContain("● Low");
-    expect(frame).not.toContain("● Medium");
+    expect(frame).not.toContain("● low");
+    expect(frame).not.toContain("medium");
 
     await act(async () => {
       instance.stdin.write("s");
@@ -450,7 +502,7 @@ describe("EffortPicker", () => {
 
   it("progressively condenses chrome across tight maxHeightRows and handles NaN safely", async () => {
     const variableSession = makeSession({ thoughtLevel: "medium" });
-    for (const budget of [8, 6, 5, 4, 3, 2, 1]) {
+    for (const budget of [9, 7, 5, 4, 3, 2, 1]) {
       for (const savedDefaultEffort of ["high", undefined] as const) {
         let inst!: ReturnType<typeof render>;
         await act(async () => {
@@ -467,11 +519,11 @@ describe("EffortPicker", () => {
         const frame = inst.lastFrame() ?? "";
         const lines = frame.split("\n");
         expect(lines.length).toBeLessThanOrEqual(budget);
-        expect(frame).toContain("● Medium");
-        if (budget >= 4 && savedDefaultEffort) {
+        expect(frame).toContain("medium");
+        if (budget >= 5 && savedDefaultEffort) {
           expect(frame).toContain("Saved default: high");
         }
-        if (budget >= 2) {
+        if (budget >= 3) {
           expect(frame).toContain("Balanced speed and reasoning");
         }
         if (budget === 1) {
@@ -543,8 +595,8 @@ describe("EffortPicker", () => {
       );
     });
     const frame80 = inst80.lastFrame() ?? "";
-    // Full uncondensed height must stay 8 rows at 80 cols (no wrapped description line)
-    expect(frame80.split("\n")).toHaveLength(8);
+    // Full uncondensed height with 2-row EffortBar is 9 rows at 80 cols (no wrapped description line)
+    expect(frame80.split("\n")).toHaveLength(9);
     expect(frame80).toContain("Faster responses, lighter reasoning");
     expect(frame80).toContain("…");
     await act(async () => {
@@ -564,7 +616,7 @@ describe("EffortPicker", () => {
         { columns: 35 },
       );
     });
-    expect((inst35.lastFrame() ?? "").split("\n")).toHaveLength(8);
+    expect((inst35.lastFrame() ?? "").split("\n")).toHaveLength(9);
     await act(async () => {
       inst35.unmount();
     });
@@ -704,12 +756,12 @@ describe("EffortPicker", () => {
       });
       const frame = inst.lastFrame() ?? "";
       expect(frame.split("\n").length).toBeLessThanOrEqual(budget);
-      expect(frame).toContain("● High");
-      if (budget >= 5) {
+      expect(frame).toContain("high");
+      if (budget >= 6) {
         expect(frame).toContain("≈2× vs medium · your last 5 turns");
         expect(frame).toContain("Saved default: xhigh");
       }
-      if (budget >= 4) {
+      if (budget >= 5) {
         expect(frame).toContain("Saved default: xhigh");
       }
       await act(async () => {
