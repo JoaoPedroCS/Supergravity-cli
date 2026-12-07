@@ -4,7 +4,7 @@ This is the source of truth for what the app does and why. It lists only current
 
 ## What it is
 A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1.5.0+), using ACP JSON-RPC over stdio.
-- **It adds:** keyboard-first pickers and approvals, parallel background sessions, token, context and quota visibility, images, and a pixel genie.
+- **It adds:** keyboard-first pickers and approvals, parallel background sessions, token, context and quota visibility, images, and per-model art.
 - **It leaves alone:** agy's agent loop, prompts, auth, tools and token usage.
 - **Stack:**
   - Node 24+, TypeScript 7 (ESM), React 19 and Ink 8.
@@ -90,7 +90,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### State dir (`$XDG_STATE_HOME/supergravity/`)
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically.
-  - `config.json`: `quotaEnabled`, `defaultEffort`, `stickyHeader`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `config.json`: `quotaEnabled`, `defaultEffort`, `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
   - `sessions.json`: local renames, colors and extra directories. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
   - `stats.jsonl`: append-only, one record per ACP turn response.
@@ -104,7 +104,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Resize is debounced 50 ms, then the screen is cleared and redrawn.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript.
-  - If the full header would leave fewer than about 8 chat rows, a compact 4-row header with no mascot is used.
+  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header is 7 rows (8 with an error line) with the `normal` model tile; `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />`.
@@ -177,10 +177,11 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Enter on an empty prompt resumes the queue. `↑` on an empty prompt pulls the newest queued prompt back into the input.
 - **Send errors:**
   - A failed send restores the draft and its images (only into an empty input) and shows `Failed to send prompt: …`.
-  - Submitting with no session shows "No active session".
+  - Submitting a non-command prompt or session-only command with no session shows "No active session". Account slash commands work without an active session.
 
 ### Slash commands
 - **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x".
+  - `/usage`, `/quota`, `/config`, `/help`, `/resume`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
 - **Slash menu:**
   - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**. Every advertised command is shown.
   - At most 8 rows, with fixed columns.
@@ -235,9 +236,9 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Model name and an occupancy grid (`█` used, `┆` auto-compact threshold, `░` free).
   - Used and window tokens, free space and the auto-compact window.
   - Real ACP token breakdowns for the last turn and the session; no invented categories.
-- **Settings modal (`/config`, `/usage`, `/quota`):** 4 tabs switched with `←`/`→`; Esc closes it.
-  - **Status:** app and agy versions, login methods, plan tier, session title and ID, workspace, extra dirs, status, model, effort and mode.
-  - **Config:** searchable. Quota polling, Default effort, Session header, Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
+- **Settings modal (`/config`, `/usage`, `/quota`):** 4 tabs switched with `←`/`→`; Esc closes it. Works with no active session (global rows stay active; session fields show `no session`).
+  - **Status:** app and agy versions, login methods, plan tier, session title and ID (or `no session`), workspace, extra dirs, status, model, effort and mode.
+  - **Config:** searchable. Quota polling, Default effort, Session header, Header size (`full` / `small`), Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
   - **Usage:** session token totals, context and auto-compact `%`, and the quota bars (`r` refreshes).
   - **Stats:** from `stats.jsonl`.
     - A year heatmap, favorite model, token totals and breakdown, sessions, active days and streaks.
@@ -259,9 +260,9 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The title comes from agy, else the first ~40 characters of the first prompt, else a dim "New session". UUIDs are never shown.
   - `/rename` and `/color` are stored only in `sessions.json`.
 - **Agents view (`←`):**
+  - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) showing the `normal` model tile, workspace, agy version and plan tier, session counts, and the existing `% used` quota line (never starts a probe).
   - Open sessions are grouped as Needs input, Working and Idle, under group headings. The cursor starts on the first item.
-  - A `% used` quota line shows existing state only and never starts a probe.
-  - It has a "+ New Session" row. Typing a prompt there starts a session.
+  - It has a "+ New Session" row. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**
@@ -280,9 +281,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Pills show agy's summary, workspace-relative paths and `exit N` on failure. A tool with no known kind gets no glyph.
 - **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
 - **Activity dock:** pinned above the prompt.
-  - It shows the live `update_steps` checklist and a subagent strip (`◇ <role> · working`). The subagent role is the pill label.
+  - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) and a subagent strip.
+  - Non-swarm subagents show while running (`◇ <role> · working`). `/swarm` calls render as a checklist section (`swarm <done>/<total> done`) that keeps finished (`✓ <role> · done`) and failed (`✗ <role> · failed`) agents visible alongside working ones.
   - When the turn ends, the checklist is frozen into the transcript. The `update_steps` pill is hidden when its steps parse.
-  - Long lists collapse into a marker.
+  - Long lists and narrow terminals truncate lines and collapse into bounded overflow markers.
 - **Dock and modals:**
   - With the permission modal open, the dock gets only leftover rows: a summary of at most 2 rows, or nothing.
   - With any other overlay open, the dock gets no rows.
@@ -305,17 +307,13 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - A slash command with an image is refused ("Images can't be attached to slash commands"). So is an image-first prompt whose text starts with an advertised command, like `[Image #1] /compact`.
   - `[Image #1] /etc/hosts` is sent as a normal prompt.
 
-### Mascot
-- **Sprites:**
-  - Big genie: 34×24 cells, from `genie_34x48.png`.
-  - Small genie: 18×13 cells, from `genie_18x26.png`.
-  - Each vertical pixel pair is one `▀` cell, with truecolor and 256-color frames picked by `COLORTERM`.
-- **Where it shows:**
-  - The welcome screen (empty session) shows the big genie if it fits.
-  - The header shows the small genie, never cropped.
-  - The Agents view shows the small genie when sessions are open, and the big one when none are.
-  - It is hidden below 70 columns and while the permission modal is open.
-- **Animation:** flowing gas while working and when clicked (SGR mouse).
+### Model art
+- **Sizes (`<ModelArt />`):**
+  - `small`: 4×2 text tile on a colored background, shown in the compact header when width allows.
+  - `normal`: 8×3 periodic-table / model tile, shown in the full session header and the Agents view header.
+  - `big`: 64×9 pixel-art logo from `model-art.generated.ts`, shown on the welcome screen (empty session); falls back to the `normal` tile or plain symbol on narrower terminals.
+- **Colors and fallbacks:** uses each model's theme color with truecolor and `ansi256` frames (`COLORTERM`), falling back to plain text under `NO_COLOR` or `TERM=dumb`.
+- **Animation:** pulses while working (stronger at `high`/`xhigh` effort) and flickers when clicked (SGR mouse), driven by the shared `AnimationClock` (static under `NO_COLOR` or without a TTY).
 
 ## Rulings
 | Ruling | Why | Cost if wrong |

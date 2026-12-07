@@ -16,6 +16,10 @@ Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT
 | 6: Sessions and activity | `b058490`..`d6a44e7` | Agents view, `/resume`, `/reload`, `/fork`, `/add-dir`, `/logout`, `/remote-control`, plan tier, activity dock, file icons, `/focus` |
 | 7: Prompt and identity | `a6d6654`..`252baed` | Fuzzy dropdown, grouped slash menu, `@` mentions, `/plan`, `/copy`, `/init`, model themes, animations |
 | After Batch 7 | `4f13b08`..`508b379` | Usage bars, prompt queue, test-suite rethink, live agy 1.5.25 checks |
+| 8A: Session-less account commands | `be567bf`..`96d9817` | `/usage`, `/quota`, `/config`, `/help`, `/resume`, `/logout`, `/remote-control`, `/new`, `/clear` without an active session; nullable `session` in `SettingsModal`, `StatusTab`, empty screen, and Agents view |
+| 8B: 3-size model art & headerSize | `58edc49`..`07b984e` | 3-size `<ModelArt />` (`small` 4×2, `normal` 8×3, `big` 64×9) replacing the genie in `<Header />` and `<Welcome />`, plus `headerSize: "full" \| "small"` in `config.json`, Config tab, and layout budget |
+| 8C: Agents view header bar | `0eb89ae` | 5-row header bar in `SessionSwitcher` with `normal` model tile, workspace, agy version and tier, session counts, and quota summary |
+| 8D: Checklists & swarm strip | `34af83f`..`c860a7f` | Live `agy acp` 1.5.25 `update_steps` and `/swarm` fixtures; `failed`/`skipped`/`cancelled` step statuses, optional `id`/`description`, narrow-terminal truncation, and `swarm <done>/<total> done` checklist section |
 
 ## Watch list (blocked on agy)
 Re-check on every agy update with an ACP probe:
