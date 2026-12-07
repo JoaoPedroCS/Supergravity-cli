@@ -7,21 +7,19 @@ import {
 } from "../input/clipboard.js";
 import { imageFromPastedText } from "../input/image-path.js";
 import {
+  buildSlashSuggestions,
   LOCAL_SLASH_COMMANDS,
+  SLASH_GROUP_LABELS,
   type PickerKind,
+  type SlashSuggestion,
 } from "./slash-commands.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import {
   adjustScrollWindow,
-  COLUMN_GAP,
-  computeSlashMenuWidths,
-  formatSingleLineDescription,
   formatSlashCommandLabel,
   MAX_VISIBLE_SUGGESTIONS,
-  padRight,
-  truncateText,
-  wrapDescriptionText,
 } from "./slash-menu-layout.js";
+import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
 /** Imperative handle the App uses for Ctrl+C. */
@@ -68,13 +66,6 @@ interface ImageAttachment {
   image: PromptImage;
 }
 
-interface SlashSuggestion {
-  name: string;
-  description: string;
-  hint?: string;
-  pickerKind?: PickerKind;
-}
-
 interface InputState {
   value: string;
   cursor: number;
@@ -84,47 +75,21 @@ interface InputState {
   images: readonly ImageAttachment[];
 }
 
-const LOCAL_COMMANDS: readonly SlashSuggestion[] = LOCAL_SLASH_COMMANDS;
-
 const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
-  LOCAL_COMMANDS.filter((cmd) => cmd.pickerKind !== undefined).map((cmd) => [
+  LOCAL_SLASH_COMMANDS.filter((cmd) => cmd.pickerKind !== undefined).map((cmd) => [
     `/${cmd.name}`,
     cmd.pickerKind!,
   ]),
 );
 
-function buildSuggestions(
+function getSlashSuggestions(
   value: string,
   availableCommands: AvailableCommand[],
 ): SlashSuggestion[] {
   if (!value.startsWith("/") || /\s/.test(value)) {
     return [];
   }
-
-  const query = value.slice(1).toLowerCase();
-  const seen = new Set<string>(LOCAL_COMMANDS.map((c) => c.name.toLowerCase()));
-  const all: SlashSuggestion[] = [...LOCAL_COMMANDS];
-
-  for (const cmd of availableCommands) {
-    const key = cmd.name.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      all.push({
-        name: cmd.name,
-        description: cmd.description,
-        hint: cmd.input?.hint,
-      });
-    }
-  }
-
-  const matches = all.filter((cmd) => cmd.name.toLowerCase().startsWith(query));
-  // An exact name match is highlighted first so Enter acts on what was typed.
-  const exactIdx = matches.findIndex((cmd) => cmd.name.toLowerCase() === query);
-  if (exactIdx > 0) {
-    const [exact] = matches.splice(exactIdx, 1);
-    matches.unshift(exact!);
-  }
-  return matches;
+  return buildSlashSuggestions(value.slice(1), availableCommands);
 }
 
 function completionFor(suggestion: SlashSuggestion): string {
@@ -308,6 +273,8 @@ export function PromptInput({
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
+  const [dropdownDismissed, setDropdownDismissed] = useState(false);
+  const dropdownDismissedRef = useRef(false);
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
@@ -320,12 +287,20 @@ export function PromptInput({
   }, []);
 
   const commitState = (next: InputState): void => {
+    if (next.value !== stateRef.current.value && dropdownDismissedRef.current) {
+      dropdownDismissedRef.current = false;
+      setDropdownDismissed(false);
+    }
     stateRef.current = next;
     setState(next);
   };
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
     clipboardGenRef.current += 1;
+    if (dropdownDismissedRef.current) {
+      dropdownDismissedRef.current = false;
+      setDropdownDismissed(false);
+    }
     commitState(next);
   };
 
@@ -400,19 +375,23 @@ export function PromptInput({
   };
 
   const suggestions = useMemo(
-    () => buildSuggestions(state.value, availableCommands),
+    () => getSlashSuggestions(state.value, availableCommands),
     [state.value, availableCommands],
   );
 
   useInput(
     (input, key) => {
       const current = stateRef.current;
-      const currentSuggestions = buildSuggestions(
-        current.value,
-        availableCommands,
-      );
+      const currentSuggestions = dropdownDismissedRef.current
+        ? []
+        : getSlashSuggestions(current.value, availableCommands);
 
       if (key.escape) {
+        if (currentSuggestions.length > 0) {
+          dropdownDismissedRef.current = true;
+          setDropdownDismissed(true);
+          return;
+        }
         if (isTurnRunning) {
           onCancel();
         }
@@ -633,28 +612,28 @@ export function PromptInput({
     { isActive: !disabled },
   );
 
+  const activeSuggestions = dropdownDismissed ? [] : suggestions;
   const clampedSuggestionIndex =
-    suggestions.length > 0 ? wrapIndex(state.suggestionIndex, suggestions.length) : 0;
+    activeSuggestions.length > 0
+      ? wrapIndex(state.suggestionIndex, activeSuggestions.length)
+      : 0;
   const effectiveWindowStart = adjustScrollWindow(
     state.windowStart,
     clampedSuggestionIndex,
-    suggestions.length,
+    activeSuggestions.length,
     MAX_VISIBLE_SUGGESTIONS,
   );
-  const visibleSuggestions = suggestions.slice(
-    effectiveWindowStart,
-    effectiveWindowStart + MAX_VISIBLE_SUGGESTIONS,
+  const dropdownItems: DropdownItem[] = useMemo(
+    () =>
+      activeSuggestions.map((cmd) => ({
+        id: cmd.name,
+        label: formatSlashCommandLabel(cmd),
+        description: cmd.description,
+        group: SLASH_GROUP_LABELS[cmd.group],
+        singleLineDescription: cmd.group === "skills",
+      })),
+    [activeSuggestions],
   );
-  const aboveCount = effectiveWindowStart;
-  const belowCount = Math.max(
-    0,
-    suggestions.length - (effectiveWindowStart + visibleSuggestions.length),
-  );
-  const widths = useMemo(
-    () => computeSlashMenuWidths(suggestions, terminalColumns),
-    [suggestions, terminalColumns],
-  );
-  const descIndent = " ".repeat(widths.descIndentWidth);
 
   const beforeCursor = expandChips(state.value.slice(0, state.cursor));
   const charAtCursor = state.value[state.cursor];
@@ -669,58 +648,13 @@ export function PromptInput({
 
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
-      {visibleSuggestions.length > 0 ? (
-        <Box
-          flexDirection="column"
-          flexShrink={0}
-          borderStyle="round"
-          borderColor="gray"
-          paddingX={1}
-        >
-          {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
-          {visibleSuggestions.map((cmd, index) => {
-            const isSelected = effectiveWindowStart + index === clampedSuggestionIndex;
-            const prefix = isSelected ? "❯ " : "  ";
-            const paddedName = padRight(
-              truncateText(formatSlashCommandLabel(cmd), widths.nameColWidth),
-              widths.nameColWidth,
-            );
-            const descLines = isSelected
-              ? wrapDescriptionText(cmd.description, widths.descColWidth)
-              : [formatSingleLineDescription(cmd.description, widths.descColWidth)];
-
-            return (
-              <Box key={cmd.name} flexDirection="column">
-                <Box flexDirection="row">
-                  <Box flexShrink={0}>
-                    <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
-                      {prefix}
-                      {paddedName}
-                    </Text>
-                  </Box>
-                  <Box flexShrink={0}>
-                    <Text>{COLUMN_GAP}</Text>
-                  </Box>
-                  <Box flexShrink={0}>
-                    <Text dimColor={!isSelected} wrap="truncate">
-                      {descLines[0]}
-                    </Text>
-                  </Box>
-                </Box>
-                {descLines.slice(1).map((line, lineIdx) => (
-                  <Box key={lineIdx} flexDirection="row">
-                    <Text dimColor={!isSelected}>
-                      {descIndent}
-                      {line}
-                    </Text>
-                  </Box>
-                ))}
-              </Box>
-            );
-          })}
-          {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
-        </Box>
-      ) : null}
+      <PromptDropdown
+        items={dropdownItems}
+        selectedIndex={clampedSuggestionIndex}
+        windowStart={effectiveWindowStart}
+        columns={terminalColumns}
+        accentColor={effectiveBorderColor}
+      />
 
       <Box
         flexDirection="row"

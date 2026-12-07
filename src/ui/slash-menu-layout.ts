@@ -61,10 +61,10 @@ export function padRight(text: string, width: number): string {
 }
 
 /**
- * Compute shared column widths for all rows of the slash suggestion menu.
+ * Compute shared column widths for all rows of a dropdown menu from raw labels.
  */
-export function computeSlashMenuWidths(
-  items: readonly SlashMenuCommandLike[],
+export function computeDropdownWidths(
+  labels: readonly string[],
   terminalColumns: number,
 ): SlashMenuWidths {
   const safeCols =
@@ -73,8 +73,8 @@ export function computeSlashMenuWidths(
     MIN_AVAILABLE_ROW_WIDTH,
     safeCols - MENU_HORIZONTAL_CHROME,
   );
-  const maxNameLength = items.reduce((max, item) => {
-    const len = Array.from(formatSlashCommandLabel(item)).length;
+  const maxNameLength = labels.reduce((max, label) => {
+    const len = Array.from(label).length;
     return Math.max(max, len);
   }, 0);
   const nameCap = Math.max(MIN_NAME_CAP_WIDTH, Math.floor(safeCols * 0.3));
@@ -91,6 +91,16 @@ export function computeSlashMenuWidths(
     descColWidth,
     descIndentWidth,
   };
+}
+
+/**
+ * Compute shared column widths for all rows of the slash suggestion menu.
+ */
+export function computeSlashMenuWidths(
+  items: readonly SlashMenuCommandLike[],
+  terminalColumns: number,
+): SlashMenuWidths {
+  return computeDropdownWidths(items.map(formatSlashCommandLabel), terminalColumns);
 }
 
 /**

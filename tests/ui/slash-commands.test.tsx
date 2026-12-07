@@ -9,6 +9,8 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
+  buildSlashSuggestions,
+  classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
 } from "../../src/ui/slash-commands.js";
@@ -1132,5 +1134,57 @@ describe("formatCompactFeedback and /compact help hint", () => {
 
   it("includes a /compact hint in formatHelpText even before agent commands load", () => {
     expect(formatHelpText([])).toContain("/compact");
+  });
+
+  it("groups formatHelpText into Supergravity, agy, and Skills", () => {
+    const help = formatHelpText([
+      { name: "compact", description: "Compact context" },
+      { name: "deslop", description: "Remove AI slop" },
+    ]);
+    expect(help).toContain("Supergravity:");
+    expect(help).toContain("agy:");
+    expect(help).toContain("Skills:");
+    expect(help.indexOf("Supergravity:")).toBeLessThan(help.indexOf("agy:"));
+    expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
+  });
+});
+
+describe("classifyAgentCommand & buildSlashSuggestions", () => {
+  const available = [
+    { name: "deslop", description: "Remove AI slop" },
+    { name: "compact", description: "Compact context" },
+    { name: "swarm", description: "Run swarm" },
+    { name: "future-unknown-cmd", description: "Unknown advertised command" },
+    { name: "help", description: "Agent help (should be deduplicated by local)" },
+  ];
+
+  it("classifies built-in agy commands vs skills including unknown future commands", () => {
+    expect(classifyAgentCommand("compact")).toBe("agy");
+    expect(classifyAgentCommand("swarm")).toBe("agy");
+    expect(classifyAgentCommand("deslop")).toBe("skills");
+    expect(classifyAgentCommand("future-unknown-cmd")).toBe("skills");
+  });
+
+  it("groups supergravity -> agy -> skills, keeps unknown commands, and fuzzy-matches", () => {
+    const all = buildSlashSuggestions("", available);
+    const groups = all.map((s) => s.group);
+    const firstAgy = groups.indexOf("agy");
+    const firstSkill = groups.indexOf("skills");
+    expect(firstAgy).toBeGreaterThan(0);
+    expect(firstSkill).toBeGreaterThan(firstAgy);
+    expect(all.some((s) => s.name === "future-unknown-cmd" && s.group === "skills")).toBe(
+      true,
+    );
+    // Local /help wins over agent /help.
+    expect(all.filter((s) => s.name === "help")).toHaveLength(1);
+    expect(all.find((s) => s.name === "help")?.group).toBe("supergravity");
+
+    const fuzzy = buildSlashSuggestions("cmp", available);
+    expect(fuzzy[0]?.name).toBe("compact");
+  });
+
+  it("hoists exact name match to index 0", () => {
+    const matches = buildSlashSuggestions("help", available);
+    expect(matches[0]?.name).toBe("help");
   });
 });

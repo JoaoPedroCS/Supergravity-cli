@@ -1,4 +1,5 @@
 import type { AvailableCommand, ContextUsage } from "../types/acp.js";
+import { fuzzyFilter } from "../util/fuzzy.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -6,6 +7,43 @@ import {
 } from "../store/auto-compact.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
+
+export type SlashCommandGroup = "supergravity" | "agy" | "skills";
+
+export const SLASH_GROUP_LABELS: Readonly<Record<SlashCommandGroup, string>> = {
+  supergravity: "Supergravity",
+  agy: "agy",
+  skills: "Skills",
+};
+
+export const AGY_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
+  "goal",
+  "compact",
+  "schedule",
+  "browser",
+  "plan",
+  "grill-me",
+  "teamwork",
+  "learn",
+  "boost",
+  "swarm",
+]);
+
+export interface SlashSuggestion {
+  name: string;
+  description: string;
+  hint?: string;
+  pickerKind?: PickerKind;
+  group: SlashCommandGroup;
+}
+
+/**
+ * Classify an agent-advertised slash command into built-in `agy` vs `skills`.
+ * Unknown commands default to `skills` so future agent skills are never dropped.
+ */
+export function classifyAgentCommand(name: string): "agy" | "skills" {
+  return AGY_BUILTIN_COMMANDS.has(name.toLowerCase()) ? "agy" : "skills";
+}
 
 interface LocalCommandDef {
   name: string;
@@ -86,30 +124,103 @@ export function formatCompactFeedback(
 }
 
 /**
- * Format the local `/help` output listing TUI commands and agent-advertised commands.
+ * Deduplicate local and agent-advertised slash commands (local wins), fuzzy-filter
+ * within each group (`supergravity` -> `agy` -> `skills`), and hoist an exact
+ * name match to index 0 when `query` is non-empty.
+ */
+export function buildSlashSuggestions(
+  query: string,
+  availableCommands: readonly AvailableCommand[],
+): SlashSuggestion[] {
+  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.map((cmd) => ({
+    ...cmd,
+    group: "supergravity",
+  }));
+  const seen = new Set<string>(local.map((c) => c.name.toLowerCase()));
+  const agy: SlashSuggestion[] = [];
+  const skills: SlashSuggestion[] = [];
+
+  for (const cmd of availableCommands) {
+    const key = cmd.name.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const group = classifyAgentCommand(cmd.name);
+    const entry: SlashSuggestion = {
+      name: cmd.name,
+      description: cmd.description,
+      hint: cmd.input?.hint,
+      group,
+    };
+    if (group === "agy") {
+      agy.push(entry);
+    } else {
+      skills.push(entry);
+    }
+  }
+
+  const matches = [
+    ...fuzzyFilter(local, query, (c) => c.name),
+    ...fuzzyFilter(agy, query, (c) => c.name),
+    ...fuzzyFilter(skills, query, (c) => c.name),
+  ];
+
+  const trimmedLower = query.trim().toLowerCase();
+  if (trimmedLower.length > 0) {
+    const exactIdx = matches.findIndex((c) => c.name.toLowerCase() === trimmedLower);
+    if (exactIdx > 0) {
+      const [exact] = matches.splice(exactIdx, 1);
+      matches.unshift(exact!);
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Format the local `/help` output listing Supergravity, agy, and Skills commands.
  */
 export function formatHelpText(
   availableCommands: readonly AvailableCommand[],
   extraNotes: readonly string[] = [],
 ): string {
-  const lines: string[] = ["TUI commands:"];
+  const lines: string[] = [`${SLASH_GROUP_LABELS.supergravity}:`];
   for (const cmd of LOCAL_SLASH_COMMANDS) {
     const sig = cmd.hint ? `/${cmd.name} <${cmd.hint}>` : `/${cmd.name}`;
     lines.push(`  ${sig} — ${cmd.description}`);
   }
 
-  const localNames = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
-  const agentOnly = availableCommands.filter(
-    (c) => !localNames.has(c.name.toLowerCase()),
-  );
-  if (agentOnly.length > 0) {
-    lines.push("", "Agent commands:");
-    for (const cmd of agentOnly) {
+  const seen = new Set(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
+  const agyCmds: AvailableCommand[] = [];
+  const skillCmds: AvailableCommand[] = [];
+  for (const cmd of availableCommands) {
+    const key = cmd.name.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    if (classifyAgentCommand(cmd.name) === "agy") {
+      agyCmds.push(cmd);
+    } else {
+      skillCmds.push(cmd);
+    }
+  }
+
+  const appendGroup = (label: string, cmds: readonly AvailableCommand[]): void => {
+    if (cmds.length === 0) {
+      return;
+    }
+    lines.push("", `${label}:`);
+    for (const cmd of cmds) {
       const sig = cmd.input?.hint ? `/${cmd.name} <${cmd.input.hint}>` : `/${cmd.name}`;
       const firstLine = cmd.description.split(/\r?\n/)[0] ?? "";
       lines.push(`  ${sig} — ${firstLine}`);
     }
-  }
+  };
+
+  appendGroup(SLASH_GROUP_LABELS.agy, agyCmds);
+  appendGroup(SLASH_GROUP_LABELS.skills, skillCmds);
 
   if (extraNotes.length > 0) {
     lines.push("", ...extraNotes);

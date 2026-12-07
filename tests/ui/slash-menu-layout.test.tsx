@@ -106,8 +106,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    // Scroll down 15 times to bring /finishing-a-development-branch into view alongside /config.
-    for (let i = 0; i < 20; i += 1) {
+    // Scroll down 22 times to bring /finishing-a-development-branch into view alongside /reload.
+    for (let i = 0; i < 22; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -130,9 +130,9 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
 
     // 2 spaces between name column (24 chars) and description column on every command row.
     // Border "│ " (2) + prefix "❯ "/"  " (2) + name (24) + gap "  " (2) = description starts at index 30.
-    const configRow = contentRows.find((line) => line.includes("/config"));
-    expect(configRow).toBeDefined();
-    expect(configRow!.indexOf("Open settings, status,")).toBe(30);
+    const reloadRow = contentRows.find((line) => line.includes("/reload"));
+    expect(reloadRow).toBeDefined();
+    expect(reloadRow!.indexOf("Rebuild this session's")).toBe(30);
     expect(finishingRow!.indexOf("Use when implementation")).toBe(30);
     expect(finishingRow!.slice(28, 30)).toBe("  ");
   });
@@ -170,7 +170,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(newRows[0]).toContain("…");
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
-    // Navigate down 11 more times (past /rename, /resume, /color, /quota, /config, /fork, /add-dir, /reload, and /logout) to highlight /finishing-a-development-branch.
+    // Navigate down 12 more times to highlight /compact (agy group).
     for (let i = 0; i < 12; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
@@ -181,21 +181,30 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.lastFrame() ?? "",
     );
     const highlightedText = highlightedBoxLines.join("\n");
-    // Highlighted item now shows its full multi-line description, wrapped and indented to col 30.
-    expect(highlightedText).toContain("❯ /finishing-a-developmen…  Use when");
-    expect(highlightedText).toContain("Choose merge, PR, or cleanup.");
+    // Highlighted agy item shows its full wrapped description, indented to col 30.
+    expect(highlightedText).toContain("❯ /compact                  Compact conversation");
+    expect(highlightedText).toContain("free space while keeping essential facts");
 
-    const continuationLines = highlightedBoxLines.filter(
-      (line) =>
-        line.includes("pass, and you need to decide") ||
-        line.includes("the work.") ||
-        line.includes("Choose merge, PR, or cleanup."),
+    const continuationLines = highlightedBoxLines.filter((line) =>
+      line.includes("free space while keeping essential facts"),
     );
-    expect(continuationLines).toHaveLength(3);
-    for (const cont of continuationLines) {
-      // "│ " (2) + 28-space indent = content begins at column 30.
-      expect(cont.slice(0, 30)).toBe(`│ ${" ".repeat(28)}`);
+    expect(continuationLines).toHaveLength(1);
+    // "│ " (2) + 28-space indent = content begins at column 30.
+    expect(continuationLines[0]!.slice(0, 30)).toBe(`│ ${" ".repeat(28)}`);
+
+    // Navigate down 2 more times to /finishing-a-development-branch (Skills group):
+    // Skills stay single-line even when selected.
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
     }
+    const skillBoxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
+    const skillRows = skillBoxLines.filter((line) =>
+      line.includes("/finishing-a-developmen…"),
+    );
+    expect(skillRows).toHaveLength(1);
+    expect(skillBoxLines.join("\n")).not.toContain("Choose merge, PR, or cleanup.");
   });
 
   it("caps visible items at 8 and scrolls smoothly with dim ↑/↓ N more hints (#25)", async () => {
@@ -299,6 +308,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
       │ ↑ 13 more                                                                    │
+      │ Supergravity                                                                 │
       │   /config                   Open settings, status, usage, and stats panel    │
       │   /focus                    Toggle focused / detailed chat view              │
       │   /fork                     Copy this conversation into a new session        │
@@ -306,10 +316,9 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       │   /reload                   Rebuild this session's transcript from agy's hi… │
       │   /logout                   Log out of agy (asks first)                      │
       │   /remote-control           Check agy remote control (start | stop)          │
-      │ ❯ /finishing-a-developmen…  Use when implementation is complete, all tests   │
-      │                             pass, and you need to decide how to integrate    │
-      │                             the work.                                        │
-      │                             Choose merge, PR, or cleanup.                    │
+      │ agy                                                                          │
+      │ ❯ /compact                  Compact conversation context across turns to     │
+      │                             free space while keeping essential facts         │
       │ ↓ 4 more                                                                     │
       ╰──────────────────────────────────────────────────────────────────────────────╯"
     `);
@@ -322,6 +331,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
       │ ↑ 13 more                                                                                                            │
+      │ Supergravity                                                                                                         │
       │   /config                          Open settings, status, usage, and stats panel                                     │
       │   /focus                           Toggle focused / detailed chat view                                               │
       │   /fork                            Copy this conversation into a new session                                         │
@@ -329,9 +339,9 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       │   /reload                          Rebuild this session's transcript from agy's history                              │
       │   /logout                          Log out of agy (asks first)                                                       │
       │   /remote-control                  Check agy remote control (start | stop)                                           │
-      │ ❯ /finishing-a-development-branch  Use when implementation is complete, all tests pass, and you need to decide how   │
-      │                                    to integrate the work.                                                            │
-      │                                    Choose merge, PR, or cleanup.                                                     │
+      │ agy                                                                                                                  │
+      │ ❯ /compact                         Compact conversation context across turns to free space while keeping essential   │
+      │                                    facts                                                                             │
       │ ↓ 4 more                                                                                                             │
       ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
     `);

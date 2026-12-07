@@ -178,7 +178,7 @@ describe("PromptInput", () => {
     expect(frame).toContain("↓ 14 more");
 
     await act(async () => {
-      instance.stdin.write("go");
+      instance.stdin.write("goa");
     });
     await act(async () => {
       instance.stdin.write("\t");
@@ -297,9 +297,9 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/go" highlights /goal (has hint); Enter completes to "/goal " without submitting.
+    // "/goa" highlights /goal (has hint); Enter completes to "/goal " without submitting.
     await act(async () => {
-      instance.stdin.write("/go");
+      instance.stdin.write("/goa");
     });
     await act(async () => {
       instance.stdin.write("\r");
