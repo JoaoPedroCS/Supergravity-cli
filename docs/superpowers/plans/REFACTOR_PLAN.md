@@ -15,7 +15,7 @@ Persistence goes through one atomic-file module. Stats become an append-only `st
 
 **Spec:** The two reviews in this session's history, summarized task by task below, plus `docs/superpowers/plans/PROJECT_SCOPE.md` (current behavior to preserve) and `AGENTS.md` (invariants).
 
-**Prerequisite:** Batch 5B (`BATCH_5B_PLAN.md`, Tasks 4–7) is fully committed on `master`. Run this plan **before** Batch 6 and Batch 7; it is its own step, not part of either batch. `BATCH_6_PLAN.md` already targets the layout this plan produces; Task R13 only checks the names.
+**Prerequisite:** Batch 5B is fully committed on `master` (see `BUGS_FIXED.md`). Run this plan **before** Batch 6 and Batch 7; it is its own step, not part of either batch. `BATCH_6_PLAN.md` already targets the layout this plan produces; Task R13 only checks the names.
 
 ## Global Constraints
 
