@@ -108,7 +108,7 @@ export interface AppProps {
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
-  /** Local persistent usage stats store (`stats.json`). */
+  /** Local persistent usage stats store (`stats.jsonl`). */
   statsStore?: LocalStatsStore;
   /** App version string displayed in the Settings Status tab. */
   appVersion?: string;

@@ -1959,7 +1959,7 @@ describe("<EffortPicker /> integration", () => {
   it("passes statsStore turns to <EffortPicker />, shows measured multiplier, and fits inside a 12-row terminal with savedDefaultEffort", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-app-stats-"));
     try {
-      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.jsonl"));
       const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
       localConfigStore.setDefaultEffort("xhigh");
 
@@ -1969,24 +1969,28 @@ describe("<EffortPicker /> integration", () => {
           sessionId: "s-1",
           modelId: "gemini-4-neon",
           effort: "medium",
-          inputTokens: 200,
-          outputTokens: 200,
-          cachedReadTokens: 0,
-          cachedWriteTokens: 0,
-          thoughtTokens: 100,
-          totalTokens: 500,
+          usage: {
+            inputTokens: 200,
+            outputTokens: 200,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            thoughtTokens: 100,
+            totalTokens: 500,
+          },
         });
         statsStore.recordTurn({
           ts: 2000 + i,
           sessionId: "s-1",
           modelId: "gemini-4-neon",
           effort: "high",
-          inputTokens: 400,
-          outputTokens: 400,
-          cachedReadTokens: 0,
-          cachedWriteTokens: 0,
-          thoughtTokens: 200,
-          totalTokens: 1000,
+          usage: {
+            inputTokens: 400,
+            outputTokens: 400,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            thoughtTokens: 200,
+            totalTokens: 1000,
+          },
         });
       }
 
@@ -3093,18 +3097,20 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-cmds-"));
     try {
       const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
-      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.jsonl"));
       statsStore.recordTurn({
         ts: Date.now(),
         sessionId: "s-1",
         modelId: "gemini-2.5-pro",
         effort: "medium",
-        inputTokens: 1000,
-        outputTokens: 200,
-        cachedReadTokens: 300,
-        cachedWriteTokens: 0,
-        thoughtTokens: 50,
-        totalTokens: 1250,
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 200,
+          cachedReadTokens: 300,
+          cachedWriteTokens: 0,
+          thoughtTokens: 50,
+          totalTokens: 1250,
+        },
       });
 
       const store = new SessionStore({ badgeThrottleMs: 0 });
@@ -3338,18 +3344,20 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-12row-"));
     try {
       const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
-      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.jsonl"));
       statsStore.recordTurn({
         ts: Date.now(),
         sessionId: "s-1",
         modelId: "gemini-2.5-pro",
         effort: "medium",
-        inputTokens: 1000,
-        outputTokens: 300,
-        cachedReadTokens: 200,
-        cachedWriteTokens: 0,
-        thoughtTokens: 50,
-        totalTokens: 1350,
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 300,
+          cachedReadTokens: 200,
+          cachedWriteTokens: 0,
+          thoughtTokens: 50,
+          totalTokens: 1350,
+        },
       });
 
       const store = new SessionStore({ badgeThrottleMs: 0 });

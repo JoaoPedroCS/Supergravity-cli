@@ -213,13 +213,7 @@ export async function main(
     deps.statsStore ?? createLocalStatsStore(resolveStatsPath(env));
   const store = new SessionStore({
     localMetaStore,
-    onTurnCompleted: (record) => {
-      try {
-        statsStore.recordTurn(record);
-      } catch {
-        // Stats persistence errors must never break turn completion.
-      }
-    },
+    onTurnCompleted: (event) => statsStore.recordTurn(event),
   });
   const localConfigStore =
     deps.localConfigStore ?? createLocalConfigStore(resolveConfigPath(env));

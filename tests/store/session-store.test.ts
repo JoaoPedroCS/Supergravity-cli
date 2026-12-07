@@ -7,6 +7,7 @@ import {
   SessionStore,
   mapStatusToBadge,
   mapStatusToMascot,
+  type TurnCompletedEvent,
 } from "../../src/store/session-store.js";
 import type {
   PendingPermission,
@@ -927,11 +928,11 @@ describe("config_option_update orchestrator thought_level clearing", () => {
 });
 
 describe("SessionStore onTurnCompleted stats hook", () => {
-  it("invokes onTurnCompleted with normalized token counts when usage is provided, skips when null/undefined, and catches callback errors", () => {
-    const recorded: Array<Record<string, unknown>> = [];
+  it("emits raw turn facts when usage is provided, skips when null/undefined, and catches callback errors", () => {
+    const recorded: TurnCompletedEvent[] = [];
     const store = new SessionStore({
-      onTurnCompleted: (rec) => {
-        recorded.push(rec as unknown as Record<string, unknown>);
+      onTurnCompleted: (event) => {
+        recorded.push(event);
       },
     });
     store.upsertSession(
@@ -948,42 +949,20 @@ describe("SessionStore onTurnCompleted stats hook", () => {
     store.completeTurn("s-stats", "end_turn", null);
     expect(recorded).toHaveLength(0);
 
-    // 2. Omitted totalTokens defaults to input + output + thought; negative values clamp to 0
+    // 2. The raw usage is passed through untouched
+    const usage = { inputTokens: 120, outputTokens: 80, thoughtTokens: 40, cachedReadTokens: -10 };
     store.beginTurn("s-stats", "p3");
-    store.completeTurn("s-stats", "end_turn", {
-      inputTokens: 120,
-      outputTokens: 80,
-      thoughtTokens: 40,
-      cachedReadTokens: -10,
-    });
+    store.completeTurn("s-stats", "end_turn", usage);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
       sessionId: "s-stats",
       modelId: "gemini-4-neon",
       effort: "high",
-      inputTokens: 120,
-      outputTokens: 80,
-      cachedReadTokens: 0,
-      cachedWriteTokens: 0,
-      thoughtTokens: 40,
-      totalTokens: 240,
+      usage,
     });
     expect(typeof recorded[0]?.ts).toBe("number");
 
-    // 3. Explicit totalTokens is preserved
-    store.beginTurn("s-stats", "p4");
-    store.completeTurn("s-stats", "end_turn", {
-      inputTokens: 10,
-      outputTokens: 20,
-      thoughtTokens: 5,
-      totalTokens: 50,
-    });
-    expect(recorded).toHaveLength(2);
-    expect(recorded[1]).toMatchObject({
-      totalTokens: 50,
-    });
-
-    // 4. Throwing callback never breaks completeTurn
+    // 3. Throwing callback never breaks completeTurn
     const throwingStore = new SessionStore({
       onTurnCompleted: () => {
         throw new Error("disk full");

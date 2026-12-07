@@ -6,6 +6,7 @@ import {
   migrateLegacyStateDir,
   resolveLegacyStateDir,
   resolveStateDir,
+  resolveLegacyStatsPath,
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
 
@@ -24,6 +25,9 @@ describe("state-dir", () => {
     expect(resolveStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/supergravity");
     expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/anti-friction");
     expect(resolveStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
+      path.join("/x/state", "supergravity", "stats.jsonl"),
+    );
+    expect(resolveLegacyStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
       path.join("/x/state", "supergravity", "stats.json"),
     );
   });
@@ -36,9 +40,9 @@ describe("state-dir", () => {
     expect(resolveStateDir({ HOME: "/home/b" })).toBe(
       path.join("/home/b", ".local", "state", "supergravity"),
     );
-    expect(resolveStatsPath({}, "/home/a")).toBe(path.join(expected, "stats.json"));
+    expect(resolveStatsPath({}, "/home/a")).toBe(path.join(expected, "stats.jsonl"));
     expect(resolveStatsPath({ HOME: "/home/b" })).toBe(
-      path.join("/home/b", ".local", "state", "supergravity", "stats.json"),
+      path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl"),
     );
   });
 

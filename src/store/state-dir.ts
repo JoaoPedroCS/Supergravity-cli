@@ -33,8 +33,16 @@ export function resolveQuotaCachePath(
   return path.join(resolveStateDir(env, homeDir), "quota-cache.json");
 }
 
-/** `<stateDir>/stats.json`: policy-safe local turn & token usage stats. */
+/** `<stateDir>/stats.jsonl`: policy-safe local turn & token usage stats (append-only). */
 export function resolveStatsPath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir?: string,
+): string {
+  return path.join(resolveStateDir(env, homeDir), "stats.jsonl");
+}
+
+/** `<stateDir>/stats.json`: pre-jsonl stats file, imported once and never modified. */
+export function resolveLegacyStatsPath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
 ): string {

@@ -548,7 +548,7 @@ describe("cli flags", () => {
       thoughtTokens: 50,
     });
 
-    const statsPath = path.join(tmpDir, "supergravity", "stats.json");
+    const statsPath = path.join(tmpDir, "supergravity", "stats.jsonl");
     const onDisk = loadLocalStats(statsPath);
     expect(onDisk).toHaveLength(1);
     expect(onDisk[0]).toMatchObject({

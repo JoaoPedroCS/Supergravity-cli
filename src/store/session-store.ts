@@ -23,9 +23,15 @@ import type {
   SessionLocalMeta,
   SessionLocalMetaMap,
 } from "./local-session-meta.js";
-import type { TurnStatRecord } from "./local-stats.js";
 import { isRecord } from "../util/guards.js";
-import { turnTotalTokens } from "../acp/usage.js";
+
+export interface TurnCompletedEvent {
+  ts: number;
+  sessionId: string;
+  modelId: string;
+  effort: string;
+  usage: TurnUsage;
+}
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
@@ -35,7 +41,7 @@ export interface SessionStoreOptions {
   /** Optional initial local metadata overrides (used when no `localMetaStore` is provided). */
   initialLocalMeta?: SessionLocalMetaMap;
   /** Optional callback invoked when a turn completes with ACP-reported token usage. */
-  onTurnCompleted?: (record: TurnStatRecord) => void;
+  onTurnCompleted?: (event: TurnCompletedEvent) => void;
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
@@ -461,7 +467,7 @@ export class SessionStore {
   private readonly localMetaListeners = new Set<() => void>();
   private readonly badgeThrottleMs: number;
   private readonly localMetaStore?: LocalSessionMetaStore;
-  private readonly onTurnCompleted?: (record: TurnStatRecord) => void;
+  private readonly onTurnCompleted?: (event: TurnCompletedEvent) => void;
 
   private activeSessionId: string | null = null;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
@@ -908,25 +914,13 @@ export class SessionStore {
     });
 
     if (usage && this.onTurnCompleted) {
-      const nonNeg = (n: number | undefined): number =>
-        typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
-      const inputTokens = nonNeg(usage.inputTokens);
-      const outputTokens = nonNeg(usage.outputTokens);
-      const cachedReadTokens = nonNeg(usage.cachedReadTokens);
-      const cachedWriteTokens = nonNeg(usage.cachedWriteTokens);
-      const thoughtTokens = nonNeg(usage.thoughtTokens);
       try {
         this.onTurnCompleted({
           ts: Date.now(),
           sessionId: session.sessionId,
           modelId: session.modelId,
           effort: session.thoughtLevel,
-          inputTokens,
-          outputTokens,
-          cachedReadTokens,
-          cachedWriteTokens,
-          thoughtTokens,
-          totalTokens: turnTotalTokens(usage),
+          usage,
         });
       } catch {
         // Stats persistence errors must never break turn completion.

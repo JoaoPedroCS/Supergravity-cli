@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { baseModelId } from "../domain/models.js";
 import { resolveStatsPath } from "./state-dir.js";
-import { isRecord } from "../util/guards.js";
+import { isFiniteNonNegative, isRecord } from "../util/guards.js";
+import { turnTotalTokens } from "../acp/usage.js";
+import type { TurnCompletedEvent } from "./session-store.js";
 import { writeFileAtomic } from "./atomic-file.js";
 
 export type StatsRange = "all" | "7d" | "30d";
@@ -60,7 +62,7 @@ export interface EffortMultiplierEstimate {
 
 export interface LocalStatsStore {
   getTurns(): readonly TurnStatRecord[];
-  recordTurn(record: TurnStatRecord): void;
+  recordTurn(event: TurnCompletedEvent): void;
   subscribe(listener: () => void): () => void;
 }
 
@@ -70,73 +72,87 @@ const MAX_EFFORT_SAMPLE_TURNS = 20;
 const YEAR_HEATMAP_DAYS = 365;
 const MS_PER_DAY = 86_400_000;
 
-function parseNonNegativeNumber(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return null;
-  }
-  return value;
-}
+const TOKEN_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "cachedReadTokens",
+  "cachedWriteTokens",
+  "thoughtTokens",
+  "totalTokens",
+] as const;
 
-function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
+/** One-pass validation of a persisted record; `null` when it is unusable. */
+export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
   if (!isRecord(raw)) {
     return null;
   }
-  const ts = parseNonNegativeNumber(raw.ts);
-  if (ts === null) {
+  const { ts, sessionId, modelId, effort } = raw;
+  if (!isFiniteNonNegative(ts)) {
     return null;
   }
-  if (typeof raw.sessionId !== "string" || raw.sessionId.length === 0) {
+  if (typeof sessionId !== "string" || sessionId.length === 0) {
     return null;
   }
-  if (typeof raw.modelId !== "string" || typeof raw.effort !== "string") {
+  if (typeof modelId !== "string" || typeof effort !== "string") {
     return null;
   }
 
-  const tokenKeys = [
-    "inputTokens",
-    "outputTokens",
-    "cachedReadTokens",
-    "cachedWriteTokens",
-    "thoughtTokens",
-    "totalTokens",
-  ] as const;
+  const tokens: Record<(typeof TOKEN_FIELDS)[number], number | undefined> = {
+    inputTokens: undefined,
+    outputTokens: undefined,
+    cachedReadTokens: undefined,
+    cachedWriteTokens: undefined,
+    thoughtTokens: undefined,
+    totalTokens: undefined,
+  };
   let hasAtLeastOneTokenField = false;
-  for (const key of tokenKeys) {
-    const val = raw[key];
-    if (val !== undefined) {
-      if (parseNonNegativeNumber(val) === null) {
-        return null;
-      }
-      hasAtLeastOneTokenField = true;
+  for (const key of TOKEN_FIELDS) {
+    const value = raw[key];
+    if (value === undefined) {
+      continue;
     }
+    if (!isFiniteNonNegative(value)) {
+      return null;
+    }
+    tokens[key] = value;
+    hasAtLeastOneTokenField = true;
   }
   if (!hasAtLeastOneTokenField) {
     return null;
   }
 
-  const inputTokens = raw.inputTokens !== undefined ? (raw.inputTokens as number) : 0;
-  const outputTokens = raw.outputTokens !== undefined ? (raw.outputTokens as number) : 0;
-  const cachedReadTokens =
-    raw.cachedReadTokens !== undefined ? (raw.cachedReadTokens as number) : 0;
-  const cachedWriteTokens =
-    raw.cachedWriteTokens !== undefined ? (raw.cachedWriteTokens as number) : 0;
-  const thoughtTokens = raw.thoughtTokens !== undefined ? (raw.thoughtTokens as number) : 0;
-  const totalTokens =
-    raw.totalTokens !== undefined
-      ? (raw.totalTokens as number)
-      : inputTokens + outputTokens + thoughtTokens;
-
+  const inputTokens = tokens.inputTokens ?? 0;
+  const outputTokens = tokens.outputTokens ?? 0;
+  const thoughtTokens = tokens.thoughtTokens ?? 0;
   return {
     ts,
-    sessionId: raw.sessionId,
-    modelId: raw.modelId,
-    effort: raw.effort,
+    sessionId,
+    modelId,
+    effort,
     inputTokens,
     outputTokens,
-    cachedReadTokens,
-    cachedWriteTokens,
+    cachedReadTokens: tokens.cachedReadTokens ?? 0,
+    cachedWriteTokens: tokens.cachedWriteTokens ?? 0,
     thoughtTokens,
-    totalTokens,
+    totalTokens: tokens.totalTokens ?? inputTokens + outputTokens + thoughtTokens,
+  };
+}
+
+/** Convert a raw completed-turn event into a persisted stats record. */
+export function toTurnStatRecord(event: TurnCompletedEvent): TurnStatRecord {
+  const { usage } = event;
+  const count = (n: number | undefined): number => (isFiniteNonNegative(n) ? n : 0);
+  return {
+    ts: event.ts,
+    sessionId: event.sessionId,
+    modelId: event.modelId,
+    effort: event.effort,
+    inputTokens: count(usage.inputTokens),
+    outputTokens: count(usage.outputTokens),
+    cachedReadTokens: count(usage.cachedReadTokens),
+    cachedWriteTokens: count(usage.cachedWriteTokens),
+    thoughtTokens: count(usage.thoughtTokens),
+    totalTokens: turnTotalTokens(usage),
   };
 }
 
@@ -179,72 +195,102 @@ function daysBetweenDateKeys(startKey: string, endKey: string): number {
   );
 }
 
-/**
- * Load Supergravity's own locally recorded turn stats from `stats.json`.
- * Missing, unreadable, or malformed files return `[]` without throwing.
- */
-export function loadLocalStats(filePath: string = resolveStatsPath()): TurnStatRecord[] {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return [];
+function parseJsonLines(raw: string): TurnStatRecord[] {
+  const turns: TurnStatRecord[] = [];
+  for (const line of raw.split("\n")) {
+    if (line.trim().length === 0) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const record = sanitizeTurnRecord(parsed);
+    if (record !== null) {
+      turns.push(record);
+    }
   }
-  if (raw.trim().length === 0) {
-    return [];
-  }
+  return turns;
+}
 
+/** Records from the pre-jsonl `stats.json` (a JSON array, or `{ turns: [] }`). */
+function readLegacyStats(legacyPath: string): TurnStatRecord[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(fs.readFileSync(legacyPath, "utf8"));
   } catch {
     return [];
   }
-
-  const candidateList: unknown = Array.isArray(parsed)
+  const candidates: unknown = Array.isArray(parsed)
     ? parsed
     : isRecord(parsed) && Array.isArray(parsed.turns)
       ? parsed.turns
       : null;
-  if (!Array.isArray(candidateList)) {
+  if (!Array.isArray(candidates)) {
     return [];
   }
-
   const turns: TurnStatRecord[] = [];
-  for (const item of candidateList) {
-    const sanitized = sanitizeTurnRecord(item);
-    if (sanitized !== null) {
-      turns.push(sanitized);
+  for (const item of candidates) {
+    const record = sanitizeTurnRecord(item);
+    if (record !== null) {
+      turns.push(record);
     }
   }
   return turns;
 }
 
 /**
- * Persist turn stats atomically (temp file + rename) with `0o700` dir and `0o600` file.
+ * Load Supergravity's own locally recorded turn stats from `stats.jsonl` (one JSON
+ * record per line; malformed lines are skipped). When the file is missing and a
+ * legacy `stats.json` sits beside it, that file is imported once and left untouched.
+ * Unreadable files return `[]` without throwing.
  */
-export function saveLocalStats(
-  turns: readonly TurnStatRecord[],
+export function loadLocalStats(
   filePath: string = resolveStatsPath(),
-): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-  const sanitized: TurnStatRecord[] = [];
-  for (const item of turns) {
-    const rec = sanitizeTurnRecord(item);
-    if (rec !== null) {
-      sanitized.push(rec);
-    }
+  legacyPath: string = path.join(path.dirname(filePath), "stats.json"),
+): TurnStatRecord[] {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return importLegacyStats(filePath, legacyPath);
   }
+  return parseJsonLines(raw);
+}
 
-  writeFileAtomic(filePath, `${JSON.stringify(sanitized)}\n`);
+function importLegacyStats(filePath: string, legacyPath: string): TurnStatRecord[] {
+  const turns = readLegacyStats(legacyPath);
+  if (turns.length === 0) {
+    return turns;
+  }
+  try {
+    writeFileAtomic(filePath, turns.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  } catch {
+    // The import is best-effort; the records are still returned for this run.
+  }
+  return turns;
 }
 
 /**
- * Create a file-backed stats store using read-merge-write so sibling processes
- * sharing `stats.json` preserve each other's recorded turns.
+ * Append one record as a single line (`0o700` dir, `0o600` file). Appending a
+ * short line is atomic enough that concurrent processes keep each other's turns.
  */
+export function appendLocalStat(
+  record: TurnStatRecord,
+  filePath: string = resolveStatsPath(),
+): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(filePath, "a", 0o600);
+  try {
+    fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Create a file-backed stats store that appends each recorded turn to `stats.jsonl`. */
 export function createLocalStatsStore(
   filePath: string = resolveStatsPath(),
 ): LocalStatsStore {
@@ -255,15 +301,13 @@ export function createLocalStatsStore(
     getTurns(): readonly TurnStatRecord[] {
       return currentTurns;
     },
-    recordTurn(record: TurnStatRecord): void {
-      const sanitized = sanitizeTurnRecord(record);
-      if (sanitized === null) {
+    recordTurn(event: TurnCompletedEvent): void {
+      const record = sanitizeTurnRecord(toTurnStatRecord(event));
+      if (record === null) {
         return;
       }
-      const onDisk = loadLocalStats(filePath);
-      const nextTurns: readonly TurnStatRecord[] = [...onDisk, sanitized];
-      saveLocalStats(nextTurns, filePath);
-      currentTurns = nextTurns;
+      appendLocalStat(record, filePath);
+      currentTurns = [...currentTurns, record];
       for (const listener of [...listeners]) {
         listener();
       }

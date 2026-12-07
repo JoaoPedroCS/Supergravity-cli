@@ -2,12 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TurnCompletedEvent } from "../../src/store/session-store.js";
 import {
   MIN_TURNS_FOR_EFFORT_MULTIPLIER,
   computeEffortMultiplier,
   createLocalStatsStore,
   loadLocalStats,
-  saveLocalStats,
+  appendLocalStat,
+  toTurnStatRecord,
   summarizeStats,
   type TurnStatRecord,
 } from "../../src/store/local-stats.js";
@@ -24,6 +26,17 @@ function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
     cachedWriteTokens: 0,
     thoughtTokens: 50,
     totalTokens: 350,
+    ...overrides,
+  };
+}
+
+function makeEvent(overrides: Partial<TurnCompletedEvent> = {}): TurnCompletedEvent {
+  return {
+    ts: new Date(2026, 11, 7, 12, 0, 0, 0).getTime(),
+    sessionId: "sess-1",
+    modelId: "gemini-4-neon",
+    effort: "medium",
+    usage: { inputTokens: 100, outputTokens: 200, thoughtTokens: 50, totalTokens: 350 },
     ...overrides,
   };
 }
@@ -45,94 +58,123 @@ describe("local-stats", () => {
     }
   });
 
-  it("returns [] without throwing when stats.json is missing, empty, malformed, or contains invalid entries", () => {
+  it("returns [] without throwing when stats.jsonl is missing, empty, or has only invalid lines", () => {
     const dir = mk();
-    const filePath = path.join(dir, "stats.json");
+    const filePath = path.join(dir, "stats.jsonl");
 
     expect(loadLocalStats(filePath)).toEqual([]);
 
-    for (const raw of ["", "{not json", "null", "42", "{}"]) {
+    for (const raw of ["", "{not json\n", "null\n42\n{}\n", "\n\n"]) {
       fs.writeFileSync(filePath, raw);
       expect(loadLocalStats(filePath)).toEqual([]);
     }
 
     const valid = makeRecord({ ts: 1700000000000, sessionId: "s-valid" });
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify([
-        null,
-        "bad",
-        { ts: "nope", sessionId: "s1", modelId: "m1", effort: "low", totalTokens: 10 },
-        { ts: 1700000000001, sessionId: "", modelId: "m1", effort: "low", totalTokens: 10 },
-        { ts: 1700000000002, sessionId: "s2", modelId: "m1", effort: "low", totalTokens: -5 },
-        { ts: 1700000000003, sessionId: "s3", modelId: "m1", effort: "low" },
-        valid,
-      ]),
-    );
+    const lines = [
+      "null",
+      '"bad"',
+      JSON.stringify({ ts: "nope", sessionId: "s1", modelId: "m1", effort: "low", totalTokens: 10 }),
+      JSON.stringify({ ts: 1700000000001, sessionId: "", modelId: "m1", effort: "low", totalTokens: 10 }),
+      JSON.stringify({ ts: 1700000000002, sessionId: "s2", modelId: "m1", effort: "low", totalTokens: -5 }),
+      JSON.stringify({ ts: 1700000000003, sessionId: "s3", modelId: "m1", effort: "low" }),
+      JSON.stringify(valid),
+    ];
+    fs.writeFileSync(filePath, `${lines.join("\n")}\n`);
 
     expect(loadLocalStats(filePath)).toEqual([valid]);
   });
 
-  it("saveLocalStats writes atomically with 0o700 dir and 0o600 file permissions", () => {
-    const dir = path.join(mk(), "nested", "supergravity");
-    const filePath = path.join(dir, "stats.json");
-    const rec = makeRecord();
+  it("skips a truncated last line and loads the valid lines only", () => {
+    const filePath = path.join(mk(), "stats.jsonl");
+    const a = makeRecord({ ts: 1, sessionId: "a" });
+    const b = makeRecord({ ts: 2, sessionId: "b" });
+    fs.writeFileSync(filePath, `${JSON.stringify(a)}\n${JSON.stringify(b)}\n{"ts":1,`);
+    expect(loadLocalStats(filePath)).toEqual([a, b]);
+  });
 
-    saveLocalStats([rec], filePath);
+  it("appendLocalStat appends one line with 0o700 dir and 0o600 file permissions", () => {
+    const dir = path.join(mk(), "nested", "supergravity");
+    const filePath = path.join(dir, "stats.jsonl");
+    const a = makeRecord({ ts: 1 });
+    const b = makeRecord({ ts: 2 });
+
+    appendLocalStat(a, filePath);
+    appendLocalStat(b, filePath);
 
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
-    expect(fs.readdirSync(dir)).toEqual(["stats.json"]);
-    expect(loadLocalStats(filePath)).toEqual([rec]);
+    expect(fs.readdirSync(dir)).toEqual(["stats.jsonl"]);
+    expect(fs.readFileSync(filePath, "utf8").split("\n")).toHaveLength(3);
+    expect(loadLocalStats(filePath)).toEqual([a, b]);
   });
 
-  it("createLocalStatsStore performs read-merge-write across instances, preserves rapid turns, and notifies subscribers", () => {
-    const filePath = path.join(mk(), "stats.json");
+  it("appendLocalStat throws on an unwritable path", () => {
+    const dir = mk();
+    const blocker = path.join(dir, "blocker");
+    fs.writeFileSync(blocker, "not-a-dir");
+    expect(() => appendLocalStat(makeRecord(), path.join(blocker, "stats.jsonl"))).toThrow();
+    expect(fs.readdirSync(dir)).toEqual(["blocker"]);
+  });
+
+  it("imports a legacy stats.json once, writes stats.jsonl 0o600, and leaves stats.json byte-identical", () => {
+    const dir = mk();
+    const legacyPath = path.join(dir, "stats.json");
+    const filePath = path.join(dir, "stats.jsonl");
+    const legacyBytes = `${JSON.stringify([makeRecord({ ts: 1 }), makeRecord({ ts: 2 })])}\n`;
+    fs.writeFileSync(legacyPath, legacyBytes);
+
+    expect(loadLocalStats(filePath)).toHaveLength(2);
+    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
+
+    // Second load reads the jsonl; new turns do not resurrect or modify the legacy file.
+    appendLocalStat(makeRecord({ ts: 3 }), filePath);
+    expect(loadLocalStats(filePath)).toHaveLength(3);
+    expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
+  });
+
+  it("toTurnStatRecord clamps invalid counts and derives total tokens from usage", () => {
+    expect(
+      toTurnStatRecord(
+        makeEvent({
+          usage: { inputTokens: 120, outputTokens: 80, thoughtTokens: 40, cachedReadTokens: -10 },
+        }),
+      ),
+    ).toMatchObject({
+      inputTokens: 120,
+      outputTokens: 80,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 40,
+      totalTokens: 240,
+    });
+    expect(toTurnStatRecord(makeEvent()).totalTokens).toBe(350);
+  });
+
+  it("two stores on one file keep every interleaved turn and notify subscribers", () => {
+    const filePath = path.join(mk(), "stats.jsonl");
     const storeA = createLocalStatsStore(filePath);
     const storeB = createLocalStatsStore(filePath);
 
     const listenerA = vi.fn();
     const unsubA = storeA.subscribe(listenerA);
-
     const refBefore = storeA.getTurns();
     expect(storeA.getTurns()).toBe(refBefore);
 
-    const turn1 = makeRecord({ ts: 1000, sessionId: "s-a", totalTokens: 100 });
-    const turn2 = makeRecord({ ts: 2000, sessionId: "s-b", totalTokens: 200 });
-    const turn3 = makeRecord({ ts: 3000, sessionId: "s-a", totalTokens: 300 });
+    for (let i = 0; i < 3; i += 1) {
+      storeA.recordTurn(makeEvent({ ts: 1000 + i, sessionId: "s-a" }));
+      storeB.recordTurn(makeEvent({ ts: 2000 + i, sessionId: "s-b" }));
+    }
 
-    storeA.recordTurn(turn1);
-    expect(listenerA).toHaveBeenCalledTimes(1);
-    expect(storeA.getTurns()).toEqual([turn1]);
-
-    // Sibling instance B records a turn; A should preserve it when A writes turn3.
-    storeB.recordTurn(turn2);
-    expect(loadLocalStats(filePath)).toEqual([turn1, turn2]);
-
-    storeA.recordTurn(turn3);
-    expect(listenerA).toHaveBeenCalledTimes(2);
-    expect(storeA.getTurns()).toEqual([turn1, turn2, turn3]);
-    expect(loadLocalStats(filePath)).toEqual([turn1, turn2, turn3]);
-
-    // Rapid turns with identical ts/session/model/tokens are all preserved.
-    const sameMs = makeRecord({ ts: 4000, sessionId: "s-rapid", totalTokens: 150 });
-    storeA.recordTurn(sameMs);
-    storeA.recordTurn(sameMs);
-    expect(storeA.getTurns()).toHaveLength(5);
-    expect(listenerA).toHaveBeenCalledTimes(4);
+    expect(loadLocalStats(filePath)).toHaveLength(6);
+    expect(storeA.getTurns()).toHaveLength(3);
+    expect(storeA.getTurns()).not.toBe(refBefore);
+    expect(listenerA).toHaveBeenCalledTimes(3);
 
     unsubA();
-    storeA.recordTurn(makeRecord({ ts: 5000 }));
-    expect(listenerA).toHaveBeenCalledTimes(4);
-  });
-
-  it("cleans up temp files when saveLocalStats fails on an unwritable path", () => {
-    const dir = mk();
-    const blocker = path.join(dir, "blocker");
-    fs.writeFileSync(blocker, "not-a-dir");
-    const badPath = path.join(blocker, "stats.json");
-    expect(() => saveLocalStats([makeRecord()], badPath)).toThrow();
-    expect(fs.readdirSync(dir)).toEqual(["blocker"]);
+    storeA.recordTurn(makeEvent({ ts: 5000 }));
+    expect(listenerA).toHaveBeenCalledTimes(3);
+    expect(loadLocalStats(filePath)).toHaveLength(7);
   });
 
   describe("summarizeStats", () => {
