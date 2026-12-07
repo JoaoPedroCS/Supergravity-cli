@@ -1605,3 +1605,102 @@ describe("AcpClient modelThoughtLevels", () => {
     }
   });
 });
+
+describe("AcpClient.reloadSession", () => {
+  const fixture = JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, "../fixtures/acp/load-after-external-turn.json"),
+      "utf8",
+    ),
+  ) as { updates: Array<{ params: Record<string, unknown> }> };
+
+  function setup(opts: { holdPrompt?: boolean } = {}) {
+    const children: FakeChildProcess[] = [];
+    const loads: string[] = [];
+    const wire = (child: FakeChildProcess) => {
+      child.onClientMessage((msg) => {
+        if (msg.id == null) return;
+        if (msg.method === "initialize") {
+          child.respond(msg.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+        } else if (msg.method === "session/new") {
+          child.respond(msg.id, { sessionId: "sess-ext" });
+        } else if (msg.method === "session/load") {
+          loads.push(msg.params?.sessionId as string);
+          for (const u of fixture.updates) child.notify("session/update", u.params);
+          child.respond(msg.id, {});
+        } else if (msg.method === "session/prompt" && !opts.holdPrompt) {
+          child.respond(msg.id, { stopReason: "end_turn" });
+        }
+      });
+    };
+    const store = new SessionStore();
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => {
+        const child = new FakeChildProcess();
+        wire(child);
+        children.push(child);
+        return child as unknown as ChildProcess;
+      }),
+      killGraceMs: 30,
+    });
+    return { store, client, children, loads };
+  }
+
+  const texts = (store: SessionStore) =>
+    store.getSession("sess-ext")?.entries.map((e) => e.text);
+
+  it("replays the fixture into a cleared transcript with no duplicates", async () => {
+    const { store, client } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    await client.sendPrompt("sess-ext", "stale local turn");
+    await client.reloadSession("sess-ext");
+    expect(texts(store)).toEqual([
+      "Reply with exactly: ALPHA",
+      "ALPHA",
+      "Reply with exactly: BRAVO",
+      "BRAVO",
+    ]);
+    await client.reloadSession("sess-ext");
+    expect(texts(store)).toHaveLength(4);
+    expect(store.getSession("sess-ext")?.status).toBe("idle");
+    await client.stop();
+  });
+
+  it("rejects during a turn and leaves the transcript unchanged", async () => {
+    const { store, client, loads } = setup({ holdPrompt: true });
+    await client.start();
+    await client.createSession("/ws");
+    void client.sendPrompt("sess-ext", "long task").catch(() => {});
+    await vi.waitFor(() => expect(store.getSession("sess-ext")?.activeTurn).not.toBeNull());
+    const before = store.getSession("sess-ext")?.entries;
+    await expect(client.reloadSession("sess-ext")).rejects.toThrow(
+      "Wait for the turn to finish before /reload",
+    );
+    expect(store.getSession("sess-ext")?.entries).toBe(before);
+    expect(store.getSession("sess-ext")?.activeTurn).not.toBeNull();
+    expect(loads).toEqual([]);
+    await client.stop();
+  });
+
+  it("waits for crash recovery, then reloads exactly once", async () => {
+    const { store, client, children, loads } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    children[0]!.crash(1);
+    await client.reloadSession("sess-ext");
+    // One suppressed recovery load plus the single explicit reload.
+    expect(loads).toEqual(["sess-ext", "sess-ext"]);
+    expect(texts(store)).toHaveLength(4);
+    await client.stop();
+  });
+
+  it("rejects for an unknown session", async () => {
+    const { client } = setup();
+    await client.start();
+    await expect(client.reloadSession("nope")).rejects.toThrow("No active session");
+    await client.stop();
+  });
+});

@@ -315,6 +315,15 @@ export class SessionStore {
     this.commitSession(session, next);
   }
 
+  /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
+  resetTranscript(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    this.commitSession(session, { ...session, entries: [], activeTurn: null });
+  }
+
   setActiveSession(id: string): void {
     if (!this.sessions.has(id) || this.activeSessionId === id) {
       return;

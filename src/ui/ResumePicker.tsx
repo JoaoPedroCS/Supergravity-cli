@@ -4,6 +4,7 @@ import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
+import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
 
 export interface PastSessionSummary {
@@ -28,8 +29,8 @@ export interface ResumePickerProps {
   onClose(): void;
 }
 
-// Border (2) + title (1) + spacer (1) + spacer (1) + footer (1).
-const CHROME_ROWS = 6;
+// Border (2) + title (1) + spacer (1) + spacer (1) + note (1) + footer (1).
+const CHROME_ROWS = 7;
 
 /** Dedicated `/resume` picker listing past sessions as `title · cwd`. */
 export function ResumePicker({
@@ -181,7 +182,10 @@ export function ResumePicker({
           })
         )}
       </Box>
-      <Box flexShrink={0} marginTop={1}>
+      <Box flexShrink={0} marginTop={1} flexDirection="column">
+        <Text dimColor wrap="truncate">
+          {EXTERNAL_TURNS_NOTE}
+        </Text>
         <Text dimColor wrap="truncate">
           ↑/↓ navigate · Enter resume · Esc back
         </Text>

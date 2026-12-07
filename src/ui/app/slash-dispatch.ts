@@ -151,6 +151,12 @@ const colorHandler: SlashHandler = (ctx, args) => {
   }
 };
 
+const reloadHandler: SlashHandler = (ctx) => {
+  ctx.client.reloadSession(ctx.session.sessionId).catch((error) => {
+    ctx.setBannerError(errorMessage(error));
+  });
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -176,6 +182,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   rename: renameHandler,
   color: colorHandler,
   resume: openResumeOverlay,
+  reload: reloadHandler,
 };
 
 const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(

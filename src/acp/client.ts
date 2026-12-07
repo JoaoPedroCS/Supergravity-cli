@@ -367,7 +367,33 @@ export class AcpClient {
     // An explicit resume reopens a previously closed session.
     this.closedSessions.delete(sessionId);
     await this.waitForRecovery();
-    await this.loadSessionInternal(sessionId, cwd);
+    // An open session reloads from a clean transcript so the replay is applied once,
+    // unless a turn is running: then keep the live transcript and ignore the replay.
+    const reapply = this.store.getSession(sessionId) !== undefined && !this.activeTurns.has(sessionId);
+    if (reapply) {
+      this.store.resetTranscript(sessionId);
+    }
+    await this.loadSessionInternal(sessionId, cwd, {
+      replay: reapply || this.store.getSession(sessionId) === undefined ? "apply" : "suppress",
+    });
+  }
+
+  /**
+   * `/reload`: clear the open session's transcript and replay agy's stored history.
+   * Rejects while a turn is in flight. Sends no prompt text.
+   */
+  async reloadSession(sessionId: string): Promise<void> {
+    await this.waitForRecovery();
+    const session = this.store.getSession(sessionId);
+    if (!session) {
+      throw new Error("No active session");
+    }
+    if (this.activeTurns.has(sessionId)) {
+      throw new Error("Wait for the turn to finish before /reload");
+    }
+    this.closedSessions.delete(sessionId);
+    this.store.resetTranscript(sessionId);
+    await this.loadSessionInternal(sessionId, session.cwd, { replay: "apply" });
   }
 
   /** True when `agy acp` advertised `promptCapabilities.image` at initialize. */
@@ -740,13 +766,15 @@ export class AcpClient {
   private async loadSessionInternal(
     sessionId: string,
     cwd: string,
+    options: { replay: "apply" | "suppress" },
     connOverride?: ClientConnection,
   ): Promise<void> {
     const conn = connOverride ?? this.requireConnection();
     const existingBefore = this.store.getSession(sessionId);
     const isExisting = existingBefore !== undefined;
+    const suppressReplay = isExisting && options.replay === "suppress";
 
-    if (isExisting) {
+    if (suppressReplay) {
       this.rehydratingSessions.add(sessionId);
     } else {
       this.store.upsertSession(createSessionState(sessionId, cwd));
@@ -764,7 +792,7 @@ export class AcpClient {
       }
 
       const metadata = extractSessionMetadata(response, current);
-      this.store.finishLoad(sessionId, metadata, { replayed: isExisting });
+      this.store.finishLoad(sessionId, metadata, { replayed: suppressReplay });
     } catch (error) {
       if (!isExisting) {
         this.store.removeSession(sessionId);
@@ -848,7 +876,7 @@ export class AcpClient {
           continue;
         }
         try {
-          await this.loadSessionInternal(session.sessionId, session.cwd, recoveryConn);
+          await this.loadSessionInternal(session.sessionId, session.cwd, { replay: "suppress" }, recoveryConn);
         } catch (error) {
           if (
             this.intentionallyStopped ||

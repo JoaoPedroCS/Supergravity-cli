@@ -106,8 +106,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    // Scroll down 14 times to bring /finishing-a-development-branch into view alongside /config.
-    for (let i = 0; i < 14; i += 1) {
+    // Scroll down 15 times to bring /finishing-a-development-branch into view alongside /config.
+    for (let i = 0; i < 15; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -170,8 +170,8 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(newRows[0]).toContain("…");
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
-    // Navigate down 6 more times (past /rename, /resume, /color, /quota, and /config) to highlight /finishing-a-development-branch.
-    for (let i = 0; i < 6; i += 1) {
+    // Navigate down 7 more times (past /rename, /resume, /color, /quota, /config, and /reload) to highlight /finishing-a-development-branch.
+    for (let i = 0; i < 7; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -205,10 +205,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 14 local + 5 test commands = 19 total -> 8 visible, 11 below.
+    // 15 local + 5 test commands = 20 total -> 8 visible, 12 below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 11 more");
+    expect(boxLines.join("\n")).toContain("↓ 12 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -220,7 +220,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 11 more");
+    expect(boxLines.join("\n")).toContain("↓ 12 more");
 
     // Move down once more to index 8 (/help): window scrolls by 1 row.
     await act(async () => {
@@ -228,7 +228,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 10 more");
+    expect(boxLines.join("\n")).toContain("↓ 11 more");
     expect(boxLines.join("\n")).toContain("❯ /help");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
@@ -238,7 +238,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 10 more");
+    expect(boxLines.join("\n")).toContain("↓ 11 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -249,7 +249,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 11 more");
+    expect(boxLines.join("\n")).toContain("↓ 12 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -257,7 +257,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 11 more");
+    expect(boxLines.join("\n")).toContain("↑ 12 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -287,7 +287,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 14; i += 1) {
+    for (let i = 0; i < 15; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -298,14 +298,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 7 more                                                                     │
-      │   /context                  Open context window occupancy panel              │
+      │ ↑ 8 more                                                                     │
       │   /help                     Show available commands and shortcuts            │
       │   /rename <name>            Rename the current session locally               │
       │   /resume                   Resume a past session (optional: /resume <text>) │
       │   /color                    Set the session accent color (optional: /color … │
       │   /quota                    Show account quota usage (refresh | on | off)    │
       │   /config                   Open settings, status, usage, and stats panel    │
+      │   /reload                   Reload this session's history from agy (picks u… │
       │ ❯ /finishing-a-developmen…  Use when implementation is complete, all tests   │
       │                             pass, and you need to decide how to integrate    │
       │                             the work.                                        │
@@ -321,14 +321,14 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 7 more                                                                                                             │
-      │   /context                         Open context window occupancy panel                                               │
+      │ ↑ 8 more                                                                                                             │
       │   /help                            Show available commands and shortcuts                                             │
       │   /rename <name>                   Rename the current session locally                                                │
       │   /resume                          Resume a past session (optional: /resume <text>)                                  │
       │   /color                           Set the session accent color (optional: /color <name>)                            │
       │   /quota                           Show account quota usage (refresh | on | off)                                     │
       │   /config                          Open settings, status, usage, and stats panel                                     │
+      │   /reload                          Reload this session's history from agy (picks up turns made in another agy windo… │
       │ ❯ /finishing-a-development-branch  Use when implementation is complete, all tests pass, and you need to decide how   │
       │                                    to integrate the work.                                                            │
       │                                    Choose merge, PR, or cleanup.                                                     │

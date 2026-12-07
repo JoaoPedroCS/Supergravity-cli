@@ -173,6 +173,7 @@ describe("ResumePicker", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Session number 30");
     expect(frame).toContain("↑/↓ navigate · Enter resume · Esc back");
+    expect(frame).toContain("Turns made in a separate agy window appear after /reload.");
     expect(frame.split("\n").length).toBeLessThanOrEqual(12);
   });
 

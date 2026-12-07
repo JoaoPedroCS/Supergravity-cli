@@ -1,0 +1,70 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "Process A: agy acp, session/new + prompt 'Reply with exactly: ALPHA'. External turn: separate agy acp process B (session/load + prompt 'Reply with exactly: BRAVO'); `agy -p ... --conversation ID` print mode hung (ETIMEDOUT) so process B was used (ruling R5).",
+  "result": "In process A, session/load replay did NOT include B's turn (only ALPHA). session/close then session/load did NOT either; session/resume replays nothing. A brand new agy acp process loading the same sessionId replays both turns (the `updates` below). Both plan orders fail in-process; reloadSession uses plain session/load (no close) after resetTranscript. Decision: close->load adds a closed-session race and gives no benefit.",
+  "stale_replay_in_A": [
+   "user_message_chunk:Reply with exactly: ALPHA",
+   "agent_message_chunk:ALPHA"
+  ]
+ },
+ "updates": [
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "sess-ext",
+    "update": {
+     "sessionUpdate": "user_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "Reply with exactly: ALPHA"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "sess-ext",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "ALPHA"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "sess-ext",
+    "update": {
+     "sessionUpdate": "user_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "Reply with exactly: BRAVO"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "sess-ext",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "BRAVO"
+     }
+    }
+   }
+  }
+ ]
+}

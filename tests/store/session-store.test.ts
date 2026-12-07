@@ -1092,3 +1092,17 @@ describe("SessionStore handler lookup", () => {
     expect(store.getSession("s-proto")).toBe(before);
   });
 });
+
+describe("SessionStore.resetTranscript", () => {
+  it("clears entries and the active turn but keeps metadata", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-r", { title: "Keep me" }));
+    store.beginTurn("s-r", "hello");
+    store.resetTranscript("s-r");
+    const s = store.getSession("s-r");
+    expect(s?.entries).toEqual([]);
+    expect(s?.activeTurn).toBeNull();
+    expect(s?.title).toBe("Keep me");
+    expect(() => store.resetTranscript("missing")).not.toThrow();
+  });
+});

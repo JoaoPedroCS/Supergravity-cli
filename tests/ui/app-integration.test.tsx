@@ -70,6 +70,7 @@ function makeMockClient(overrides: Partial<AcpClientLike> = {}): AcpClientLike {
     createSession: vi.fn(async () => "s-new"),
     listSessions: vi.fn(async () => []),
     loadSession: vi.fn(async () => {}),
+    reloadSession: vi.fn(async () => {}),
     sendPrompt: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}),
     closeSession: vi.fn(async () => {}),
@@ -4129,5 +4130,74 @@ describe("Overlay mutual exclusion and Ctrl+C (Review Focus 5)", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(instance.lastFrame() ?? "").toContain("Allow once");
+  });
+});
+
+describe("App /reload", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  async function typeSlash(instance: ReturnType<typeof render>, text: string) {
+    await act(async () => {
+      instance.stdin.write(text);
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  }
+
+  it("/reload reloads the active session and sends no prompt", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await typeSlash(instance, "/reload");
+    expect(client.reloadSession).toHaveBeenCalledWith("s-1");
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("/reload with no active session shows No active session", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const client = makeMockClient();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await typeSlash(instance, "/reload");
+    expect(client.reloadSession).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("No active session");
+  });
+
+  it("/reload surfaces the in-flight rejection as a banner", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      reloadSession: vi.fn(async () => {
+        throw new Error("Wait for the turn to finish before /reload");
+      }),
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await typeSlash(instance, "/reload");
+    expect(instance.lastFrame() ?? "").toContain("Wait for the turn to finish before /reload");
   });
 });

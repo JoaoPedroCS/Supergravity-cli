@@ -39,11 +39,19 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
   { name: "quota", description: "Show account quota usage (refresh | on | off)" },
   { name: "config", description: "Open settings, status, usage, and stats panel" },
+  {
+    name: "reload",
+    description:
+      "Reload this session's history from agy (picks up turns made in another agy window)",
+  },
 ];
 
 /**
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
+/** One-line note shown in `/help` and the `/resume` picker. */
+export const EXTERNAL_TURNS_NOTE = "Turns made in a separate agy window appear after /reload.";
+
 export function formatCompactFeedback(
   before: ContextUsage | null,
   after: ContextUsage | null,
@@ -95,6 +103,8 @@ export function formatHelpText(
     lines.push("", ...extraNotes);
   }
   lines.push(
+    "",
+    EXTERNAL_TURNS_NOTE,
     "",
     "Tips: Use /compact [instructions] to summarize the conversation when context gets high. Hold Shift+drag to select text while mouse scrolling is enabled (or launch with --no-mouse for native selection and PgUp/PgDn scrolling).",
   );
