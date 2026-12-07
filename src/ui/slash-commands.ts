@@ -39,6 +39,12 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
   { name: "quota", description: "Show account quota usage (refresh | on | off)" },
   { name: "config", description: "Open settings, status, usage, and stats panel" },
+  { name: "fork", description: "Copy this conversation into a new session" },
+  {
+    name: "add-dir",
+    description: "Let this session work in another folder",
+    hint: "path",
+  },
   {
     name: "reload",
     description:

@@ -71,6 +71,8 @@ function makeMockClient(overrides: Partial<AcpClientLike> = {}): AcpClientLike {
     listSessions: vi.fn(async () => []),
     loadSession: vi.fn(async () => {}),
     reloadSession: vi.fn(async () => {}),
+    forkSession: vi.fn(async () => "s-fork"),
+    addDirectory: vi.fn(async () => {}),
     sendPrompt: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}),
     closeSession: vi.fn(async () => {}),
@@ -4199,5 +4201,97 @@ describe("App /reload", () => {
     });
     await typeSlash(instance, "/reload");
     expect(instance.lastFrame() ?? "").toContain("Wait for the turn to finish before /reload");
+  });
+  it("/fork forks the active session, activates the copy and sends no prompt", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      forkSession: vi.fn(async () => {
+        store.upsertSession(makeSession({ sessionId: "s-fork" }));
+        return "s-fork";
+      }),
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await typeSlash(instance, "/fork");
+    expect(client.forkSession).toHaveBeenCalledWith("s-1");
+    expect(store.getActiveSession()?.sessionId).toBe("s-fork");
+    expect(client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("/fork shows the rejection as a banner", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession());
+    store.setActiveSession("s-1");
+    const client = makeMockClient({
+      forkSession: vi.fn(async () => {
+        throw new Error("This agy version can't fork sessions");
+      }),
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    await typeSlash(instance, "/fork");
+    expect(instance.lastFrame() ?? "").toContain("This agy version can't fork sessions");
+  });
+
+  describe("/add-dir", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adddir-"));
+    const sub = path.join(tmp, "sub");
+    fs.mkdirSync(sub);
+
+    async function mountAddDir(sessionOverrides: Partial<SessionState> = {}) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession({ cwd: tmp, ...sessionOverrides }));
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(App, { store, client, workspaceRoot: tmp }));
+      });
+      return { store, client, instance };
+    }
+
+    it("with no args shows usage", async () => {
+      const { client, instance } = await mountAddDir();
+      await typeSlash(instance, "/add-dir ");
+      expect(instance.lastFrame() ?? "").toContain("Usage: /add-dir <path>");
+      expect(client.addDirectory).not.toHaveBeenCalled();
+    });
+
+    it("rejects a missing path", async () => {
+      const { client, instance } = await mountAddDir();
+      await typeSlash(instance, "/add-dir nope");
+      expect(instance.lastFrame() ?? "").toContain("Not a directory: nope");
+      expect(client.addDirectory).not.toHaveBeenCalled();
+    });
+
+    it("resolves a relative path against the workspace and adds it", async () => {
+      const { client, instance } = await mountAddDir();
+      await typeSlash(instance, "/add-dir sub");
+      expect(client.addDirectory).toHaveBeenCalledWith("s-1", sub);
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("expands ~ to the home directory", async () => {
+      const { client, instance } = await mountAddDir();
+      await typeSlash(instance, "/add-dir ~");
+      expect(client.addDirectory).toHaveBeenCalledWith("s-1", os.homedir());
+    });
+
+    it("ignores duplicates with an Already added notice", async () => {
+      const { client, instance } = await mountAddDir({ additionalDirectories: [sub] });
+      await typeSlash(instance, "/add-dir sub");
+      expect(client.addDirectory).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").toContain("Already added");
+    });
   });
 });

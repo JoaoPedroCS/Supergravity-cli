@@ -56,6 +56,8 @@ export type AcpClientLike = Pick<
   | "listSessions"
   | "loadSession"
   | "reloadSession"
+  | "forkSession"
+  | "addDirectory"
   | "sendPrompt"
   | "cancelTurn"
   | "closeSession"

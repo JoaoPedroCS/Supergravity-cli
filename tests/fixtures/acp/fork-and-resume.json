@@ -1,0 +1,388 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "One agy acp process: session/new + prompt ALPHA; session/fork {sessionId,cwd,mcpServers:[],additionalDirectories:[]}; session/load on the fork id; session/resume on the source with additionalDirectories:[/extra] mid-session; then a prompt asking agy to ls /extra.",
+  "result": "initialize advertises sessionCapabilities fork, resume, additionalDirectories (each {}) and auth.logout. session/fork returns a new sessionId plus models/modes/configOptions (no replay notifications). session/load of the fork replays user+agent chunks of the source. session/resume with additionalDirectories succeeds mid-session, replays nothing, and the next turn listed the added folder's file (marker-file-zeta.txt). So no session/close->load fallback is needed. Quirk: late usage_update/available_commands_update notifications for the fork id can arrive during the source's next turn (harmless).",
+  "decision": "addDirectory uses session/resume (plan primary path)."
+ },
+ "initialize": {
+  "protocolVersion": 1,
+  "agentCapabilities": {
+   "loadSession": true,
+   "load_session": true,
+   "promptCapabilities": {
+    "image": true,
+    "audio": false,
+    "embeddedContext": true
+   },
+   "sessionCapabilities": {
+    "resume": {},
+    "close": {},
+    "load": {},
+    "list": {},
+    "additionalDirectories": {},
+    "fork": {}
+   },
+   "session_capabilities": {
+    "resume": {},
+    "close": {},
+    "load": {},
+    "list": {},
+    "additionalDirectories": {},
+    "fork": {}
+   },
+   "auth": {
+    "logout": {}
+   },
+   "_meta": {
+    "antigravity": {
+     "tier": true,
+     "systemPrompt": {
+      "append": true
+     },
+     "autoReview": true
+    }
+   }
+  },
+  "agentInfo": {
+   "name": "Antigravity ACP Server",
+   "version": "1.5.25"
+  },
+  "authMethods": [
+   {
+    "id": "oauth-personal",
+    "name": "Log in with Google",
+    "description": "Log in with your Google account"
+   },
+   {
+    "id": "oauth-business",
+    "name": "Log in with Gemini Enterprise",
+    "description": "Log in with your Gemini Enterprise account"
+   },
+   {
+    "id": "gemini-api-key",
+    "name": "Gemini API key",
+    "description": "Use an API key with Gemini Developer API"
+   },
+   {
+    "id": "agent-platform",
+    "name": "Gemini Enterprise Agent Platform",
+    "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"
+   }
+  ]
+ },
+ "forkResponse": {
+  "sessionId": "5df095cb-e710-4e52-bede-50ed6060bdf6",
+  "models": {
+   "availableModels": [
+    {
+     "modelId": "gemini-4-neon-high",
+     "name": "Gemini 4 Neon (High)"
+    },
+    {
+     "modelId": "gemini-4-neon-xhigh",
+     "name": "Gemini 4 Neon (XHigh)"
+    }
+   ],
+   "currentModelId": "gemini-4-neon-high"
+  },
+  "modes": {
+   "currentModeId": "default",
+   "availableModes": [
+    {
+     "id": "default",
+     "name": "Default",
+     "description": "Ask before edits and commands, per your permission settings."
+    },
+    {
+     "id": "accept-edits",
+     "name": "Accept edits",
+     "description": "Approve file edits in the workspace without asking."
+    },
+    {
+     "id": "auto",
+     "name": "Auto",
+     "description": "Approve edits and safe commands; ask before irreversible actions."
+    },
+    {
+     "id": "plan",
+     "name": "Plan",
+     "description": "Plan carefully before executing a task."
+    }
+   ]
+  },
+  "configOptions": [
+   {
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "gemini-4-neon",
+    "options": [
+     {
+      "value": "gemini-4-neon",
+      "name": "Gemini 4 Neon"
+     },
+     {
+      "value": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon"
+     },
+     {
+      "value": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen"
+     },
+     {
+      "value": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator-argon",
+      "name": "Orchestrator (Argon)"
+     },
+     {
+      "value": "claude-opus-5-5",
+      "name": "Claude Opus 5.5"
+     },
+     {
+      "value": "claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5"
+     }
+    ]
+   }
+  ],
+  "_meta": {
+   "antigravity": {
+    "tier": {
+     "name": "Google AI Pro",
+     "id": "g1-pro-tier",
+     "upgradeUri": "https://antigravity.google/g1-upgrade"
+    }
+   }
+  }
+ },
+ "forkLoadResponse": {
+  "sessionId": "5df095cb-e710-4e52-bede-50ed6060bdf6",
+  "models": {
+   "availableModels": [
+    {
+     "modelId": "gemini-4-neon-high",
+     "name": "Gemini 4 Neon (High)"
+    },
+    {
+     "modelId": "gemini-4-neon-xhigh",
+     "name": "Gemini 4 Neon (XHigh)"
+    }
+   ],
+   "currentModelId": "gemini-4-neon-high"
+  },
+  "modes": {
+   "currentModeId": "default",
+   "availableModes": [
+    {
+     "id": "default",
+     "name": "Default",
+     "description": "Ask before edits and commands, per your permission settings."
+    },
+    {
+     "id": "accept-edits",
+     "name": "Accept edits",
+     "description": "Approve file edits in the workspace without asking."
+    },
+    {
+     "id": "auto",
+     "name": "Auto",
+     "description": "Approve edits and safe commands; ask before irreversible actions."
+    },
+    {
+     "id": "plan",
+     "name": "Plan",
+     "description": "Plan carefully before executing a task."
+    }
+   ]
+  },
+  "configOptions": [
+   {
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "gemini-4-neon",
+    "options": [
+     {
+      "value": "gemini-4-neon",
+      "name": "Gemini 4 Neon"
+     },
+     {
+      "value": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon"
+     },
+     {
+      "value": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen"
+     },
+     {
+      "value": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator-argon",
+      "name": "Orchestrator (Argon)"
+     },
+     {
+      "value": "claude-opus-5-5",
+      "name": "Claude Opus 5.5"
+     },
+     {
+      "value": "claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5"
+     }
+    ]
+   }
+  ],
+  "_meta": {
+   "antigravity": {
+    "tier": {
+     "name": "Google AI Pro",
+     "id": "g1-pro-tier",
+     "upgradeUri": "https://antigravity.google/g1-upgrade"
+    }
+   }
+  }
+ },
+ "forkLoadUpdates": [
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "5df095cb-e710-4e52-bede-50ed6060bdf6",
+    "update": {
+     "sessionUpdate": "user_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "Reply with exactly: ALPHA"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "5df095cb-e710-4e52-bede-50ed6060bdf6",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "ALPHA"
+     }
+    }
+   }
+  }
+ ],
+ "resumeResponse": {
+  "sessionId": "628b756d-5760-427f-acd6-9a2b7210eb97",
+  "models": {
+   "availableModels": [
+    {
+     "modelId": "gemini-4-neon-high",
+     "name": "Gemini 4 Neon (High)"
+    },
+    {
+     "modelId": "gemini-4-neon-xhigh",
+     "name": "Gemini 4 Neon (XHigh)"
+    }
+   ],
+   "currentModelId": "gemini-4-neon-high"
+  },
+  "modes": {
+   "currentModeId": "default",
+   "availableModes": [
+    {
+     "id": "default",
+     "name": "Default",
+     "description": "Ask before edits and commands, per your permission settings."
+    },
+    {
+     "id": "accept-edits",
+     "name": "Accept edits",
+     "description": "Approve file edits in the workspace without asking."
+    },
+    {
+     "id": "auto",
+     "name": "Auto",
+     "description": "Approve edits and safe commands; ask before irreversible actions."
+    },
+    {
+     "id": "plan",
+     "name": "Plan",
+     "description": "Plan carefully before executing a task."
+    }
+   ]
+  },
+  "configOptions": [
+   {
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "gemini-4-neon",
+    "options": [
+     {
+      "value": "gemini-4-neon",
+      "name": "Gemini 4 Neon"
+     },
+     {
+      "value": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon"
+     },
+     {
+      "value": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen"
+     },
+     {
+      "value": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "value": "gemini-pro-orchestrator-argon",
+      "name": "Orchestrator (Argon)"
+     },
+     {
+      "value": "claude-opus-5-5",
+      "name": "Claude Opus 5.5"
+     },
+     {
+      "value": "claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5"
+     }
+    ]
+   }
+  ],
+  "_meta": {
+   "antigravity": {
+    "tier": {
+     "name": "Google AI Pro",
+     "id": "g1-pro-tier",
+     "upgradeUri": "https://antigravity.google/g1-upgrade"
+    }
+   }
+  }
+ },
+ "nextTurnObserved": [
+  "tool_call: run_command ls /extra",
+  "agent_message_chunk: marker-file-zeta.txt"
+ ]
+}

@@ -275,6 +275,19 @@ describe("<SettingsModal />", () => {
     expect(frame).toContain("Accept Edits");
   });
 
+  it("lists extra folders on the Status tab", async () => {
+    const props = makeProps({
+      initialTab: "status",
+      session: makeSession({ additionalDirectories: ["/data/one", "/data/two"] }),
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Extra folders: /data/one, /data/two");
+  });
+
   it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {
     const props = makeProps({
       initialTab: "config",

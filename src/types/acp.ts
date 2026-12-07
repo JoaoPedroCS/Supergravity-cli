@@ -160,6 +160,8 @@ export interface SessionMetadata {
 export interface SessionState {
   sessionId: string;
   cwd: string;
+  /** Extra folders attached with `/add-dir`; passed on load, resume, fork and recovery. */
+  additionalDirectories: string[];
   title?: string;
   status: SessionStatus;
   modelId: string;

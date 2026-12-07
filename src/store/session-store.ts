@@ -109,6 +109,7 @@ export function createSessionState(
   return {
     sessionId,
     cwd,
+    additionalDirectories: [],
     status: "idle",
     modelId: "",
     availableModels: [],
@@ -190,6 +191,23 @@ export class SessionStore {
       this.emitActive();
     }
     this.scheduleBadgeEmit();
+  }
+
+  /** Persist a session's extra folders in `sessions.json` and mirror them on its state. */
+  setSessionAdditionalDirectories(sessionId: string, dirs: string[]): void {
+    if (this.localMetaStore) {
+      this.localMeta = this.localMetaStore.setSessionAdditionalDirectories(sessionId, dirs);
+    } else {
+      this.localMeta = {
+        ...this.localMeta,
+        [sessionId]: { ...this.localMeta[sessionId], additionalDirectories: [...dirs] },
+      };
+    }
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      this.commitSession(session, { ...session, additionalDirectories: [...dirs] });
+    }
+    this.emitLocalMeta();
   }
 
   setSessionLocalColor(sessionId: string, color: string | undefined): void {

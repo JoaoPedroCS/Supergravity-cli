@@ -13,6 +13,7 @@ import {
 } from "../../src/acp/client.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import { SessionStore } from "../../src/store/session-store.js";
+import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 
 interface RpcMessage {
   jsonrpc: "2.0";
@@ -1714,5 +1715,158 @@ describe("AcpClient.reloadSession", () => {
     await client.start();
     await expect(client.reloadSession("nope")).rejects.toThrow("No active session");
     await client.stop();
+  });
+});
+
+describe("AcpClient fork and addDirectory", () => {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8"),
+  ) as {
+    initialize: { agentCapabilities: unknown };
+    forkLoadUpdates: Array<{ params: Record<string, unknown> }>;
+  };
+
+  function setup(
+    opts: { caps?: Record<string, unknown>; failResume?: boolean; metaFile?: string } = {},
+  ) {
+    const children: FakeChildProcess[] = [];
+    const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const caps = opts.caps ?? fixture.initialize.agentCapabilities;
+    const wire = (child: FakeChildProcess) => {
+      child.onClientMessage((msg) => {
+        if (msg.id == null || !msg.method) return;
+        requests.push({ method: msg.method, params: msg.params ?? {} });
+        if (msg.method === "initialize") {
+          child.respond(msg.id, { protocolVersion: 1, agentCapabilities: caps });
+        } else if (msg.method === "session/new") {
+          child.respond(msg.id, { sessionId: "src" });
+        } else if (msg.method === "session/fork") {
+          child.respond(msg.id, { sessionId: "forked" });
+        } else if (msg.method === "session/load") {
+          const sid = msg.params?.sessionId as string;
+          if (sid === "forked") {
+            for (const u of fixture.forkLoadUpdates) {
+              child.notify("session/update", { ...u.params, sessionId: "forked" });
+            }
+          }
+          child.respond(msg.id, {});
+        } else if (msg.method === "session/resume") {
+          if (opts.failResume) child.respondError(msg.id, -32000, "resume boom");
+          else child.respond(msg.id, {});
+        }
+      });
+    };
+    const metaFile = opts.metaFile ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "fork-")), "sessions.json");
+    const store = new SessionStore({ localMetaStore: createLocalSessionMetaStore(metaFile) });
+    const client = new AcpClient({
+      store,
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: asSpawnFn(() => {
+        const child = new FakeChildProcess();
+        wire(child);
+        children.push(child);
+        return child as unknown as ChildProcess;
+      }),
+      killGraceMs: 30,
+    });
+    return { store, client, children, requests, metaFile };
+  }
+
+  it("forks into a new titled session, applies the replay and leaves the source alone", async () => {
+    const { store, client, requests } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    store.setSessionLocalTitle("src", "My chat");
+    const before = store.getSession("src");
+    const newId = await client.forkSession("src");
+    expect(newId).toBe("forked");
+    const fork = requests.find((r) => r.method === "session/fork");
+    expect(fork?.params).toEqual({ sessionId: "src", cwd: "/ws", mcpServers: [], additionalDirectories: [] });
+    expect(store.getSessionLocalMeta("forked")?.title).toBe("My chat (fork)");
+    expect(store.getSession("forked")?.entries.map((e) => e.text)).toEqual([
+      "Reply with exactly: ALPHA",
+      "ALPHA",
+    ]);
+    expect(store.getSession("src")).toBe(before);
+    expect(requests.some((r) => r.method === "session/close")).toBe(false);
+    await client.stop();
+  });
+
+  it("refuses to fork when agy does not advertise the capability", async () => {
+    const { client, requests } = setup({ caps: { sessionCapabilities: { resume: {} } } });
+    await client.start();
+    await client.createSession("/ws");
+    await expect(client.forkSession("src")).rejects.toThrow("This agy version can't fork sessions");
+    expect(requests.some((r) => r.method === "session/fork")).toBe(false);
+    await client.stop();
+  });
+
+  it("addDirectory resumes with the full list and persists it at 0600", async () => {
+    const { store, client, requests, metaFile } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    await client.addDirectory("src", "/a");
+    await client.addDirectory("src", "/b");
+    const resumes = requests.filter((r) => r.method === "session/resume");
+    expect(resumes.map((r) => r.params)).toEqual([
+      { sessionId: "src", cwd: "/ws", mcpServers: [], additionalDirectories: ["/a"] },
+      { sessionId: "src", cwd: "/ws", mcpServers: [], additionalDirectories: ["/a", "/b"] },
+    ]);
+    expect(store.getSession("src")?.additionalDirectories).toEqual(["/a", "/b"]);
+    const saved = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+    expect(saved.src.additionalDirectories).toEqual(["/a", "/b"]);
+    expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
+    await client.stop();
+  });
+
+  it("addDirectory leaves state unchanged when resume is rejected", async () => {
+    const { store, client, metaFile } = setup({ failResume: true });
+    await client.start();
+    await client.createSession("/ws");
+    await expect(client.addDirectory("src", "/a")).rejects.toThrow("resume boom");
+    expect(store.getSession("src")?.additionalDirectories).toEqual([]);
+    expect(fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, "utf8")).src : undefined).toBeUndefined();
+    await client.stop();
+  });
+
+  it("addDirectory is refused without resume and additionalDirectories capabilities", async () => {
+    const { client, requests } = setup({ caps: { sessionCapabilities: { resume: {} } } });
+    await client.start();
+    await client.createSession("/ws");
+    await expect(client.addDirectory("src", "/a")).rejects.toThrow(
+      "This agy version can't add folders to a session",
+    );
+    expect(requests.some((r) => r.method === "session/resume")).toBe(false);
+    await client.stop();
+  });
+
+  it("crash recovery and later loads pass the stored directories", async () => {
+    const { client, children, requests } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    await client.addDirectory("src", "/a");
+    children[0]!.crash(1);
+    await client.loadSession("src", "/ws");
+    const loads = requests.filter((r) => r.method === "session/load");
+    expect(loads.length).toBeGreaterThanOrEqual(2);
+    for (const load of loads) {
+      expect(load.params.additionalDirectories).toEqual(["/a"]);
+    }
+    await client.stop();
+  });
+
+  it("a fresh process loads a session using directories saved in sessions.json", async () => {
+    const first = setup();
+    await first.client.start();
+    await first.client.createSession("/ws");
+    await first.client.addDirectory("src", "/a");
+    await first.client.stop();
+    const second = setup({ metaFile: first.metaFile });
+    await second.client.start();
+    await second.client.loadSession("src", "/ws");
+    const load = second.requests.find((r) => r.method === "session/load");
+    expect(load?.params.additionalDirectories).toEqual(["/a"]);
+    expect(second.store.getSession("src")?.additionalDirectories).toEqual(["/a"]);
+    await second.client.stop();
   });
 });

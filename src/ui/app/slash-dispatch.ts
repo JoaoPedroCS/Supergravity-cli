@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
@@ -157,6 +160,50 @@ const reloadHandler: SlashHandler = (ctx) => {
   });
 };
 
+const forkHandler: SlashHandler = (ctx) => {
+  ctx.setBannerError(null);
+  ctx.client
+    .forkSession(ctx.session.sessionId)
+    .then((newId) => ctx.store.setActiveSession(newId))
+    .catch((error) => ctx.setBannerError(errorMessage(error)));
+};
+
+/** Resolve `~` and relative paths (against the session workspace) to an absolute path. */
+function resolveAddDirPath(raw: string, cwd: string): string {
+  const home = os.homedir();
+  const expanded = raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw;
+  return path.resolve(cwd, expanded);
+}
+
+const addDirHandler: SlashHandler = (ctx, args) => {
+  const { store, session } = ctx;
+  const raw = args.replace(/[\r\n]+/g, " ").trim();
+  if (!raw) {
+    store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
+    return;
+  }
+  const abs = resolveAddDirPath(raw, session.cwd || ctx.workspaceRoot);
+  let isDirectory = false;
+  try {
+    isDirectory = fs.statSync(abs).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
+    store.appendSystemMessage(session.sessionId, `Not a directory: ${raw}`);
+    return;
+  }
+  if ((session.additionalDirectories ?? []).includes(abs)) {
+    store.appendSystemMessage(session.sessionId, "Already added");
+    return;
+  }
+  ctx.setBannerError(null);
+  ctx.client
+    .addDirectory(session.sessionId, abs)
+    .then(() => store.appendSystemMessage(session.sessionId, `Added folder: ${abs}`))
+    .catch((error) => ctx.setBannerError(errorMessage(error)));
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -183,6 +230,8 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   color: colorHandler,
   resume: openResumeOverlay,
   reload: reloadHandler,
+  fork: forkHandler,
+  "add-dir": addDirHandler,
 };
 
 const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(

@@ -183,6 +183,9 @@ export function Header({
         <Text wrap="truncate-middle">
           <Text dimColor>CWD: </Text>
           <Text>{session.cwd}</Text>
+          {(session.additionalDirectories?.length ?? 0) > 0 ? (
+            <Text dimColor>{`  +${session.additionalDirectories.length} dirs`}</Text>
+          ) : null}
         </Text>
 
         {session.errorMessage ? (

@@ -71,6 +71,23 @@ const client = {
   resolvePermission: vi.fn(),
 };
 
+describe("header extra folders", () => {
+  it("shows +N dirs next to the CWD when folders were added", async () => {
+    windowSize.rows = 50;
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ additionalDirectories: ["/a", "/b"] }));
+    store.setActiveSession("s-1");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("+2 dirs");
+    cleanup();
+  });
+});
+
 describe("header mascot protection and compact fallback (#42)", () => {
   beforeEach(() => {
     process.env.COLORTERM = "truecolor";

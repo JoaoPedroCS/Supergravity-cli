@@ -10,7 +10,6 @@ import {
   type ClientConnection,
   type InitializeRequest,
   type InitializeResponse,
-  type ListSessionsResponse,
   type LoadSessionResponse,
   type NewSessionResponse,
   type PromptResponse,
@@ -23,6 +22,16 @@ import {
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { runAgyCommand } from "./agy-command.js";
+import { parseInitializeResponse, type AgentInfo } from "./agent-info.js";
+import {
+  addDirectoryLifecycle,
+  forkSessionLifecycle,
+  listAllSessions,
+  storedDirectories,
+  type ListedSession,
+} from "./session-lifecycle.js";
+
+export type { ListedSession };
 import {
   appendTail,
   createLoggedStream,
@@ -64,13 +73,6 @@ export interface AcpClientOptions {
   killGraceMs?: number;
   /** Parsed `AGY_CLI_AUTO_COMPACT_OVERRIDE` forwarded to the `agy acp` env. */
   autoCompactOverride?: ParsedAutoCompactOverride;
-}
-
-export interface ListedSession {
-  sessionId: string;
-  cwd: string;
-  title?: string;
-  updatedAt?: string;
 }
 
 export type AgyAvailabilityResult =
@@ -220,6 +222,7 @@ export class AcpClient {
   private readonly closedSessions = new Set<string>();
   /** Whether the running `agy acp` advertised `promptCapabilities.image`. */
   private imagePromptsSupported = false;
+  private agentInfo: AgentInfo = parseInitializeResponse(undefined);
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -332,35 +335,7 @@ export class AcpClient {
 
   async listSessions(): Promise<ListedSession[]> {
     await this.waitForRecovery();
-    const conn = this.requireConnection();
-
-    const collected: ListedSession[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-
-    for (;;) {
-      const response = await conn.agent.request<ListSessionsResponse>(
-        methods.agent.session.list,
-        cursor ? { cursor } : {},
-      );
-      for (const info of response.sessions) {
-        collected.push({
-          sessionId: info.sessionId,
-          cwd: info.cwd,
-          ...(typeof info.title === "string" ? { title: info.title } : {}),
-          ...(typeof info.updatedAt === "string" ? { updatedAt: info.updatedAt } : {}),
-        });
-      }
-
-      const nextCursor = response.nextCursor;
-      if (typeof nextCursor !== "string" || nextCursor.length === 0 || seenCursors.has(nextCursor)) {
-        break;
-      }
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-
-    return collected;
+    return listAllSessions(this.requireConnection());
   }
 
   async loadSession(sessionId: string, cwd: string): Promise<void> {
@@ -398,6 +373,36 @@ export class AcpClient {
     } catch (error) {
       throw new Error(`${errorMessage(error)}. Try /reload again.`);
     }
+  }
+
+  /** `/fork`: copy a session into a new one; returns the new session id. Sends no prompt. */
+  async forkSession(sessionId: string): Promise<string> {
+    await this.waitForRecovery();
+    this.closedSessions.delete(sessionId);
+    return forkSessionLifecycle({
+      conn: this.requireConnection(),
+      store: this.store,
+      info: this.agentInfo,
+      sourceId: sessionId,
+      loadApply: (newId, cwd) => this.loadSessionInternal(newId, cwd, { replay: "apply" }),
+    });
+  }
+
+  /** `/add-dir`: attach another folder to an open session via `session/resume`. */
+  async addDirectory(sessionId: string, absPath: string): Promise<void> {
+    await this.waitForRecovery();
+    await addDirectoryLifecycle({
+      conn: this.requireConnection(),
+      store: this.store,
+      info: this.agentInfo,
+      sessionId,
+      absPath,
+    });
+  }
+
+  /** Capabilities and identity from the last `initialize` response. */
+  getAgentInfo(): AgentInfo {
+    return this.agentInfo;
   }
 
   /** True when `agy acp` advertised `promptCapabilities.image` at initialize. */
@@ -680,6 +685,7 @@ export class AcpClient {
         methods.agent.initialize,
         initRequest,
       );
+      this.agentInfo = parseInitializeResponse(initResponse);
       this.imagePromptsSupported =
         initResponse?.agentCapabilities?.promptCapabilities?.image === true;
       initialized = true;
@@ -781,13 +787,17 @@ export class AcpClient {
     if (suppressReplay) {
       this.rehydratingSessions.add(sessionId);
     } else {
-      this.store.upsertSession(createSessionState(sessionId, cwd));
+      this.store.upsertSession({
+        ...createSessionState(sessionId, cwd),
+        additionalDirectories: storedDirectories(this.store, sessionId),
+      });
     }
+    const additionalDirectories = storedDirectories(this.store, sessionId);
 
     try {
       const response = await conn.agent.request<RawLoadSessionResponse>(
         methods.agent.session.load,
-        { sessionId, cwd, mcpServers: [] },
+        { sessionId, cwd, mcpServers: [], additionalDirectories },
       );
 
       const current = this.store.getSession(sessionId) ?? existingBefore;

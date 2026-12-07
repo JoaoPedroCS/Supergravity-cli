@@ -7,6 +7,8 @@ import { writeFileAtomic } from "./atomic-file.js";
 export interface SessionLocalMeta {
   title?: string;
   color?: string;
+  /** Extra folders the session may work in (`/add-dir`). */
+  additionalDirectories?: string[];
 }
 
 export type SessionLocalMetaMap = Record<string, SessionLocalMeta>;
@@ -19,6 +21,7 @@ export interface LocalSessionMetaStore {
     sessionId: string,
     color: string | undefined,
   ): SessionLocalMetaMap;
+  setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
 }
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -76,7 +79,15 @@ export function loadSessionMeta(
     if (typeof entry.color === "string" && entry.color.trim().length > 0) {
       meta.color = entry.color.trim();
     }
-    if (meta.title !== undefined || meta.color !== undefined) {
+    if (Array.isArray(entry.additionalDirectories)) {
+      const dirs = entry.additionalDirectories.filter(
+        (d): d is string => typeof d === "string" && d.length > 0,
+      );
+      if (dirs.length > 0) {
+        meta.additionalDirectories = dirs;
+      }
+    }
+    if (Object.keys(meta).length > 0) {
       result[sessionId] = meta;
     }
   }
@@ -147,7 +158,7 @@ export function createLocalSessionMetaStore(
         }
         const { color: _removed, ...restEntry } = existing;
         const nextMap: SessionLocalMetaMap = { ...latest };
-        if (restEntry.title !== undefined) {
+        if (Object.keys(restEntry).length > 0) {
           nextMap[sessionId] = restEntry;
         } else {
           delete nextMap[sessionId];
@@ -161,6 +172,9 @@ export function createLocalSessionMetaStore(
         return currentMap;
       }
       return updateEntry(sessionId, { color: trimmed });
+    },
+    setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
+      return updateEntry(sessionId, { additionalDirectories: [...dirs] });
     },
   };
 }

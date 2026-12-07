@@ -69,6 +69,7 @@ export function StatusTabView({
         : "error"
       : `connected · ${statusLabel}`;
   const cwdText = session.cwd || workspaceRoot;
+  const extraDirs = session.additionalDirectories ?? [];
 
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
@@ -97,6 +98,9 @@ export function StatusTabView({
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,
+      ...(extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)
+        ? [`Extra folders: ${extraDirs.join(", ")}`]
+        : []),
     ];
   }
 

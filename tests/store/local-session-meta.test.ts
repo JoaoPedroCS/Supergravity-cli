@@ -199,3 +199,25 @@ describe("local-session-meta concurrent instances (#12)", () => {
     }
   });
 });
+
+describe("local-session-meta additionalDirectories", () => {
+  it("persists additionalDirectories at 0600 and survives color reset and reload", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-dirs-"));
+    const file = path.join(dir, "sessions.json");
+    const store = createLocalSessionMetaStore(file);
+    store.setSessionAdditionalDirectories("s1", ["/a", "/b"]);
+    store.setSessionColorOverride("s1", "red");
+    store.setSessionColorOverride("s1", undefined);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(loadSessionMeta(file).s1).toEqual({ additionalDirectories: ["/a", "/b"] });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("ignores malformed additionalDirectories entries", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-dirs-"));
+    const file = path.join(dir, "sessions.json");
+    fs.writeFileSync(file, JSON.stringify({ s1: { title: "t", additionalDirectories: ["/a", 3, ""] }, s2: { additionalDirectories: "x" } }));
+    expect(loadSessionMeta(file)).toEqual({ s1: { title: "t", additionalDirectories: ["/a"] } });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
