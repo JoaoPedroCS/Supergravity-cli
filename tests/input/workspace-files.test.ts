@@ -58,6 +58,17 @@ describe("findActiveMention", () => {
     });
   });
 
+  it("keeps a quoted mention with spaces active for folder drill-down", () => {
+    const value = 'open @"my dir/';
+    expect(findActiveMention(value, value.length)).toEqual({
+      start: 5,
+      end: value.length,
+      query: '"my dir/',
+    });
+    const closed = 'open @"my dir/a.ts" now';
+    expect(findActiveMention(closed, closed.length)).toBeNull();
+  });
+
   it("returns null for email addresses and mid-word @", () => {
     expect(findActiveMention("user@example.com", 16)).toBeNull();
     expect(findActiveMention("foo@bar", 7)).toBeNull();

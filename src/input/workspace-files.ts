@@ -46,7 +46,7 @@ export function findActiveMention(value: string, cursor: number): ActiveMention 
   for (let i = clampedCursor - 1; i >= 0; i -= 1) {
     const ch = value[i]!;
     if (/\s/.test(ch)) {
-      return null;
+      break;
     }
     if (ch === "@") {
       if (i === 0 || /\s/.test(value[i - 1]!)) {
@@ -58,6 +58,20 @@ export function findActiveMention(value: string, cursor: number): ActiveMention 
       }
       return null;
     }
+  }
+  const lineStart = value.lastIndexOf("\n", clampedCursor - 1) + 1;
+  const linePrefix = value.slice(lineStart, clampedCursor);
+  const quotedAt = linePrefix.lastIndexOf('@"');
+  if (
+    quotedAt !== -1 &&
+    (quotedAt === 0 || /\s/.test(linePrefix[quotedAt - 1]!)) &&
+    !linePrefix.slice(quotedAt + 2).includes('"')
+  ) {
+    return {
+      start: lineStart + quotedAt,
+      end: clampedCursor,
+      query: linePrefix.slice(quotedAt + 1),
+    };
   }
   return null;
 }
