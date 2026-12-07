@@ -11,7 +11,10 @@ import {
   listWorkspaceEntries,
   type WorkspaceEntry,
 } from "../../src/input/workspace-files.js";
+import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
+import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 
+// ---- workspace-files ----
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -161,5 +164,84 @@ describe("listWorkspaceEntries", () => {
     const paths = entries.map((e) => e.path);
     expect(paths.some((p) => p.includes(".git"))).toBe(false);
     expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
+  });
+});
+
+// ---- fuzzy ----
+describe("fuzzyScore", () => {
+  it("returns 0 for an empty query", () => {
+    expect(fuzzyScore("", "compact")).toBe(0);
+    expect(fuzzyScore("", "")).toBe(0);
+  });
+
+  it("matches case-insensitive subsequences and returns null on non-match", () => {
+    expect(fuzzyScore("cmp", "compact")).not.toBeNull();
+    expect(fuzzyScore("CMP", "compact")).not.toBeNull();
+    expect(fuzzyScore("xyz", "compact")).toBeNull();
+    expect(fuzzyScore("compact-extra", "compact")).toBeNull();
+  });
+
+  it("ranks exact > prefix > boundary > contiguous > sparse subsequence", () => {
+    const exact = fuzzyScore("plan", "plan")!;
+    const prefix = fuzzyScore("plan", "plan-mode")!;
+    const boundary = fuzzyScore("plan", "my-plan")!;
+    const contiguous = fuzzyScore("plan", "myplan")!;
+    const sparse = fuzzyScore("plan", "p_l_a_n")!;
+
+    expect(exact).toBeGreaterThan(prefix);
+    expect(prefix).toBeGreaterThan(boundary);
+    expect(boundary).toBeGreaterThan(contiguous);
+    expect(contiguous).toBeGreaterThan(sparse);
+  });
+
+  it("prefers word/slash/hyphen boundary matches over earlier non-boundary matches", () => {
+    const boundaryScore = fuzzyScore("plan", "ap-plan")!;
+    const nonBoundaryScore = fuzzyScore("plan", "applan")!;
+    expect(boundaryScore).toBeGreaterThan(nonBoundaryScore);
+  });
+});
+
+describe("fuzzyFilter", () => {
+  it("preserves input order on empty query", () => {
+    const items = [{ name: "zebra" }, { name: "alpha" }, { name: "mango" }];
+    const result = fuzzyFilter(items, "", (item) => item.name);
+    expect(result).toEqual(items);
+    expect(result).not.toBe(items);
+  });
+
+  it("filters and sorts by descending score with stable tie-breaking", () => {
+    const items = [
+      { name: "p_l_a_n" },
+      { name: "my-plan" },
+      { name: "other" },
+      { name: "plan-mode" },
+      { name: "plan" },
+    ];
+    const result = fuzzyFilter(items, "plan", (item) => item.name);
+    expect(result.map((i) => i.name)).toEqual([
+      "plan",
+      "plan-mode",
+      "my-plan",
+      "p_l_a_n",
+    ]);
+  });
+});
+
+// ---- semver ----
+describe("semver", () => {
+  it("compares numerically", () => {
+    expect(compareSemver("1.5.22", "1.5.3")).toBeGreaterThan(0);
+    expect(compareSemver("1.5.3", "1.5.22")).toBeLessThan(0);
+    expect(compareSemver("1.5.3", "1.5.3")).toBe(0);
+    expect(compareSemver("x", "1.0.0")).toBe(0);
+    // A leading "v" must not turn a version gate into "equal".
+    expect(compareSemver("v1.5.20", "1.5.22")).toBeLessThan(0);
+    expect(parseSemver("v1.5.20")).toEqual([1, 5, 20]);
+  });
+  it("parses and extracts", () => {
+    expect(parseSemver(" 1.2.3-beta")).toEqual([1, 2, 3]);
+    expect(parseSemver("nope")).toBeNull();
+    expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
+    expect(extractVersion("none")).toBeUndefined();
   });
 });
