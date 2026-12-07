@@ -356,6 +356,7 @@ export async function main(
     }
     store.setActiveSession(sessionId);
 
+    const appVersion = getCliVersion();
     const makeAppElement = () =>
       React.createElement(App, {
         store,
@@ -365,6 +366,8 @@ export async function main(
         quotaManager,
         localConfigStore,
         statsStore,
+        appVersion,
+        ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 
     inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);

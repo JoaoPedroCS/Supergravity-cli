@@ -310,9 +310,9 @@ async function setup(initial: QuotaViewState) {
       await new Promise((r) => setTimeout(r, 120));
     });
   };
-  const lastSystem = (): string =>
-    [...(store.getActiveSession()?.entries ?? [])].reverse().find((e) => e.role === "system")?.text ?? "";
-  return { store, client, fake, instance, run, lastSystem };
+  const systemEntries = () =>
+    (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system");
+  return { store, client, fake, instance, run, systemEntries };
 }
 
 describe("App quota commands", () => {
@@ -322,14 +322,17 @@ describe("App quota commands", () => {
     });
   });
 
-  it("/quota shows the cached report and never reaches agy", async () => {
+  it("/quota opens Usage tab with cached report and never reaches agy or appends [system]", async () => {
     const t = await setup(makeState({}, Date.now()));
     await t.run("/quota");
-    expect(t.lastSystem()).toContain("5h: 2% used");
+    const frame = t.instance.lastFrame() ?? "";
+    expect(frame).toContain("Usage");
+    expect(frame).toContain("5h: 2% used");
+    expect(t.systemEntries()).toHaveLength(0);
     expect(t.client.sendPrompt).not.toHaveBeenCalled();
   });
 
-  it("bare /quota with no snapshot waits for the refresh and reports the result", async () => {
+  it("bare /quota with no snapshot triggers refresh and shows the result in Usage tab", async () => {
     const t = await setup(makeState({ snapshot: null }));
     t.fake.manager.refresh.mockImplementationOnce(async () => {
       t.fake.set(makeState({}, Date.now()));
@@ -337,50 +340,61 @@ describe("App quota commands", () => {
     });
     await t.run("/quota");
     expect(t.fake.manager.refresh).toHaveBeenCalledWith();
-    expect(t.lastSystem()).toContain("5h: 2% used");
+    expect(t.instance.lastFrame() ?? "").toContain("5h: 2% used");
+    expect(t.systemEntries()).toHaveLength(0);
   });
 
-  it("/quota refresh forces a refresh and appends the report", async () => {
+  it("/quota refresh forces a refresh and opens Usage tab without [system]", async () => {
     const t = await setup(makeState({}, Date.now()));
     await t.run("/quota refresh");
     expect(t.fake.manager.refresh).toHaveBeenCalledWith({ force: true });
-    expect(t.lastSystem()).toContain("Claude and GPT models");
+    expect(t.instance.lastFrame() ?? "").toContain("Claude and GPT models");
+    expect(t.systemEntries()).toHaveLength(0);
     expect(t.client.sendPrompt).not.toHaveBeenCalled();
   });
 
-  it("/quota off disables and hides the status segment", async () => {
+  it("/quota off disables, hides the status segment, and opens Usage tab", async () => {
     const t = await setup(makeState({}, Date.now()));
     expect(t.instance.lastFrame()).toContain("Gem 2%");
     await t.run("/quota off");
     expect(t.fake.manager.setEnabled).toHaveBeenCalledWith(false);
-    expect(t.lastSystem()).toBe("Quota is off. Run /quota on to turn it on.");
-    expect(t.instance.lastFrame()).not.toContain("Gem 2%");
+    const frame = t.instance.lastFrame() ?? "";
+    expect(frame).toContain("Quota is off.");
+    expect(frame).not.toContain("Gem 2%");
+    expect(t.systemEntries()).toHaveLength(0);
   });
 
-  it("/quota on enables and force-refreshes", async () => {
+  it("/quota on enables, force-refreshes, and opens Usage tab", async () => {
     const t = await setup(makeState({ enabled: false }, Date.now()));
     await t.run("/quota on");
     expect(t.fake.manager.setEnabled).toHaveBeenCalledWith(true);
     expect(t.fake.manager.refresh).toHaveBeenCalledWith({ force: true });
-    expect(t.lastSystem()).toContain("5h: 2% used");
+    expect(t.instance.lastFrame() ?? "").toContain("5h: 2% used");
+    expect(t.systemEntries()).toHaveLength(0);
   });
 
-  it("unknown /quota subcommand shows usage", async () => {
+  it("unknown /quota subcommand shows bannerError without appending [system]", async () => {
     const t = await setup(makeState({}, Date.now()));
     await t.run("/quota bogus");
-    expect(t.lastSystem()).toBe("Usage: /quota [refresh|on|off]");
+    expect(t.instance.lastFrame() ?? "").toContain("Usage: /quota [refresh|on|off]");
+    expect(t.systemEntries()).toHaveLength(0);
     expect(t.client.sendPrompt).not.toHaveBeenCalled();
   });
 
-  it("/usage shows session tokens and the quota block, even when quota is too old", async () => {
+  it("/usage opens Usage tab with session tokens and quota block, even when quota is too old", async () => {
     const t = await setup(makeState({}, Date.now()));
     await t.run("/usage");
-    expect(t.lastSystem()).toContain("Session tokens");
-    expect(t.lastSystem()).toContain("Gemini Models");
+    const frame = t.instance.lastFrame() ?? "";
+    expect(frame).toContain("Session tokens");
+    expect(frame).toContain("Gemini Models");
+    expect(t.systemEntries()).toHaveLength(0);
+
     const old = await setup(makeState({ snapshot: null, error: "too_old" }));
     await old.run("/usage");
-    expect(old.lastSystem()).toContain("Session tokens");
-    expect(old.lastSystem()).toContain("agy 1.5.22");
+    const oldFrame = old.instance.lastFrame() ?? "";
+    expect(oldFrame).toContain("Session tokens");
+    expect(oldFrame).toContain("agy 1.5.22");
+    expect(old.systemEntries()).toHaveLength(0);
   });
 
   it("/usage shows the fresh snapshot after quota resolves post-mount without session changes", async () => {
@@ -389,8 +403,10 @@ describe("App quota commands", () => {
       t.fake.set(makeState({}, Date.now()));
     });
     await t.run("/usage");
-    expect(t.lastSystem()).toContain("5h: 2% used");
-    expect(t.lastSystem()).not.toContain("Checking account quota");
+    const frame = t.instance.lastFrame() ?? "";
+    expect(frame).toContain("5h: 2% used");
+    expect(frame).not.toContain("Checking account quota");
+    expect(t.systemEntries()).toHaveLength(0);
   });
 
   it("notifies the manager when a turn completes", async () => {
@@ -447,21 +463,23 @@ describe("App quota commands", () => {
         await new Promise((r) => setTimeout(r, 120));
       });
     };
-    const lastSystem = (): string =>
-      [...(store.getActiveSession()?.entries ?? [])].reverse().find((e) => e.role === "system")
-        ?.text ?? "";
 
     await run("/usage");
-    expect(lastSystem()).toContain("Auto-compact (600K): 50%");
-    const systemCountAfterUsage = (store.getActiveSession()?.entries ?? []).filter(
-      (e) => e.role === "system",
-    ).length;
+    expect(instance.lastFrame() ?? "").toContain("Auto-compact (600K): 50%");
+    expect(
+      (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system"),
+    ).toHaveLength(0);
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((r) => setTimeout(r, 40));
+    });
 
     await run("/context");
     expect(instance.lastFrame() ?? "").toContain("Context Usage —");
     expect(instance.lastFrame() ?? "").toContain("Auto-compact (600K): 50%");
     expect(
-      (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system").length,
-    ).toBe(systemCountAfterUsage);
+      (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system"),
+    ).toHaveLength(0);
   });
 });

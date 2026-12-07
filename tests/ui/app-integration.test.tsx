@@ -77,13 +77,25 @@ function makeMockClient(overrides: Partial<AcpClientLike> = {}): AcpClientLike {
 }
 
 function stubQuotaManager(): QuotaManager {
+  let state = { enabled: false, loading: false, snapshot: null, error: null };
+  const listeners = new Set<() => void>();
   return {
     start: vi.fn(),
     dispose: vi.fn(),
-    getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
-    subscribe: () => () => {},
-    refresh: vi.fn(async () => ({ enabled: false, loading: false, snapshot: null, error: null })),
-    setEnabled: vi.fn(),
+    getState: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    refresh: vi.fn(async () => state),
+    setEnabled: vi.fn((enabled: boolean) => {
+      state = { ...state, enabled };
+      for (const listener of [...listeners]) {
+        listener();
+      }
+    }),
     notifyTurnCompleted: vi.fn(),
   } as unknown as QuotaManager;
 }
@@ -2931,5 +2943,430 @@ describe("<ContextPanel /> integration", () => {
         });
       }
     }
+  });
+});
+
+describe("<SettingsModal /> & stickyHeader integration", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens SettingsModal on /config, /usage, and /quota without appending [system] entries and handles /quota off|bogus", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-cmds-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      statsStore.recordTurn({
+        ts: Date.now(),
+        sessionId: "s-1",
+        modelId: "gemini-2.5-pro",
+        effort: "medium",
+        inputTokens: 1000,
+        outputTokens: 200,
+        cachedReadTokens: 300,
+        cachedWriteTokens: 0,
+        thoughtTokens: 50,
+        totalTokens: 1250,
+      });
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          contextUsage: { used: 300_000, size: 1_048_576 },
+          sessionUsage: {
+            turns: 1,
+            inputTokens: 1000,
+            outputTokens: 200,
+            cachedReadTokens: 300,
+            cachedWriteTokens: 0,
+            thoughtTokens: 50,
+            totalTokens: 1250,
+          },
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      const quotaManager = stubQuotaManager();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            quotaManager,
+            localConfigStore,
+            statsStore,
+            appVersion: "0.1.0",
+            agyVersion: "1.5.25",
+          } as React.ComponentProps<typeof App>),
+          { columns: 100, rows: 35 },
+        );
+      });
+
+      const run = async (cmd: string) => {
+        await act(async () => {
+          instance.stdin.write(cmd);
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+      };
+      const closeModal = async () => {
+        await act(async () => {
+          instance.stdin.write("\u001b");
+          await new Promise((r) => setTimeout(r, 40));
+        });
+      };
+
+      // 1. /config opens Config tab
+      await run("/config");
+      const configFrame = instance.lastFrame() ?? "";
+      expect(configFrame).toContain("Quota polling");
+      expect(configFrame).toContain("Session header");
+      expect(configFrame).toContain("Auto-compact threshold");
+      expect(store.getActiveSession()?.entries).toHaveLength(0);
+
+      // Update Auto-compact threshold to 600K live and check StatusLine reacts immediately
+      for (let i = 0; i < 3; i += 1) {
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+      }
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        instance.stdin.write("600K");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(localConfigStore.get().autoCompactOverride).toBe("600K");
+      expect(instance.lastFrame() ?? "").toContain("Ctx: 50%");
+
+      await closeModal();
+
+      // 2. /usage opens Usage tab without [system] message and respects live 600K override
+      await run("/usage");
+      const usageFrame = instance.lastFrame() ?? "";
+      expect(usageFrame).toContain("1k in");
+      expect(usageFrame).toContain("Auto-compact (600K): 50%");
+      expect(store.getActiveSession()?.entries).toHaveLength(0);
+      await closeModal();
+
+      // 3. /quota opens Usage tab without [system] message
+      await run("/quota");
+      expect(instance.lastFrame() ?? "").toContain("Session tokens");
+      expect(store.getActiveSession()?.entries).toHaveLength(0);
+      await closeModal();
+
+      // 4. /quota off disables quota and opens Usage tab
+      await run("/quota off");
+      expect(quotaManager.setEnabled).toHaveBeenCalledWith(false);
+      expect(instance.lastFrame() ?? "").toContain("Quota is off.");
+      expect(store.getActiveSession()?.entries).toHaveLength(0);
+      await closeModal();
+
+      // 5. /quota bogus sets bannerError without [system] message
+      await run("/quota bogus");
+      expect(instance.lastFrame() ?? "").toContain("Usage: /quota [refresh|on|off]");
+      expect(store.getActiveSession()?.entries).toHaveLength(0);
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("toggles Session header to 'scroll with chat', persists to localConfigStore, and moves <Header /> into <ChatStream /> when messages exist", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-sticky-header-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      const entries = Array.from({ length: 18 }, (_, i) => ({
+        id: `m-${i}`,
+        role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        text: `Scroll message ${i + 1}`,
+        toolCalls: [],
+      }));
+      store.upsertSession(makeSession({ title: "Sticky Toggle Session", entries }));
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        columns: 100,
+        rows: 22,
+      });
+      let lastFrame = "";
+      stdout.on("data", (chunk: Buffer) => {
+        const text = stripVTControlCharacters(chunk.toString());
+        if (text.trim().length > 0) {
+          lastFrame = text;
+        }
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+
+      let instance!: ReturnType<typeof inkRender>;
+      await act(async () => {
+        instance = inkRender(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+          }),
+          {
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            debug: true,
+            exitOnCtrlC: false,
+            patchConsole: false,
+          },
+        );
+        await new Promise((r) => setTimeout(r, 100));
+      });
+
+      try {
+        // Initially pinned: Header is at the top of frame even at chat tail
+        expect(lastFrame.split("\n")[0]).toMatch(/^╭/);
+        expect(lastFrame).toContain("Sticky Toggle Session");
+        expect(lastFrame).toContain("Scroll message 18");
+
+        // Open /config, move down twice to Session header, toggle to "scroll with chat", and close
+        await act(async () => {
+          stdin.write("/config");
+        });
+        await act(async () => {
+          stdin.write("\r");
+          await new Promise((r) => setTimeout(r, 100));
+        });
+        await act(async () => {
+          stdin.write("\u001b[B");
+          stdin.write("\u001b[B");
+          await new Promise((r) => setTimeout(r, 60));
+        });
+        await act(async () => {
+          stdin.write("\r");
+          await new Promise((r) => setTimeout(r, 100));
+        });
+
+        expect(localConfigStore.get().stickyHeader).toBe(false);
+        expect(lastFrame).toContain("scroll with chat");
+
+        await act(async () => {
+          stdin.write("\u001b");
+          await new Promise((r) => setTimeout(r, 120));
+        });
+
+        // Header moved into ChatStream and scrolled off the top at the tail
+        expect(lastFrame).toContain("Scroll message 18");
+        expect(lastFrame).not.toContain("Sticky Toggle Session");
+
+        // PgUp scrolls back to the top where Header now lives
+        for (let i = 0; i < 10; i += 1) {
+          await act(async () => {
+            stdin.write("\u001b[5~");
+            await new Promise((r) => setTimeout(r, 30));
+          });
+        }
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 80));
+        });
+        expect(lastFrame).toContain("Sticky Toggle Session");
+        expect(lastFrame).toContain("Scroll message 1");
+      } finally {
+        await act(async () => {
+          instance.unmount();
+          await instance.waitUntilExit().catch(() => {});
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps PromptInput and StatusLine visible on a 12-row (80-col) terminal across all 4 SettingsModal tabs", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-12row-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      const statsStore = createLocalStatsStore(path.join(tmpDir, "stats.json"));
+      statsStore.recordTurn({
+        ts: Date.now(),
+        sessionId: "s-1",
+        modelId: "gemini-2.5-pro",
+        effort: "medium",
+        inputTokens: 1000,
+        outputTokens: 300,
+        cachedReadTokens: 200,
+        cachedWriteTokens: 0,
+        thoughtTokens: 50,
+        totalTokens: 1350,
+      });
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(
+        makeSession({
+          contextUsage: { used: 300_000, size: 1_048_576 },
+          entries: [{ id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] }],
+        }),
+      );
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        columns: 80,
+        rows: 12,
+      });
+      let lastFrame = "";
+      stdout.on("data", (chunk: Buffer) => {
+        const text = stripVTControlCharacters(chunk.toString());
+        if (text.trim().length > 0) {
+          lastFrame = text;
+        }
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+
+      let instance!: ReturnType<typeof inkRender>;
+      await act(async () => {
+        instance = inkRender(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            localConfigStore,
+            statsStore,
+            appVersion: "0.1.0",
+            agyVersion: "1.5.25",
+          } as React.ComponentProps<typeof App>),
+          {
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            debug: true,
+            exitOnCtrlC: false,
+            patchConsole: false,
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      try {
+        await act(async () => {
+          stdin.write("/config");
+        });
+        await act(async () => {
+          stdin.write("\r");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        });
+
+        const assertVisibleIn12Rows = (expectedSnippet: string) => {
+          const lines = lastFrame.split("\n");
+          expect(lines.length).toBeLessThanOrEqual(12);
+          expect(lastFrame).toContain(expectedSnippet);
+          expect(lines[lines.length - 1]).toContain("Ctx:");
+          expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
+          expect(lines[lines.length - 3]).toContain("> ");
+        };
+
+        // Config tab
+        assertVisibleIn12Rows("Quota polling");
+
+        // Config -> Usage
+        await act(async () => {
+          stdin.write("\u001b[C");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+        assertVisibleIn12Rows("Session tokens");
+
+        // Usage -> Stats
+        await act(async () => {
+          stdin.write("\u001b[C");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+        assertVisibleIn12Rows("gemini-2.5-pro");
+
+        // Stats -> Status
+        await act(async () => {
+          stdin.write("\u001b[C");
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+        assertVisibleIn12Rows("s-1");
+      } finally {
+        await act(async () => {
+          instance.unmount();
+          await instance.waitUntilExit().catch(() => {});
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps <Header /> above <Welcome /> when stickyHeader is false and there are no messages, and surfaces config write errors in banner", async () => {
+    const brokenStore: LocalConfigStore = {
+      get: () => ({ quotaEnabled: true, stickyHeader: false }),
+      setQuotaEnabled: () => {
+        throw new Error("quota write failed");
+      },
+      setDefaultEffort: () => {
+        throw new Error("effort write failed");
+      },
+      setStickyHeader: () => {
+        throw new Error("sticky write failed");
+      },
+      setAutoCompactOverride: () => {
+        throw new Error("compact write failed");
+      },
+    };
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession({ title: "Empty Welcome Session", entries: [] }));
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          localConfigStore: brokenStore,
+        }),
+      );
+    });
+
+    const welcomeFrame = instance.lastFrame() ?? "";
+    expect(welcomeFrame).toContain("Empty Welcome Session");
+    expect(welcomeFrame).toContain("Type a message to start");
+
+    await act(async () => {
+      instance.stdin.write("/config");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    // Move down twice to Session header and toggle -> triggers setStickyHeader error in banner
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Failed to save header setting: sticky write failed");
   });
 });

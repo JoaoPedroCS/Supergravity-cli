@@ -249,6 +249,7 @@ describe("/help (#19)", () => {
     expect(helpText).toContain("/color");
     expect(helpText).toContain("/usage");
     expect(helpText).toContain("/context");
+    expect(helpText).toContain("/config");
     expect(helpText).toContain("/help");
     expect(helpText).toContain("/compact");
     expect(helpText).toContain("/goal");
@@ -267,7 +268,7 @@ describe("/usage (#20)", () => {
     });
   });
 
-  it("accumulates session token totals across turns and renders /usage locally with context and quota notice", async () => {
+  it("accumulates session token totals across turns and opens Usage tab locally without appending [system]", async () => {
     const store = new SessionStore();
     store.upsertSession(makeSession());
     store.setActiveSession("s-1");
@@ -318,17 +319,17 @@ describe("/usage (#20)", () => {
 
     expect(client.sendPrompt).not.toHaveBeenCalled();
     const entries = store.getActiveSession()?.entries ?? [];
-    const lastSystem = [...entries].reverse().find((e) => e.role === "system");
-    expect(lastSystem).toBeDefined();
-    const text = lastSystem!.text;
+    expect(entries.some((e) => e.role === "system")).toBe(false);
+
+    const frame = instance.lastFrame() ?? "";
     // Cumulative totals: 2500 in, 500 out, 1200 cached, 150 thought across 2 turns.
-    expect(text).toContain("2.5k in");
-    expect(text).toContain("500 out");
-    expect(text).toContain("1.2k cached");
-    expect(text).toContain("150 thought");
-    expect(text).toContain("25k / 100k (25%)");
-    expect(text).toContain("Auto-compact (100K): 25%");
-    expect(text.toLowerCase()).toContain("quota");
+    expect(frame).toContain("2.5k in");
+    expect(frame).toContain("500 out");
+    expect(frame).toContain("1.2k cached");
+    expect(frame).toContain("150 thought");
+    expect(frame).toContain("25k / 100k (25%)");
+    expect(frame).toContain("Auto-compact (100K): 25%");
+    expect(frame.toLowerCase()).toContain("quota");
   });
 });
 

@@ -16,6 +16,8 @@ export interface ChatStreamProps {
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;
   hideTrailingChoices: boolean;
+  /** Optional node rendered at the very top of the scrollable transcript (e.g. non-sticky header). */
+  headerNode?: React.ReactNode;
   /** Whether PageUp/PageDown (and mouse wheel when enabled) scroll the transcript. */
   scrollKeysActive?: boolean;
   /** Whether SGR mouse-wheel scrolling is active (disabled with `--no-mouse`). */
@@ -506,6 +508,7 @@ export const ChatStream = memo(function ChatStream({
   entries,
   activeTurn,
   hideTrailingChoices,
+  headerNode,
   scrollKeysActive = true,
   mouseScrollActive = true,
   workspaceRoot,
@@ -604,6 +607,7 @@ export const ChatStream = memo(function ChatStream({
         contentOffsetY={offsetTop}
       >
         <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+          {headerNode ?? null}
           {entries.map((entry, index) => (
             <TranscriptEntryView
               key={entry.id}

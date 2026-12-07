@@ -649,6 +649,57 @@ describe("ChatStream", () => {
     expect(plainFrame).toContain("Docs (https://example.com/docs)");
     expect(plainFrame).toContain("src/ui/App.tsx#L10-L20");
   });
+
+  it("renders headerNode at the top of the scrollable content when provided", async () => {
+    const session = makeSession({ title: "Scrollable Header Session" });
+    const entries: TranscriptEntry[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `h-${i}`,
+      role: "user" as const,
+      text: `Transcript item ${i + 1}`,
+      toolCalls: [],
+    }));
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 10, width: 80, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            headerNode: React.createElement(Header, {
+              session,
+              showMascot: false,
+              compact: true,
+            }),
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // At the tail, header has scrolled off the top and latest message is visible.
+    const tailFrame = instance.lastFrame() ?? "";
+    expect(tailFrame).toContain("Transcript item 12");
+    expect(tailFrame).not.toContain("Scrollable Header Session");
+
+    // Scrolling up to the top reveals headerNode at the very top of the transcript.
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[5~");
+        await tick();
+      });
+    }
+    const topFrame = instance.lastFrame() ?? "";
+    expect(topFrame).toContain("Scrollable Header Session");
+    expect(topFrame).toContain("Transcript item 1");
+    expect(topFrame.indexOf("Scrollable Header Session")).toBeLessThan(
+      topFrame.indexOf("Transcript item 1"),
+    );
+  });
 });
 
 describe("StatusLine", () => {

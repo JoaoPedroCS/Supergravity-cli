@@ -12,6 +12,8 @@ import { filterSessionsByRoot } from "../acp/workspace.js";
 import type { SessionStore } from "../store/session-store.js";
 import {
   isValidEffortLevel,
+  type EffortLevel,
+  type LocalConfig,
   type LocalConfigStore,
 } from "../store/local-config.js";
 import type { LocalStatsStore, TurnStatRecord } from "../store/local-stats.js";
@@ -45,15 +47,14 @@ import {
   SessionSwitcher,
   type PastSessionSummary,
 } from "./SessionSwitcher.js";
+import { SettingsModal, type SettingsTab } from "./SettingsModal.js";
 import type { QuotaManager, QuotaViewState } from "../acp/quota.js";
 import { ModeBar } from "./ModeBar.js";
 import { StatusLine } from "./StatusLine.js";
-import { formatQuotaReport } from "./quota-format.js";
 import { Welcome } from "./Welcome.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
   formatHelpText,
-  formatUsageText,
   isAdvertisedCommand,
   parseSlashCommand,
 } from "./slash-commands.js";
@@ -105,11 +106,31 @@ export interface AppProps {
   localConfigStore?: LocalConfigStore;
   /** Local persistent usage stats store (`stats.json`). */
   statsStore?: LocalStatsStore;
+  /** App version string displayed in the Settings Status tab. */
+  appVersion?: string;
+  /** Detected agy CLI version string displayed in the Settings Status tab. */
+  agyVersion?: string;
 }
 
 export const CTRL_C_EXIT_NOTICE = "Press Ctrl+C again to exit";
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
+
+function normalizeConfigState(
+  raw: Partial<LocalConfig> | undefined,
+  fallbackQuotaEnabled: boolean = true,
+): LocalConfig {
+  return {
+    quotaEnabled:
+      typeof raw?.quotaEnabled === "boolean" ? raw.quotaEnabled : fallbackQuotaEnabled,
+    stickyHeader:
+      typeof raw?.stickyHeader === "boolean" ? raw.stickyHeader : true,
+    ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
+    ...(raw?.autoCompactOverride !== undefined
+      ? { autoCompactOverride: raw.autoCompactOverride }
+      : {}),
+  };
+}
 
 function findPendingAskQuestions(
   session: SessionState | null,
@@ -384,6 +405,8 @@ export function App({
   quotaManager,
   localConfigStore,
   statsStore,
+  appVersion,
+  agyVersion,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -518,6 +541,13 @@ export function App({
     useState<SessionSwitcherOptions | null>(null);
   const [activePicker, setActivePicker] = useState<PickerKind | null>(null);
   const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [localConfig, setLocalConfig] = useState<LocalConfig>(() =>
+    normalizeConfigState(
+      localConfigStore?.get(),
+      quotaManager?.getState().enabled ?? true,
+    ),
+  );
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const pendingAskQuestions = useMemo(
@@ -530,6 +560,7 @@ export function App({
       switcherOptions !== null ||
       activePicker !== null ||
       contextPanelOpen ||
+      settingsTab !== null ||
       (activeSession?.pendingPermission ?? null) !== null ||
       pendingAskQuestions !== null,
     askOpen: pendingAskQuestions !== null,
@@ -546,8 +577,106 @@ export function App({
     if (!activeSessionId) {
       setActivePicker(null);
       setContextPanelOpen(false);
+      setSettingsTab(null);
     }
   }, [activeSessionId]);
+
+  const handleToggleQuota = useCallback(
+    (enabled: boolean) => {
+      try {
+        if (quotaManager) {
+          quotaManager.setEnabled(enabled);
+          setLocalConfig((prev) =>
+            localConfigStore
+              ? normalizeConfigState(localConfigStore.get(), enabled)
+              : { ...prev, quotaEnabled: enabled },
+          );
+        } else if (localConfigStore) {
+          const next = localConfigStore.setQuotaEnabled(enabled);
+          setLocalConfig(normalizeConfigState(next, enabled));
+        } else {
+          setLocalConfig((prev) => ({ ...prev, quotaEnabled: enabled }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save quota setting: ${formatError(error)}`);
+      }
+    },
+    [quotaManager, localConfigStore],
+  );
+
+  const handleRefreshQuota = useCallback(() => {
+    void quotaManager?.refresh({ force: true }).catch(() => {});
+  }, [quotaManager]);
+
+  const handleChangeDefaultEffort = useCallback(
+    (effort: EffortLevel | undefined) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setDefaultEffort(effort);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => {
+            if (effort === undefined) {
+              const { defaultEffort: _omitted, ...rest } = prev;
+              return rest;
+            }
+            return { ...prev, defaultEffort: effort };
+          });
+        }
+      } catch (error) {
+        setBannerError(`Failed to save default effort: ${formatError(error)}`);
+      }
+    },
+    [localConfigStore],
+  );
+
+  const handleChangeStickyHeader = useCallback(
+    (sticky: boolean) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setStickyHeader(sticky);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => ({ ...prev, stickyHeader: sticky }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save header setting: ${formatError(error)}`);
+      }
+    },
+    [localConfigStore],
+  );
+
+  const handleChangeAutoCompactOverride = useCallback(
+    (override: string | undefined) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setAutoCompactOverride(override);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => {
+            if (override === undefined) {
+              const { autoCompactOverride: _omitted, ...rest } = prev;
+              return rest;
+            }
+            return { ...prev, autoCompactOverride: override };
+          });
+        }
+      } catch (error) {
+        setBannerError(
+          `Failed to save auto-compact threshold: ${formatError(error)}`,
+        );
+      }
+    },
+    [localConfigStore],
+  );
+
+  const handleCloseSettings = useCallback(() => {
+    setBannerError(null);
+    setSettingsTab(null);
+  }, []);
 
   const handleSubmitPrompt = useCallback(
     (text: string, attachments?: PromptAttachments) => {
@@ -563,6 +692,7 @@ export function App({
         setBannerError(null);
         setActivePicker(null);
         setContextPanelOpen(false);
+        setSettingsTab(null);
         setSwitcherOptions({
           initialFocus: "resume",
           ...(filter ? { resumeFilter: filter } : {}),
@@ -596,56 +726,61 @@ export function App({
           );
           return;
         }
+        if (slash.name === "config") {
+          setActivePicker(null);
+          setSwitcherOptions(null);
+          setContextPanelOpen(false);
+          setSettingsTab("config");
+          return;
+        }
         if (slash.name === "usage") {
-          store.appendSystemMessage(
-            activeSessionId,
-            formatUsageText(
-              activeSession,
-              quotaManager?.getState() ?? quotaState,
-              undefined,
-              localConfigStore?.get().autoCompactOverride,
-            ),
-          );
+          setActivePicker(null);
+          setSwitcherOptions(null);
+          setContextPanelOpen(false);
+          setSettingsTab("usage");
           return;
         }
         if (slash.name === "quota") {
-          const sessionId = activeSessionId;
-          const report = (): void => {
-            store.appendSystemMessage(
-              sessionId,
-              quotaManager
-                ? formatQuotaReport(quotaManager.getState())
-                : "Quota is unavailable.",
-            );
-          };
-          if (!quotaManager) {
-            report();
-            return;
-          }
           const sub = slash.args.trim().toLowerCase();
           if (sub === "") {
-            const current = quotaManager.getState();
-            if (current.enabled && !current.snapshot) {
-              void quotaManager.refresh().then(report, report);
-            } else {
-              report();
+            if (quotaManager) {
+              const current = quotaManager.getState();
+              if (current.enabled && !current.snapshot) {
+                void quotaManager.refresh().catch(() => {});
+              }
             }
+            setActivePicker(null);
+            setSwitcherOptions(null);
+            setContextPanelOpen(false);
+            setSettingsTab("usage");
           } else if (sub === "refresh") {
-            void quotaManager.refresh({ force: true }).then(report, report);
+            void quotaManager?.refresh({ force: true }).catch(() => {});
+            setActivePicker(null);
+            setSwitcherOptions(null);
+            setContextPanelOpen(false);
+            setSettingsTab("usage");
           } else if (sub === "on") {
-            quotaManager.setEnabled(true);
-            void quotaManager.refresh({ force: true }).then(report, report);
+            handleToggleQuota(true);
+            void quotaManager?.refresh({ force: true }).catch(() => {});
+            setActivePicker(null);
+            setSwitcherOptions(null);
+            setContextPanelOpen(false);
+            setSettingsTab("usage");
           } else if (sub === "off") {
-            quotaManager.setEnabled(false);
-            report();
+            handleToggleQuota(false);
+            setActivePicker(null);
+            setSwitcherOptions(null);
+            setContextPanelOpen(false);
+            setSettingsTab("usage");
           } else {
-            store.appendSystemMessage(sessionId, "Usage: /quota [refresh|on|off]");
+            setBannerError("Usage: /quota [refresh|on|off]");
           }
           return;
         }
         if (slash.name === "context") {
           setActivePicker(null);
           setSwitcherOptions(null);
+          setSettingsTab(null);
           setContextPanelOpen(true);
           return;
         }
@@ -670,6 +805,7 @@ export function App({
           const rawArg = slash.args.trim();
           if (!rawArg) {
             setContextPanelOpen(false);
+            setSettingsTab(null);
             setActivePicker("color");
             return;
           }
@@ -728,7 +864,7 @@ export function App({
       isTurnRunning,
       workspaceRoot,
       quotaManager,
-      quotaState,
+      handleToggleQuota,
     ],
   );
 
@@ -744,6 +880,7 @@ export function App({
     setBannerError(null);
     setActivePicker(null);
     setContextPanelOpen(false);
+    setSettingsTab(null);
     setSwitcherOptions({ initialFocus: "open" });
   }, []);
 
@@ -760,6 +897,7 @@ export function App({
       setBannerError(null);
       setSwitcherOptions(null);
       setContextPanelOpen(false);
+      setSettingsTab(null);
       setActivePicker(kind);
     },
     [activeSessionId],
@@ -841,13 +979,14 @@ export function App({
         });
       if (options.saveAsDefault && localConfigStore && isValidEffortLevel(level)) {
         try {
-          localConfigStore.setDefaultEffort(level);
+          const next = localConfigStore.setDefaultEffort(level);
+          setLocalConfig(normalizeConfigState(next, localConfig.quotaEnabled));
         } catch (error) {
           setBannerError(`Failed to save default effort: ${formatError(error)}`);
         }
       }
     },
-    [client, activeSessionId, localConfigStore],
+    [client, activeSessionId, localConfigStore, localConfig.quotaEnabled],
   );
 
   const modeCyclingRef = useRef(false);
@@ -1014,12 +1153,14 @@ export function App({
   const pendingPermission = activeSession.pendingPermission;
   const hasMessages =
     activeSession.entries.length > 0 || activeSession.activeTurn !== null;
+  const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
   const hasOverlay =
     activePicker !== null ||
     contextPanelOpen ||
+    settingsTab !== null ||
     pendingPermission !== null ||
     pendingAskQuestions !== null;
   const bottomChromeRows = hasOverlay
@@ -1031,17 +1172,22 @@ export function App({
   );
   // Switch to a compact text-only header whenever the full header would leave
   // fewer than MIN_CHAT_ROWS for the chat viewport or squeeze an overlay.
-  const compactHeader =
-    (hasMessages &&
-      rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
-    (hasOverlay &&
-      rows <
-        fullHeaderRows +
-          bottomChromeRows +
-          bannerRows +
-          MIN_OVERLAY_ROWS);
+  const compactHeader = headerScrollsWithChat
+    ? rows < fullHeaderRows + bottomChromeRows + bannerRows
+    : (hasMessages &&
+        rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
+      (hasOverlay &&
+        rows <
+          fullHeaderRows +
+            bottomChromeRows +
+            bannerRows +
+            MIN_OVERLAY_ROWS);
   const showHeaderMascot = wantsHeaderMascot && !compactHeader;
-  const headerRows = compactHeader ? HEADER_COMPACT_ROWS : fullHeaderRows;
+  const headerRows = headerScrollsWithChat
+    ? 0
+    : compactHeader
+      ? HEADER_COMPACT_ROWS
+      : fullHeaderRows;
   const overlayBudgetRows = Math.max(
     1,
     rows - headerRows - bottomChromeRows - bannerRows,
@@ -1059,16 +1205,19 @@ export function App({
   const activeAccentColor = resolveValidSessionColor(
     localMeta[activeSession.sessionId]?.color,
   );
+  const headerElement = (
+    <Header
+      session={activeSession}
+      overrideTitle={localMeta[activeSession.sessionId]?.title}
+      accentColor={activeAccentColor}
+      showMascot={showHeaderMascot}
+      compact={compactHeader}
+    />
+  );
 
   return (
     <Box flexDirection="column" width={columns} height={rows}>
-      <Header
-        session={activeSession}
-        overrideTitle={localMeta[activeSession.sessionId]?.title}
-        accentColor={activeAccentColor}
-        showMascot={showHeaderMascot}
-        compact={compactHeader}
-      />
+      {headerScrollsWithChat ? null : headerElement}
 
       {bannerError ? (
         <Box flexShrink={0} borderStyle="round" borderColor="red" paddingX={1}>
@@ -1082,6 +1231,7 @@ export function App({
           entries={activeSession.entries}
           activeTurn={activeSession.activeTurn}
           hideTrailingChoices={pendingAskQuestions !== null}
+          headerNode={headerScrollsWithChat ? headerElement : undefined}
           scrollKeysActive={pendingPermission === null}
           mouseScrollActive={mouseEnabled}
           workspaceRoot={workspaceRoot}
@@ -1097,7 +1247,7 @@ export function App({
         <EffortPicker
           key="thought_level"
           session={activeSession}
-          savedDefaultEffort={localConfigStore?.get().defaultEffort}
+          savedDefaultEffort={localConfig.defaultEffort}
           statsTurns={statsTurns}
           maxHeightRows={overlayBudgetRows}
           onSelect={handleSelectEffort}
@@ -1128,10 +1278,31 @@ export function App({
         <ContextPanel
           key="context"
           session={activeSession}
-          autoCompactOverride={localConfigStore?.get().autoCompactOverride}
+          autoCompactOverride={localConfig.autoCompactOverride}
           maxHeightRows={overlayBudgetRows}
           columns={columns}
           onClose={handleCloseContextPanel}
+        />
+      ) : settingsTab !== null ? (
+        <SettingsModal
+          key="settings"
+          initialTab={settingsTab}
+          session={activeSession}
+          overrideTitle={localMeta[activeSession.sessionId]?.title}
+          workspaceRoot={workspaceRoot}
+          appVersion={appVersion}
+          agyVersion={agyVersion}
+          localConfig={localConfig}
+          quotaState={quotaState}
+          statsTurns={statsTurns}
+          maxHeightRows={overlayBudgetRows}
+          columns={columns}
+          onToggleQuota={handleToggleQuota}
+          onRefreshQuota={handleRefreshQuota}
+          onChangeDefaultEffort={handleChangeDefaultEffort}
+          onChangeStickyHeader={handleChangeStickyHeader}
+          onChangeAutoCompactOverride={handleChangeAutoCompactOverride}
+          onClose={handleCloseSettings}
         />
       ) : pendingPermission !== null ? (
         <PermissionModal
@@ -1178,7 +1349,7 @@ export function App({
         modelId={activeSession.modelId}
         notice={exitNotice}
         quotaState={quotaState}
-        autoCompactOverride={localConfigStore?.get().autoCompactOverride}
+        autoCompactOverride={localConfig.autoCompactOverride}
       />
     </Box>
   );

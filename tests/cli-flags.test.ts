@@ -229,6 +229,8 @@ describe("cli flags", () => {
     expect(setConfigOption).toHaveBeenCalledWith("s-init", "thought_level", "high");
     expect(capturedProps).not.toBeNull();
     expect(capturedProps!.localConfigStore?.get().defaultEffort).toBe("high");
+    expect(capturedProps!.appVersion).toBe(pkg.version);
+    expect(capturedProps!.agyVersion).toBe("1.5.25");
     expect(process.exitCode).toBeUndefined();
   });
 

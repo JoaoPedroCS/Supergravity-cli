@@ -40,6 +40,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     pickerKind: "color",
   },
   { name: "quota", description: "Show account quota usage (refresh | on | off)" },
+  { name: "config", description: "Open settings, status, usage, and stats panel" },
 ];
 
 /**
