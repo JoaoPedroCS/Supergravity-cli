@@ -71,6 +71,7 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-7--prompt-command
 - **7.2 Model theme engine & slider:** per-model dynamic theme (`src/ui/theme.ts`) with effort-intensity scaling and `NO_COLOR`/fallback modes applied across all UI views, continuous `<EffortBar />` slider with lowercase `xhigh` labels, and highlighted user messages with a left accent bar.
 - **7.3 Animations:** single shared auto-stopping `AnimationClock` (`src/ui/animation-clock.ts`) driving `high`/`xhigh` `<EffortShimmer />`, themed `<ThinkingIndicator />`, and flowing-gas genie mascot animations while working and on click.
 - **7.4 Batch 6 cleanup:** resolved all 10 parked Batch 6 review items (`85b6018`, `252baed`).
+- **Done, plan deleted.** Every Batch 7 task shipped; `BATCH_7_PLAN.md` was removed once complete. No batch is scheduled; pick new work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md).
 
 ---
 

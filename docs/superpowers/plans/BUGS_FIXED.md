@@ -165,3 +165,9 @@ The suite went from 80 files / ~27.8k lines / ~860 tests to 20 files / ~13.0k li
 | S6 | `/copy` via `xclip` could hang on inherited stdio and crash on EPIPE | `d625c50` |
 | S7 | `--process-per-session` was documented as an alias of `--isolated` but did nothing; the auth-error regex matched inside words (`designing` hit `sign in`), turning unrelated startup errors into a login hint | `5d66317` |
 | S8 | Dead exports removed: `readJsonFile`, `resolveLegacyStatsPath`, `redactDebugPayload` | `a5187f4`, `c263f05` |
+
+## Live checks against agy 1.5.25 (2026-12-07)
+| # | Bug / check | Commit |
+|---|---|---|
+| L1 | `[Image #1] /compact` was sent as `[image, "/compact"]`, assuming agy only parses a command from the first block. A live probe showed agy ran `/compact` anyway (silent turn, no reply text), dropping the image. An image-first prompt whose text starts with an advertised command is now refused with "Images can't be attached to slash commands." | `508b379` |
+| L2 | Real-terminal smoke test (pty, 120×40 → 90×30, real `agy acp`): startup gates, header mascot, resize, `/help`, Esc, Ctrl+C×2 → exit 130, and terminal restore (primary screen, cursor, auto-wrap, mouse off) all pass. No code change. | — |

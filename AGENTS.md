@@ -4,7 +4,7 @@ A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli
 
 ## Read first
 - `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, and decisions.
-- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap: the two remaining batches (6 and 7) and the agy watch list.
+- `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap: the shipped batches and the agy watch list (no batch is scheduled).
 - `docs/superpowers/plans/BUGS_OPEN.md` lists known bugs to fix next.
 - `docs/superpowers/plans/FUTURE_IDEAS.md` collects unscheduled ideas; move one into `ROADMAP.md` when it is picked up.
 - `docs/superpowers/plans/BUGS_FIXED.md` is the history of fixes, with commits.
