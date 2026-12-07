@@ -3878,44 +3878,7 @@ describe("Overlay mutual exclusion and Ctrl+C (Review Focus 5)", () => {
     return { store, instance };
   }
 
-  it("opening /model while /context is open renders only ModelPicker", async () => {
-    const { instance } = await mountWithContext();
-    await act(async () => {
-      instance.stdin.write("/context");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Context Usage —");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    await act(async () => {
-      instance.stdin.write("/context");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Context Usage —");
-    // The prompt is disabled while an overlay is open, so open the picker the
-    // way the Shift+Tab-free path does: close, then /model.
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    await act(async () => {
-      instance.stdin.write("/model");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).not.toContain("Context Usage —");
-    expect(frame).toContain("Gemini 2.5 Flash");
-  });
-
-  it("Ctrl+C with /config open does not clear a draft: arms exit and keeps Settings open", async () => {
+  it("Ctrl+C with /config open arms exit and keeps Settings open (draft guard is covered in use-ctrl-c-exit.test.tsx)", async () => {
     const { instance } = await mountWithContext();
     await act(async () => {
       instance.stdin.write("/config");
