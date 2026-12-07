@@ -378,8 +378,13 @@ export class SessionStore {
     if (!session || !u) {
       return;
     }
-    const handler = SESSION_UPDATE_HANDLERS[u.sessionUpdate as string];
-    const next = handler?.(session, u, this);
+    const kind = u.sessionUpdate as string;
+    if (!Object.hasOwn(SESSION_UPDATE_HANDLERS, kind)) {
+      return;
+    }
+    const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, {
+      nextEntryId: () => this.nextEntryId(),
+    });
     if (next) {
       this.commitSession(session, next);
     }
@@ -629,7 +634,7 @@ export class SessionStore {
     this.localMetaListeners.clear();
   }
 
-  nextEntryId(): string {
+  private nextEntryId(): string {
     const id = `entry-${this.nextEntrySeq}`;
     this.nextEntrySeq += 1;
     return id;

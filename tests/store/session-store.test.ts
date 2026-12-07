@@ -1076,3 +1076,15 @@ describe("SessionStore local config and load helpers", () => {
     expect(store.getSession("s2")!.status).toBe("done");
   });
 });
+
+describe("SessionStore handler lookup", () => {
+  it("ignores inherited Object.prototype keys as session update kinds", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-proto"));
+    const before = store.getSession("s-proto");
+    for (const kind of ["toString", "valueOf", "constructor", "hasOwnProperty"]) {
+      store.applySessionUpdate("s-proto", { sessionUpdate: kind });
+    }
+    expect(store.getSession("s-proto")).toBe(before);
+  });
+});
