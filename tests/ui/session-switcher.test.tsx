@@ -1129,4 +1129,122 @@ describe("SessionSwitcher", () => {
       expect(frame).toContain("Esc back");
     });
   });
+
+  it("advances selection from New Session to first grouped session when sessions arrive", async () => {
+    const onSelectSession = vi.fn();
+    const onNewSession = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: [],
+          activeSessionId: null,
+          onSelectSession,
+          onNewSession,
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const arriving = makeBadges().slice(0, 2);
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: arriving,
+          activeSessionId: null,
+          onSelectSession,
+          onNewSession,
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onNewSession).not.toHaveBeenCalled();
+    expect(onSelectSession).toHaveBeenCalledWith("s-approval");
+  });
+
+  it("restores selection on New sessions use after closing ModelPicker with Esc in SessionsOverlay", async () => {
+    const { SessionsOverlay } = await import("../../src/ui/app/SessionsOverlay.js");
+    const { SessionStore } = await import("../../src/store/session-store.js");
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession({
+      sessionId: "s-1",
+      cwd: "/workspace/app",
+      title: "Session 1",
+      status: "idle",
+      modelId: "m-1",
+      availableModels: [{ modelId: "m-1", name: "Model 1" }],
+      modeId: "default",
+      availableModes: [{ id: "default", name: "Default" }],
+      thoughtLevel: "medium",
+      availableThoughtLevels: [{ value: "medium", name: "Medium" }],
+      availableCommands: [],
+      entries: [],
+      activeTurn: null,
+      pendingPermission: null,
+      turnUsage: null,
+      contextUsage: null,
+    });
+    store.setActiveSession("s-1");
+    const client = {
+      createSession: vi.fn(async () => "s-new"),
+      listSessions: vi.fn(async () => []),
+      loadSession: vi.fn(async () => {}),
+      sendPrompt: vi.fn(async () => {}),
+      cancelTurn: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      setModel: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => {}),
+      resolvePermission: vi.fn(),
+    };
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionsOverlay, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+          activeSessionId: "s-1",
+          mascotState: "idle",
+          columns: 100,
+          rows: 24,
+          onClose,
+          onError: vi.fn(),
+        }),
+      );
+    });
+    // Up from row 0 wraps to "New sessions use"
+    await act(async () => {
+      instance.stdin.write("\u001b[A");
+    });
+    // Enter opens ModelPicker
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Model 1");
+    // Esc closes ModelPicker back to SessionSwitcher
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(instance.lastFrame() ?? "").toContain("New sessions use");
+    // Enter again should reopen ModelPicker (not select session s-1 and close)
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Model 1");
+  });
 });

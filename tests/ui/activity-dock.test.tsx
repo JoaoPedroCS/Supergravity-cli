@@ -103,6 +103,20 @@ describe("ActivityDock subagent strip", () => {
     expect(await frame(<ActivityDock session={s} maxRows={2} />)).toBe("3/8 steps · 2 subagents");
     expect(await frame(<ActivityDock session={s} maxRows={0} />)).toBe("");
   });
+
+  it("windows checklist and subagent strip when maxRows >= 3 instead of collapsing to summary", async () => {
+    const s = makeSession({
+      taskSteps: steps8.slice(0, 6),
+      activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
+    });
+    const out = await frame(<ActivityDock session={s} maxRows={5} />);
+    const lines = out.split("\n");
+    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(out).not.toBe("3/6 steps · 2 subagents");
+    expect(out).toContain("3/6 steps");
+    expect(out).toContain("◇ Lister · working");
+    expect(out).toContain("◇ Writer · working");
+  });
 });
 
 describe("dock budget under the permission modal (Review Focus 5)", () => {

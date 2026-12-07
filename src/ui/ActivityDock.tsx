@@ -48,9 +48,8 @@ export function ActivityDock({
   const wanted = activityDockRows(session);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
-  // Collapse to one summary line when the full dock does not fit with subagents,
-  // or when almost no rows are left.
-  if (!fits && (subagents > 0 || maxRows <= 2)) {
+  // Collapse to one summary line only when almost no rows are left.
+  if (!fits && (maxRows <= 2 || (stepCount > 0 && subagents > 0 && maxRows < 3))) {
     return (
       <Box flexShrink={0}>
         <Text dimColor wrap="truncate-end">
@@ -59,8 +58,13 @@ export function ActivityDock({
       </Box>
     );
   }
-  const stripRows = subagents;
-  const checklistRows = fits ? stepCount + 1 : maxRows;
+  const stripRows =
+    !fits && subagents > 0
+      ? Math.min(subagents, Math.max(1, maxRows - (stepCount > 0 ? 2 : 0)))
+      : subagents;
+  const checklistRows = fits
+    ? stepCount + 1
+    : maxRows - stripRows;
   return (
     <Box flexDirection="column" flexShrink={0}>
       {stepCount > 0 ? (

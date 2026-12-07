@@ -1,4 +1,5 @@
 import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../Header.js";
+import { wrapText } from "../permission-details.js";
 import type { SessionState } from "../../types/acp.js";
 
 /** PromptInput (3) + ModeBar (1) + StatusLine (1). */
@@ -14,20 +15,32 @@ const DOCK_MIN_CHAT_ROWS = 3;
 /** Smallest scrollable details area the permission modal keeps. */
 const MIN_PERMISSION_DETAIL_ROWS = 3;
 
+function permissionTitleRows(
+  permission: NonNullable<SessionState["pendingPermission"]>,
+  columns?: number,
+): number {
+  if (columns === undefined) return 1;
+  const title = permission.title ?? "Permission Required";
+  return wrapText(title, Math.max(10, columns - 4)).length;
+}
+
 /** Exact rows the permission modal renders for the given detail viewport. */
 export function permissionModalRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   detailLineCount: number,
   detailViewportRows: number,
+  columns?: number,
 ): number {
+  const titleRows = permissionTitleRows(permission, columns);
   const details =
     detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
   const optionRows = 1 + Math.max(1, permission.options.length);
-  return 2 + 1 + (permission.name ? 2 : 0) + details + optionRows;
+  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows;
 }
 
 export interface LayoutBudgetInput {
   rows: number;
+  columns?: number;
   hasMessages: boolean;
   /** Any overlay, permission modal or ask-question picker is replacing the ModeBar. */
   hasOverlay: boolean;
@@ -62,6 +75,7 @@ export interface LayoutBudget {
  */
 export function useLayoutBudget({
   rows,
+  columns,
   hasMessages,
   hasOverlay,
   hasError,
@@ -97,6 +111,10 @@ export function useLayoutBudget({
     1,
     rows - headerRows - bottomChromeRows - bannerRows,
   );
+  const titleExtraRows =
+    pendingPermission !== null
+      ? permissionTitleRows(pendingPermission, columns) - 1
+      : 0;
   const permissionDetailRows = Math.max(
     MIN_PERMISSION_DETAIL_ROWS,
     rows -
@@ -104,6 +122,7 @@ export function useLayoutBudget({
       bottomChromeRows -
       bannerRows -
       PERMISSION_MODAL_CHROME_ROWS -
+      titleExtraRows -
       (pendingPermission?.options.length ?? 0) -
       1,
   );
@@ -121,6 +140,7 @@ export function useLayoutBudget({
                 pendingPermission,
                 permissionDetailLineCount,
                 permissionDetailRows,
+                columns,
               ),
           ),
         )

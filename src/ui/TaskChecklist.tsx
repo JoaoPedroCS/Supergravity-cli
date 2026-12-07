@@ -49,13 +49,21 @@ export function TaskChecklist({
   const { start: hidden, end } = checklistWindow(steps, maxRows);
   const visible = steps.slice(hidden, end);
   const later = steps.length - end;
+  const omitted = hidden + later;
   return (
     <Box flexDirection="column" flexShrink={0}>
       <Text dimColor>
         {`${done}/${total} steps`}
         {running ? " · Working..." : ""}
+        {maxRows === 2 && omitted > 0 ? ` · +${omitted} hidden` : ""}
       </Text>
-      {hidden > 0 && maxRows >= 3 ? <Text dimColor>{`⋮ ${hidden} earlier`}</Text> : null}
+      {hidden > 0 && maxRows >= 3 ? (
+        <Text dimColor>
+          {maxRows === 3 && later > 0
+            ? `⋮ ${hidden} earlier · ${later} more`
+            : `⋮ ${hidden} earlier`}
+        </Text>
+      ) : null}
       {visible.map((step, i) =>
         step.status === "done" ? (
           <Text key={`${hidden + i}`} color="green">{`✓ ${step.title}`}</Text>
@@ -67,7 +75,9 @@ export function TaskChecklist({
           <Text key={`${hidden + i}`} dimColor>{`○ ${step.title}`}</Text>
         ),
       )}
-      {later > 0 && maxRows >= 4 ? <Text dimColor>{`⋮ ${later} more`}</Text> : null}
+      {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
+        <Text dimColor>{`⋮ ${later} more`}</Text>
+      ) : null}
     </Box>
   );
 }

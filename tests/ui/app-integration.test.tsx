@@ -1102,9 +1102,9 @@ describe("<App /> integration", () => {
       expect(instance.lastFrame() ?? "").toContain("Gemini 2.5 Flash");
       expect(client.setModel).not.toHaveBeenCalled();
 
-      // The switcher remounts with the first row selected; + New Session is below the session
+      // The switcher remounts with the defaults row still selected; + New Session is one row above it
       await act(async () => {
-        instance.stdin.write("\u001b[B");
+        instance.stdin.write("\u001b[A");
       });
       await act(async () => {
         instance.stdin.write("\r");

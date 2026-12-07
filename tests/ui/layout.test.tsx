@@ -193,4 +193,57 @@ describe("StatusLine rotating hint (#43)", () => {
     expect(frame).toContain("● beta");
     expect(frame).not.toContain("Run update_steps");
   });
+
+  it("keeps full untruncated permission title and prompt row visible at 50x16", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { render: inkRender } = await import("ink");
+    const longTitle =
+      "Approve running a very long diagnostic shell command that wraps across multiple rows in narrow terminals";
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        status: "waiting_approval",
+        entries: makeLongEntries(4),
+        pendingPermission: {
+          sessionId: "s-1",
+          toolCallId: "p-long",
+          title: longTitle,
+          options: [
+            { optionId: "allow", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        },
+      }),
+    );
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 50, rows: 16 });
+    let written = "";
+    stdout.on("data", (c: Buffer) => {
+      written += c.toString();
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const inst = inkRender(
+      React.createElement(App, { store, client: makeMockClient(), workspaceRoot: "/workspace/app" }),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    inst.unmount();
+    // eslint-disable-next-line no-control-regex
+    const lastFrame = written.slice(written.lastIndexOf("\u001b[1;1H\u001b[J")).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(lastFrame.split("\n").length).toBeLessThanOrEqual(16);
+    const collapsed = lastFrame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
+    expect(collapsed).toContain(longTitle);
+    expect(lastFrame).toContain("Type a message");
+  });
 });

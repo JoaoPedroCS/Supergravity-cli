@@ -198,4 +198,15 @@ describe("PermissionModal narrow width", () => {
       cleanup();
     });
   });
+
+  it("counts wrapped title rows at narrow columns without truncating", async () => {
+    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
+    const shortPerm = makePermission({ title: "Run command", rawInput: undefined });
+    const longTitle = "Run ".repeat(25).trim();
+    expect(longTitle.length).toBeGreaterThanOrEqual(99);
+    const longPerm = makePermission({ title: longTitle, rawInput: undefined });
+    const shortRows = permissionModalRows(shortPerm, 0, 3, 50);
+    const longRows = permissionModalRows(longPerm, 0, 3, 50);
+    expect(longRows).toBeGreaterThanOrEqual(shortRows + 1);
+  });
 });

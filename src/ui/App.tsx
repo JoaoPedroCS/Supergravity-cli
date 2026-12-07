@@ -460,6 +460,7 @@ export function App({
     dockMaxRows,
   } = useLayoutBudget({
     rows,
+    columns,
     hasMessages,
     hasOverlay,
     hasError: Boolean(activeSession?.errorMessage),

@@ -171,6 +171,10 @@ export function SessionsOverlay({
   });
 
   const [pickingDefaults, setPickingDefaults] = useState(false);
+  const lastSelectedKeyRef = useRef<string | undefined>(undefined);
+  const handleSelectedKeyChange = useCallback((key: string) => {
+    lastSelectedKeyRef.current = key;
+  }, []);
   const templateSource = activeSessionId
     ? (store.getSession(activeSessionId) ?? null)
     : null;
@@ -272,6 +276,8 @@ export function SessionsOverlay({
       onOpenDefaults={() => setPickingDefaults(true)}
       onCancelSession={handleCancelSession}
       onCloseSession={handleCloseSession}
+      initialSelectedKey={lastSelectedKeyRef.current}
+      onSelectedKeyChange={handleSelectedKeyChange}
       onClose={onClose}
     />
   );

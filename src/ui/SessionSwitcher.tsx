@@ -56,6 +56,10 @@ export interface SessionSwitcherProps {
   onCancelSession: (sessionId: string) => void;
   /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
   onCloseSession: (sessionId: string) => void;
+  /** Optional initial selected item key (used to restore selection across sub-pickers). */
+  initialSelectedKey?: string;
+  /** Called whenever the resolved selected key changes. */
+  onSelectedKeyChange?: (key: string) => void;
   onClose: () => void;
 }
 
@@ -187,6 +191,8 @@ export function SessionSwitcher({
   onOpenDefaults,
   onCancelSession,
   onCloseSession,
+  initialSelectedKey,
+  onSelectedKeyChange,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
   const { accent } = useTheme();
@@ -206,7 +212,7 @@ export function SessionSwitcher({
   );
 
   const [selectedKey, setSelectedKey] = useState<string>(
-    () => itemKeys[0] ?? NEW_KEY,
+    () => initialSelectedKey ?? itemKeys[0] ?? NEW_KEY,
   );
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
@@ -214,12 +220,21 @@ export function SessionSwitcher({
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastIndexRef = useRef(0);
   const windowStartRef = useRef(0);
+  const userMovedRef = useRef(false);
+
+  // If mounted with 0 open sessions (selectedKey === NEW_KEY) and the user hasn't
+  // moved the selection yet, advance to the first grouped session when sessions arrive.
+  const shouldAdvanceToFirstSession =
+    groups.length > 0 &&
+    selectedKey === NEW_KEY &&
+    !userMovedRef.current;
 
   // Selection is keyed by item; when the selected item disappears, the item now
   // at its old index (clamped) is selected.
   const foundIndex = itemKeys.indexOf(selectedKey);
-  const selectedIndex =
-    foundIndex >= 0
+  const selectedIndex = shouldAdvanceToFirstSession
+    ? 0
+    : foundIndex >= 0
       ? foundIndex
       : Math.min(lastIndexRef.current, itemKeys.length - 1);
   const resolvedKey = itemKeys[selectedIndex] ?? NEW_KEY;
@@ -230,6 +245,10 @@ export function SessionSwitcher({
       setSelectedKey(resolvedKey);
     }
   }, [selectedKey, resolvedKey, selectedIndex]);
+
+  useEffect(() => {
+    onSelectedKeyChange?.(resolvedKey);
+  }, [resolvedKey, onSelectedKeyChange]);
 
   const clearConfirm = useCallback(() => {
     if (confirmTimerRef.current !== null) {
@@ -264,6 +283,7 @@ export function SessionSwitcher({
 
     if (key.upArrow || key.downArrow) {
       clearConfirm();
+      userMovedRef.current = true;
       const delta = key.upArrow ? -1 : 1;
       const next =
         (selectedIndex + delta + itemKeys.length) % itemKeys.length;

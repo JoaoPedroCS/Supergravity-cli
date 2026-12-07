@@ -57,7 +57,19 @@ describe("TaskChecklist", () => {
 
   it("keeps the in-progress step visible even when it does not fit", async () => {
     const out = await frame(<TaskChecklist maxRows={2} steps={eight} />);
-    expect(out.split("\n")).toEqual(["6/8 steps", "● s7"]);
+    expect(out.split("\n")).toEqual(["6/8 steps · +7 hidden", "● s7"]);
+  });
+
+  it("indicates omitted steps at maxRows 2 and maxRows 3", async () => {
+    const five: TaskStep[] = Array.from({ length: 5 }, (_, i) => ({
+      title: `step-${i + 1}`,
+      status: i < 2 ? "done" : i === 2 ? "in_progress" : "pending",
+    }));
+    const out2 = await frame(<TaskChecklist maxRows={2} steps={five} />);
+    expect(out2.split("\n")).toEqual(["2/5 steps · +4 hidden", "● step-3"]);
+
+    const out3 = await frame(<TaskChecklist maxRows={3} steps={five} />);
+    expect(out3.split("\n")).toEqual(["2/5 steps", "⋮ 2 earlier · 2 more", "● step-3"]);
   });
 });
 
