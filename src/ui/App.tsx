@@ -30,6 +30,7 @@ import { Header } from "./Header.js";
 import { INIT_PROMPT } from "./InitConfirm.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
+import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { ModeBar } from "./ModeBar.js";
 import { PermissionModal } from "./PermissionModal.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
@@ -53,6 +54,7 @@ import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { useNewSessionDefaults } from "./app/use-new-session-defaults.js";
+import { usePromptQueue } from "./app/use-prompt-queue.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
 import { useQuotaState, useRemoteStatus, useStatsTurns } from "./app/use-store-snapshots.js";
@@ -295,6 +297,80 @@ export function App({
     });
   }, [activeSessionId, client, isTurnRunning]);
 
+  /** Sends one prompt verbatim; resolves false when it never reached agy. */
+  const sendPromptNow = useCallback(
+    (
+      sessionId: string,
+      text: string,
+      attachments: PromptAttachments | undefined,
+      restoreOnFail: boolean,
+    ): Promise<boolean> => {
+      const isCompact =
+        (attachments?.images?.length ?? 0) === 0 &&
+        parseSlashCommand(text)?.name === "compact";
+      const pendingCompactEntry = isCompact
+        ? { before: store.getSession(sessionId)?.contextUsage ?? null }
+        : null;
+      if (pendingCompactEntry) {
+        pendingCompactRef.current.set(sessionId, pendingCompactEntry);
+      }
+      const sending = attachments
+        ? client.sendPrompt(sessionId, text, attachments)
+        : client.sendPrompt(sessionId, text);
+      return sending
+        .then((): boolean => {
+          if (
+            !pendingCompactEntry ||
+            !mountedRef.current ||
+            pendingCompactRef.current.get(sessionId) !== pendingCompactEntry
+          ) {
+            return true;
+          }
+          pendingCompactRef.current.delete(sessionId);
+          const latest = store.getSession(sessionId);
+          if (latest && latest.status === "done") {
+            store.appendSystemMessage(
+              sessionId,
+              formatCompactFeedback(
+                pendingCompactEntry.before,
+                latest.contextUsage,
+                launchAutoCompact,
+              ),
+            );
+          }
+          return true;
+        })
+        .catch((error): boolean => {
+          if (!mountedRef.current) return false;
+          if (restoreOnFail) {
+            promptInputRef.current?.restore({
+              text: attachments?.displayText ?? text,
+              ...(attachments?.images ? { images: attachments.images } : {}),
+            });
+            setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
+          } else {
+            setBannerError(`Failed to send queued prompt: ${errorMessage(error)}`);
+          }
+          return false;
+        })
+        .finally(() => {
+          if (
+            pendingCompactEntry &&
+            pendingCompactRef.current.get(sessionId) === pendingCompactEntry
+          ) {
+            pendingCompactRef.current.delete(sessionId);
+          }
+        });
+    },
+    [client, store, launchAutoCompact],
+  );
+
+  const promptQueue = usePromptQueue({
+    store,
+    send: (sessionId, prompt) =>
+      sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
+  });
+
   const handleSubmitPrompt = useCallback(
     (text: string, attachments?: PromptAttachments) => {
       const hasImages = (attachments?.images?.length ?? 0) > 0;
@@ -350,56 +426,13 @@ export function App({
       }
 
       if (isTurnRunning) {
+        promptQueue.enqueue(activeSessionId, {
+          text,
+          ...(attachments ? { attachments } : {}),
+        });
         return;
       }
-      const sessionId = activeSessionId;
-      const pendingCompactEntry =
-        slash?.name === "compact" ? { before: activeSession.contextUsage } : null;
-      if (pendingCompactEntry) {
-        pendingCompactRef.current.set(sessionId, pendingCompactEntry);
-      }
-      const sending = attachments
-        ? client.sendPrompt(sessionId, text, attachments)
-        : client.sendPrompt(sessionId, text);
-      void sending
-        .then(() => {
-          if (
-            !pendingCompactEntry ||
-            !mountedRef.current ||
-            pendingCompactRef.current.get(sessionId) !== pendingCompactEntry
-          ) {
-            return;
-          }
-          pendingCompactRef.current.delete(sessionId);
-          const latest = store.getSession(sessionId);
-          if (latest && latest.status === "done") {
-            store.appendSystemMessage(
-              sessionId,
-              formatCompactFeedback(
-                pendingCompactEntry.before,
-                latest.contextUsage,
-                launchAutoCompact,
-              ),
-            );
-          }
-        })
-        .catch((error) => {
-          if (mountedRef.current) {
-            promptInputRef.current?.restore({
-              text: attachments?.displayText ?? text,
-              ...(attachments?.images ? { images: attachments.images } : {}),
-            });
-            setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
-          }
-        })
-        .finally(() => {
-          if (
-            pendingCompactEntry &&
-            pendingCompactRef.current.get(sessionId) === pendingCompactEntry
-          ) {
-            pendingCompactRef.current.delete(sessionId);
-          }
-        });
+      void sendPromptNow(activeSessionId, text, attachments, true);
     },
     [
       client,
@@ -412,10 +445,27 @@ export function App({
       config.toggleQuota,
       config.changeChatDetail,
       localConfig.chatDetail,
-      launchAutoCompact,
       sendInitPrompt,
+      sendPromptNow,
+      promptQueue.enqueue,
     ],
   );
+
+  const handleSubmitEmpty = useCallback(() => {
+    if (activeSessionId) promptQueue.resume(activeSessionId);
+  }, [activeSessionId, promptQueue.resume]);
+
+  const handleRecallQueued = useCallback((): boolean => {
+    if (!activeSessionId) return false;
+    const last = promptQueue.popLast(activeSessionId);
+    if (!last) return false;
+    const restored = promptInputRef.current?.restore({
+      text: last.attachments?.displayText ?? last.text,
+      ...(last.attachments?.images ? { images: last.attachments.images } : {}),
+    });
+    if (!restored) promptQueue.enqueue(activeSessionId, last);
+    return true;
+  }, [activeSessionId, promptQueue.popLast, promptQueue.enqueue]);
 
   const handleCancelTurn = useCallback(() => {
     if (!activeSessionId) {
@@ -442,6 +492,7 @@ export function App({
     [activeSessionId],
   );
 
+  const activeQueue = (activeSessionId && promptQueue.queues.get(activeSessionId)) || [];
   const bannerRows = bannerError ? 3 : 0;
   const hasMessages =
     activeSession !== null &&
@@ -468,7 +519,9 @@ export function App({
     pendingPermission,
     bannerRows,
     headerScrollsWithChat,
-    dockWantedRows: activeSession ? activityDockRows(activeSession) : 0,
+    dockWantedRows: activeSession
+      ? activityDockRows(activeSession) + queuedPromptRows(activeQueue.length)
+      : 0,
     ...(pendingPermission !== null && overlay === null
       ? {
           permissionDetailLineCount: buildPermissionDetailLines(
@@ -478,6 +531,8 @@ export function App({
         }
       : {}),
   });
+  // Queued prompts keep their rows first; the activity dock gives up rows before them.
+  const queueRows = Math.min(queuedPromptRows(activeQueue.length), dockMaxRows);
 
   const activeMascotState = activeSession
     ? mapStatusToMascot(activeSession.status)
@@ -673,8 +728,14 @@ export function App({
 
       <ActivityDock
         session={activeSession}
-        maxRows={dockMaxRows}
+        maxRows={dockMaxRows - queueRows}
         {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+      />
+
+      <QueuedPrompts
+        prompts={activeQueue}
+        paused={promptQueue.isPaused(activeSession.sessionId)}
+        maxRows={queueRows}
       />
 
       <PromptInput
@@ -686,6 +747,8 @@ export function App({
         workspaceRoot={workspaceRoot}
         fileIcons={localConfig.fileIcons}
         onSubmit={handleSubmitPrompt}
+        onSubmitEmpty={handleSubmitEmpty}
+        onRecallQueued={handleRecallQueued}
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}
         onOpenPicker={handleOpenPicker}

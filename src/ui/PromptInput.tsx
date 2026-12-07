@@ -58,7 +58,12 @@ export interface PromptInputProps {
    * Called with the prompt text. When images are attached, their `[Image #N]` chips are
    * stripped from `text` and passed as `attachments` (with the chip text for the transcript).
    */
+  /** Called on Enter, also while a turn runs (the App queues the prompt then). */
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  /** Enter on an empty prompt (resumes a paused queue). */
+  onSubmitEmpty?: () => void;
+  /** ↑ on an empty prompt; true when a queued prompt was moved back into the input. */
+  onRecallQueued?: () => boolean;
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenPicker: (kind: PickerKind) => void;
@@ -299,6 +304,8 @@ export function PromptInput({
   accentColor,
   columns,
   onSubmit,
+  onSubmitEmpty,
+  onRecallQueued,
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
@@ -560,9 +567,6 @@ export function PromptInput({
             return;
           }
           if (!highlighted.hint) {
-            if (isTurnRunning) {
-              return;
-            }
             resetInput(EMPTY_STATE);
             onSubmit(`/${highlighted.name}`);
             return;
@@ -589,7 +593,8 @@ export function PromptInput({
           return;
         }
 
-        if (isTurnRunning) {
+        if (current.value.length === 0 && current.images.length === 0) {
+          onSubmitEmpty?.();
           return;
         }
 
@@ -657,6 +662,14 @@ export function PromptInput({
             suggestionIndex: nextIndex,
             windowStart: nextWindowStart,
           });
+          return;
+        }
+        if (
+          key.upArrow &&
+          current.value.length === 0 &&
+          current.images.length === 0 &&
+          onRecallQueued?.()
+        ) {
           return;
         }
         const nextCursor = moveCursorVertically(current.value, current.cursor, direction);

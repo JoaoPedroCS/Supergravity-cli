@@ -79,6 +79,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - A 2nd press within that window exits.
   - Clearing the input does not count toward exiting.
   - Esc cancels a running turn.
+  - Enter during a running turn queues the prompt for that session (local slash commands still run at once). Queued prompts are pinned above the prompt (`⏳ N queued`, up to three shown) and sent verbatim, one per turn, in order, when that session's turn ends with `done`/`idle`. Each session drains on its own, also in the background. An interrupted or errored turn, or a queued send that fails, pauses the queue (`⏸ … paused`; a failed prompt goes back to the front); Enter on an empty prompt sends the next one. `↑` on an empty prompt moves the newest queued prompt back into the input. The queue lives in memory only.
 - **Debug log:**
   - Off by default; turned on with `--debug` or `SUPERGRAVITY_DEBUG=1` (`ANTI_FRICTION_DEBUG=1` still read as a fallback for one release).
   - Written to `$XDG_STATE_HOME/supergravity/`, falling back to `~/.local/state/supergravity/`. The old `anti-friction/` directory is migrated once automatically and never deleted; if both exist, `supergravity/` is left untouched. The directory is 0700 and each file is created 0600 with `O_EXCL`, with no chmod afterwards and no reuse of an existing file.

@@ -356,7 +356,10 @@ describe("PromptInput", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).not.toHaveBeenCalled();
+    // The highlighted command is submitted (the App queues it mid-turn), never the partial "/com".
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/compact");
+    onSubmit.mockClear();
 
     // Clearing and navigating "/" -> Down -> Down (/model) still opens picker during a turn.
     for (let i = 0; i < 4; i++) {
