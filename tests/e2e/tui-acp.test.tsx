@@ -180,6 +180,26 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
   });
 
+  it("runs every local command without sending a prompt: /new, /rename, /color, /help, /usage, /context", async () => {
+    const { server, store, sessionId, instance } = await mountRealApp();
+    await typeAndSubmit(instance, "/rename Payments refactor");
+    expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Payments refactor");
+    expect(instance.lastFrame() ?? "").toContain("Payments refactor");
+    await typeAndSubmit(instance, "/color magenta");
+    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("magenta");
+    await typeAndSubmit(instance, "/help");
+    expect(instance.lastFrame() ?? "").toContain("/compact");
+    for (const overlay of ["/usage", "/context"]) {
+      await typeAndSubmit(instance, overlay);
+      await pressEsc(instance.stdin);
+    }
+    await typeAndSubmit(instance, "/new");
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    expect(store.getSession(sessionId!)).toBeDefined();
+    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2);
+    expect(server.prompts).toEqual([]);
+  });
+
   it("never reports a compaction that was cancelled or failed, and gates /plan <task> on advertisement", async () => {
     let compactOutcome: "cancelled" | "error" = "cancelled";
     const { server, store, sessionId, instance } = await mountRealApp({

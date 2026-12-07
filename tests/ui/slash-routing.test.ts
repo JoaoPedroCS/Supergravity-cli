@@ -1,16 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import type { SessionState } from "../../src/types/acp.js";
+import type { Overlay } from "../../src/ui/app/overlay.js";
 import {
   dispatchSlash,
   LOCAL_SLASH_HANDLERS,
   type SlashContext,
-} from "../../../src/ui/app/slash-dispatch.js";
-import type { Overlay } from "../../../src/ui/app/overlay.js";
+} from "../../src/ui/app/slash-dispatch.js";
 import {
   LOCAL_SLASH_COMMANDS,
   parseSlashCommand,
-} from "../../../src/ui/slash-commands.js";
-import type { SessionState } from "../../../src/types/acp.js";
+  buildSlashSuggestions,
+  classifyAgentCommand,
+  formatCompactFeedback,
+  formatHelpText,
+} from "../../src/ui/slash-commands.js";
 
+// ---- slash-dispatch ----
 function makeCtx(commands: string[] = ["compact"]): {
   ctx: SlashContext;
   opened: Overlay[];
@@ -172,4 +178,97 @@ describe("dispatchSlash", () => {
     expect(busy.sendInitPrompt).not.toHaveBeenCalled();
     expect(busyOpened).toEqual([]);
   });
+});
+
+// ---- slash-commands ----
+describe("formatCompactFeedback and /compact help hint", () => {
+  it("formats before -> after auto-compact percentages, after-only percentage, and fallback", () => {
+    expect(
+      formatCompactFeedback(
+        { used: 244_000, size: 1_048_576 },
+        { used: 36_000, size: 1_048_576 },
+        null,
+      ),
+    ).toBe("Conversation compacted · context 61% → 9%");
+
+    expect(
+      formatCompactFeedback(null, { used: 36_000, size: 1_048_576 }, null),
+    ).toBe("Conversation compacted · context 9%");
+
+    expect(
+      formatCompactFeedback(
+        { used: 244_000, size: 0 },
+        { used: 36_000, size: 1_048_576 },
+        null,
+      ),
+    ).toBe("Conversation compacted · context 9%");
+
+    expect(formatCompactFeedback(null, null, null)).toBe("Conversation compacted.");
+    expect(
+      formatCompactFeedback({ used: 244_000, size: 1_048_576 }, null, null),
+    ).toBe("Conversation compacted.");
+  });
+
+  it("respects custom autoCompactOverride in formatCompactFeedback", () => {
+    expect(
+      formatCompactFeedback(
+        { used: 300_000, size: 1_048_576 },
+        { used: 60_000, size: 1_048_576 },
+        parseAutoCompactOverride("600K"),
+      ),
+    ).toBe("Conversation compacted · context 50% → 10%");
+  });
+
+  it("groups formatHelpText into Supergravity, agy, and Skills", () => {
+    const help = formatHelpText([
+      { name: "compact", description: "Compact context" },
+      { name: "deslop", description: "Remove AI slop" },
+    ]);
+    expect(help).toContain("Supergravity:");
+    expect(help).toContain("agy:");
+    expect(help).toContain("Skills:");
+    expect(help.indexOf("Supergravity:")).toBeLessThan(help.indexOf("agy:"));
+    expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
+  });
+});
+
+describe("classifyAgentCommand & buildSlashSuggestions", () => {
+  const available = [
+    { name: "deslop", description: "Remove AI slop" },
+    { name: "compact", description: "Compact context" },
+    { name: "swarm", description: "Run swarm" },
+    { name: "future-unknown-cmd", description: "Unknown advertised command" },
+    { name: "help", description: "Agent help (should be deduplicated by local)" },
+  ];
+
+  it("classifies built-in agy commands vs skills including unknown future commands", () => {
+    expect(classifyAgentCommand("compact")).toBe("agy");
+    expect(classifyAgentCommand("swarm")).toBe("agy");
+    expect(classifyAgentCommand("deslop")).toBe("skills");
+    expect(classifyAgentCommand("future-unknown-cmd")).toBe("skills");
+  });
+
+  it("groups supergravity -> agy -> skills, keeps unknown commands, and fuzzy-matches", () => {
+    const all = buildSlashSuggestions("", available);
+    const groups = all.map((s) => s.group);
+    const firstAgy = groups.indexOf("agy");
+    const firstSkill = groups.indexOf("skills");
+    expect(firstAgy).toBeGreaterThan(0);
+    expect(firstSkill).toBeGreaterThan(firstAgy);
+    expect(all.some((s) => s.name === "future-unknown-cmd" && s.group === "skills")).toBe(
+      true,
+    );
+    // Local /help wins over agent /help.
+    expect(all.filter((s) => s.name === "help")).toHaveLength(1);
+    expect(all.find((s) => s.name === "help")?.group).toBe("supergravity");
+
+    const fuzzy = buildSlashSuggestions("cmp", available);
+    expect(fuzzy[0]?.name).toBe("compact");
+  });
+
+  it("hoists exact name match to index 0", () => {
+    const matches = buildSlashSuggestions("help", available);
+    expect(matches[0]?.name).toBe("help");
+  });
+
 });
