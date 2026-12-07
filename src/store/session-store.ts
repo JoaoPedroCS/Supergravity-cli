@@ -25,6 +25,7 @@ import type {
 } from "./local-session-meta.js";
 import type { TurnStatRecord } from "./local-stats.js";
 import { isRecord } from "../util/guards.js";
+import { turnTotalTokens } from "../acp/usage.js";
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
@@ -914,12 +915,6 @@ export class SessionStore {
       const cachedReadTokens = nonNeg(usage.cachedReadTokens);
       const cachedWriteTokens = nonNeg(usage.cachedWriteTokens);
       const thoughtTokens = nonNeg(usage.thoughtTokens);
-      const totalTokens =
-        typeof usage.totalTokens === "number" &&
-        Number.isFinite(usage.totalTokens) &&
-        usage.totalTokens >= 0
-          ? usage.totalTokens
-          : inputTokens + outputTokens + thoughtTokens;
       try {
         this.onTurnCompleted({
           ts: Date.now(),
@@ -931,7 +926,7 @@ export class SessionStore {
           cachedReadTokens,
           cachedWriteTokens,
           thoughtTokens,
-          totalTokens,
+          totalTokens: turnTotalTokens(usage),
         });
       } catch {
         // Stats persistence errors must never break turn completion.

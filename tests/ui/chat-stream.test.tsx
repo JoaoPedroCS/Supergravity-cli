@@ -7,7 +7,7 @@ import {
   ChatStream,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
-import { StatusLine, formatTokenCount } from "../../src/ui/StatusLine.js";
+import { StatusLine } from "../../src/ui/StatusLine.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 
@@ -709,12 +709,7 @@ describe("StatusLine", () => {
     });
   });
 
-  it("formats token counts and renders auto-compact context percent", async () => {
-    expect(formatTokenCount(340)).toBe("340");
-    expect(formatTokenCount(1200)).toBe("1.2k");
-    expect(formatTokenCount(14200)).toBe("14.2k");
-    expect(formatTokenCount(1048576)).toBe("1048k");
-    expect(formatTokenCount(1048000)).toBe("1048k");
+  it("renders auto-compact context percent", async () => {
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {

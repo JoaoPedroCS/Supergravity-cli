@@ -167,6 +167,8 @@ describe("auto-compact", () => {
   describe("computeAutoCompactPercent", () => {
     it("computes percent against default and custom auto-compact windows", () => {
       expect(computeAutoCompactPercent({ used: 40_000, size: 1_048_576 })).toBe(10);
+      expect(computeAutoCompactPercent({ used: 50_000, size: 200_000 })).toBe(25);
+      expect(computeAutoCompactPercent({ used: 100, size: 0 })).toBe(0);
       expect(computeAutoCompactPercent({ used: 300_000, size: 1_048_576 }, "600K")).toBe(50);
       expect(
         computeAutoCompactPercent(

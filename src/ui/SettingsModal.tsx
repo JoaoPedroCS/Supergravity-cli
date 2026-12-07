@@ -25,14 +25,13 @@ import {
   formatResetTime,
   formatUpdatedAgo,
 } from "./quota-format.js";
-import { formatContextPercent } from "./slash-commands.js";
 import {
   adjustScrollWindow,
   collapseWhitespace,
   padRight,
   truncateText,
 } from "./slash-menu-layout.js";
-import { formatTokenCount } from "./StatusLine.js";
+import { formatContextPercent, formatTokenCount, severityColor } from "./token-format.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
 export type SettingsTab = "status" | "config" | "usage" | "stats";
@@ -149,12 +148,6 @@ function formatBucketLabel(windowName: string, fallbackName?: string): string {
   if (windowName === "5h") return "5h";
   if (windowName === "weekly") return "Weekly";
   return fallbackName ?? windowName;
-}
-
-function resolveQuotaThresholdColor(usedPercent: number): string | undefined {
-  if (usedPercent >= 95) return "red";
-  if (usedPercent >= 80) return "yellow";
-  return undefined;
 }
 
 function formatLocalDateKeyFromDate(date: Date): string {
@@ -751,7 +744,7 @@ function UsageTabView({
           </Text>,
         );
         for (const bucket of group.buckets) {
-          const color = resolveQuotaThresholdColor(bucket.usedPercent);
+          const color = severityColor(bucket.usedPercent);
           quotaNodes.push(
             <Text key={`gb-${group.name}-${bucket.id}`} color={color} wrap="truncate">
               {`  ${formatBucketSummary(bucket, true)}`}

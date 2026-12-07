@@ -4,7 +4,7 @@ import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
 } from "../store/auto-compact.js";
-import { formatTokenCount } from "./StatusLine.js";
+import { formatTokenCount } from "./token-format.js";
 import { formatQuotaReport } from "./quota-format.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
@@ -122,66 +122,6 @@ export function formatCompactFeedback(
     return `Conversation compacted · context ${afterPct}%`;
   }
   return "Conversation compacted.";
-}
-
-/** Format a non-negative token count with locale thousands separators. */
-export function formatExactTokens(count: number): string {
-  return Math.max(0, Math.round(count)).toLocaleString("en-US");
-}
-
-/** Format a percentage to one decimal place without a trailing `.0`. */
-export function formatContextPercent(numerator: number, denominator: number): string {
-  if (denominator <= 0) {
-    return "0";
-  }
-  return ((numerator / denominator) * 100).toFixed(1).replace(/\.0$/, "");
-}
-
-/** Format cached token count with `(read, write)` detail when writes are present. */
-export function formatCachedTokens(cachedRead: number, cachedWrite: number): string {
-  const cachedTotal = cachedRead + cachedWrite;
-  return cachedWrite > 0
-    ? `${formatExactTokens(cachedTotal)} cached (${formatExactTokens(cachedRead)} read, ${formatExactTokens(cachedWrite)} write)`
-    : `${formatExactTokens(cachedTotal)} cached`;
-}
-
-/**
- * Format the local `/context` output: context window occupancy from `usage_update`
- * and the last completed turn's in/out/thought/cached token breakdown.
- */
-export function formatContextText(
-  session: SessionState,
-  autoCompactOverride?: string,
-): string {
-  const lines: string[] = [];
-
-  if (session.contextUsage && session.contextUsage.size > 0) {
-    const used = Math.max(0, session.contextUsage.used);
-    const size = session.contextUsage.size;
-    const pct = formatContextPercent(used, size);
-    lines.push(
-      `Context window: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${pct}%)`,
-    );
-    lines.push(formatAutoCompactLine(session.contextUsage, autoCompactOverride));
-  } else {
-    lines.push("Context window: not yet reported by agent");
-  }
-
-  if (session.turnUsage) {
-    const inTokens = session.turnUsage.inputTokens ?? 0;
-    const outTokens = session.turnUsage.outputTokens ?? 0;
-    const thoughtTokens = session.turnUsage.thoughtTokens ?? 0;
-    const cachedRead = session.turnUsage.cachedReadTokens ?? 0;
-    const cachedWrite = session.turnUsage.cachedWriteTokens ?? 0;
-    const cachedLabel = formatCachedTokens(cachedRead, cachedWrite);
-    lines.push(
-      `Last turn: ${formatExactTokens(inTokens)} in · ${formatExactTokens(outTokens)} out · ${formatExactTokens(thoughtTokens)} thought · ${cachedLabel}`,
-    );
-  } else {
-    lines.push("Last turn: no completed turns yet");
-  }
-
-  return lines.join("\n");
 }
 
 /**

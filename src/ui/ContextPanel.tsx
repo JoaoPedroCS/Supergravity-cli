@@ -4,12 +4,14 @@ import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
 } from "../store/auto-compact.js";
-import type { SessionState, SessionUsageTotals, TurnUsage } from "../types/acp.js";
+import type { SessionState } from "../types/acp.js";
 import {
-  formatCachedTokens,
   formatContextPercent,
   formatExactTokens,
-} from "./slash-commands.js";
+  formatLastTurnLine,
+  formatSessionTotalsLine,
+  severityColor,
+} from "./token-format.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 
 export const DEFAULT_GRID_COLS = 20;
@@ -176,34 +178,6 @@ function resolveContextPanelLayout(options: {
   return matched ?? candidates[candidates.length - 1]!;
 }
 
-function formatLastTurnLine(turnUsage: TurnUsage | null): string {
-  if (!turnUsage) {
-    return "Last turn: No completed turns yet";
-  }
-  const inTokens = turnUsage.inputTokens ?? 0;
-  const outTokens = turnUsage.outputTokens ?? 0;
-  const thoughtTokens = turnUsage.thoughtTokens ?? 0;
-  const cachedRead = turnUsage.cachedReadTokens ?? 0;
-  const cachedWrite = turnUsage.cachedWriteTokens ?? 0;
-  return `Last turn: ${formatExactTokens(inTokens)} in · ${formatExactTokens(outTokens)} out · ${formatExactTokens(thoughtTokens)} thought · ${formatCachedTokens(cachedRead, cachedWrite)}`;
-}
-
-function formatSessionTotalsLine(totals: SessionUsageTotals): string {
-  const turnLabel = totals.turns === 1 ? "1 turn" : `${totals.turns} turns`;
-  const cachedTotal = totals.cachedReadTokens + totals.cachedWriteTokens;
-  return `Session totals (${turnLabel}): ${formatExactTokens(totals.inputTokens)} in · ${formatExactTokens(totals.outputTokens)} out · ${formatExactTokens(totals.thoughtTokens)} thought · ${formatExactTokens(cachedTotal)} cached`;
-}
-
-function resolveThresholdColor(percent: number): string | undefined {
-  if (percent >= 95) {
-    return "red";
-  }
-  if (percent >= 80) {
-    return "yellow";
-  }
-  return undefined;
-}
-
 function OccupancyGridRow({
   line,
   usedColor,
@@ -315,7 +289,7 @@ export function ContextPanel({
     usedLine = `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${usedPct}%)`;
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
     autoCompactLine = `Auto-compact (${autoCompact.label}): ${autoPct}%${autoCompact.isOverride ? " (custom)" : ""}`;
-    autoCompactColor = resolveThresholdColor(autoPct);
+    autoCompactColor = severityColor(autoPct);
     usedColor = autoCompactColor ?? "cyan";
     compactSummaryLine = layout.showAutoCompact
       ? `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} (${usedPct}%) · Free: ${formatExactTokens(free)} (${freePct}%)`

@@ -1,4 +1,5 @@
 import { quotaPoolForModel } from "../domain/models.js";
+import { severityColor } from "./token-format.js";
 import type {
   QuotaBucket,
   QuotaErrorKind,
@@ -136,7 +137,7 @@ export function formatStatusLineQuota(
     text: `${formatQuotaRing(pct)} ${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  if (pct >= 95) result.color = "red";
-  else if (pct >= 80) result.color = "yellow";
+  const color = severityColor(pct);
+  if (color) result.color = color;
   return result;
 }

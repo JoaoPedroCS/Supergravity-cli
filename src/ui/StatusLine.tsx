@@ -2,10 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useStdout } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import { formatStatusLineQuota } from "./quota-format.js";
-import {
-  DEFAULT_AUTO_COMPACT_TOKENS,
-  computeAutoCompactPercent,
-} from "../store/auto-compact.js";
+import { computeAutoCompactPercent } from "../store/auto-compact.js";
+import { severityColor } from "./token-format.js";
 import type { ContextUsage } from "../types/acp.js";
 
 export const STATUS_HINT_INTERVAL_MS = 6000;
@@ -27,24 +25,6 @@ export interface StatusLineProps {
   /** Optional auto-compact threshold override (e.g. "600K", "80%"). */
   autoCompactOverride?: string;
 }
-
-/**
- * Format a token count compactly (e.g., `340` -> `"340"`, `1200` -> `"1.2k"`, `1048576` -> `"1048k"`).
- */
-export function formatTokenCount(count: number): string {
-  const n = Math.max(0, count);
-  if (n < 1000) {
-    return String(Math.round(n));
-  }
-  if (n < 100_000) {
-    return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  }
-  return `${Math.floor(n / 1000)}k`;
-}
-
-export const AUTO_COMPACT_WINDOW_TOKENS = DEFAULT_AUTO_COMPACT_TOKENS;
-
-export { computeAutoCompactPercent };
 
 /**
  * Render the persistent 1-row bottom status line showing a rotating hint (or transient notice), and context window occupancy.
@@ -73,11 +53,7 @@ export function StatusLine({
   if (contextUsage) {
     const pct = computeAutoCompactPercent(contextUsage, autoCompactOverride);
     ctxText = `Ctx: ${pct}%`;
-    if (pct >= 95) {
-      ctxColor = "red";
-    } else if (pct >= 80) {
-      ctxColor = "yellow";
-    }
+    ctxColor = severityColor(pct);
   }
 
   // Drop the quota segment first when the row is too narrow, so `Ctx:` never gets pushed off.

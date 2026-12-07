@@ -9,7 +9,6 @@ import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
   formatCompactFeedback,
-  formatContextText,
   formatHelpText,
   formatUsageText,
 } from "../../src/ui/slash-commands.js";
@@ -813,15 +812,7 @@ describe("/resume (#35)", () => {
   });
 });
 
-describe("formatContextText auto-compact line", () => {
-  it("uses the 400K window for large model windows", () => {
-    const text = formatContextText(
-      makeSession({ contextUsage: { used: 40000, size: 1048576 } }),
-    );
-    expect(text).toContain("40,000 / 1,048,576 tokens (3.8%)");
-    expect(text).toContain("Auto-compact (400K): 10%");
-  });
-
+describe("formatUsageText auto-compact line", () => {
   it("omits the Auto-compact line in formatUsageText when contextUsage.size <= 0", () => {
     const text = formatUsageText(
       makeSession({ contextUsage: { used: 100, size: 0 } }),
@@ -829,9 +820,8 @@ describe("formatContextText auto-compact line", () => {
     expect(text).not.toContain("Auto-compact");
   });
 
-  it("uses autoCompactOverride in formatContextText and formatUsageText and ignores invalid overrides", () => {
+  it("uses autoCompactOverride in formatUsageText and ignores invalid overrides", () => {
     const session = makeSession({ contextUsage: { used: 300_000, size: 1_048_576 } });
-    expect(formatContextText(session, "600K")).toContain("Auto-compact (600K): 50%");
     expect(formatUsageText(session, null, undefined, "600K")).toContain(
       "Auto-compact (600K): 50%",
     );
@@ -839,107 +829,13 @@ describe("formatContextText auto-compact line", () => {
     const pctSession = makeSession({
       contextUsage: { used: Math.round(1_048_576 * 0.4), size: 1_048_576 },
     });
-    expect(formatContextText(pctSession, "80%")).toContain("Auto-compact (80%): 50%");
     expect(formatUsageText(pctSession, null, undefined, "80%")).toContain(
       "Auto-compact (80%): 50%",
     );
 
-    expect(formatContextText(session, "off")).toContain("Auto-compact (400K): 75%");
     expect(formatUsageText(session, null, undefined, "off")).toContain(
       "Auto-compact (400K): 75%",
     );
-  });
-});
-
-describe("formatContextText (#37)", () => {
-  it("formats context window tokens/% and full last-turn in/out/thought/cached breakdown including cached read/write", () => {
-    const session = makeSession({
-      contextUsage: { used: 12500, size: 200000 },
-      turnUsage: {
-        inputTokens: 1500,
-        outputTokens: 350,
-        thoughtTokens: 120,
-        cachedReadTokens: 800,
-        cachedWriteTokens: 200,
-        totalTokens: 1850,
-      },
-    });
-
-    const text = formatContextText(session);
-    expect(text).toContain("Context window: 12,500 / 200,000 tokens (6.3%)");
-    expect(text).toContain("Auto-compact (200K): 6%");
-    expect(text).toContain("Last turn:");
-    expect(text).toContain("1,500 in");
-    expect(text).toContain("350 out");
-    expect(text).toContain("120 thought");
-    expect(text).toContain("1,000 cached (800 read, 200 write)");
-  });
-
-  it("formats exact integer percentages and cached count when cachedWriteTokens is absent or 0", () => {
-    const session = makeSession({
-      contextUsage: { used: 25000, size: 100000 },
-      turnUsage: {
-        inputTokens: 1000,
-        outputTokens: 200,
-        thoughtTokens: 50,
-        cachedReadTokens: 500,
-      },
-    });
-
-    const text = formatContextText(session);
-    expect(text).toContain("Context window: 25,000 / 100,000 tokens (25%)");
-    expect(text).toContain("1,000 in");
-    expect(text).toContain("200 out");
-    expect(text).toContain("50 thought");
-    expect(text).toContain("500 cached");
-    expect(text).not.toContain("write");
-  });
-
-  it("handles only contextUsage present (no completed turns yet)", () => {
-    const session = makeSession({
-      contextUsage: { used: 4200, size: 128000 },
-      turnUsage: null,
-    });
-
-    const text = formatContextText(session);
-    expect(text).toContain("Context window: 4,200 / 128,000 tokens (3.3%)");
-    expect(text).toContain("Last turn: no completed turns yet");
-  });
-
-  it("handles only turnUsage present (no usage_update yet or size <= 0) and defaults missing optional breakdown fields to 0", () => {
-    const session = makeSession({
-      contextUsage: null,
-      turnUsage: {
-        inputTokens: 800,
-        outputTokens: 150,
-      },
-    });
-
-    const text = formatContextText(session);
-    expect(text).toContain("Context window: not yet reported by agent");
-    expect(text).toContain("800 in");
-    expect(text).toContain("150 out");
-    expect(text).toContain("0 thought");
-    expect(text).toContain("0 cached");
-
-    const zeroWindowSession = makeSession({
-      contextUsage: { used: 100, size: 0 },
-      turnUsage: { inputTokens: 10, outputTokens: 20 },
-    });
-    expect(formatContextText(zeroWindowSession)).toContain(
-      "Context window: not yet reported by agent",
-    );
-  });
-
-  it("handles fresh session with neither contextUsage nor turnUsage", () => {
-    const session = makeSession({
-      contextUsage: null,
-      turnUsage: null,
-    });
-
-    const text = formatContextText(session);
-    expect(text).toContain("Context window: not yet reported by agent");
-    expect(text).toContain("Last turn: no completed turns yet");
   });
 });
 

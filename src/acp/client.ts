@@ -28,6 +28,7 @@ import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { parseAutoCompactOverride } from "../store/auto-compact.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import { extractModelThoughtLevels } from "../domain/models.js";
+import { normalizeTurnUsage } from "./usage.js";
 import type {
   AvailableMode,
   AvailableModel,
@@ -37,7 +38,6 @@ import type {
   PromptAttachments,
   SessionState,
   SessionStatus,
-  TurnUsage,
 } from "../types/acp.js";
 import { isRecord, errorMessage } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
@@ -352,27 +352,6 @@ function extractSessionMetadata(
   }
 
   return metadata;
-}
-
-function normalizeUsage(raw: unknown): TurnUsage | null | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isRecord(raw)) {
-    return null;
-  }
-  return {
-    ...(typeof raw.inputTokens === "number" ? { inputTokens: raw.inputTokens } : {}),
-    ...(typeof raw.outputTokens === "number" ? { outputTokens: raw.outputTokens } : {}),
-    ...(typeof raw.cachedReadTokens === "number"
-      ? { cachedReadTokens: raw.cachedReadTokens }
-      : {}),
-    ...(typeof raw.cachedWriteTokens === "number"
-      ? { cachedWriteTokens: raw.cachedWriteTokens }
-      : {}),
-    ...(typeof raw.thoughtTokens === "number" ? { thoughtTokens: raw.thoughtTokens } : {}),
-    ...(typeof raw.totalTokens === "number" ? { totalTokens: raw.totalTokens } : {}),
-  };
 }
 
 function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
@@ -823,7 +802,7 @@ export class AcpClient {
       this.store.completeTurn(
         sessionId,
         stopReason,
-        normalizeUsage(responseRecord?.usage),
+        normalizeTurnUsage(responseRecord?.usage),
       );
     } catch (error) {
       if (

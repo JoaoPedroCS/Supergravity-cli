@@ -5,7 +5,6 @@ import { App, type AcpClientLike } from "../../src/ui/App.js";
 import {
   StatusLine,
   STATUS_HINT_INTERVAL_MS,
-  computeAutoCompactPercent,
 } from "../../src/ui/StatusLine.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
@@ -155,13 +154,5 @@ describe("StatusLine rotating hint (#43)", () => {
     expect(frame).toContain("Ctx: —");
     expect(frame).toContain("Press Ctrl+C again to exit");
     expect(frame).not.toContain("← sessions");
-  });
-});
-
-describe("computeAutoCompactPercent", () => {
-  it("uses a 400k window, respects smaller windows, guards zero", () => {
-    expect(computeAutoCompactPercent({ used: 40_000, size: 1_048_576 })).toBe(10);
-    expect(computeAutoCompactPercent({ used: 50_000, size: 200_000 })).toBe(25);
-    expect(computeAutoCompactPercent({ used: 100, size: 0 })).toBe(0);
   });
 });
