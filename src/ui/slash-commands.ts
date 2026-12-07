@@ -42,7 +42,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   {
     name: "reload",
     description:
-      "Reload this session's history from agy (picks up turns made in another agy window)",
+      "Rebuild this session's transcript from agy's history",
   },
 ];
 
@@ -50,7 +50,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
 /** One-line note shown in `/help` and the `/resume` picker. */
-export const EXTERNAL_TURNS_NOTE = "Turns made in a separate agy window appear after /reload.";
+export const EXTERNAL_TURNS_NOTE = "Turns made in a separate agy window appear after restarting Supergravity.";
 
 export function formatCompactFeedback(
   before: ContextUsage | null,

@@ -305,7 +305,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       │   /color                    Set the session accent color (optional: /color … │
       │   /quota                    Show account quota usage (refresh | on | off)    │
       │   /config                   Open settings, status, usage, and stats panel    │
-      │   /reload                   Reload this session's history from agy (picks u… │
+      │   /reload                   Rebuild this session's transcript from agy's hi… │
       │ ❯ /finishing-a-developmen…  Use when implementation is complete, all tests   │
       │                             pass, and you need to decide how to integrate    │
       │                             the work.                                        │
@@ -328,7 +328,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       │   /color                           Set the session accent color (optional: /color <name>)                            │
       │   /quota                           Show account quota usage (refresh | on | off)                                     │
       │   /config                          Open settings, status, usage, and stats panel                                     │
-      │   /reload                          Reload this session's history from agy (picks up turns made in another agy windo… │
+      │   /reload                          Rebuild this session's transcript from agy's history                              │
       │ ❯ /finishing-a-development-branch  Use when implementation is complete, all tests pass, and you need to decide how   │
       │                                    to integrate the work.                                                            │
       │                                    Choose merge, PR, or cleanup.                                                     │

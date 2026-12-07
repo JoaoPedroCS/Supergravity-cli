@@ -1614,7 +1614,7 @@ describe("AcpClient.reloadSession", () => {
     ),
   ) as { updates: Array<{ params: Record<string, unknown> }> };
 
-  function setup(opts: { holdPrompt?: boolean } = {}) {
+  function setup(opts: { holdPrompt?: boolean; failLoadAfter?: number } = {}) {
     const children: FakeChildProcess[] = [];
     const loads: string[] = [];
     const wire = (child: FakeChildProcess) => {
@@ -1626,6 +1626,10 @@ describe("AcpClient.reloadSession", () => {
           child.respond(msg.id, { sessionId: "sess-ext" });
         } else if (msg.method === "session/load") {
           loads.push(msg.params?.sessionId as string);
+          if (opts.failLoadAfter !== undefined && loads.length > opts.failLoadAfter) {
+            child.respondError(msg.id, -32000, "load boom");
+            return;
+          }
           for (const u of fixture.updates) child.notify("session/update", u.params);
           child.respond(msg.id, {});
         } else if (msg.method === "session/prompt" && !opts.holdPrompt) {
@@ -1694,6 +1698,14 @@ describe("AcpClient.reloadSession", () => {
     // One suppressed recovery load plus the single explicit reload.
     expect(loads).toEqual(["sess-ext", "sess-ext"]);
     expect(texts(store)).toHaveLength(4);
+    await client.stop();
+  });
+
+  it("tells the user to retry when the reload's session/load fails", async () => {
+    const { client } = setup({ failLoadAfter: 0 });
+    await client.start();
+    await client.createSession("/ws");
+    await expect(client.reloadSession("sess-ext")).rejects.toThrow(/load boom.*Try \/reload again/);
     await client.stop();
   });
 

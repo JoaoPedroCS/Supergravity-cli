@@ -393,7 +393,11 @@ export class AcpClient {
     }
     this.closedSessions.delete(sessionId);
     this.store.resetTranscript(sessionId);
-    await this.loadSessionInternal(sessionId, session.cwd, { replay: "apply" });
+    try {
+      await this.loadSessionInternal(sessionId, session.cwd, { replay: "apply" });
+    } catch (error) {
+      throw new Error(`${errorMessage(error)}. Try /reload again.`);
+    }
   }
 
   /** True when `agy acp` advertised `promptCapabilities.image` at initialize. */
