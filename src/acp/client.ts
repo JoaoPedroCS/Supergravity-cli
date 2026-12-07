@@ -222,6 +222,7 @@ export class AcpClient {
   private readonly closedSessions = new Set<string>();
   /** Whether the running `agy acp` advertised `promptCapabilities.image`. */
   private imagePromptsSupported = false;
+  private readonly reloadingSessions = new Set<string>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
   private loggedOutMessage: string | null = null;
 
@@ -368,12 +369,24 @@ export class AcpClient {
     if (this.activeTurns.has(sessionId)) {
       throw new Error("Wait for the turn to finish before /reload");
     }
+    if (this.reloadingSessions.has(sessionId)) {
+      throw new Error("A reload is already running");
+    }
+    this.reloadingSessions.add(sessionId);
     this.closedSessions.delete(sessionId);
+    const snapshot = {
+      entries: session.entries,
+      activeTurn: session.activeTurn,
+      taskSteps: session.taskSteps,
+    };
     this.store.resetTranscript(sessionId);
     try {
       await this.loadSessionInternal(sessionId, session.cwd, { replay: "apply" });
     } catch (error) {
+      this.store.restoreTranscript(sessionId, snapshot);
       throw new Error(`${errorMessage(error)}. Try /reload again.`);
+    } finally {
+      this.reloadingSessions.delete(sessionId);
     }
   }
 
@@ -826,7 +839,15 @@ export class AcpClient {
     try {
       const response = await conn.agent.request<RawLoadSessionResponse>(
         methods.agent.session.load,
-        { sessionId, cwd, mcpServers: [], additionalDirectories },
+        {
+          sessionId,
+          cwd,
+          mcpServers: [],
+          ...(additionalDirectories.length > 0 &&
+          this.agentInfo.sessionCapabilities.additionalDirectories
+            ? { additionalDirectories }
+            : {}),
+        },
       );
 
       const current = this.store.getSession(sessionId) ?? existingBefore;

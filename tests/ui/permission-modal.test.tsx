@@ -171,3 +171,31 @@ describe("PermissionModal", () => {
     expect(instance.lastFrame() ?? "").toMatch(/▼ \d+ more lines/);
   });
 });
+
+describe("PermissionModal narrow width", () => {
+  it("renders exactly the rows the layout budget counts at 50 columns", async () => {
+    const { Box } = await import("ink");
+    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
+    const permission = makePermission({ rawInput: undefined });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 50, flexDirection: "column" },
+          React.createElement(PermissionModal, {
+            permission,
+            onSelect: vi.fn(),
+            onCancel: vi.fn(),
+          }),
+        ),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Run shell command");
+    expect(frame.split("\n").length).toBe(permissionModalRows(permission, 0, 3));
+    await act(async () => {
+      cleanup();
+    });
+  });
+});

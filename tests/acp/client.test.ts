@@ -1710,6 +1710,28 @@ describe("AcpClient.reloadSession", () => {
     await client.stop();
   });
 
+  it("restores the transcript when the reload's session/load fails", async () => {
+    const { store, client } = setup({ failLoadAfter: 0 });
+    await client.start();
+    await client.createSession("/ws");
+    await client.sendPrompt("sess-ext", "keep me");
+    const before = texts(store);
+    expect(before?.length).toBeGreaterThan(0);
+    await expect(client.reloadSession("sess-ext")).rejects.toThrow(/Try \/reload again/);
+    expect(texts(store)).toEqual(before);
+    await client.stop();
+  });
+
+  it("rejects a second /reload while one is in flight", async () => {
+    const { client } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    const first = client.reloadSession("sess-ext");
+    await expect(client.reloadSession("sess-ext")).rejects.toThrow("A reload is already running");
+    await first;
+    await client.stop();
+  });
+
   it("rejects for an unknown session", async () => {
     const { client } = setup();
     await client.start();
@@ -1888,6 +1910,17 @@ describe("AcpClient fork and addDirectory", () => {
     for (const load of loads) {
       expect(load.params.additionalDirectories).toEqual(["/a"]);
     }
+    await client.stop();
+  });
+
+  it("omits additionalDirectories from session/load unless agy advertised it", async () => {
+    const { client, requests } = setup({ caps: { loadSession: true, sessionCapabilities: { resume: {} } } });
+    await client.start();
+    await client.createSession("/ws");
+    await client.loadSession("src", "/ws");
+    const load = requests.find((r) => r.method === "session/load");
+    expect(load).toBeDefined();
+    expect("additionalDirectories" in load!.params).toBe(false);
     await client.stop();
   });
 

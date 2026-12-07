@@ -103,10 +103,12 @@ export function PermissionModal({
       paddingY={0}
     >
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Text bold color="yellow">
-          {permission.title ?? "Permission Required"}
-        </Text>
-        <Text dimColor>
+        <Box flexShrink={0}>
+          <Text bold color="yellow">
+            {permission.title ?? "Permission Required"}
+          </Text>
+        </Box>
+        <Text dimColor wrap="truncate-end">
           ↑/↓ Navigate · Enter Select · Esc Cancel{overflows ? " · PgUp/PgDn Scroll" : ""}
         </Text>
       </Box>

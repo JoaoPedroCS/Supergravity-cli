@@ -15,7 +15,7 @@ const DOCK_MIN_CHAT_ROWS = 3;
 const MIN_PERMISSION_DETAIL_ROWS = 3;
 
 /** Exact rows the permission modal renders for the given detail viewport. */
-function permissionModalRows(
+export function permissionModalRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   detailLineCount: number,
   detailViewportRows: number,

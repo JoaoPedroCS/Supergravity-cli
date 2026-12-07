@@ -377,6 +377,18 @@ export class SessionStore {
     this.commitSession(session, { ...session, entries: [], activeTurn: null, taskSteps: null });
   }
 
+  /** Put back a transcript captured before `resetTranscript` (failed `/reload`). */
+  restoreTranscript(
+    sessionId: string,
+    snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">,
+  ): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    this.commitSession(session, { ...session, ...snapshot });
+  }
+
   setActiveSession(id: string): void {
     if (!this.sessions.has(id) || this.activeSessionId === id) {
       return;
