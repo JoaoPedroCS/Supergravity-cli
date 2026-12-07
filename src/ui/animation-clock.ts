@@ -1,0 +1,128 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { resolveColorMode } from "./theme.js";
+
+export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
+
+/**
+ * Determine whether terminal animations should run for the given environment and TTY state.
+ */
+export function animationsEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  isTTY: boolean = Boolean(process.stdout.isTTY),
+): boolean {
+  if (!isTTY) {
+    return false;
+  }
+  return resolveColorMode(env) !== "none";
+}
+
+export interface AnimationClockOptions {
+  intervalMs?: number;
+  enabled?: boolean | (() => boolean);
+}
+
+/**
+ * Shared auto-stopping animation clock that runs a single interval only while subscribed and enabled.
+ */
+export class AnimationClock {
+  private readonly intervalMs: number;
+  private readonly enabled: boolean | (() => boolean);
+  private readonly listeners = new Set<() => void>();
+  private tick = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: AnimationClockOptions = {}) {
+    this.intervalMs = options.intervalMs ?? DEFAULT_ANIMATION_INTERVAL_MS;
+    this.enabled = options.enabled ?? true;
+  }
+
+  isEnabled(): boolean {
+    return typeof this.enabled === "function"
+      ? Boolean(this.enabled())
+      : Boolean(this.enabled);
+  }
+
+  getTick(): number {
+    return this.tick;
+  }
+
+  getSubscriberCount(): number {
+    return this.listeners.size;
+  }
+
+  isRunning(): boolean {
+    return this.timer !== null;
+  }
+
+  subscribe(listener: () => void): () => void {
+    let unsubscribed = false;
+    this.listeners.add(listener);
+    if (this.listeners.size === 1 && this.isEnabled()) {
+      this.start();
+    }
+
+    return () => {
+      if (unsubscribed) {
+        return;
+      }
+      unsubscribed = true;
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.stop();
+      }
+    };
+  }
+
+  private start(): void {
+    if (this.timer !== null) {
+      return;
+    }
+    this.timer = setInterval(() => {
+      this.tick += 1;
+      for (const listener of this.listeners) {
+        listener();
+      }
+    }, this.intervalMs);
+    this.timer.unref?.();
+  }
+
+  private stop(): void {
+    if (this.timer === null) {
+      return;
+    }
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
+export const sharedAnimationClock = new AnimationClock({
+  enabled: () => animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
+});
+
+/**
+ * Subscribe to the animation clock only while `active` and `clock.isEnabled()`.
+ * Returns `0` when inactive or disabled.
+ */
+export function useAnimationTick(
+  active: boolean,
+  clock: AnimationClock = sharedAnimationClock,
+): number {
+  const shouldSubscribe = active && clock.isEnabled();
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!shouldSubscribe) {
+        return () => {};
+      }
+      return clock.subscribe(onStoreChange);
+    },
+    [clock, shouldSubscribe],
+  );
+
+  const getSnapshot = useCallback(
+    () => (shouldSubscribe ? clock.getTick() : 0),
+    [clock, shouldSubscribe],
+  );
+
+  return useSyncExternalStore(subscribe, getSnapshot, () => 0);
+}
