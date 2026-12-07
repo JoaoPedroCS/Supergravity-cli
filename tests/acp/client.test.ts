@@ -1727,7 +1727,7 @@ describe("AcpClient fork and addDirectory", () => {
   };
 
   function setup(
-    opts: { caps?: Record<string, unknown>; failResume?: boolean; metaFile?: string } = {},
+    opts: { caps?: Record<string, unknown>; failResume?: boolean; metaFile?: string; holdPrompt?: boolean } = {},
   ) {
     const children: FakeChildProcess[] = [];
     const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -1740,6 +1740,8 @@ describe("AcpClient fork and addDirectory", () => {
           child.respond(msg.id, { protocolVersion: 1, agentCapabilities: caps });
         } else if (msg.method === "session/new") {
           child.respond(msg.id, { sessionId: "src" });
+        } else if (msg.method === "session/prompt") {
+          if (!opts.holdPrompt) child.respond(msg.id, { stopReason: "end_turn" });
         } else if (msg.method === "session/fork") {
           child.respond(msg.id, { sessionId: "forked" });
         } else if (msg.method === "session/load") {
@@ -1868,5 +1870,32 @@ describe("AcpClient fork and addDirectory", () => {
     expect(load?.params.additionalDirectories).toEqual(["/a"]);
     expect(second.store.getSession("src")?.additionalDirectories).toEqual(["/a"]);
     await second.client.stop();
+  });
+
+  it("fork sends the source's directories and persists them for the new id", async () => {
+    const { store, client, requests, metaFile } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    await client.addDirectory("src", "/a");
+    await client.forkSession("src");
+    const fork = requests.find((r) => r.method === "session/fork");
+    expect(fork?.params.additionalDirectories).toEqual(["/a"]);
+    expect(store.getSession("forked")?.additionalDirectories).toEqual(["/a"]);
+    expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).forked.additionalDirectories).toEqual(["/a"]);
+    await client.stop();
+  });
+
+  it("fork and addDirectory are rejected while a turn is in flight", async () => {
+    const { store, client, requests } = setup({ holdPrompt: true });
+    await client.start();
+    await client.createSession("/ws");
+    void client.sendPrompt("src", "long").catch(() => {});
+    await vi.waitFor(() => expect(store.getSession("src")?.activeTurn).not.toBeNull());
+    await expect(client.forkSession("src")).rejects.toThrow("Wait for the turn to finish before /fork");
+    await expect(client.addDirectory("src", "/a")).rejects.toThrow(
+      "Wait for the turn to finish before /add-dir",
+    );
+    expect(requests.some((r) => r.method === "session/fork" || r.method === "session/resume")).toBe(false);
+    await client.stop();
   });
 });

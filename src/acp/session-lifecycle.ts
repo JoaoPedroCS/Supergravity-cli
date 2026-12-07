@@ -27,15 +27,19 @@ export async function forkSessionLifecycle(args: {
   store: SessionStore;
   info: AgentInfo;
   sourceId: string;
+  turnActive: boolean;
   loadApply: (newId: string, cwd: string) => Promise<void>;
 }): Promise<string> {
-  const { conn, store, info, sourceId, loadApply } = args;
+  const { conn, store, info, sourceId, turnActive, loadApply } = args;
   if (!info.sessionCapabilities.fork) {
     throw new Error(FORK_UNSUPPORTED_MESSAGE);
   }
   const source = store.getSession(sourceId);
   if (!source) {
     throw new Error("No active session");
+  }
+  if (turnActive) {
+    throw new Error("Wait for the turn to finish before /fork");
   }
   const dirs = storedDirectories(store, sourceId);
   const response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.fork, {
@@ -69,14 +73,18 @@ export async function addDirectoryLifecycle(args: {
   info: AgentInfo;
   sessionId: string;
   absPath: string;
+  turnActive: boolean;
 }): Promise<void> {
-  const { conn, store, info, sessionId, absPath } = args;
+  const { conn, store, info, sessionId, absPath, turnActive } = args;
   if (!info.sessionCapabilities.resume || !info.sessionCapabilities.additionalDirectories) {
     throw new Error(ADD_DIR_UNSUPPORTED_MESSAGE);
   }
   const session = store.getSession(sessionId);
   if (!session) {
     throw new Error("No active session");
+  }
+  if (turnActive) {
+    throw new Error("Wait for the turn to finish before /add-dir");
   }
   const current = storedDirectories(store, sessionId);
   if (current.includes(absPath)) {

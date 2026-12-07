@@ -30,7 +30,6 @@ import {
   storedDirectories,
   type ListedSession,
 } from "./session-lifecycle.js";
-
 export type { ListedSession };
 import {
   appendTail,
@@ -378,12 +377,12 @@ export class AcpClient {
   /** `/fork`: copy a session into a new one; returns the new session id. Sends no prompt. */
   async forkSession(sessionId: string): Promise<string> {
     await this.waitForRecovery();
-    this.closedSessions.delete(sessionId);
     return forkSessionLifecycle({
       conn: this.requireConnection(),
       store: this.store,
       info: this.agentInfo,
       sourceId: sessionId,
+      turnActive: this.activeTurns.has(sessionId),
       loadApply: (newId, cwd) => this.loadSessionInternal(newId, cwd, { replay: "apply" }),
     });
   }
@@ -391,12 +390,13 @@ export class AcpClient {
   /** `/add-dir`: attach another folder to an open session via `session/resume`. */
   async addDirectory(sessionId: string, absPath: string): Promise<void> {
     await this.waitForRecovery();
-    await addDirectoryLifecycle({
+    return addDirectoryLifecycle({
       conn: this.requireConnection(),
       store: this.store,
       info: this.agentInfo,
       sessionId,
       absPath,
+      turnActive: this.activeTurns.has(sessionId),
     });
   }
 

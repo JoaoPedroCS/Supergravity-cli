@@ -4287,6 +4287,25 @@ describe("App /reload", () => {
       expect(client.addDirectory).toHaveBeenCalledWith("s-1", os.homedir());
     });
 
+    it("shows a banner and keeps state when addDirectory rejects", async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession({ cwd: tmp }));
+      store.setActiveSession("s-1");
+      const client = makeMockClient({
+        addDirectory: vi.fn(async () => {
+          throw new Error("resume boom");
+        }),
+      });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(App, { store, client, workspaceRoot: tmp }));
+      });
+      await typeSlash(instance, "/add-dir sub");
+      expect(client.addDirectory).toHaveBeenCalledWith("s-1", sub);
+      expect(instance.lastFrame() ?? "").toContain("resume boom");
+      expect(store.getSession("s-1")?.additionalDirectories ?? []).toEqual([]);
+    });
+
     it("ignores duplicates with an Already added notice", async () => {
       const { client, instance } = await mountAddDir({ additionalDirectories: [sub] });
       await typeSlash(instance, "/add-dir sub");
