@@ -5,6 +5,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
@@ -35,6 +36,10 @@ export interface SessionsOverlayProps {
   rows: number;
   focus?: "open" | "resume";
   resumeFilter?: string;
+  agyVersion?: string | undefined;
+  accountTier?: AccountTier | null;
+  modelId?: string | undefined;
+  effort?: string | undefined;
   quotaState?: QuotaViewState | null;
   /** In-memory model/effort defaults applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
@@ -61,6 +66,10 @@ export function SessionsOverlay({
   rows,
   focus = "open",
   resumeFilter,
+  agyVersion,
+  accountTier,
+  modelId,
+  effort,
   quotaState,
   newSessionDefaults = null,
   onChangeNewSessionDefaults,
@@ -266,6 +275,11 @@ export function SessionsOverlay({
       mouseEnabled={mouseEnabled}
       columns={columns}
       rows={rows}
+      workspaceRoot={workspaceRoot}
+      agyVersion={agyVersion}
+      accountTier={accountTier ?? null}
+      modelId={modelId ?? templateSource?.modelId ?? newSessionDefaults?.modelId ?? ""}
+      effort={effort ?? templateSource?.thoughtLevel ?? newSessionDefaults?.effort}
       quotaState={quotaState ?? null}
       draft={agentsDraft.draft}
       draftHint={agentsDraft.hint}

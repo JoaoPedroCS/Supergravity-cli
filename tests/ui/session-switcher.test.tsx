@@ -5,7 +5,14 @@ import type { BadgeSummary } from "../../src/types/acp.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AcpClientLike } from "../../src/ui/App.js";
 import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
-import { SessionSwitcher, groupAgentBadges } from "../../src/ui/SessionSwitcher.js";
+import {
+  AGENTS_HEADER_ROWS,
+  SessionSwitcher,
+  formatAgentsSessionCounts,
+  groupAgentBadges,
+} from "../../src/ui/SessionSwitcher.js";
+import { formatQuotaSummaryLine } from "../../src/ui/quota-format.js";
+import type { QuotaViewState } from "../../src/acp/quota.js";
 
 function makeBadges(): BadgeSummary[] {
   return [
@@ -684,6 +691,166 @@ describe("SessionSwitcher", () => {
         });
         await new Promise((r) => setTimeout(r, 60));
       }
+    });
+  });
+
+  describe("Agents header bar", () => {
+    const sampleQuotaState: QuotaViewState = {
+      enabled: true,
+      loading: false,
+      error: null,
+      snapshot: {
+        fetchedAt: Date.now(),
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [
+              {
+                id: "gemini-5h",
+                window: "5h",
+                usedPercent: 25,
+                remainingFraction: 0.75,
+                usedFraction: 0.25,
+                resetTime: null,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    it("formats session counts concisely", () => {
+      const badges = makeBadges();
+      // s-working (Working), s-approval (Needs Approval), s-input (Needs Input),
+      // s-idle (Idle), s-interrupted (Interrupted), s-error (Error)
+      expect(formatAgentsSessionCounts(badges)).toBe(
+        "6 sessions · 1 working · 3 needs input",
+      );
+      expect(formatAgentsSessionCounts(badges.slice(0, 1))).toBe(
+        "1 session · 1 working",
+      );
+      expect(formatAgentsSessionCounts([])).toBe("0 sessions");
+    });
+
+    it("renders header bar with Normal model tile, title, workspace, agyVersion + accountTier, counts, and quota", async () => {
+      expect(AGENTS_HEADER_ROWS).toBe(5);
+      const badges = [makeBadges()[0]!, makeBadges()[2]!, makeBadges()[3]!];
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges,
+            activeSessionId: "s-working",
+            workspaceRoot: "/home/dev/project",
+            agyVersion: "1.5.22",
+            accountTier: { name: "Google AI Pro" },
+            modelId: "gemini-4-neon",
+            quotaState: sampleQuotaState,
+            columns: 100,
+            rows: 24,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Neon");
+      expect(frame).toContain("Ne");
+      expect(frame).toContain("Supergravity");
+      expect(frame).toContain("Agents");
+      expect(frame).toContain("/home/dev/project");
+      expect(frame).toContain("1.5.22");
+      expect(frame).toContain("Google AI Pro");
+      expect(frame).toContain("3 sessions · 1 working · 1 needs input");
+      const expectedQuota = formatQuotaSummaryLine(sampleQuotaState);
+      expect(expectedQuota).not.toBeNull();
+      expect(frame).toContain(expectedQuota!.text);
+    });
+
+    it("hides the Normal model tile on narrow terminals (columns: 45) and truncates without wrapping", async () => {
+      const badges = makeBadges().slice(0, 2);
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges,
+            activeSessionId: "s-working",
+            workspaceRoot: "/very/long/workspace/path/for/narrow/terminal",
+            agyVersion: "1.5.22",
+            accountTier: { name: "Google AI Pro" },
+            modelId: "gemini-4-neon",
+            quotaState: sampleQuotaState,
+            columns: 45,
+            rows: 20,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).not.toContain("Neon");
+      const lines = frame.split("\n");
+      expect(lines.length).toBeLessThanOrEqual(20);
+      expect(frame).toContain("Type a prompt");
+      expect(frame).toContain("Esc back");
+    });
+
+    it("renders no floating genie above the list and keeps selected row and footer visible at 14 rows", async () => {
+      const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
+        sessionId: `s-${i}`,
+        title: `Session number ${i}`,
+        cwd: "/repo",
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+      }));
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: many,
+            activeSessionId: "s-0",
+            modelId: "gemini-4-neon",
+            columns: 100,
+            rows: 14,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      for (let i = 0; i < 9; i++) {
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+      }
+
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("› Session number 9");
+      expect(frame).toContain("↑/↓ navigate");
+      expect(frame.split("\n").length).toBeLessThanOrEqual(14);
+      // No floating genie eyes/turban blocks above the header
+      expect(frame).not.toContain("▀");
     });
   });
 

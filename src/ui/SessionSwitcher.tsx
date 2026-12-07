@@ -1,15 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
-import {
-  Mascot,
-  MASCOT_MIN_COLUMNS,
-  type MascotVariant,
-} from "../mascot/Mascot.js";
-import {
-  MASCOT_FULL_ROWS,
-  MASCOT_SMALL_ROWS,
-} from "../mascot/sprites.generated.js";
+import type { AccountTier } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
+import { ModelArt } from "../mascot/ModelArt.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
@@ -33,6 +26,16 @@ export interface SessionSwitcherProps {
   columns?: number;
   /** Optional terminal rows override (defaults to `useWindowSize().rows`). */
   rows?: number;
+  /** Workspace root path displayed in the Agents header bar. */
+  workspaceRoot?: string;
+  /** Connected agy CLI version displayed in the Agents header bar. */
+  agyVersion?: string;
+  /** Connected account plan tier displayed in the Agents header bar. */
+  accountTier?: AccountTier | null;
+  /** Active or default model ID used for the Normal model tile. */
+  modelId?: string;
+  /** Active or default effort level used for the Normal model tile. */
+  effort?: string;
   /** Existing quota state only; the Agents view never starts a probe. */
   quotaState?: QuotaViewState | null;
   /** Per-session checklist progress (`done/total`), rendered after the badge. */
@@ -62,8 +65,6 @@ export interface SessionSwitcherProps {
   onSelectedKeyChange?: (key: string) => void;
   onClose: () => void;
 }
-
-export type HomeMascotVariant = MascotVariant | "none";
 
 export type AgentGroupKey = "needsInput" | "working" | "idle";
 
@@ -98,45 +99,34 @@ export function groupAgentBadges(
   })).filter((g) => g.badges.length > 0);
 }
 
-const MIN_HOME_LIST_ROWS = 8;
+/** Agents header bar height (3 content rows + top/bottom border). */
+export const AGENTS_HEADER_ROWS = 5;
+const AGENTS_TILE_MIN_COLUMNS = 56;
 const HOME_BORDER_ROWS = 2;
-const HOME_MASCOT_GAP_ROWS = 1;
-const HOME_FOOTER_ROWS = 2;
-const HOME_CHROME_ROWS =
-  HOME_BORDER_ROWS + HOME_MASCOT_GAP_ROWS + HOME_FOOTER_ROWS;
 
-/**
- * Choose the mascot for the Agents view. With no open sessions the large genie
- * is allowed when it fits; with open sessions only the small genie is, so the
- * list keeps its room.
- */
-export function selectAgentsMascotVariant({
-  columns,
-  rows,
-  openCount,
-  listRows,
-}: {
-  columns: number;
-  rows: number;
-  openCount: number;
-  listRows: number;
-}): HomeMascotVariant {
-  if (columns < MASCOT_MIN_COLUMNS) {
-    return "none";
+/** Format a concise summary of open sessions (e.g. `"3 sessions · 1 working · 1 needs input"`). */
+export function formatAgentsSessionCounts(
+  badges: readonly BadgeSummary[],
+): string {
+  const total = badges.length;
+  const parts = [`${total} ${total === 1 ? "session" : "sessions"}`];
+  let working = 0;
+  let needsInput = 0;
+  for (const badge of badges) {
+    const group = BADGE_GROUP[badge.badge];
+    if (group === "working") {
+      working++;
+    } else if (group === "needsInput") {
+      needsInput++;
+    }
   }
-  if (openCount > 0) {
-    return rows >= MASCOT_SMALL_ROWS + HOME_CHROME_ROWS + MIN_HOME_LIST_ROWS
-      ? "small"
-      : "none";
+  if (working > 0) {
+    parts.push(`${working} working`);
   }
-  const needed = HOME_CHROME_ROWS + Math.max(MIN_HOME_LIST_ROWS, listRows);
-  if (rows >= needed + MASCOT_FULL_ROWS) {
-    return "full";
+  if (needsInput > 0) {
+    parts.push(`${needsInput} needs input`);
   }
-  if (rows >= needed + MASCOT_SMALL_ROWS) {
-    return "small";
-  }
-  return "none";
+  return parts.join(" · ");
 }
 
 type ListLine =
@@ -158,7 +148,6 @@ const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
 };
 
 const REMOVE_CONFIRM_MS = 2000;
-const TITLE_ROWS = 1;
 const FOOTER_BLOCK_ROWS = 2;
 const PROMPT_ROW_PLACEHOLDER =
   "Type a prompt and press Enter to start a new session";
@@ -179,6 +168,11 @@ export function SessionSwitcher({
   mouseEnabled,
   columns,
   rows,
+  workspaceRoot,
+  agyVersion,
+  accountTier,
+  modelId = "",
+  effort,
   quotaState,
   stepProgress,
   draft,
@@ -374,29 +368,24 @@ export function SessionSwitcher({
   }, [groups, pendingRemoveSessionId, hasDefaultsRow]);
 
   const quotaLine = formatQuotaSummaryLine(quotaState);
-  const quotaRows = quotaLine ? 1 : 0;
   const promptRows = 1 + (draftHint ? 1 : 0);
-  const mascotVariant = selectAgentsMascotVariant({
-    columns: effectiveColumns,
-    rows: effectiveRows,
-    openCount: badges.length,
-    listRows: lines.length + TITLE_ROWS + quotaRows,
-  });
-  const mascotRows =
-    mascotVariant === "none"
-      ? 0
-      : (mascotVariant === "full" ? MASCOT_FULL_ROWS : MASCOT_SMALL_ROWS) +
-        HOME_MASCOT_GAP_ROWS;
   const listBudget = Math.max(
     1,
     effectiveRows -
       HOME_BORDER_ROWS -
-      mascotRows -
-      TITLE_ROWS -
-      quotaRows -
+      AGENTS_HEADER_ROWS -
       promptRows -
       FOOTER_BLOCK_ROWS,
   );
+  const showTile = effectiveColumns >= AGENTS_TILE_MIN_COLUMNS;
+  const tierName = accountTier?.name?.replace(/\s+/g, " ").trim();
+  const versionTierText = [
+    agyVersion ? `agy ${agyVersion}` : null,
+    tierName || null,
+  ]
+    .filter((p): p is string => Boolean(p))
+    .join(" · ");
+  const sessionCountsText = formatAgentsSessionCounts(badges);
 
   const selectedLine = lines.findIndex((line) =>
     line.kind === "new"
@@ -424,20 +413,62 @@ export function SessionSwitcher({
       borderColor={accent}
       paddingX={1}
     >
-      {mascotVariant !== "none" ? (
-        <Box
-          flexDirection="column"
-          alignItems="center"
-          flexShrink={0}
-          marginBottom={1}
-        >
-          <Mascot
+      <Box
+        flexDirection="row"
+        flexShrink={0}
+        height={AGENTS_HEADER_ROWS}
+        borderStyle="round"
+        borderColor="gray"
+        paddingX={1}
+        gap={2}
+      >
+        {showTile ? (
+          <ModelArt
+            modelId={modelId}
+            effort={effort}
             state={mascotState}
-            variant={mascotVariant}
+            size="normal"
             mouseEnabled={mouseEnabled}
           />
+        ) : null}
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          <Box
+            flexDirection="row"
+            justifyContent="space-between"
+            gap={1}
+            flexShrink={0}
+          >
+            <Box flexShrink={1}>
+              <Text wrap="truncate">
+                <Text bold color={accent}>
+                  Supergravity
+                </Text>
+                <Text dimColor> · Agents</Text>
+                {workspaceRoot ? (
+                  <Text dimColor>{` · ${workspaceRoot}`}</Text>
+                ) : null}
+              </Text>
+            </Box>
+            {versionTierText ? (
+              <Box flexShrink={0}>
+                <Text dimColor wrap="truncate">
+                  {versionTierText}
+                </Text>
+              </Box>
+            ) : null}
+          </Box>
+          <Text wrap="truncate">{sessionCountsText}</Text>
+          {quotaLine ? (
+            <Text
+              wrap="truncate"
+              color={quotaLine.color}
+              dimColor={quotaLine.dim}
+            >
+              {quotaLine.text}
+            </Text>
+          ) : null}
         </Box>
-      ) : null}
+      </Box>
 
       <Box
         flexDirection="column"
@@ -446,18 +477,6 @@ export function SessionSwitcher({
         minHeight={0}
         overflow="hidden"
       >
-        <Text bold color={accent}>
-          Sessions
-        </Text>
-        {quotaLine ? (
-          <Text
-            wrap="truncate"
-            color={quotaLine.color}
-            dimColor={quotaLine.dim}
-          >
-            {quotaLine.text}
-          </Text>
-        ) : null}
 
         {visible.map((line, idx) => {
           switch (line.kind) {

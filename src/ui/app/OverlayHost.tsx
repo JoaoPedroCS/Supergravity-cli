@@ -124,6 +124,10 @@ export function OverlayHost({
           rows={sessionsRows}
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
+          agyVersion={agyVersion}
+          accountTier={store.getAccountTier()}
+          modelId={session?.modelId ?? newSessionDefaults?.modelId}
+          effort={session?.thoughtLevel ?? newSessionDefaults?.effort}
           quotaState={quotaState}
           newSessionDefaults={newSessionDefaults}
           onChangeNewSessionDefaults={handlers.onChangeNewSessionDefaults}
