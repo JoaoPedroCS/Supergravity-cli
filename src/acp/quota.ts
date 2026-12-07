@@ -338,6 +338,7 @@ export class QuotaManager {
       this.update({ enabled: false, loading: false });
       return;
     }
+    this.lastAttemptAt = null;
     this.update({ enabled: true });
     this.start();
   }

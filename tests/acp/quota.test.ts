@@ -340,6 +340,18 @@ describe("QuotaManager", () => {
     expect(probe).toHaveBeenCalledTimes(1);
   });
 
+  it("setEnabled(true) right after turning quota off probes again at once", async () => {
+    const m = make();
+    m.start();
+    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await vi.advanceTimersByTimeAsync(0);
+    m.setEnabled(false);
+    clock += 10_000;
+    m.setEnabled(true);
+    expect(probe).toHaveBeenCalledTimes(2);
+    m.dispose();
+  });
+
   it("dispose() aborts in-flight probes", async () => {
     const m = make();
     m.start();
