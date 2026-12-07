@@ -41,14 +41,6 @@ export function resolveStatsPath(
   return path.join(resolveStateDir(env, homeDir), "stats.jsonl");
 }
 
-/** `<stateDir>/stats.json`: pre-jsonl stats file, imported once and never modified. */
-export function resolveLegacyStatsPath(
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string {
-  return path.join(resolveStateDir(env, homeDir), "stats.json");
-}
-
 /** Pre-rename state directory: `<stateHome>/anti-friction`. */
 export function resolveLegacyStateDir(
   env: NodeJS.ProcessEnv = process.env,

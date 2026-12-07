@@ -6,7 +6,6 @@ import {
   migrateLegacyStateDir,
   resolveLegacyStateDir,
   resolveStateDir,
-  resolveLegacyStatsPath,
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
 
@@ -26,9 +25,6 @@ describe("state-dir", () => {
     expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/anti-friction");
     expect(resolveStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
       path.join("/x/state", "supergravity", "stats.jsonl"),
-    );
-    expect(resolveLegacyStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
-      path.join("/x/state", "supergravity", "stats.json"),
     );
   });
 

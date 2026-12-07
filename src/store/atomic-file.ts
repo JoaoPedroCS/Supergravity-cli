@@ -36,12 +36,3 @@ export function writeFileAtomic(filePath: string, data: string): void {
     throw error;
   }
 }
-
-/** Parsed JSON, or `undefined` when the file is missing, unreadable or not JSON. */
-export function readJsonFile(filePath: string): unknown | undefined {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return undefined;
-  }
-}

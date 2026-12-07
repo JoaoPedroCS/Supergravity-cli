@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readJsonFile, writeFileAtomic } from "../../src/store/atomic-file.js";
+import { writeFileAtomic } from "../../src/store/atomic-file.js";
 
 let root: string;
 beforeEach(() => {
@@ -37,20 +37,3 @@ describe("writeFileAtomic", () => {
   });
 });
 
-describe("readJsonFile", () => {
-  it("returns undefined for missing, empty and malformed files", () => {
-    expect(readJsonFile(path.join(root, "missing.json"))).toBeUndefined();
-    const empty = path.join(root, "empty.json");
-    fs.writeFileSync(empty, "");
-    expect(readJsonFile(empty)).toBeUndefined();
-    const bad = path.join(root, "bad.json");
-    fs.writeFileSync(bad, "{");
-    expect(readJsonFile(bad)).toBeUndefined();
-  });
-
-  it("parses valid JSON", () => {
-    const file = path.join(root, "ok.json");
-    fs.writeFileSync(file, '{"a":1}');
-    expect(readJsonFile(file)).toEqual({ a: 1 });
-  });
-});
