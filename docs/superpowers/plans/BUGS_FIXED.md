@@ -111,3 +111,9 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 | T4 | Added 4-tab Esc-closable `<SettingsModal />` (`Status`, searchable `Config`, `Usage` with `r` refresh, `Stats` with `t` range cycling) for `/config`, `/usage`, and `/quota`, plus `stickyHeader` (`pinned` vs `scroll with chat`) layout in `App.tsx`/`ChatStream.tsx`; follow-up fix prevented narrow heatmap wrapping, synced decoupled quota toggle, and deduplicated Config layout | `f26aa33`, `5581cbc` |
 | T5 | Added local `[system]` completion notice (`Conversation compacted · context X% → Y%`) after forwarded `/compact` turns end with `end_turn`, and added `/compact` to `Welcome.tsx` and `StatusLine.tsx` hints | `9de0b26` |
 | T6 | Grouped Orchestrator presets (`Neon`, `Carbon`, `Argon`) under a single `Orchestrator` entry in `<ModelPicker />` opening a preset sub-view with verified read-only Planner/Executor breakdown (`Carbon`: `Gemini 4 Carbon (High)` + `Gemini 4 Hydrogen (High)`; `Neon`/`Argon`: `preset` effort) and mid-session confirmation | `278be15` |
+
+## Refactor R — behavior fixes found while restructuring (`1841624`, `4f76e33`)
+| # | Bug / change | Commit |
+|---|---|---|
+| R4 | Auto-compact display mismatch: the UI used the live `config.json` value while agy used the value from launch, so Ctx %, `/context` and `/usage` could disagree with agy. The override is now parsed once at launch and every percentage uses the launch-time window; the Settings Config row shows `Applies on next launch` when the saved value differs | `1841624` |
+| R5 | Stats lost-update race: two processes rewriting `stats.json` at once lost turns. Stats are now append-only `stats.jsonl` (`0o600` file, `0o700` dir, one JSON record per line, malformed/truncated lines skipped); the legacy `stats.json` is imported once on first load and left untouched | `4f76e33` |

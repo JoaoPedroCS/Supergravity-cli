@@ -28,7 +28,7 @@
   - Never send `_meta.antigravity.systemPrompt` or any `systemPrompt` field, and never advertise `session.cursors`.
 - **agy subcommands:**
   - Only `agy usage --json` (quota, unchanged) and `agy remote-control start|status|stop`.
-  - Both go through `runAgyCommand` with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`, a 30 s timeout, a 64 KiB output cap with `onOverflow: "fail"` (the quota keeps its 1 MiB cap) and one in-flight call per subcommand.
+  - Both go through `runAgyCommand` with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`, `timeoutMs: 30_000`, `output: { maxBytes: 64 KiB, onOverflow: "fail" }` (the quota keeps its 1 MiB cap) and one in-flight call per subcommand.
 - **Quota:** the Agents view reads only the existing `QuotaManager` state and never starts an extra probe. Always display `% used`.
 - **No prompt overhead:**
   - Prompts are sent unchanged with `client.sendPrompt`.
@@ -71,7 +71,7 @@
 ### Task 1: Keep the draft when sending fails *(BUGS_OPEN.md #1)*
 
 **Files:**
-- Modify: `src/ui/PromptInput.tsx`, `src/ui/App.tsx` (send path, after R9 in `App` or `src/ui/app/`)
+- Modify: `src/ui/PromptInput.tsx`, `src/ui/App.tsx` (send path: `sendPrompt` is called in `App.tsx`; `ask_question` answers go through `src/ui/app/use-session-actions.ts`)
 - Test: `tests/ui/prompt-images.test.tsx`, `tests/ui/app-integration.test.tsx`
 
 **Interfaces:**
@@ -280,7 +280,7 @@
 ### Task 7: `/reload` and external-turn sync *(ROADMAP §6.1, was 8.6)*
 
 **Files:**
-- Modify: `src/acp/client.ts` (or the session module split out in R11), `src/store/session-store.ts`, `src/ui/app/slash-dispatch.ts`, `src/ui/slash-commands.ts` (help text), `src/ui/ResumePicker.tsx`
+- Modify: `src/acp/client.ts`, `src/store/session-store.ts`, `src/ui/app/slash-dispatch.ts`, `src/ui/slash-commands.ts` (help text), `src/ui/ResumePicker.tsx`
 - Create: `tests/fixtures/acp/load-after-external-turn.json`
 - Test: `tests/acp/client.test.ts`, `tests/store/session-store.test.ts`, `tests/ui/app-integration.test.tsx`
 
@@ -561,7 +561,7 @@
 
 **Files:**
 - Create: `src/ui/file-icons.ts`
-- Modify: `src/store/local-config.ts` (field table from R4), `src/ui/settings/ConfigTab.tsx`, `src/ui/ChatStream.tsx`, `src/ui/app/slash-dispatch.ts`, `src/ui/slash-commands.ts`
+- Modify: `src/store/local-config.ts` (the `FIELDS` table from R4: add one entry with its default and parser, plus a `setX` method that calls `update`), `src/ui/settings/ConfigTab.tsx`, `src/ui/ChatStream.tsx`, `src/ui/app/slash-dispatch.ts`, `src/ui/slash-commands.ts`
 - Test: `tests/ui/file-icons.test.ts` (create), `tests/store/local-config.test.ts`, `tests/ui/chat-stream.test.tsx`, `tests/ui/app-integration.test.tsx`
 
 **Interfaces:**

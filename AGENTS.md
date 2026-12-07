@@ -25,23 +25,37 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - **`src/acp/`:**
   - `client.ts`: `AcpClient` (parallel turns, crash recovery, shutdown, image capability).
   - `quota.ts`: `QuotaManager`, runs `agy usage --json`.
+  - `session-config.ts`: the single ACP session-config parser.
+  - `usage.ts`: single usage normalization.
+  - `agy-command.ts`: bounded `runAgyCommand`.
+  - `agy-process.ts`: agy child-process spawn/lifecycle.
+  - `startup-errors.ts`: shared startup error mapping.
   - `debug-log.ts`, `workspace.ts`.
 - **`src/store/`:**
   - `session-store.ts`: external store, turn timeline, badges.
   - `local-session-meta.ts`: `sessions.json`.
   - `session-title.ts`.
+  - `session-updates.ts`: `SESSION_UPDATE_HANDLERS` table.
+  - `ask-question.ts`: shared `ask_question` helpers.
+  - `atomic-file.ts`: atomic `0o600` file writes.
   - `state-dir.ts`: `supergravity/` state dir, one-time migration from `anti-friction/`.
   - `local-config.ts`: `config.json` (`quotaEnabled`, `defaultEffort`, `stickyHeader`, `autoCompactOverride`).
   - `auto-compact.ts`: parsing and window resolution for `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - `local-stats.ts`: policy-safe append-only `stats.jsonl` store and measured effort multiplier.
 - **`src/ui/`:**
-  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, layout/Ctrl+C/quota/config/session-action hooks) and `PromptInput.tsx` (editing, slash menu, image chips).
-  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx`.
+  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, layout/Ctrl+C/quota hooks, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`) and `PromptInput.tsx` (editing, slash menu, image chips).
+  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx` (tab shell) with `settings/` (`StatusTab.tsx`, `ConfigTab.tsx`, `UsageTab.tsx`, `StatsTab.tsx`, `heatmap.ts`, `outer-layout.ts`, `use-config-tab.ts`).
   - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
   - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.
-  - `effort-catalog.ts`, `slash-commands.ts`, `slash-menu-layout.ts`, `terminal.ts`.
+  - `fit-layout.ts` (shared `fitLayout`), `token-format.ts`, `effort-catalog.ts`, `slash-commands.ts`, `slash-menu-layout.ts`, `terminal.ts`.
+- **`src/domain/models.ts`:** model and effort domain rules.
+- **`src/util/`:** `guards.ts`, `semver.ts` shared helpers.
 - **`src/input/`:** `clipboard.ts` (wl-paste/xclip), `image-path.ts` (pasted paths).
 - **`src/mascot/`:** `Mascot.tsx` and the generated sprites.
+
+## Layering
+- `ui → store/acp → domain/util`: lower layers never import from `ui`, and `domain/util` import nothing above them.
+- Every `src` file stays under 1000 lines (largest now: `ModelPicker.tsx`, `client.ts`).
 
 ## Invariants (never break)
 - **No added capabilities:** `clientCapabilities: {}`.

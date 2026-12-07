@@ -11,7 +11,7 @@ Single source of truth for upcoming work, reconciling the previous `Next_Improve
   - Account quota uses **only** the first-party `agy usage --json` subcommand (agy 1.5.22+) with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`, 30 s timeout, 1 MiB cap, single in-flight probe, 5-min background / 1-min post-turn cadence, and `/quota off` opt-out.
   - Remote control uses **only** the first-party `agy remote-control` subcommand (`start`, `status`, `stop`) with `AGY_CLI_DISABLE_AUTO_UPDATE=true` — never reading agy tokens, daemon state files, or `~/.gemini/antigravity*`.
   - **Never** read agy OAuth tokens, OS keyring entries, or `~/.gemini/antigravity*` internal conversation/credential files. (`#57` remains permanently excluded.)
-  - **Stats tab** records Supergravity's own turn/token/model activity locally in `$XDG_STATE_HOME/supergravity/stats.json` (mode `0o600`, atomic write) from ACP responses — never reading agy's private files.
+  - **Stats tab** records Supergravity's own turn/token/model activity locally in `$XDG_STATE_HOME/supergravity/stats.jsonl` (mode `0o600`, append-only) from ACP responses — never reading agy's private files.
   - **`/context` breakdown** displays only real figures exposed by agy via ACP or documented CLI output; never invents categories or reads agy internal files.
 - **Quota direction:** Always display **% used** (`100 - remaining%`), including in the StatusLine ring and the Usage tab.
 - **CLI binaries:** Keep `sgy` (primary) and `supergravity-cli` (long alias) to avoid clashing with the unrelated `supergravity` npm package.
@@ -34,15 +34,24 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-4--speed-clean-st
 
 ### Batch 5A — `/effort`, Model Picker & Overflow Fix
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5a--effort-model-picker--overflow-fix-67bfa53f740b92):
-- **5.1 `/effort` alias & horizontal effort picker:** `/effort` and `/thought` open `<EffortPicker />` with shared painted `<EffortBar />` (`←`/`→`, Claude palette vs. Gemini blue-to-gold), model-aware supported levels, sourced Gemini/Claude descriptions with default markers, fixed-effort Orchestrator guidance pointing to `/model`, session-only `Enter` apply, and explicit `s` save of `defaultEffort` to `config.json` (applied at startup when supported by the initial session's model). *(Note: measured per-level token multipliers from `stats.json` remain deferred to Batch 5B's Stats work in 5.4.)*
+- **5.1 `/effort` alias & horizontal effort picker:** `/effort` and `/thought` open `<EffortPicker />` with shared painted `<EffortBar />` (`←`/`→`, Claude palette vs. Gemini blue-to-gold), model-aware supported levels, sourced Gemini/Claude descriptions with default markers, fixed-effort Orchestrator guidance pointing to `/model`, session-only `Enter` apply, and explicit `s` save of `defaultEffort` to `config.json` (applied at startup when supported by the initial session's model). *(Note: measured per-level token multipliers from `stats.jsonl` remain deferred to Batch 5B's Stats work in 5.4.)*
 - **5.2 Windowed `/model` picker, inline effort & mid-session guard:** `<ModelPicker />` renders a height-aware windowed model list (`↑`/`↓`, condensed chrome on 12–16 row terminals) with official model use-cases, inline `<EffortBar />` (`←`/`→`), and inline cache-invalidation confirmation when switching models in a session with history. Verified `agy v1.5.25` ACP exposes 8 base models in `configOptions[id="model"]` (including 3 Orchestrator presets) and omits `thought_level` for Orchestrator without Planner/Executor sub-controls. `<ConfigPicker />` (`/mode`, `/color`) gained the same height-aware windowing and short-terminal chrome, closing `BUGS_OPEN.md` #2.
 
 ### Batch 5B — `/context` Pop-up, Tabbed `/config` Window, `/compact` Feedback & Orchestrator Presets
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5b--context-pop-up-tabbed-config-window-compact-feedback--orchestrator-presets-b6c8027278be15):
 - **5.3 `/context` pop-up:** Esc-closable `ContextPanel` with occupancy grid (`e93da05`).
-- **5.4 Tabbed settings window:** `SettingsModal` for `/config`, `/usage` and `/quota` with Status / Config / Usage / Stats tabs, `stickyHeader`, auto-compact override forwarded as `AGY_CLI_AUTO_COMPACT_OVERRIDE`, policy-safe stats store and measured effort multiplier (`b6c8027`, `baf69f1`, `f26aa33`, `5581cbc`).
+- **5.4 Tabbed settings window:** `SettingsModal` for `/config`, `/usage` and `/quota` with Status / Config / Usage / Stats tabs, `stickyHeader`, auto-compact override forwarded as `AGY_CLI_AUTO_COMPACT_OVERRIDE`, policy-safe `stats.jsonl` store and measured effort multiplier (`b6c8027`, `baf69f1`, `f26aa33`, `5581cbc`).
 - **5.5 `/compact` feedback:** `Conversation compacted · context X% → Y%` line and hints (`9de0b26`).
 - **5.6 Orchestrator sub-view:** grouped presets with read-only Planner/Executor breakdown in `/model` (`278be15`).
+
+---
+
+### Refactor R — behavior-preserving restructuring (`555bd73`..`8562cb5`)
+- Shared guards/semver/atomic-file helpers, `src/domain/models.ts`, single usage normalization and token formatting.
+- Auto-compact override parsed once at launch (`1841624`); append-only `stats.jsonl` (`4f76e33`).
+- One ACP session-config parser, `SESSION_UPDATE_HANDLERS` table, transcript `blocks` as the single ordered source.
+- `App.tsx` split into `src/ui/app/*` (single `Overlay`, slash handler table), shared `fitLayout`, per-tab `src/ui/settings/*`, bounded `runAgyCommand` and the `client.ts` split.
+- Every `src` file is under 1000 lines. Details in [REFACTOR_PLAN.md](./REFACTOR_PLAN.md).
 
 ---
 
@@ -71,17 +80,6 @@ Everything not yet shipped is grouped into **two batches**. Items are grouped by
 - [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is the prerequisite step.
 - [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3), written against the post-refactor module layout.
 - Batch 7 gets its own plan when Batch 6 is done.
-
-## Before Batch 6 — Refactor R *(prerequisite, [REFACTOR_PLAN.md](./REFACTOR_PLAN.md))*
-- A behavior-preserving restructuring from the two thermo-nuclear reviews:
-  - shared helpers, and a model/effort domain module;
-  - one ACP session-config parser, and a session-update handler table;
-  - transcript `blocks` as the single source, and an `App.tsx` decomposition (one `Overlay` value plus a slash handler table);
-  - `fitLayout`, and `runAgyCommand` with the `client.ts` split;
-  - every file under 1000 lines.
-- Runs after Batch 5B and before Batch 6, as its own step (not part of either batch). Every Batch 6 and 7 item plugs into its tables instead of adding branches.
-
----
 
 ## Batch 6 — Sessions, Account Info & Live Activity
 
