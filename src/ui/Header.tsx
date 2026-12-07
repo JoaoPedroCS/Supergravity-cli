@@ -38,6 +38,38 @@ const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
   error: { label: "Error", color: "red" },
 };
 
+/** Title ("Supergravity · session") on the left and the status label on the right. */
+function HeaderTitleRow({
+  displayTitle,
+  accentColor,
+  statusMeta,
+}: {
+  displayTitle: { text: string; isPlaceholder: boolean };
+  accentColor: string | undefined;
+  statusMeta: { label: string; color: string };
+}): React.JSX.Element {
+  return (
+    <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
+      <Box flexShrink={1}>
+        <Text wrap="truncate">
+          <Text bold color="cyan">
+            Supergravity
+          </Text>
+          <Text dimColor> · </Text>
+          <Text color={accentColor} dimColor={displayTitle.isPlaceholder}>
+            {displayTitle.text}
+          </Text>
+        </Text>
+      </Box>
+      <Box flexShrink={0}>
+        <Text color={statusMeta.color} bold>
+          {statusMeta.label}
+        </Text>
+      </Box>
+    </Box>
+  );
+}
+
 /**
  * Compute the exact full header height (including top/bottom borders) so the
  * layout never shrinks the header or crops the mascot.
@@ -90,24 +122,11 @@ export function Header({
         borderColor="gray"
         paddingX={1}
       >
-        <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
-          <Box flexShrink={1}>
-            <Text wrap="truncate">
-              <Text bold color="cyan">
-                Supergravity
-              </Text>
-              <Text dimColor> · </Text>
-              <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>
-                {displayTitle.text}
-              </Text>
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-            <Text color={statusMeta.color} bold>
-              {statusMeta.label}
-            </Text>
-          </Box>
-        </Box>
+        <HeaderTitleRow
+          displayTitle={displayTitle}
+          accentColor={validAccentColor}
+          statusMeta={statusMeta}
+        />
         {session.errorMessage ? (
           <Text color="red" wrap="truncate">
             {session.errorMessage}
@@ -140,29 +159,11 @@ export function Header({
     >
       {showMascot ? <Mascot state={mapStatusToMascot(session.status)} variant="small" /> : null}
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        <Box
-          flexDirection="row"
-          justifyContent="space-between"
-          gap={1}
-          flexShrink={0}
-        >
-          <Box flexShrink={1}>
-            <Text wrap="truncate">
-              <Text bold color="cyan">
-                Supergravity
-              </Text>
-              <Text dimColor> · </Text>
-              <Text color={validAccentColor} dimColor={displayTitle.isPlaceholder}>
-                {displayTitle.text}
-              </Text>
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-            <Text color={statusMeta.color} bold>
-              {statusMeta.label}
-            </Text>
-          </Box>
-        </Box>
+        <HeaderTitleRow
+          displayTitle={displayTitle}
+          accentColor={validAccentColor}
+          statusMeta={statusMeta}
+        />
 
         <Text wrap="truncate">
           <Text dimColor>Model: </Text>

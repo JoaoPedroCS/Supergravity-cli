@@ -26,9 +26,13 @@ import { ChatStream } from "./ChatStream.js";
 import { Header } from "./Header.js";
 import { ModeBar } from "./ModeBar.js";
 import { PermissionModal } from "./PermissionModal.js";
-import { PromptInput, type PickerKind, type PromptInputHandle } from "./PromptInput.js";
+import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { formatCompactFeedback, parseSlashCommand } from "./slash-commands.js";
+import {
+  formatCompactFeedback,
+  parseSlashCommand,
+  type PickerKind,
+} from "./slash-commands.js";
 import { StatusLine } from "./StatusLine.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";

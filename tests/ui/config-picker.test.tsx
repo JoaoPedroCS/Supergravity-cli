@@ -636,44 +636,8 @@ describe("ConfigPicker", () => {
     });
   });
 
-  it("navigates models with Down + Enter and calls onSelectModel", async () => {
-    const session = makeSession({ modelId: "gemini-2.5-pro" });
-    const onSelectModel = vi.fn();
-    const onSelectConfig = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ConfigPicker, {
-          kind: "model",
-          session,
-          onSelectModel,
-          onSelectConfig,
-          onClose,
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Select Model");
-    expect(frame).toContain("Gemini 2.5 Pro");
-    expect(frame).toContain("Gemini 2.5 Flash");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelectModel).toHaveBeenCalledWith("gemini-2.5-flash");
-    expect(onSelectConfig).not.toHaveBeenCalled();
-  });
-
   it("navigates modes with Down + Enter and calls onSelectConfig('mode', value)", async () => {
     const session = makeSession({ modeId: "default" });
-    const onSelectModel = vi.fn();
     const onSelectConfig = vi.fn();
 
     let instance!: ReturnType<typeof render>;
@@ -682,7 +646,6 @@ describe("ConfigPicker", () => {
         React.createElement(ConfigPicker, {
           kind: "mode",
           session,
-          onSelectModel,
           onSelectConfig,
           onClose: vi.fn(),
         }),
@@ -699,41 +662,10 @@ describe("ConfigPicker", () => {
     });
 
     expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
-    expect(onSelectModel).not.toHaveBeenCalled();
-  });
-
-  it("navigates thought levels with Down + Enter and calls onSelectConfig('thought_level', value)", async () => {
-    const session = makeSession({ thoughtLevel: "low" });
-    const onSelectConfig = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ConfigPicker, {
-          kind: "thought_level",
-          session,
-          onSelectModel: vi.fn(),
-          onSelectConfig,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("Select Thinking Level");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelectConfig).toHaveBeenCalledWith("thought_level", "high");
   });
 
   it("closes on Esc without selecting", async () => {
     const session = makeSession();
-    const onSelectModel = vi.fn();
     const onSelectConfig = vi.fn();
     const onClose = vi.fn();
 
@@ -741,9 +673,8 @@ describe("ConfigPicker", () => {
     await act(async () => {
       instance = render(
         React.createElement(ConfigPicker, {
-          kind: "model",
+          kind: "mode",
           session,
-          onSelectModel,
           onSelectConfig,
           onClose,
         }),
@@ -756,7 +687,6 @@ describe("ConfigPicker", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onSelectModel).not.toHaveBeenCalled();
     expect(onSelectConfig).not.toHaveBeenCalled();
   });
 
@@ -796,7 +726,6 @@ describe("ConfigPicker", () => {
   it("renders ConfigPicker for kind='color' with default and palette options and calls onSelectColor (#38)", async () => {
     const session = makeSession();
     const onSelectColor = vi.fn();
-    const onSelectModel = vi.fn();
     const onSelectConfig = vi.fn();
 
     let instance!: ReturnType<typeof render>;
@@ -806,7 +735,6 @@ describe("ConfigPicker", () => {
           kind: "color",
           session,
           currentColor: "cyan",
-          onSelectModel,
           onSelectConfig,
           onSelectColor,
           onClose: vi.fn(),
@@ -833,7 +761,6 @@ describe("ConfigPicker", () => {
     });
 
     expect(onSelectColor).toHaveBeenCalledWith("yellow");
-    expect(onSelectModel).not.toHaveBeenCalled();
     expect(onSelectConfig).not.toHaveBeenCalled();
   });
 
@@ -856,7 +783,6 @@ describe("ConfigPicker", () => {
           kind: "mode",
           session,
           maxVisibleOptions: 5,
-          onSelectModel: vi.fn(),
           onSelectConfig,
           onClose: vi.fn(),
         }),
@@ -945,7 +871,6 @@ describe("ConfigPicker", () => {
           kind: "mode",
           session,
           maxVisibleOptions: 5,
-          onSelectModel: vi.fn(),
           onSelectConfig: vi.fn(),
           onClose: vi.fn(),
         }),
@@ -974,7 +899,6 @@ describe("ConfigPicker", () => {
         React.createElement(ConfigPicker, {
           kind: "mode",
           session,
-          onSelectModel: vi.fn(),
           onSelectConfig: vi.fn(),
           onClose: vi.fn(),
         }),
@@ -996,7 +920,6 @@ describe("ConfigPicker", () => {
           session,
           maxVisibleOptions: Number.NaN,
           maxHeightRows: Number.NaN,
-          onSelectModel: vi.fn(),
           onSelectConfig: vi.fn(),
           onClose: vi.fn(),
         }),

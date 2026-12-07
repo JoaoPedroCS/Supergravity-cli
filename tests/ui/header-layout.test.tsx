@@ -472,3 +472,42 @@ describe("header mascot protection and compact fallback (#42)", () => {
     });
   });
 });
+
+describe("header title row shared by compact and full layouts", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders the same title text and status label in compact and full layouts", async () => {
+    const { Header } = await import("../../src/ui/Header.js");
+    const session = makeSession({ status: "waiting_approval", title: "Shared title" });
+
+    let compact!: ReturnType<typeof render>;
+    let full!: ReturnType<typeof render>;
+    await act(async () => {
+      compact = render(React.createElement(Header, { session, compact: true }));
+      full = render(React.createElement(Header, { session, showMascot: false }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    const titleLine = (frame: string): string => {
+      const line = frame.split("\n").find((l) => l.includes("Supergravity"));
+      return (line ?? "").trim().replace(/\s+/g, " ");
+    };
+    const compactTitle = titleLine(compact.lastFrame() ?? "");
+    const fullTitle = titleLine(full.lastFrame() ?? "");
+
+    expect(compactTitle).toContain("Supergravity · Shared title");
+    expect(compactTitle).toContain("Needs Approval");
+    expect(fullTitle).toBe(compactTitle);
+
+    await act(async () => {
+      compact.unmount();
+      full.unmount();
+    });
+  });
+});

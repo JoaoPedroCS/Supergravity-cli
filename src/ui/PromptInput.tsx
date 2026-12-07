@@ -24,8 +24,6 @@ import {
 } from "./slash-menu-layout.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
-export type { PickerKind };
-
 /** Imperative handle the App uses for Ctrl+C. */
 export interface PromptInputHandle {
   /** Clear the typed text and attached images; returns false if there was nothing to clear. */
@@ -58,8 +56,6 @@ export interface PromptInputProps {
   /** Clipboard image reader (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
 }
-
-export const IMAGES_UNSUPPORTED_NOTICE = IMAGES_UNSUPPORTED_MESSAGE;
 
 interface ImageAttachment {
   id: number;
@@ -326,7 +322,7 @@ export function PromptInput({
 
   const triggerClipboardImageRead = (): void => {
     if (!imagesSupported) {
-      onAttachError?.(IMAGES_UNSUPPORTED_NOTICE);
+      onAttachError?.(IMAGES_UNSUPPORTED_MESSAGE);
       return;
     }
     const gen = clipboardGenRef.current;

@@ -7,7 +7,7 @@ import {
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
 
-export interface LocalCommandDef {
+interface LocalCommandDef {
   name: string;
   description: string;
   /** Argument hint when the command expects arguments (omitted for no-arg commands). */

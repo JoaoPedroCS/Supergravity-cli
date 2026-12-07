@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionState } from "../types/acp.js";
-import type { PickerKind } from "./PromptInput.js";
 import {
   resolveValidSessionColor,
   SESSION_ACCENT_COLORS,
@@ -16,7 +15,8 @@ import {
 export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
 
 export interface ConfigPickerProps {
-  kind: PickerKind;
+  /** Mode and color are the only kinds left here; model and thinking level open their own pickers. */
+  kind: "mode" | "color";
   session: SessionState;
   /** Currently active session accent color override (used when `kind === "color"`). */
   currentColor?: string;
@@ -24,7 +24,6 @@ export interface ConfigPickerProps {
   maxVisibleOptions?: number;
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
-  onSelectModel: (modelId: string) => void;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor?: (color: SessionAccentColor | "default") => void;
   onClose: () => void;
@@ -38,21 +37,11 @@ interface PickerOption {
 }
 
 function getPickerMeta(
-  kind: PickerKind,
+  kind: "mode" | "color",
   session: SessionState,
   currentColor?: string,
 ): { title: string; currentValue: string; options: PickerOption[] } {
   switch (kind) {
-    case "model":
-      return {
-        title: "Select Model",
-        currentValue: session.modelId,
-        options: session.availableModels.map((m) => ({
-          id: m.modelId,
-          label: m.name,
-          description: m.description,
-        })),
-      };
     case "mode":
       return {
         title: "Select Mode",
@@ -61,16 +50,6 @@ function getPickerMeta(
           id: m.id,
           label: m.name,
           description: m.description,
-        })),
-      };
-    case "thought_level":
-      return {
-        title: "Select Thinking Level",
-        currentValue: session.thoughtLevel,
-        options: session.availableThoughtLevels.map((t) => ({
-          id: t.value,
-          label: t.name,
-          description: t.description,
         })),
       };
     case "color":
@@ -94,7 +73,7 @@ function getPickerMeta(
 }
 
 /**
- * Render a keyboard-driven overlay picker for ACP model, mode, thinking level, or local session color.
+ * Render a keyboard-driven overlay picker for the ACP session mode or the local session color.
  */
 export function ConfigPicker({
   kind,
@@ -102,7 +81,6 @@ export function ConfigPicker({
   currentColor,
   maxVisibleOptions = DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS,
   maxHeightRows,
-  onSelectModel,
   onSelectConfig,
   onSelectColor,
   onClose,
@@ -199,9 +177,7 @@ export function ConfigPicker({
       if (!chosen) {
         return;
       }
-      if (kind === "model") {
-        onSelectModel(chosen.id);
-      } else if (kind === "color") {
+      if (kind === "color") {
         onSelectColor?.(chosen.id as SessionAccentColor | "default");
       } else {
         onSelectConfig(kind, chosen.id);

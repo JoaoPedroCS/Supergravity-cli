@@ -132,7 +132,6 @@ export function OverlayHost({
           session={session}
           currentColor={accentColor}
           maxHeightRows={overlayBudgetRows}
-          onSelectModel={handlers.onSelectModelAndEffort}
           onSelectConfig={handlers.onSelectConfig}
           onSelectColor={handlers.onSelectColor}
           onClose={handlers.onClose}
