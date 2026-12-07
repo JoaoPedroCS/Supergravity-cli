@@ -67,6 +67,114 @@ const EFFORT_ORDER = new Map<string, number>(
 
 const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
 
+export interface OrchestratorRoleSpec {
+  modelName: string;
+  modelId: string;
+  effort: EffortLevel | "preset";
+}
+
+export interface OrchestratorPresetInfo {
+  modelId: string;
+  shortName: string;
+  planner: OrchestratorRoleSpec;
+  executor: OrchestratorRoleSpec;
+}
+
+const KNOWN_ORCHESTRATOR_PRESETS: Readonly<
+  Record<string, Omit<OrchestratorPresetInfo, "modelId">>
+> = {
+  "gemini-pro-orchestrator": {
+    shortName: "Carbon",
+    planner: {
+      modelName: "Gemini 4 Carbon",
+      modelId: "gemini-4-carbon",
+      effort: "high",
+    },
+    executor: {
+      modelName: "Gemini 4 Hydrogen",
+      modelId: "gemini-4-hydrogen",
+      effort: "high",
+    },
+  },
+  "gemini-pro-orchestrator-neon": {
+    shortName: "Neon",
+    planner: {
+      modelName: "Gemini 4 Neon",
+      modelId: "gemini-4-neon",
+      effort: "preset",
+    },
+    executor: {
+      modelName: "Gemini 4 Hydrogen",
+      modelId: "gemini-4-hydrogen",
+      effort: "preset",
+    },
+  },
+  "gemini-pro-orchestrator-argon": {
+    shortName: "Argon",
+    planner: {
+      modelName: "Gemini 4 Argon",
+      modelId: "gemini-4-argon",
+      effort: "preset",
+    },
+    executor: {
+      modelName: "Gemini 4 Hydrogen",
+      modelId: "gemini-4-hydrogen",
+      effort: "preset",
+    },
+  },
+};
+
+function resolveUnknownOrchestratorShortName(
+  modelId: string,
+  fallbackName?: string,
+): string {
+  const trimmedName = fallbackName?.trim() ?? "";
+  if (trimmedName.length > 0) {
+    const parenMatch = /\(([^)]+)\)/.exec(trimmedName);
+    const suffix = parenMatch?.[1]?.trim();
+    if (suffix) {
+      return suffix;
+    }
+    return trimmedName;
+  }
+  return modelId.trim() || modelId;
+}
+
+/**
+ * Return verified Planner/Executor preset details for an Orchestrator model ID,
+ * falling back cleanly without inventing unpublished models or effort levels.
+ */
+export function getOrchestratorPresetInfo(
+  modelId: string,
+  fallbackName?: string,
+): OrchestratorPresetInfo {
+  const trimmedId = modelId.trim();
+  const normalizedId = trimmedId.toLowerCase();
+  const known = KNOWN_ORCHESTRATOR_PRESETS[normalizedId];
+  if (known) {
+    return {
+      modelId: trimmedId || modelId,
+      shortName: known.shortName,
+      planner: { ...known.planner },
+      executor: { ...known.executor },
+    };
+  }
+  return {
+    modelId: trimmedId || modelId,
+    shortName: resolveUnknownOrchestratorShortName(modelId, fallbackName),
+    planner: {
+      modelName: "Preset-managed",
+      modelId: "",
+      effort: "preset",
+    },
+    executor: {
+      modelName: "Preset-managed",
+      modelId: "",
+      effort: "preset",
+    },
+  };
+}
+
 /** Return true when `modelId` identifies a Claude model family. */
 export function isClaudeModel(modelId: string): boolean {
   return /claude|opus|sonnet|haiku|fable/i.test(modelId);

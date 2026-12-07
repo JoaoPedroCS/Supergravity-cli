@@ -2732,6 +2732,139 @@ describe("<ModelPicker /> integration", () => {
     expect(client.setModel).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").not.toContain("Select Model");
   });
+
+  it("keeps PromptInput and StatusLine visible on a 12-row terminal when opening /model -> Orchestrator preset sub-view and confirming switch", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(
+      makeSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+          { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+        ],
+        entries: [
+          { id: "u-1", role: "user", text: "Existing prompt", toolCalls: [] },
+        ],
+      }),
+    );
+    store.setActiveSession("s-1");
+    const client = makeMockClient();
+
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 80,
+      rows: 12,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      const text = stripVTControlCharacters(chunk.toString());
+      if (text.trim().length > 0) {
+        lastFrame = text;
+      }
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/workspace/app",
+        }),
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          stdin: stdin as unknown as NodeJS.ReadStream,
+          debug: true,
+          exitOnCtrlC: false,
+          patchConsole: false,
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      await act(async () => {
+        stdin.write("/model");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      });
+
+      // Move to grouped Orchestrator row and enter preset sub-view
+      await act(async () => {
+        stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      const subLines = lastFrame.split("\n");
+      expect(subLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toContain("Orchestrator Presets");
+      expect(lastFrame).toContain("Planner:");
+      expect(lastFrame).toContain("(read-only)");
+      expect(subLines[subLines.length - 1]).toContain("Ctx:");
+      expect(subLines[subLines.length - 2]).toMatch(/^╰─+╯$/);
+      expect(subLines[subLines.length - 3]).toContain("> ");
+
+      // Navigate down to Carbon -> breakdown updates, still fits 12 rows
+      await act(async () => {
+        stdin.write("\u001b[B");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      const carbonLines = lastFrame.split("\n");
+      expect(carbonLines.length).toBeLessThanOrEqual(12);
+      expect(lastFrame).toContain("❯ Carbon");
+      expect(lastFrame).toContain("Gemini 4 Carbon");
+      expect(carbonLines[carbonLines.length - 1]).toContain("Ctx:");
+      expect(carbonLines[carbonLines.length - 3]).toContain("> ");
+
+      // Press Enter -> mid-session confirmation; Esc returns to preset sub-view
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      expect(lastFrame.toLowerCase()).toContain("uncached");
+      expect(client.setModel).not.toHaveBeenCalled();
+
+      await act(async () => {
+        stdin.write("\u001b");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      expect(lastFrame).toContain("Orchestrator Presets");
+      expect(lastFrame).toContain("❯ Carbon");
+
+      // Confirm Carbon switch -> calls setModel without thought_level
+      await act(async () => {
+        stdin.write("\r");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      await act(async () => {
+        stdin.write("y");
+        await Promise.resolve();
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(client.setModel).toHaveBeenCalledTimes(1);
+      expect(client.setModel).toHaveBeenCalledWith("s-1", "gemini-pro-orchestrator");
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        instance.unmount();
+        await instance.waitUntilExit().catch(() => {});
+      });
+    }
+  });
 });
 
 describe("<ContextPanel /> integration", () => {

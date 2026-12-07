@@ -8,6 +8,7 @@ import {
   getEffortLevelColor,
   getEffortLevelsForModel,
   getModelUseCase,
+  getOrchestratorPresetInfo,
   isClaudeModel,
   isOrchestratorModel,
 } from "../../src/ui/effort-catalog.js";
@@ -202,5 +203,76 @@ describe("effort-catalog", () => {
     ]);
     expect(getEffortLevelsForModel(session, "gemini-pro-orchestrator-neon")).toEqual([]);
     expect(getEffortLevelsForModel(session, "unmapped-model")).toEqual([]);
+  });
+
+  it("returns verified Planner/Executor specs for known Orchestrator presets and safe fallback for unknown IDs", () => {
+    expect(getOrchestratorPresetInfo("gemini-pro-orchestrator", "Orchestrator (Carbon)")).toEqual({
+      modelId: "gemini-pro-orchestrator",
+      shortName: "Carbon",
+      planner: {
+        modelName: "Gemini 4 Carbon",
+        modelId: "gemini-4-carbon",
+        effort: "high",
+      },
+      executor: {
+        modelName: "Gemini 4 Hydrogen",
+        modelId: "gemini-4-hydrogen",
+        effort: "high",
+      },
+    });
+
+    expect(getOrchestratorPresetInfo("gemini-pro-orchestrator-neon")).toEqual({
+      modelId: "gemini-pro-orchestrator-neon",
+      shortName: "Neon",
+      planner: {
+        modelName: "Gemini 4 Neon",
+        modelId: "gemini-4-neon",
+        effort: "preset",
+      },
+      executor: {
+        modelName: "Gemini 4 Hydrogen",
+        modelId: "gemini-4-hydrogen",
+        effort: "preset",
+      },
+    });
+
+    expect(getOrchestratorPresetInfo("gemini-pro-orchestrator-argon")).toEqual({
+      modelId: "gemini-pro-orchestrator-argon",
+      shortName: "Argon",
+      planner: {
+        modelName: "Gemini 4 Argon",
+        modelId: "gemini-4-argon",
+        effort: "preset",
+      },
+      executor: {
+        modelName: "Gemini 4 Hydrogen",
+        modelId: "gemini-4-hydrogen",
+        effort: "preset",
+      },
+    });
+
+    const unknownWithParen = getOrchestratorPresetInfo(
+      "gemini-pro-orchestrator-foo",
+      "Orchestrator (Foo)",
+    );
+    expect(unknownWithParen.modelId).toBe("gemini-pro-orchestrator-foo");
+    expect(unknownWithParen.shortName).toBe("Foo");
+    expect(unknownWithParen.planner.effort).toBe("preset");
+    expect(unknownWithParen.executor.effort).toBe("preset");
+    expect(unknownWithParen.planner.modelName).not.toMatch(/Gemini|Claude/i);
+    expect(unknownWithParen.executor.modelName).not.toMatch(/Gemini|Claude/i);
+
+    const unknownWithPlainName = getOrchestratorPresetInfo(
+      "custom-orchestrator",
+      "Custom Orchestrator",
+    );
+    expect(unknownWithPlainName.shortName).toBe("Custom Orchestrator");
+    expect(unknownWithPlainName.planner.effort).toBe("preset");
+    expect(unknownWithPlainName.executor.effort).toBe("preset");
+
+    const unknownWithoutName = getOrchestratorPresetInfo("custom-orchestrator");
+    expect(unknownWithoutName.shortName).toBe("custom-orchestrator");
+    expect(unknownWithoutName.planner.effort).toBe("preset");
+    expect(unknownWithoutName.executor.effort).toBe("preset");
   });
 });
