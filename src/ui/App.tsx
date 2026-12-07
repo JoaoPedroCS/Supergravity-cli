@@ -546,6 +546,8 @@ export function App({
           disabled={false}
           isTurnRunning={false}
           availableCommands={[]}
+          workspaceRoot={workspaceRoot}
+          fileIcons={localConfig.fileIcons}
           onSubmit={handleSubmitPrompt}
           onCancel={handleCancelTurn}
           onOpenSwitcher={handleOpenSwitcher}
@@ -626,6 +628,8 @@ export function App({
         isTurnRunning={isTurnRunning}
         availableCommands={activeSession.availableCommands}
         accentColor={activeAccentColor}
+        workspaceRoot={workspaceRoot}
+        fileIcons={localConfig.fileIcons}
         onSubmit={handleSubmitPrompt}
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}

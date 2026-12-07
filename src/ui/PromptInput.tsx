@@ -19,6 +19,16 @@ import {
   formatSlashCommandLabel,
   MAX_VISIBLE_SUGGESTIONS,
 } from "./slash-menu-layout.js";
+import {
+  filterWorkspaceEntries,
+  findActiveMention,
+  formatMentionInsertion,
+  listWorkspaceEntries as listWorkspaceFiles,
+  type ActiveMention,
+  type WorkspaceEntry,
+} from "../input/workspace-files.js";
+import type { FileIconMode } from "../store/local-config.js";
+import { iconForPath } from "./file-icons.js";
 import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
@@ -59,6 +69,12 @@ export interface PromptInputProps {
   onAttachError?: (message: string) => void;
   /** Clipboard image reader (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
+  /** Workspace root used for inline `@` file/folder mention autocomplete. */
+  workspaceRoot?: string;
+  /** File icon mode for inline `@` mention suggestions. */
+  fileIcons?: FileIconMode;
+  /** Workspace file lister (injectable for tests). */
+  listWorkspaceEntries?: (root: string) => Promise<WorkspaceEntry[]>;
 }
 
 interface ImageAttachment {
@@ -82,6 +98,8 @@ const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
   ]),
 );
 
+const MAX_MENTION_RESULTS = 50;
+
 function getSlashSuggestions(
   value: string,
   availableCommands: AvailableCommand[],
@@ -90,6 +108,30 @@ function getSlashSuggestions(
     return [];
   }
   return buildSlashSuggestions(value.slice(1), availableCommands);
+}
+
+interface ActiveMentionMatches {
+  mention: ActiveMention;
+  matches: WorkspaceEntry[];
+}
+
+function getActiveMentionMatches(
+  value: string,
+  cursor: number,
+  workspaceRoot: string | undefined,
+  entries: readonly WorkspaceEntry[],
+): ActiveMentionMatches | null {
+  if (workspaceRoot === undefined) {
+    return null;
+  }
+  const mention = findActiveMention(value, cursor);
+  if (!mention) {
+    return null;
+  }
+  return {
+    mention,
+    matches: filterWorkspaceEntries(entries, mention.query, MAX_MENTION_RESULTS),
+  };
 }
 
 function completionFor(suggestion: SlashSuggestion): string {
@@ -263,6 +305,9 @@ export function PromptInput({
   imagesSupported = false,
   onAttachError,
   readClipboardImage = readSystemClipboardImage,
+  workspaceRoot,
+  fileIcons = "unicode",
+  listWorkspaceEntries = listWorkspaceFiles,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const effectiveBorderColor = disabled
@@ -275,6 +320,10 @@ export function PromptInput({
   const stateRef = useRef<InputState>(state);
   const [dropdownDismissed, setDropdownDismissed] = useState(false);
   const dropdownDismissedRef = useRef(false);
+  const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
+  const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
+  const loadedRootRef = useRef<string | null>(null);
+  const fetchGenRef = useRef(0);
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
@@ -285,6 +334,13 @@ export function PromptInput({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    fetchGenRef.current += 1;
+    loadedRootRef.current = null;
+    workspaceEntriesRef.current = [];
+    setWorkspaceEntries([]);
+  }, [workspaceRoot]);
 
   const commitState = (next: InputState): void => {
     if (next.value !== stateRef.current.value && dropdownDismissedRef.current) {
@@ -378,6 +434,55 @@ export function PromptInput({
     () => getSlashSuggestions(state.value, availableCommands),
     [state.value, availableCommands],
   );
+  const mentionState = useMemo(
+    () =>
+      suggestions.length > 0
+        ? null
+        : getActiveMentionMatches(state.value, state.cursor, workspaceRoot, workspaceEntries),
+    [suggestions.length, state.value, state.cursor, workspaceRoot, workspaceEntries],
+  );
+
+  useEffect(() => {
+    if (
+      !mentionState ||
+      dropdownDismissed ||
+      workspaceRoot === undefined ||
+      loadedRootRef.current === workspaceRoot
+    ) {
+      return;
+    }
+    loadedRootRef.current = workspaceRoot;
+    const gen = ++fetchGenRef.current;
+    void listWorkspaceEntries(workspaceRoot).then(
+      (entries) => {
+        if (!mountedRef.current || gen !== fetchGenRef.current) {
+          return;
+        }
+        workspaceEntriesRef.current = entries;
+        setWorkspaceEntries(entries);
+      },
+      () => {
+        // listWorkspaceEntries is expected never to throw, but ignore rejections safely.
+      },
+    );
+  }, [mentionState, dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
+
+  const applyMentionCompletion = (
+    current: InputState,
+    mention: ActiveMention,
+    entry: WorkspaceEntry,
+  ): void => {
+    const insertion = formatMentionInsertion(entry);
+    const nextValue =
+      current.value.slice(0, mention.start) + insertion + current.value.slice(mention.end);
+    commitState({
+      ...current,
+      value: nextValue,
+      cursor: mention.start + insertion.length,
+      suggestionIndex: 0,
+      windowStart: 0,
+    });
+  };
 
   useInput(
     (input, key) => {
@@ -385,9 +490,19 @@ export function PromptInput({
       const currentSuggestions = dropdownDismissedRef.current
         ? []
         : getSlashSuggestions(current.value, availableCommands);
+      const currentMention =
+        dropdownDismissedRef.current || currentSuggestions.length > 0
+          ? null
+          : getActiveMentionMatches(
+              current.value,
+              current.cursor,
+              workspaceRoot,
+              workspaceEntriesRef.current,
+            );
+      const currentMentionMatches = currentMention?.matches ?? [];
 
       if (key.escape) {
-        if (currentSuggestions.length > 0) {
+        if (currentSuggestions.length > 0 || currentMentionMatches.length > 0) {
           dropdownDismissedRef.current = true;
           setDropdownDismissed(true);
           return;
@@ -461,6 +576,17 @@ export function PromptInput({
           return;
         }
 
+        if (currentMention && currentMentionMatches.length > 0) {
+          const chosen =
+            currentMentionMatches[
+              wrapIndex(current.suggestionIndex, currentMentionMatches.length)
+            ];
+          if (chosen) {
+            applyMentionCompletion(current, currentMention.mention, chosen);
+          }
+          return;
+        }
+
         if (isTurnRunning) {
           return;
         }
@@ -498,21 +624,30 @@ export function PromptInput({
               images: [],
             });
           }
+        } else if (currentMention && currentMentionMatches.length > 0) {
+          const chosen =
+            currentMentionMatches[
+              wrapIndex(current.suggestionIndex, currentMentionMatches.length)
+            ];
+          if (chosen) {
+            applyMentionCompletion(current, currentMention.mention, chosen);
+          }
         }
         return;
       }
 
       if (key.upArrow || key.downArrow) {
         const direction = key.upArrow ? -1 : 1;
-        if (currentSuggestions.length > 0) {
-          const nextIndex = wrapIndex(
-            current.suggestionIndex + direction,
-            currentSuggestions.length,
-          );
+        const activeCount =
+          currentSuggestions.length > 0
+            ? currentSuggestions.length
+            : currentMentionMatches.length;
+        if (activeCount > 0) {
+          const nextIndex = wrapIndex(current.suggestionIndex + direction, activeCount);
           const nextWindowStart = adjustScrollWindow(
             current.windowStart,
             nextIndex,
-            currentSuggestions.length,
+            activeCount,
             MAX_VISIBLE_SUGGESTIONS,
           );
           commitState({
@@ -613,27 +748,37 @@ export function PromptInput({
   );
 
   const activeSuggestions = dropdownDismissed ? [] : suggestions;
+  const activeMentions =
+    dropdownDismissed || activeSuggestions.length > 0 ? [] : (mentionState?.matches ?? []);
+  const activeCount =
+    activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
   const clampedSuggestionIndex =
-    activeSuggestions.length > 0
-      ? wrapIndex(state.suggestionIndex, activeSuggestions.length)
-      : 0;
+    activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
   const effectiveWindowStart = adjustScrollWindow(
     state.windowStart,
     clampedSuggestionIndex,
-    activeSuggestions.length,
+    activeCount,
     MAX_VISIBLE_SUGGESTIONS,
   );
-  const dropdownItems: DropdownItem[] = useMemo(
-    () =>
-      activeSuggestions.map((cmd) => ({
+  const dropdownItems: DropdownItem[] = useMemo(() => {
+    if (activeSuggestions.length > 0) {
+      return activeSuggestions.map((cmd) => ({
         id: cmd.name,
         label: formatSlashCommandLabel(cmd),
         description: cmd.description,
         group: SLASH_GROUP_LABELS[cmd.group],
         singleLineDescription: cmd.group === "skills",
-      })),
-    [activeSuggestions],
-  );
+      }));
+    }
+    return activeMentions.map((entry) => {
+      const icon = iconForPath(entry.path, fileIcons, entry.isDir);
+      const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
+      return {
+        id: displayPath,
+        label: icon.length > 0 ? `${icon} ${displayPath}` : displayPath,
+      };
+    });
+  }, [activeSuggestions, activeMentions, fileIcons]);
 
   const beforeCursor = expandChips(state.value.slice(0, state.cursor));
   const charAtCursor = state.value[state.cursor];
