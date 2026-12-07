@@ -707,7 +707,7 @@ describe("ChatStream", () => {
     const entry: TranscriptEntry = assistantEntry({
       id: "link-1",
       role: "assistant",
-      text: "See [Docs](https://example.com/docs) and [App.tsx](file:///workspace/app/src/ui/App.tsx#L10-L20).",
+      text: "See [Docs](https://example.com/docs) and [App.tsx](file:///workspace/app/src/ui/App.tsx#L10-L20). [Evil](https://x.test/\u0007\u001b[2Jpwn)",
       toolCalls: [],
     });
 
@@ -725,6 +725,9 @@ describe("ChatStream", () => {
     });
     const oscFrame = instance.lastFrame() ?? "";
     expect(oscFrame).not.toContain("[Docs](");
+    // A BEL or ESC inside the URL must not end the OSC 8 sequence early.
+    expect(oscFrame).toContain("\u001b]8;;https://x.test/[2Jpwn\u0007Evil\u001b]8;;\u0007");
+    expect(oscFrame).not.toContain("\u001b[2J");
     expect(oscFrame).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
     expect(oscFrame).toContain(
       "\u001b]8;;file:///workspace/app/src/ui/App.tsx#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007",

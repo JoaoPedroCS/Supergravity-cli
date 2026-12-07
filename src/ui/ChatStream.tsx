@@ -170,7 +170,8 @@ function formatMarkdownLink(
   const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
   const display = fileDisplay ?? label;
   if (options.hyperlinksEnabled) {
-    return `\u001b]8;;${url}\u0007${display}\u001b]8;;\u0007`;
+    const safeUrl = url.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+    return `\u001b]8;;${safeUrl}\u0007${display}\u001b]8;;\u0007`;
   }
   if (fileDisplay !== null) {
     return fileDisplay;
