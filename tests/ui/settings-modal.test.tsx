@@ -218,6 +218,32 @@ describe("<SettingsModal /> plan and login", () => {
     expect(frame).toContain("Login: available methods: Log in with Google, Use Gemini API key");
   });
 
+  it("shows the Remote row, refreshes once on open, and drops it first on short budgets", async () => {
+    const refreshIfStale = vi.fn(async () => {});
+    const remoteControl = { refreshIfStale } as never;
+    const remoteStatus = { state: "active" as const, instanceName: "laptop", checkedAt: 1_800_000_000_000 };
+    const props = makeProps({ initialTab: "status", remoteControl, remoteStatus });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Remote: active (instance laptop)");
+    expect(refreshIfStale).toHaveBeenCalledWith(30_000);
+    await act(async () => {
+      cleanup();
+    });
+    let short!: ReturnType<typeof render>;
+    await act(async () => {
+      short = render(
+        React.createElement(SettingsModal, { ...props, maxHeightRows: 12, remoteStatus }),
+      );
+    });
+    const shortFrame = short.lastFrame() ?? "";
+    expect(shortFrame).toContain("Mode:");
+    expect(shortFrame).not.toContain("Remote:");
+  });
+
   it("shows Plan in the Usage tab header when known", async () => {
     const props = makeProps({ initialTab: "usage", accountTier: { name: "Google AI Pro" } });
     let instance!: ReturnType<typeof render>;

@@ -9,6 +9,7 @@ import React, {
 import { Box, Text, useWindowSize } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
+import type { RemoteControl } from "../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore } from "../store/local-config.js";
@@ -48,7 +49,7 @@ import { useLocalConfig } from "./app/use-local-config.js";
 import { useNewSessionDefaults } from "./app/use-new-session-defaults.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
-import { useQuotaState, useStatsTurns } from "./app/use-store-snapshots.js";
+import { useQuotaState, useRemoteStatus, useStatsTurns } from "./app/use-store-snapshots.js";
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -79,6 +80,8 @@ export interface AppProps {
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
   quotaManager?: QuotaManager;
+  /** Remote-control daemon wrapper (`/remote-control`); omitted in tests. */
+  remoteControl?: RemoteControl;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
@@ -102,6 +105,8 @@ export interface AppProps {
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
   quotaManager?: QuotaManager;
+  /** Remote-control daemon wrapper (`/remote-control`); omitted in tests. */
+  remoteControl?: RemoteControl;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
@@ -146,6 +151,7 @@ export function App({
   readClipboardImage,
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
   quotaManager,
+  remoteControl,
   localConfigStore,
   launchAutoCompact = null,
   statsStore,
@@ -180,6 +186,7 @@ export function App({
   );
 
   const quotaState = useQuotaState(quotaManager);
+  const remoteStatus = useRemoteStatus(remoteControl);
   const statsTurns = useStatsTurns(statsStore);
 
   useQuotaAfterTurn(activeSession, quotaManager);
@@ -286,6 +293,7 @@ export function App({
           store,
           client,
           ...(quotaManager ? { quotaManager } : {}),
+          ...(remoteControl ? { remoteControl } : {}),
           workspaceRoot,
           openOverlay: setOverlay,
           setBannerError,
@@ -473,6 +481,8 @@ export function App({
       accentColor={activeAccentColor}
       launchAutoCompact={launchAutoCompact}
       quotaState={quotaState}
+      remoteControl={remoteControl}
+      remoteStatus={remoteStatus}
       newSessionDefaults={newSessionDefaults.defaults}
       statsTurns={statsTurns}
       appVersion={appVersion}
@@ -609,6 +619,7 @@ export function App({
         modelId={activeSession.modelId}
         notice={exitNotice}
         quotaState={quotaState}
+        remoteActive={remoteStatus?.state === "active"}
         launchAutoCompact={launchAutoCompact}
       />
     </Box>

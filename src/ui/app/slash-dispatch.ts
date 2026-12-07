@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
+import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
@@ -26,6 +27,7 @@ export interface SlashContext {
   store: SessionStore;
   client: AcpClientLike;
   quotaManager?: QuotaManager;
+  remoteControl?: RemoteControl;
   workspaceRoot: string;
   openOverlay(o: Overlay): void;
   setBannerError(msg: string | null): void;
@@ -214,6 +216,47 @@ const logoutHandler: SlashHandler = (ctx) => {
   ctx.openOverlay({ kind: "logout" });
 };
 
+const REMOTE_USAGE = "Usage: /remote-control [start|status|stop] [--name <name>] [--session]";
+
+export function formatRemoteControlStatus(status: RemoteControlStatus): string {
+  return `Remote control: ${status.state}${status.instanceName ? ` (instance ${status.instanceName})` : ""}`;
+}
+
+const remoteControlHandler: SlashHandler = (ctx, args) => {
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const sub = tokens[0] && !tokens[0].startsWith("--") ? tokens.shift()!.toLowerCase() : "status";
+  let name: string | undefined;
+  let session = false;
+  let valid = sub === "start" || sub === "status" || sub === "stop";
+  while (valid && tokens.length > 0) {
+    const flag = tokens.shift();
+    if (flag === "--session" && sub === "start") session = true;
+    else if (flag === "--name" && sub === "start" && tokens[0] && !tokens[0].startsWith("--")) {
+      name = tokens.shift();
+    } else valid = false;
+  }
+  if (!valid) {
+    ctx.setBannerError(REMOTE_USAGE);
+    return;
+  }
+  const rc = ctx.remoteControl;
+  if (!rc) {
+    ctx.setBannerError("Remote control is unavailable");
+    return;
+  }
+  ctx.setBannerError(null);
+  const sessionId = ctx.session.sessionId;
+  const result =
+    sub === "start"
+      ? rc.start({ ...(name ? { name } : {}), ...(session ? { session } : {}) })
+      : sub === "stop"
+        ? rc.stop()
+        : rc.status();
+  result
+    .then((status) => ctx.store.appendSystemMessage(sessionId, formatRemoteControlStatus(status)))
+    .catch((error) => ctx.setBannerError(errorMessage(error)));
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -243,6 +286,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   fork: forkHandler,
   "add-dir": addDirHandler,
   logout: logoutHandler,
+  "remote-control": remoteControlHandler,
 };
 
 const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(

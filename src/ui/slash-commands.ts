@@ -51,6 +51,10 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
       "Rebuild this session's transcript from agy's history",
   },
   { name: "logout", description: "Log out of agy (asks first)" },
+  {
+    name: "remote-control",
+    description: "Check agy remote control (start | stop)",
+  },
 ];
 
 /**

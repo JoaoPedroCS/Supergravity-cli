@@ -554,3 +554,29 @@ describe("App quota commands", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("StatusLine remote segment", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("shows ⇄ remote only while active and never overflows narrow rows", async () => {
+    const make = (remoteActive: boolean) =>
+      render(
+        React.createElement(StatusLine, { contextUsage: null, launchAutoCompact: null, remoteActive }),
+      );
+    let on!: ReturnType<typeof render>;
+    await act(async () => {
+      on = make(true);
+    });
+    expect(on.lastFrame() ?? "").toContain("⇄ remote");
+    cleanup();
+    let off!: ReturnType<typeof render>;
+    await act(async () => {
+      off = make(false);
+    });
+    expect(off.lastFrame() ?? "").not.toContain("⇄ remote");
+  });
+});

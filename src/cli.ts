@@ -19,6 +19,7 @@ import {
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
+import { createDefaultRemoteControl } from "./acp/remote-control.js";
 import {
   createLocalConfigStore,
   resolveConfigPath,
@@ -323,6 +324,7 @@ export async function main(
     store.setActiveSession(sessionId);
 
     const appVersion = getCliVersion();
+    const remoteControl = createDefaultRemoteControl();
     const makeAppElement = () =>
       React.createElement(App, {
         store,
@@ -330,6 +332,7 @@ export async function main(
         workspaceRoot,
         mouseEnabled,
         quotaManager,
+        remoteControl,
         localConfigStore,
         launchAutoCompact,
         statsStore,

@@ -1,0 +1,133 @@
+import { runAgyCommand } from "./agy-command.js";
+
+const REMOTE_CONTROL_TIMEOUT_MS = 30_000;
+const REMOTE_CONTROL_MAX_OUTPUT_BYTES = 64 * 1024;
+
+export interface RemoteControlStatus {
+  state: "active" | "inactive" | "unknown";
+  instanceName?: string;
+  checkedAt: number;
+}
+
+/** Parse the plain-text output of `agy remote-control status`. */
+export function parseRemoteControlStatus(stdout: string, now: number): RemoteControlStatus {
+  let state: RemoteControlStatus["state"] = "unknown";
+  let instanceName: string | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    const daemon = /^\s*Daemon status:\s*(\S+)/i.exec(line);
+    if (daemon?.[1]) {
+      const word = daemon[1].toLowerCase().replace(/[.,;]+$/, "");
+      state =
+        word === "active" || word === "running"
+          ? "active"
+          : word === "inactive" || word === "stopped"
+            ? "inactive"
+            : "unknown";
+      continue;
+    }
+    const name = /^\s*Instance name:\s*(.*?)\s*$/i.exec(line);
+    if (name?.[1] && !/^not assigned/i.test(name[1])) {
+      instanceName = name[1];
+    }
+  }
+  return { state, ...(instanceName ? { instanceName } : {}), checkedAt: now };
+}
+
+export interface RemoteControl {
+  status(): Promise<RemoteControlStatus>;
+  start(opts: { name?: string; session?: boolean }): Promise<RemoteControlStatus>;
+  stop(): Promise<RemoteControlStatus>;
+  getLast(): RemoteControlStatus | null;
+  /** Runs `status` unless one was attempted within `maxAgeMs`; never rejects. */
+  refreshIfStale(maxAgeMs: number): Promise<void>;
+  subscribe(fn: () => void): () => void;
+}
+
+export function createRemoteControl(deps: {
+  run: typeof runAgyCommand;
+  now?: () => number;
+}): RemoteControl {
+  const now = deps.now ?? Date.now;
+  let busy = false;
+  let last: RemoteControlStatus | null = null;
+  let lastAttemptAt: number | null = null;
+  const listeners = new Set<() => void>();
+
+  const publish = (status: RemoteControlStatus): RemoteControlStatus => {
+    last = status;
+    for (const fn of [...listeners]) fn();
+    return status;
+  };
+
+  const exec = async (args: string[]): Promise<string> => {
+    const result = await deps.run(["remote-control", ...args], {
+      timeoutMs: REMOTE_CONTROL_TIMEOUT_MS,
+      output: { maxBytes: REMOTE_CONTROL_MAX_OUTPUT_BYTES, onOverflow: "fail" },
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
+    }).promise;
+    switch (result.kind) {
+      case "timeout":
+        throw new Error("agy remote-control timed out");
+      case "overflow":
+        throw new Error("agy remote-control output was too large");
+      case "spawn_error":
+        throw new Error(
+          result.error instanceof Error ? result.error.message : "Failed to run agy",
+        );
+      case "exit": {
+        if (result.code !== 0) {
+          const detail = (result.stderr || result.stdout).trim().split(/\r?\n/)[0];
+          throw new Error(detail || `agy remote-control exited with code ${result.code}`);
+        }
+        return result.stdout;
+      }
+    }
+  };
+
+  const guarded = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (busy) throw new Error("Remote control is busy");
+    busy = true;
+    lastAttemptAt = now();
+    try {
+      return await fn();
+    } finally {
+      busy = false;
+    }
+  };
+
+  const readStatus = async (): Promise<RemoteControlStatus> =>
+    publish(parseRemoteControlStatus(await exec(["status"]), now()));
+
+  return {
+    status: () => guarded(readStatus),
+    start: (opts) =>
+      guarded(async () => {
+        const args = ["start"];
+        if (opts.name) args.push("--name", opts.name);
+        if (opts.session) args.push("--session");
+        await exec(args);
+        return readStatus();
+      }),
+    stop: () =>
+      guarded(async () => {
+        await exec(["stop"]);
+        return readStatus();
+      }),
+    getLast: () => last,
+    async refreshIfStale(maxAgeMs) {
+      if (busy || (lastAttemptAt !== null && now() - lastAttemptAt < maxAgeMs)) return;
+      await guarded(readStatus).catch(() => {});
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+/** Production instance bound to the real `runAgyCommand`. */
+export function createDefaultRemoteControl(): RemoteControl {
+  return createRemoteControl({ run: runAgyCommand });
+}

@@ -1,5 +1,6 @@
 import React from "react";
 import type { QuotaViewState } from "../../acp/quota.js";
+import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { EffortLevel } from "../../domain/models.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { LocalConfig } from "../../store/local-config.js";
@@ -57,6 +58,8 @@ export interface OverlayHostProps {
   accentColor: SessionAccentColor | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
+  remoteControl?: RemoteControl | undefined;
+  remoteStatus?: RemoteControlStatus | null;
   newSessionDefaults: NewSessionDefaults | null;
   statsTurns: readonly TurnStatRecord[];
   appVersion?: string | undefined;
@@ -81,6 +84,8 @@ export function OverlayHost({
   accentColor,
   launchAutoCompact,
   quotaState,
+  remoteControl,
+  remoteStatus = null,
   newSessionDefaults,
   statsTurns,
   appVersion,
@@ -196,6 +201,8 @@ export function OverlayHost({
           localConfig={localConfig}
           launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}
+          remoteControl={remoteControl}
+          remoteStatus={remoteStatus}
           statsTurns={statsTurns}
           maxHeightRows={overlayBudgetRows}
           columns={columns}

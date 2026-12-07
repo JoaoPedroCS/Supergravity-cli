@@ -1,3 +1,4 @@
+import type { RemoteControl, RemoteControlStatus } from "../acp/remote-control.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
@@ -32,6 +33,8 @@ export interface SettingsModalProps {
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
+  remoteControl?: RemoteControl | undefined;
+  remoteStatus?: RemoteControlStatus | null;
   statsTurns: readonly TurnStatRecord[];
   maxHeightRows?: number;
   columns?: number;
@@ -42,6 +45,8 @@ export interface SettingsModalProps {
   onChangeAutoCompactOverride: (override: string | undefined) => void;
   onClose: () => void;
 }
+
+const REMOTE_REFRESH_MS = 30_000;
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   "status",
@@ -75,6 +80,8 @@ export function SettingsModal({
   localConfig,
   launchAutoCompact,
   quotaState,
+  remoteControl,
+  remoteStatus = null,
   statsTurns,
   maxHeightRows,
   columns,
@@ -95,6 +102,12 @@ export function SettingsModal({
   const layout = resolveOuterLayout(maxHeightRows);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [statsRange, setStatsRange] = useState<StatsRange>("all");
+
+  useEffect(() => {
+    if (activeTab === "status") {
+      void remoteControl?.refreshIfStale(REMOTE_REFRESH_MS);
+    }
+  }, [activeTab, remoteControl]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -237,6 +250,7 @@ export function SettingsModal({
               agyVersion={agyVersion}
               agentInfo={agentInfo}
               accountTier={accountTier}
+              remoteStatus={remoteStatus}
               contentBudget={layout.contentBudget}
             />
           ) : activeTab === "config" ? (

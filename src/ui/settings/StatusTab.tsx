@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import type { RemoteControlStatus } from "../../acp/remote-control.js";
 import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import {
   getFirstUserPrompt,
@@ -27,6 +28,7 @@ export function StatusTabView({
   agyVersion,
   agentInfo,
   accountTier,
+  remoteStatus,
   contentBudget,
 }: {
   session: SessionState;
@@ -36,6 +38,7 @@ export function StatusTabView({
   agyVersion?: string;
   agentInfo?: AgentInfo | null;
   accountTier?: AccountTier | null;
+  remoteStatus?: RemoteControlStatus | null;
   contentBudget: number | null;
 }): React.JSX.Element {
   const displayTitle = resolveSessionDisplayTitle({
@@ -98,7 +101,7 @@ export function StatusTabView({
   } else {
     // Optional rows in priority order; each shows only when a row is free.
     const spare = contentBudget === null ? Infinity : contentBudget - 6;
-    const optional: Array<{ key: "extra" | "plan" | "login"; text: string }> = [];
+    const optional: Array<{ key: "extra" | "plan" | "login" | "remote"; text: string }> = [];
     if (extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)) {
       optional.push({ key: "extra", text: `Extra folders: ${extraDirs.join(", ")}` });
     }
@@ -112,8 +115,13 @@ export function StatusTabView({
         text: `Login: available methods: ${methods.map((m) => collapseWhitespace(m.name)).join(", ")}`,
       });
     }
+    if (remoteStatus) {
+      const when = new Date(remoteStatus.checkedAt).toTimeString().slice(0, 8);
+      const name = remoteStatus.instanceName ? ` (instance ${collapseWhitespace(remoteStatus.instanceName)})` : "";
+      optional.push({ key: "remote", text: `Remote: ${remoteStatus.state}${name} · checked ${when}` });
+    }
     const shown = optional.slice(0, Math.max(0, spare));
-    const pick = (key: "extra" | "plan" | "login"): string[] =>
+    const pick = (key: "extra" | "plan" | "login" | "remote"): string[] =>
       shown.filter((o) => o.key === key).map((o) => o.text);
     lines = [
       `App: Supergravity ${appVerText}`,
@@ -125,6 +133,7 @@ export function StatusTabView({
       `Mode: ${modeName}`,
       ...pick("extra"),
       ...pick("login"),
+      ...pick("remote"),
     ];
   }
 

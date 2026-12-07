@@ -10,6 +10,8 @@ import {
 import { severityColor } from "./token-format.js";
 import type { ContextUsage } from "../types/acp.js";
 
+const REMOTE_TEXT = "⇄ remote";
+
 export const STATUS_HINT_INTERVAL_MS = 6000;
 
 export const STATUS_HINTS: readonly string[] = [
@@ -26,6 +28,8 @@ export interface StatusLineProps {
   notice?: string | null;
   /** Account quota state; the compact segment is hidden when unavailable. */
   quotaState?: QuotaViewState | null;
+  /** Show the `⇄ remote` segment while the remote-control daemon is active. */
+  remoteActive?: boolean;
   /** Auto-compact override `agy acp` was launched with (null = default window). */
   launchAutoCompact: ParsedAutoCompactOverride | null;
 }
@@ -38,6 +42,7 @@ export function StatusLine({
   modelId,
   notice = null,
   quotaState = null,
+  remoteActive = false,
   launchAutoCompact,
 }: StatusLineProps): React.JSX.Element {
   const [hintIndex, setHintIndex] = useState(0);
@@ -75,6 +80,10 @@ export function StatusLine({
     }
   }
 
+  // Drop the remote segment before the quota segment when narrow.
+  const quotaLen = quota ? quota.text.length + 3 : 0;
+  const showRemote = remoteActive && ctxText.length + quotaLen + REMOTE_TEXT.length + 3 + 27 <= columns;
+
   const leftText = notice ?? STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? "";
 
   return (
@@ -92,6 +101,12 @@ export function StatusLine({
         </Text>
       </Box>
       <Box flexShrink={0}>
+        {showRemote ? (
+          <Text color="green" wrap="truncate">
+            {REMOTE_TEXT}
+            <Text dimColor>{" · "}</Text>
+          </Text>
+        ) : null}
         {quota ? (
           <Text color={quota.color} dimColor={quota.dim} wrap="truncate">
             {quota.text}

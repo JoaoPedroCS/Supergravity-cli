@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { QuotaManager, QuotaViewState } from "../../acp/quota.js";
+import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { LocalStatsStore, TurnStatRecord } from "../../store/local-stats.js";
 
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
@@ -30,6 +31,21 @@ export function useStatsTurns(
   const getSnapshot = useCallback(
     (): readonly TurnStatRecord[] => statsStore?.getTurns() ?? EMPTY_STATS_TURNS,
     [statsStore],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Last known remote-control status, or `null` when unknown or not wired. */
+export function useRemoteStatus(
+  remoteControl: RemoteControl | undefined,
+): RemoteControlStatus | null {
+  const subscribe = useCallback(
+    (listener: () => void) => remoteControl?.subscribe(listener) ?? (() => {}),
+    [remoteControl],
+  );
+  const getSnapshot = useCallback(
+    (): RemoteControlStatus | null => remoteControl?.getLast() ?? null,
+    [remoteControl],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

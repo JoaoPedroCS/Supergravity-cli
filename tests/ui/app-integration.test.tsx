@@ -4202,6 +4202,63 @@ describe("App /reload", () => {
     await typeSlash(instance, "/reload");
     expect(instance.lastFrame() ?? "").toContain("Wait for the turn to finish before /reload");
   });
+  describe("/remote-control", () => {
+    async function open(rc: unknown) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, { store, client, workspaceRoot: "/workspace/app", remoteControl: rc as never }),
+        );
+      });
+      return { instance, client, store };
+    }
+    const status = (state: "active" | "inactive", instanceName?: string) => ({
+      state,
+      ...(instanceName ? { instanceName } : {}),
+      checkedAt: 1,
+    });
+    const rcWith = (over: Record<string, unknown>) => ({
+      getLast: () => null,
+      subscribe: () => () => {},
+      refreshIfStale: async () => {},
+      ...over,
+    });
+
+    it("defaults to status and writes a system line without sending a prompt", async () => {
+      const statusFn = vi.fn(async () => status("active", "laptop"));
+      const { instance, client } = await open(rcWith({ status: statusFn }));
+      await typeSlash(instance, "/remote-control");
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+      expect(statusFn).toHaveBeenCalledTimes(1);
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").toContain("Remote control: active (instance laptop)");
+    });
+
+    it("start forwards --name and --session", async () => {
+      const start = vi.fn(async () => status("active"));
+      const { instance } = await open(rcWith({ start }));
+      await typeSlash(instance, "/remote-control start --name laptop --session");
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+      expect(start).toHaveBeenCalledWith({ name: "laptop", session: true });
+    });
+
+    it("shows errors in the banner and rejects bad usage", async () => {
+      const stop = vi.fn(async () => { throw new Error("agy remote-control timed out"); });
+      const { instance } = await open(rcWith({ stop }));
+      await typeSlash(instance, "/remote-control stop");
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+      expect(instance.lastFrame() ?? "").toContain("agy remote-control timed out");
+      await typeSlash(instance, "/remote-control bogus");
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+      expect(instance.lastFrame() ?? "").toContain("Usage: /remote-control");
+      expect(stop).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("/logout", () => {
     const info = (canLogout: boolean) => ({
       authMethods: [],
