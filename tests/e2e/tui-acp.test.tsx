@@ -9,6 +9,7 @@ import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
+import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
 import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
@@ -705,6 +706,34 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/compact");
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
     expect(server.prompts).toHaveLength(promptsBeforeNoSession);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
+    const { server, store, sessionId, instance } = await mountRealApp();
+    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const neonBigLine = stripAnsi(MODEL_BIG_ART.neon.static.truecolor).split("\n")[1]!.trim();
+    const opusBigLine = stripAnsi(MODEL_BIG_ART.opus.static.truecolor).split("\n")[1]!.trim();
+
+    await vi.waitFor(() => {
+      const plain = stripAnsi(instance.lastFrame() ?? "");
+      expect(plain).toContain(neonBigLine);
+    });
+
+    await typeAndSubmit(instance, "/model");
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5"),
+    );
+    await writeKeys(instance, ["\x1b[B", "\r"]);
+    await vi.waitFor(() =>
+      expect(store.getSession(sessionId!)?.modelId).toMatch(/^claude-opus-5-5/),
+    );
+
+    await vi.waitFor(() => {
+      const plain = stripAnsi(instance.lastFrame() ?? "");
+      expect(plain).toContain(opusBigLine);
+      expect(plain).not.toContain(neonBigLine);
+    });
     expect(server.invariantErrors).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { Mascot } from "../mascot/Mascot.js";
-import { MASCOT_SMALL_ROWS } from "../mascot/sprites.generated.js";
+import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
+import { MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
 import { mapStatusToMascot } from "../store/session-store.js";
 import {
   getFirstUserPrompt,
@@ -27,6 +27,8 @@ export interface HeaderProps {
   showMascot?: boolean;
   /** Render a compact 2-line text-only header when vertical space is tight. */
   compact?: boolean;
+  /** Terminal column width, used to hide the small tile in compact mode on narrow terminals. */
+  columns?: number;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
 }
@@ -86,7 +88,7 @@ export function computeFullHeaderRows(
   hasErrorMessage: boolean,
 ): number {
   const textRows = hasErrorMessage ? 6 : 5;
-  const contentRows = showMascot ? Math.max(textRows, MASCOT_SMALL_ROWS) : textRows;
+  const contentRows = showMascot ? Math.max(textRows, MODEL_NORMAL_ROWS) : textRows;
   return contentRows + 2;
 }
 
@@ -99,6 +101,7 @@ export function Header({
   accentColor,
   showMascot = true,
   compact = false,
+  columns,
   mouseEnabled,
 }: HeaderProps): React.JSX.Element {
   const validAccentColor = resolveValidSessionColor(accentColor);
@@ -121,34 +124,47 @@ export function Header({
   });
 
   if (compact) {
+    const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
     return (
       <Box
-        flexDirection="column"
+        flexDirection="row"
         flexShrink={0}
         height={HEADER_COMPACT_ROWS}
         borderStyle="round"
         borderColor="gray"
         paddingX={1}
+        gap={1}
       >
-        <HeaderTitleRow
-          displayTitle={displayTitle}
-          accentColor={validAccentColor}
-          statusMeta={statusMeta}
-        />
-        {session.errorMessage ? (
-          <Text color="red" wrap="truncate">
-            {session.errorMessage}
-          </Text>
-        ) : (
-          <Text wrap="truncate">
-            <Text dimColor>Model: </Text>
-            <Text>{modelName}</Text>
-            <Text dimColor> · Mode: </Text>
-            <Text>{modeName}</Text>
-            <Text dimColor> · Thinking: </Text>
-            <Text>{thoughtName}</Text>
-          </Text>
-        )}
+        {showCompactTile ? (
+          <ModelArt
+            modelId={session.modelId}
+            effort={session.thoughtLevel}
+            state={mapStatusToMascot(session.status)}
+            size="small"
+            mouseEnabled={mouseEnabled}
+          />
+        ) : null}
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          <HeaderTitleRow
+            displayTitle={displayTitle}
+            accentColor={validAccentColor}
+            statusMeta={statusMeta}
+          />
+          {session.errorMessage ? (
+            <Text color="red" wrap="truncate">
+              {session.errorMessage}
+            </Text>
+          ) : (
+            <Text wrap="truncate">
+              <Text dimColor>Model: </Text>
+              <Text>{modelName}</Text>
+              <Text dimColor> · Mode: </Text>
+              <Text>{modeName}</Text>
+              <Text dimColor> · Thinking: </Text>
+              <Text>{thoughtName}</Text>
+            </Text>
+          )}
+        </Box>
       </Box>
     );
   }
@@ -166,9 +182,11 @@ export function Header({
       gap={2}
     >
       {showMascot ? (
-        <Mascot
+        <ModelArt
+          modelId={session.modelId}
+          effort={session.thoughtLevel}
           state={mapStatusToMascot(session.status)}
-          variant="small"
+          size="normal"
           mouseEnabled={mouseEnabled}
         />
       ) : null}

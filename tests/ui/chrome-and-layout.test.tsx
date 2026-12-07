@@ -17,7 +17,7 @@ import {
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
-import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
+import { computeFullHeaderRows, Header, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
 import {
   MODEL_BIG_ART,
   MODEL_BIG_COLS,
@@ -1614,5 +1614,93 @@ describe("ModelArt", () => {
       idleTty.stdin.write("\x1b[<0;5;3M");
     });
     expect(idleClock.getSubscriberCount()).toBe(1);
+  });
+});
+
+describe("<Header /> ModelArt integration", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("full Header renders the Normal element tile (10 / Ne / Neon) on the left and computeFullHeaderRows(true, false) === 7", () => {
+    expect(computeFullHeaderRows(true, false)).toBe(7);
+    expect(computeFullHeaderRows(true, true)).toBe(8);
+
+    const session = createSessionState("s1", "/workspace/app");
+    session.modelId = "gemini-4-neon";
+    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+
+    const { lastFrame } = render(
+      <ThemeProvider modelId="gemini-4-neon">
+        <Header session={session} />
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    const lines = frame.split("\n");
+    expect(lines).toHaveLength(7);
+    expect(frame).toContain("10");
+    expect(frame).toContain("Ne");
+    expect(frame).toContain("Neon");
+    const firstContentLine = lines[1] ?? "";
+    expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
+    expect(firstContentLine.indexOf("10")).toBeLessThan(
+      firstContentLine.indexOf("Supergravity"),
+    );
+  });
+
+  it("compact Header renders the Small 4x2 tile (10 / Ne) on the left within HEADER_COMPACT_ROWS", () => {
+    const session = createSessionState("s1", "/workspace/app");
+    session.modelId = "gemini-4-neon";
+    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+
+    const { lastFrame } = render(
+      <ThemeProvider modelId="gemini-4-neon">
+        <Header session={session} compact />
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    const lines = frame.split("\n");
+    expect(lines).toHaveLength(HEADER_COMPACT_ROWS);
+    expect(frame).toContain("10");
+    expect(frame).toContain("Ne");
+    const firstContentLine = lines[1] ?? "";
+    expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
+    expect(firstContentLine.indexOf("10")).toBeLessThan(
+      firstContentLine.indexOf("Supergravity"),
+    );
+  });
+
+  it("updates the rendered tile immediately when session.modelId switches from gemini-4-neon to gemini-4-carbon", () => {
+    const neonSession = createSessionState("s1", "/workspace/app");
+    neonSession.modelId = "gemini-4-neon";
+    neonSession.availableModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+    ];
+
+    const { lastFrame, rerender } = render(
+      <ThemeProvider modelId="gemini-4-neon">
+        <Header session={neonSession} />
+      </ThemeProvider>,
+    );
+    expect(lastFrame() ?? "").toContain("Neon");
+    expect(lastFrame() ?? "").toContain("Ne");
+
+    const carbonSession: SessionState = {
+      ...neonSession,
+      modelId: "gemini-4-carbon",
+    };
+    rerender(
+      <ThemeProvider modelId="gemini-4-carbon">
+        <Header session={carbonSession} />
+      </ThemeProvider>,
+    );
+    const updated = lastFrame() ?? "";
+    expect(updated).toContain("Carbon");
+    expect(updated).toContain("C");
+    expect(updated).toContain("6");
+    expect(updated).not.toContain("Neon");
   });
 });

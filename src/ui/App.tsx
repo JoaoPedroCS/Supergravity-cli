@@ -550,6 +550,7 @@ export function App({
     pendingPermission,
     bannerRows,
     headerScrollsWithChat,
+    headerSize: localConfig.headerSize,
     dockWantedRows: activeSession
       ? activityDockRows(activeSession) + queuedPromptRows(activeQueue.length)
       : 0,
@@ -605,6 +606,7 @@ export function App({
     onRefreshQuota: config.refreshQuota,
     onChangeDefaultEffort: config.changeDefaultEffort,
     onChangeStickyHeader: config.changeStickyHeader,
+    onChangeHeaderSize: config.changeHeaderSize,
     onChangeFileIcons: config.changeFileIcons,
     onChangeChatDetail: config.changeChatDetail,
     onChangeAutoCompactOverride: config.changeAutoCompactOverride,
@@ -706,6 +708,7 @@ export function App({
       accentColor={activeAccentColor}
       showMascot={showHeaderMascot}
       compact={compactHeader}
+      columns={columns}
       mouseEnabled={mouseEnabled}
     />
   );
@@ -735,6 +738,9 @@ export function App({
         />
       ) : (
         <Welcome
+          modelId={activeSession.modelId}
+          effort={activeSession.thoughtLevel}
+          columns={columns}
           mascotState={activeMascotState}
           showMascot={mascotFitsWidth}
           mouseEnabled={mouseEnabled}
