@@ -1,0 +1,413 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "agy acp in scratch dir, clientCapabilities {}, /swarm prompt spawning 2 workers (worker-1, worker-2). Only swarm-related tool_call/tool_call_update frames recorded (builtin SKILL.md read_file and ls -la omitted for brevity); workspace/home paths, username, and session UUID redacted.",
+  "result": "Coordinator invokes swarm (action: title, then action: add for worker-1, worker-2, and stall monitor), write_file to .system_generated/swarm/plan.json, read_board, swarm_wait, read_file on worker outputs, and post_message. Each tool emits tool_call (status in_progress, kind other, title \"Run <name>\") followed by tool_call_update (status completed) with identical args/rawInput and no rawOutput for swarm/read_board/swarm_wait/post_message.",
+  "deviations": "Coordinator also spawns an automatic monitor worker alongside the 2 requested workers."
+ },
+ "updates": [
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11708758996306000208",
+   "name": "swarm",
+   "args": {
+    "action": "title",
+    "title": "Write a.txt and b.txt"
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "title",
+    "title": "Write a.txt and b.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11708758996306000208",
+   "name": "swarm",
+   "args": {
+    "action": "title",
+    "title": "Write a.txt and b.txt"
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "title",
+    "title": "Write a.txt and b.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11708758996305999995",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You own /ws/a.txt. Write 'one' to /ws/a.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'one' to a.txt` on the board.",
+    "name": "worker-1"
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You own /ws/a.txt. Write 'one' to /ws/a.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'one' to a.txt` on the board.",
+    "name": "worker-1"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11708758996305999995",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You own /ws/a.txt. Write 'one' to /ws/a.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'one' to a.txt` on the board.",
+    "name": "worker-1"
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You own /ws/a.txt. Write 'one' to /ws/a.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'one' to a.txt` on the board.",
+    "name": "worker-1"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11708758996305999782",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You own /ws/b.txt. Write 'two' to /ws/b.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'two' to b.txt` on the board.",
+    "name": "worker-2"
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You own /ws/b.txt. Write 'two' to /ws/b.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'two' to b.txt` on the board.",
+    "name": "worker-2"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11708758996305999782",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You own /ws/b.txt. Write 'two' to /ws/b.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'two' to b.txt` on the board.",
+    "name": "worker-2"
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You own /ws/b.txt. Write 'two' to /ws/b.txt and do not touch any other files. When finished, post `@coordinator [done] Wrote 'two' to b.txt` on the board.",
+    "name": "worker-2"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11708758996305999569",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You are this swarm's stall monitor. Load the swarm_monitor skill and follow it. Post only to break a stall.",
+    "name": "monitor"
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You are this swarm's stall monitor. Load the swarm_monitor skill and follow it. Post only to break a stall.",
+    "name": "monitor"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11708758996305999569",
+   "name": "swarm",
+   "args": {
+    "action": "add",
+    "brief": "You are this swarm's stall monitor. Load the swarm_monitor skill and follow it. Post only to break a stall.",
+    "name": "monitor"
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run swarm",
+   "rawInput": {
+    "action": "add",
+    "brief": "You are this swarm's stall monitor. Load the swarm_monitor skill and follow it. Post only to break a stall.",
+    "name": "monitor"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11507775419548462665",
+   "name": "write_file",
+   "args": {
+    "Content": "{\n  \"goal\": {\n    \"title\": \"Write a.txt and b.txt in parallel\",\n    \"line\": \"Two workers write their assigned files concurrently.\"\n  },\n  \"tasks\": {\n    \"worker-1\": \"Write 'one' to a.txt\",\n    \"worker-2\": \"Write 'two' to b.txt\",\n    \"monitor\": \"Watch swarm for stalls\"\n  },\n  \"threads\": [\n    {\n      \"id\": \"t-files\",\n      \"title\": \"Write output files\",\n      \"goal\": \"Create a.txt and b.txt with the requested text.\",\n      \"tasks\": [\"worker-1\", \"worker-2\", \"monitor\"]\n    }\n  ]\n}\n",
+    "Overwrite": true,
+    "Path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+   },
+   "status": "in_progress",
+   "kind": "edit",
+   "title": "File ../../home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json",
+   "locations": [
+    {
+     "path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+    }
+   ],
+   "rawInput": {
+    "Content": "{\n  \"goal\": {\n    \"title\": \"Write a.txt and b.txt in parallel\",\n    \"line\": \"Two workers write their assigned files concurrently.\"\n  },\n  \"tasks\": {\n    \"worker-1\": \"Write 'one' to a.txt\",\n    \"worker-2\": \"Write 'two' to b.txt\",\n    \"monitor\": \"Watch swarm for stalls\"\n  },\n  \"threads\": [\n    {\n      \"id\": \"t-files\",\n      \"title\": \"Write output files\",\n      \"goal\": \"Create a.txt and b.txt with the requested text.\",\n      \"tasks\": [\"worker-1\", \"worker-2\", \"monitor\"]\n    }\n  ]\n}\n",
+    "Overwrite": true,
+    "Path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11507775419548462665",
+   "name": "write_file",
+   "args": {
+    "Content": "{\n  \"goal\": {\n    \"title\": \"Write a.txt and b.txt in parallel\",\n    \"line\": \"Two workers write their assigned files concurrently.\"\n  },\n  \"tasks\": {\n    \"worker-1\": \"Write 'one' to a.txt\",\n    \"worker-2\": \"Write 'two' to b.txt\",\n    \"monitor\": \"Watch swarm for stalls\"\n  },\n  \"threads\": [\n    {\n      \"id\": \"t-files\",\n      \"title\": \"Write output files\",\n      \"goal\": \"Create a.txt and b.txt with the requested text.\",\n      \"tasks\": [\"worker-1\", \"worker-2\", \"monitor\"]\n    }\n  ]\n}\n",
+    "Overwrite": true,
+    "Path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+   },
+   "status": "completed",
+   "kind": "edit",
+   "title": "File ../../home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json",
+   "locations": [
+    {
+     "path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+    }
+   ],
+   "rawInput": {
+    "Content": "{\n  \"goal\": {\n    \"title\": \"Write a.txt and b.txt in parallel\",\n    \"line\": \"Two workers write their assigned files concurrently.\"\n  },\n  \"tasks\": {\n    \"worker-1\": \"Write 'one' to a.txt\",\n    \"worker-2\": \"Write 'two' to b.txt\",\n    \"monitor\": \"Watch swarm for stalls\"\n  },\n  \"threads\": [\n    {\n      \"id\": \"t-files\",\n      \"title\": \"Write output files\",\n      \"goal\": \"Create a.txt and b.txt with the requested text.\",\n      \"tasks\": [\"worker-1\", \"worker-2\", \"monitor\"]\n    }\n  ]\n}\n",
+    "Overwrite": true,
+    "Path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json"
+   },
+   "rawOutput": {},
+   "content": [
+    {
+     "type": "diff",
+     "path": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/.system_generated/swarm/plan.json",
+     "newText": "{\n  \"goal\": {\n    \"title\": \"Write a.txt and b.txt in parallel\",\n    \"line\": \"Two workers write their assigned files concurrently.\"\n  },\n  \"tasks\": {\n    \"worker-1\": \"Write 'one' to a.txt\",\n    \"worker-2\": \"Write 'two' to b.txt\",\n    \"monitor\": \"Watch swarm for stalls\"\n  },\n  \"threads\": [\n    {\n      \"id\": \"t-files\",\n      \"title\": \"Write output files\",\n      \"goal\": \"Create a.txt and b.txt with the requested text.\",\n      \"tasks\": [\"worker-1\", \"worker-2\", \"monitor\"]\n    }\n  ]\n}\n"
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_15652082330807797025",
+   "name": "read_board",
+   "args": {
+    "since": 3
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run read_board",
+   "rawInput": {
+    "since": 3
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_15652082330807797025",
+   "name": "read_board",
+   "args": {
+    "since": 3
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run read_board",
+   "rawInput": {
+    "since": 3
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_12006478500058946075",
+   "name": "swarm_wait",
+   "args": {
+    "since": 4
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run swarm_wait",
+   "rawInput": {
+    "since": 4
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_12006478500058946075",
+   "name": "swarm_wait",
+   "args": {
+    "since": 4
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run swarm_wait",
+   "rawInput": {
+    "since": 4
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_10550980156295252826",
+   "name": "read_board",
+   "args": {
+    "since": 4
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run read_board",
+   "rawInput": {
+    "since": 4
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_10550980156295252826",
+   "name": "read_board",
+   "args": {
+    "since": 4
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run read_board",
+   "rawInput": {
+    "since": 4
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11113209692271778384",
+   "name": "read_file",
+   "args": {
+    "Path": "/ws/a.txt"
+   },
+   "status": "in_progress",
+   "kind": "read",
+   "title": "File a.txt",
+   "locations": [
+    {
+     "path": "/ws/a.txt"
+    }
+   ],
+   "rawInput": {
+    "Path": "/ws/a.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11113209692271778384",
+   "name": "read_file",
+   "args": {
+    "Path": "/ws/a.txt"
+   },
+   "status": "completed",
+   "kind": "read",
+   "title": "File a.txt",
+   "locations": [
+    {
+     "path": "/ws/a.txt"
+    }
+   ],
+   "rawInput": {
+    "Path": "/ws/a.txt"
+   },
+   "rawOutput": "Showing lines 1-1 of 1\n1: one\n(no newline at end of file)",
+   "content": [
+    {
+     "type": "content",
+     "content": {
+      "type": "text",
+      "text": "Showing lines 1-1 of 1\n1: one\n(no newline at end of file)"
+     }
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_11113209692271776073",
+   "name": "read_file",
+   "args": {
+    "Path": "/ws/b.txt"
+   },
+   "status": "in_progress",
+   "kind": "read",
+   "title": "File b.txt",
+   "locations": [
+    {
+     "path": "/ws/b.txt"
+    }
+   ],
+   "rawInput": {
+    "Path": "/ws/b.txt"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_11113209692271776073",
+   "name": "read_file",
+   "args": {
+    "Path": "/ws/b.txt"
+   },
+   "status": "completed",
+   "kind": "read",
+   "title": "File b.txt",
+   "locations": [
+    {
+     "path": "/ws/b.txt"
+    }
+   ],
+   "rawInput": {
+    "Path": "/ws/b.txt"
+   },
+   "rawOutput": "Showing lines 1-1 of 1\n1: two\n(no newline at end of file)",
+   "content": [
+    {
+     "type": "content",
+     "content": {
+      "type": "text",
+      "text": "Showing lines 1-1 of 1\n1: two\n(no newline at end of file)"
+     }
+    }
+   ]
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_10570074367693320033",
+   "name": "post_message",
+   "args": {
+    "text": "[done] Both worker-1 and worker-2 finished writing a.txt and b.txt."
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run post_message",
+   "rawInput": {
+    "text": "[done] Both worker-1 and worker-2 finished writing a.txt and b.txt."
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_10570074367693320033",
+   "name": "post_message",
+   "args": {
+    "text": "[done] Both worker-1 and worker-2 finished writing a.txt and b.txt."
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run post_message",
+   "rawInput": {
+    "text": "[done] Both worker-1 and worker-2 finished writing a.txt and b.txt."
+   }
+  }
+ ]
+}

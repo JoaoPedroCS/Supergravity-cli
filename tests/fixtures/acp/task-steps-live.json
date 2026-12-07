@@ -1,0 +1,445 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "agy acp in scratch dir, clientCapabilities {}, single prompt calling update_steps 3 times across pending, in_progress, done, failed, skipped states, followed by session/load on the same sessionId. Only tool_call/tool_call_update frames recorded.",
+  "result": "Live turn emits tool_call (status in_progress) then tool_call_update (status completed) for each update_steps call; args.steps and rawInput.steps carry [{status, title}] using done/failed/skipped/in_progress/pending. session/load replays each update_steps call as a single tool_call with status completed (no tool_call_update).",
+  "deviations": "agy acp uses done and skipped (not completed/cancelled) inside update_steps step.status."
+ },
+ "updates": [
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_18085322037716592112",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_18085322037716592112",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_12034733747060340703",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_12034733747060340703",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_14516094578755928338",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_14516094578755928338",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   }
+  }
+ ],
+ "replayUpdates": [
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_18085322037716592112",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "in_progress",
+      "title": "Step 1"
+     },
+     {
+      "status": "pending",
+      "title": "Step 2"
+     },
+     {
+      "status": "pending",
+      "title": "Step 3"
+     },
+     {
+      "status": "pending",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_12034733747060340703",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "in_progress",
+      "title": "Step 4"
+     }
+    ]
+   }
+  },
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_14516094578755928338",
+   "name": "update_steps",
+   "args": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run update_steps",
+   "rawInput": {
+    "steps": [
+     {
+      "status": "done",
+      "title": "Step 1"
+     },
+     {
+      "status": "failed",
+      "title": "Step 2"
+     },
+     {
+      "status": "skipped",
+      "title": "Step 3"
+     },
+     {
+      "status": "done",
+      "title": "Step 4"
+     }
+    ]
+   }
+  }
+ ]
+}
