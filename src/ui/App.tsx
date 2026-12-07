@@ -25,6 +25,7 @@ import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import { Header } from "./Header.js";
+import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { ModeBar } from "./ModeBar.js";
 import { PermissionModal } from "./PermissionModal.js";
@@ -430,6 +431,14 @@ export function App({
     bannerRows,
     headerScrollsWithChat,
     dockWantedRows: activeSession ? activityDockRows(activeSession) : 0,
+    ...(pendingPermission !== null && overlay === null
+      ? {
+          permissionDetailLineCount: buildPermissionDetailLines(
+            pendingPermission,
+            Math.max(10, columns - 4),
+          ).length,
+        }
+      : {}),
   });
 
   const activeMascotState = activeSession

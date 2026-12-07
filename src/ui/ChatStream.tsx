@@ -350,7 +350,7 @@ function ToolCallPill({
   const color = TOOL_STATUS_COLORS[toolCall.status];
   const icon = TOOL_STATUS_ICONS[toolCall.status];
   const baseLabel = toolCall.title || toolCall.name;
-  const label = toolCall.summary ?? baseLabel;
+  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
   const glyph = toolCall.kind ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·") : undefined;
   const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
   const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>

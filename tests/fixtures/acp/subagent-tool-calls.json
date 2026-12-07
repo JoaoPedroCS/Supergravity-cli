@@ -1,0 +1,47 @@
+{
+ "_probe": {
+  "agy": "1.5.25",
+  "date": "2026-12-07",
+  "method": "agy acp in scratch dir, clientCapabilities {}, one tiny prompt: use a subagent to list the files. Only tool_call/tool_call_update recorded; absolute paths replaced by /ws.",
+  "result": "Subagent tool is name invoke_subagent (kind other, title 'Run invoke_subagent'). Role is args.Role (also rawInput.Role), args.TypeName is the type; no toolSummary. In-progress then completed with no extra payload. run_workflow and swarm were not observed; kept in the name list per plan.",
+  "deviations": "None; title is generic so Role must win over title."
+ },
+ "updates": [
+  {
+   "sessionUpdate": "tool_call",
+   "toolCallId": "call_3658055755905053312",
+   "name": "invoke_subagent",
+   "args": {
+    "Prompt": "List the files in the directory /ws and report the list back.",
+    "Role": "Directory Lister",
+    "TypeName": "research"
+   },
+   "status": "in_progress",
+   "kind": "other",
+   "title": "Run invoke_subagent",
+   "rawInput": {
+    "Prompt": "List the files in the directory /ws and report the list back.",
+    "Role": "Directory Lister",
+    "TypeName": "research"
+   }
+  },
+  {
+   "sessionUpdate": "tool_call_update",
+   "toolCallId": "call_3658055755905053312",
+   "name": "invoke_subagent",
+   "args": {
+    "Prompt": "List the files in the directory /ws and report the list back.",
+    "Role": "Directory Lister",
+    "TypeName": "research"
+   },
+   "status": "completed",
+   "kind": "other",
+   "title": "Run invoke_subagent",
+   "rawInput": {
+    "Prompt": "List the files in the directory /ws and report the list back.",
+    "Role": "Directory Lister",
+    "TypeName": "research"
+   }
+  }
+ ]
+}

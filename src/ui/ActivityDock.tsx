@@ -1,7 +1,9 @@
 import React from "react";
-import { Box } from "ink";
+import { Box, Text } from "ink";
 import type { SessionState } from "../types/acp.js";
+import { stepProgress } from "../store/task-steps.js";
 import { TaskChecklist } from "./TaskChecklist.js";
+import { runningSubagents, SubagentStrip } from "./SubagentStrip.js";
 
 export interface ActivityDockProps {
   session: SessionState;
@@ -10,32 +12,66 @@ export interface ActivityDockProps {
   accentColor?: string;
 }
 
-/** Rows the dock wants for `session` (0 when it has nothing to show). */
-export function activityDockRows(session: SessionState): number {
+function dockContent(session: SessionState): { stepCount: number; subagents: number } {
   const steps = session.taskSteps;
-  return steps && steps.length > 0 ? steps.length + 1 : 0;
+  return {
+    stepCount: steps ? steps.length : 0,
+    subagents: runningSubagents(session.activeTurn?.toolCalls ?? []).length,
+  };
 }
 
-/**
- * Pinned above the prompt while a turn runs.
- * Task 13 adds the subagent strip below the checklist (see SLOT below).
- */
+/** Rows the dock wants for `session` (0 when it has nothing to show). */
+export function activityDockRows(session: SessionState): number {
+  const { stepCount, subagents } = dockContent(session);
+  return (stepCount > 0 ? stepCount + 1 : 0) + subagents;
+}
+
+/** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
+export function dockSummary(session: SessionState): string {
+  const { subagents } = dockContent(session);
+  const parts: string[] = [];
+  if (session.taskSteps && session.taskSteps.length > 0) {
+    const { done, total } = stepProgress(session.taskSteps);
+    parts.push(`${done}/${total} steps`);
+  }
+  if (subagents > 0) parts.push(`${subagents} ${subagents === 1 ? "subagent" : "subagents"}`);
+  return parts.join(" · ");
+}
+
+/** Pinned above the prompt while a turn runs: checklist, then the subagent strip. */
 export function ActivityDock({
   session,
   maxRows,
   accentColor,
 }: ActivityDockProps): React.JSX.Element | null {
-  const steps = session.taskSteps;
-  if (maxRows < 1 || !steps || steps.length === 0) return null;
+  const { stepCount, subagents } = dockContent(session);
+  const wanted = activityDockRows(session);
+  if (maxRows < 1 || wanted === 0) return null;
+  const fits = wanted <= maxRows;
+  // Collapse to one summary line when the full dock does not fit with subagents,
+  // or when almost no rows are left.
+  if (!fits && (subagents > 0 || maxRows <= 2)) {
+    return (
+      <Box flexShrink={0}>
+        <Text dimColor wrap="truncate-end">
+          {dockSummary(session)}
+        </Text>
+      </Box>
+    );
+  }
+  const stripRows = subagents;
+  const checklistRows = fits ? stepCount + 1 : maxRows;
   return (
     <Box flexDirection="column" flexShrink={0}>
-      <TaskChecklist
-        steps={steps}
-        maxRows={maxRows}
-        running
-        {...(accentColor ? { accentColor } : {})}
-      />
-      {/* SLOT (Task 13): subagent strip renders here. */}
+      {stepCount > 0 ? (
+        <TaskChecklist
+          steps={session.taskSteps ?? []}
+          maxRows={checklistRows}
+          running
+          {...(accentColor ? { accentColor } : {})}
+        />
+      ) : null}
+      <SubagentStrip toolCalls={session.activeTurn?.toolCalls ?? []} maxRows={stripRows} />
     </Box>
   );
 }

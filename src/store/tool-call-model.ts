@@ -68,6 +68,36 @@ function parseDiffPaths(content: unknown): string[] | undefined {
   return paths.length > 0 ? paths : undefined;
 }
 
+/** Tool names agy uses to start subagents (`invoke_subagent` observed on 1.5.25). */
+const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "invoke_subagent",
+  "run_workflow",
+  "swarm",
+]);
+
+/**
+ * Subagent info for a subagent-starting tool call, else null. The role is the
+ * first non-empty of args.Role, args.TypeName, args.toolSummary and the title.
+ */
+export function extractSubagent(
+  toolCall: ToolCallRecord,
+  raw: Record<string, unknown>,
+): { role: string } | null {
+  if (!SUBAGENT_TOOL_NAMES.has(toolCall.name)) return null;
+  const args = isRecord(raw.args)
+    ? raw.args
+    : isRecord(toolCall.rawInput)
+      ? toolCall.rawInput
+      : {};
+  const role =
+    nonEmptyString(args.Role) ??
+    nonEmptyString(args.TypeName) ??
+    nonEmptyString(args.toolSummary) ??
+    nonEmptyString(toolCall.title) ??
+    toolCall.name;
+  return { role };
+}
+
 /**
  * Pure parse of an ACP `tool_call` / `tool_call_update` payload, merged over any
  * existing record. Malformed fields are ignored; it never throws.
@@ -90,7 +120,7 @@ export function parseToolCall(
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
 
-  return {
+  const record: ToolCallRecord = {
     toolCallId,
     name: typeof update.name === "string" ? update.name : existing?.name ?? "",
     title:
@@ -112,4 +142,6 @@ export function parseToolCall(
     ...(existing?.steps !== undefined ? { steps: existing.steps } : {}),
     ...(existing?.subagent !== undefined ? { subagent: existing.subagent } : {}),
   };
+  const subagent = extractSubagent(record, update);
+  return subagent ? { ...record, subagent } : record;
 }

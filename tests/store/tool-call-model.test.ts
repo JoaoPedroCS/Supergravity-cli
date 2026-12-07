@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseToolCall } from "../../src/store/tool-call-model.js";
+import { extractSubagent, parseToolCall } from "../../src/store/tool-call-model.js";
 import type { ToolCallRecord } from "../../src/types/acp.js";
 
 const fixture = JSON.parse(
@@ -90,5 +90,36 @@ describe("parseToolCall", () => {
       exitCode: 2,
       status: "completed",
     });
+  });
+});
+
+describe("extractSubagent", () => {
+  const sub = JSON.parse(
+    readFileSync(new URL("../fixtures/acp/subagent-tool-calls.json", import.meta.url), "utf8"),
+  ) as { updates: Array<Record<string, unknown>> };
+
+  it("takes the role from args.Role in the 1.5.25 invoke_subagent fixture", () => {
+    const first = sub.updates[0]!;
+    const rec = parseToolCall(first);
+    expect(rec.subagent).toEqual({ role: "Directory Lister" });
+    expect(extractSubagent(rec, first)).toEqual({ role: "Directory Lister" });
+    expect(parseToolCall(sub.updates[1]!, rec)).toMatchObject({
+      status: "completed",
+      subagent: { role: "Directory Lister" },
+    });
+  });
+
+  it("falls back to TypeName, toolSummary and title", () => {
+    const mk = (args: Record<string, unknown>, title = "") =>
+      parseToolCall({ toolCallId: "x", name: "swarm", title, args });
+    expect(mk({ TypeName: "research" }).subagent?.role).toBe("research");
+    expect(mk({ Role: "", toolSummary: "Do it" }).subagent?.role).toBe("Do it");
+    expect(mk({}, "Run swarm").subagent?.role).toBe("Run swarm");
+  });
+
+  it("returns null for non-subagent tools", () => {
+    const u = { toolCallId: "x", name: "run_command", args: { Role: "nope" } };
+    expect(extractSubagent(parseToolCall(u), u)).toBeNull();
+    expect(parseToolCall(u).subagent).toBeUndefined();
   });
 });

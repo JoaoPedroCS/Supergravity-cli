@@ -14,6 +14,18 @@ const DOCK_MIN_CHAT_ROWS = 3;
 /** Smallest scrollable details area the permission modal keeps. */
 const MIN_PERMISSION_DETAIL_ROWS = 3;
 
+/** Exact rows the permission modal renders for the given detail viewport. */
+function permissionModalRows(
+  permission: NonNullable<SessionState["pendingPermission"]>,
+  detailLineCount: number,
+  detailViewportRows: number,
+): number {
+  const details =
+    detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
+  const optionRows = 1 + Math.max(1, permission.options.length);
+  return 2 + 1 + (permission.name ? 2 : 0) + details + optionRows;
+}
+
 export interface LayoutBudgetInput {
   rows: number;
   hasMessages: boolean;
@@ -28,6 +40,11 @@ export interface LayoutBudgetInput {
   headerScrollsWithChat: boolean;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
+  /**
+   * Set only while the permission modal itself is on screen (no other overlay):
+   * its detail line count, so the dock can use the rows the modal leaves free.
+   */
+  permissionDetailLineCount?: number;
 }
 
 export interface LayoutBudget {
@@ -35,7 +52,7 @@ export interface LayoutBudget {
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
-  /** Rows the activity dock may use; 0 while a modal/overlay is open. */
+  /** Rows the activity dock may use; 0 while a picker/overlay is open, leftover rows under the permission modal. */
   dockMaxRows: number;
 }
 
@@ -53,6 +70,7 @@ export function useLayoutBudget({
   bannerRows,
   headerScrollsWithChat,
   dockWantedRows = 0,
+  permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
@@ -89,17 +107,26 @@ export function useLayoutBudget({
       (pendingPermission?.options.length ?? 0) -
       1,
   );
-  // The dock gives up rows first: never while a modal/overlay is open, and it
-  // leaves the header, prompt, footer and a few chat rows intact.
-  const dockMaxRows = hasOverlay
-    ? 0
-    : Math.max(
-        0,
-        Math.min(
-          dockWantedRows,
-          rows - headerRows - bottomChromeRows - bannerRows - DOCK_MIN_CHAT_ROWS,
-        ),
-      );
+  // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
+  // permission modal keeps its full rows and the dock only gets what is left.
+  const chatFreeRows = rows - headerRows - bottomChromeRows - bannerRows;
+  const dockMaxRows =
+    pendingPermission !== null && permissionDetailLineCount !== undefined
+      ? Math.max(
+          0,
+          Math.min(
+            dockWantedRows,
+            chatFreeRows -
+              permissionModalRows(
+                pendingPermission,
+                permissionDetailLineCount,
+                permissionDetailRows,
+              ),
+          ),
+        )
+      : hasOverlay
+        ? 0
+        : Math.max(0, Math.min(dockWantedRows, chatFreeRows - DOCK_MIN_CHAT_ROWS));
   return {
     dockMaxRows,
     compactHeader,

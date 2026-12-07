@@ -852,6 +852,22 @@ describe("ToolCallPill rich lines", () => {
     return instance.lastFrame() ?? "";
   }
 
+  it("labels a subagent pill with its role", async () => {
+    const frame = await frameFor([
+      {
+        toolCallId: "sa1",
+        name: "invoke_subagent",
+        title: "Run invoke_subagent",
+        status: "completed",
+        kind: "other",
+        locations: [],
+        subagent: { role: "Directory Lister" },
+      },
+    ]);
+    expect(frame).toContain("Directory Lister");
+    expect(frame).not.toContain("Run invoke_subagent");
+  });
+
   it("shows kind glyph, summary and dim raw title", async () => {
     const frame = await frameFor([
       {

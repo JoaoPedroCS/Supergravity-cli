@@ -96,6 +96,7 @@ export function PermissionModal({
   return (
     <Box
       flexDirection="column"
+      flexShrink={0}
       borderStyle="round"
       borderColor="yellow"
       paddingX={1}
