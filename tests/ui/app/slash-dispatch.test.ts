@@ -106,4 +106,44 @@ describe("dispatchSlash", () => {
     expect(dispatchSlash(ctx, parse("/model gpt"))).toBe("forward");
     expect(opened).toEqual([]);
   });
+
+  it("switches to plan mode on /plan with no args when plan mode is available", () => {
+    const { ctx } = makeCtx([]);
+    ctx.session.availableModes = [
+      { id: "default", name: "Default" },
+      { id: "plan", name: "Plan" },
+    ];
+    ctx.client.setConfigOption = vi.fn(async () => {});
+    ctx.client.sendPrompt = vi.fn(async () => {});
+
+    expect(dispatchSlash(ctx, parse("/plan"))).toBe("handled");
+    expect(ctx.client.setConfigOption).toHaveBeenCalledWith("s-1", "mode", "plan");
+    expect(ctx.client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("sets banner error on /plan when plan mode is unavailable", () => {
+    const { ctx } = makeCtx([]);
+    ctx.session.availableModes = [{ id: "default", name: "Default" }];
+    ctx.client.setConfigOption = vi.fn(async () => {});
+    ctx.client.sendPrompt = vi.fn(async () => {});
+
+    expect(dispatchSlash(ctx, parse("/plan"))).toBe("handled");
+    expect(ctx.setBannerError).toHaveBeenCalledWith("Plan mode isn't available in this session");
+    expect(ctx.client.setConfigOption).not.toHaveBeenCalled();
+    expect(ctx.client.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("forwards /plan <task> when advertised and returns unknown when not advertised", () => {
+    const { ctx: advertisedCtx } = makeCtx(["plan"]);
+    advertisedCtx.session.availableModes = [{ id: "plan", name: "Plan" }];
+    advertisedCtx.client.setConfigOption = vi.fn(async () => {});
+    expect(dispatchSlash(advertisedCtx, parse("/plan refactor auth"))).toBe("forward");
+    expect(advertisedCtx.client.setConfigOption).not.toHaveBeenCalled();
+
+    const { ctx: unadvertisedCtx } = makeCtx([]);
+    unadvertisedCtx.session.availableModes = [{ id: "plan", name: "Plan" }];
+    unadvertisedCtx.client.setConfigOption = vi.fn(async () => {});
+    expect(dispatchSlash(unadvertisedCtx, parse("/plan refactor auth"))).toBe("unknown");
+    expect(unadvertisedCtx.client.setConfigOption).not.toHaveBeenCalled();
+  });
 });

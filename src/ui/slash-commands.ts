@@ -59,6 +59,12 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "new", description: "Start a fresh session in this workspace (alias for /clear)" },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
+  {
+    name: "permissions",
+    description: "Switch permission mode (alias for /mode)",
+    pickerKind: "mode",
+  },
+  { name: "plan", description: "Enter plan mode, or run /plan <task>" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
   {
     name: "effort",

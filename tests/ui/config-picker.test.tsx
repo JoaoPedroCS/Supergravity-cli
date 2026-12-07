@@ -172,10 +172,11 @@ describe("PromptInput", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("/model");
     expect(frame).toContain("/mode");
+    expect(frame).toContain("/permissions");
+    expect(frame).toContain("/plan");
     expect(frame).toContain("/thought");
     expect(frame).toContain("/effort");
-    expect(frame).toContain("/context");
-    expect(frame).toContain("↓ 14 more");
+    expect(frame).toContain("↓ 16 more");
 
     await act(async () => {
       instance.stdin.write("goa");

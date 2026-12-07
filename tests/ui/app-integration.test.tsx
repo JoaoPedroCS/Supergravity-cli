@@ -4464,4 +4464,66 @@ describe("App /reload", () => {
       expect(instance.lastFrame() ?? "").toContain("Already added");
     });
   });
+
+  describe("App /permissions and /plan", () => {
+    async function mountSession(sessionOverrides: Partial<SessionState> = {}) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession(sessionOverrides));
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+        );
+      });
+      return { store, client, instance };
+    }
+
+    it("/permissions opens ConfigPicker kind=mode identically to /mode", async () => {
+      const { client, instance } = await mountSession();
+      await typeSlash(instance, "/permissions");
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Select Mode");
+      expect(frame).toContain("Default");
+      expect(frame).toContain("Plan");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("/plan with no args calls setConfigOption(sessionId, 'mode', 'plan') and does not sendPrompt", async () => {
+      const { client, instance } = await mountSession();
+      await typeSlash(instance, "/plan");
+      expect(client.setConfigOption).toHaveBeenCalledWith("s-1", "mode", "plan");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("/plan when plan is not in availableModes sets banner and does not call setConfigOption or sendPrompt", async () => {
+      const { client, instance } = await mountSession({
+        availableModes: [{ id: "default", name: "Default" }],
+      });
+      await typeSlash(instance, "/plan");
+      expect(instance.lastFrame() ?? "").toContain("Plan mode isn't available in this session");
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("/plan refactor auth forwards unchanged when plan is advertised", async () => {
+      const { client, instance } = await mountSession({
+        availableCommands: [{ name: "plan", description: "Plan a task" }],
+      });
+      await typeSlash(instance, "/plan refactor auth");
+      expect(client.sendPrompt).toHaveBeenCalledWith("s-1", "/plan refactor auth");
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+    });
+
+    it("/plan refactor auth appends Unknown command: /plan when plan is not advertised", async () => {
+      const { client, instance } = await mountSession({
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+      });
+      await typeSlash(instance, "/plan refactor auth");
+      expect(instance.lastFrame() ?? "").toContain("Unknown command: /plan");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(client.setConfigOption).not.toHaveBeenCalled();
+    });
+  });
 });

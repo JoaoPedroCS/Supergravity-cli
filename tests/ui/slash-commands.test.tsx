@@ -13,6 +13,7 @@ import {
   classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
+  LOCAL_SLASH_COMMANDS,
 } from "../../src/ui/slash-commands.js";
 import type { SessionState } from "../../src/types/acp.js";
 
@@ -1186,5 +1187,27 @@ describe("classifyAgentCommand & buildSlashSuggestions", () => {
   it("hoists exact name match to index 0", () => {
     const matches = buildSlashSuggestions("help", available);
     expect(matches[0]?.name).toBe("help");
+  });
+
+  it("registers /permissions (pickerKind mode) and /plan (no hint) as local commands", () => {
+    const permissions = LOCAL_SLASH_COMMANDS.find((c) => c.name === "permissions");
+    expect(permissions).toEqual({
+      name: "permissions",
+      description: "Switch permission mode (alias for /mode)",
+      pickerKind: "mode",
+    });
+
+    const plan = LOCAL_SLASH_COMMANDS.find((c) => c.name === "plan");
+    expect(plan).toEqual({
+      name: "plan",
+      description: "Enter plan mode, or run /plan <task>",
+    });
+    expect(plan?.hint).toBeUndefined();
+
+    const withAgentPlan = buildSlashSuggestions("plan", [
+      { name: "plan", description: "Agent plan" },
+    ]);
+    expect(withAgentPlan.filter((s) => s.name === "plan")).toHaveLength(1);
+    expect(withAgentPlan[0]?.group).toBe("supergravity");
   });
 });

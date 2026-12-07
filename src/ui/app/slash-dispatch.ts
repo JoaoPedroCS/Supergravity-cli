@@ -264,6 +264,18 @@ const focusHandler: SlashHandler = (ctx) => {
   ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
 };
 
+const planHandler: SlashHandler = (ctx) => {
+  const hasPlan = (ctx.session.availableModes ?? []).some((m) => m.id === "plan");
+  if (!hasPlan) {
+    ctx.setBannerError("Plan mode isn't available in this session");
+    return;
+  }
+  ctx.setBannerError(null);
+  ctx.client
+    .setConfigOption(ctx.session.sessionId, "mode", "plan")
+    .catch((error) => ctx.setBannerError(errorMessage(error)));
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -295,13 +307,15 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   logout: logoutHandler,
   "remote-control": remoteControlHandler,
   focus: focusHandler,
+  plan: planHandler,
 };
 
-const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(
-  LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind && c.name !== "color").map(
+const COMMANDS_WITH_ARGS_FORWARDED = new Set([
+  ...LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind && c.name !== "color").map(
     (c) => c.name,
   ),
-);
+  "plan",
+]);
 
 /**
  * Run a parsed slash command. Local commands are `"handled"`; anything else reaches agy
@@ -314,11 +328,11 @@ export function dispatchSlash(
   const handler = Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)
     ? LOCAL_SLASH_HANDLERS[slash.name]
     : undefined;
-  // A picker command with arguments (`/model x`) is not the picker shortcut: it is
-  // forwarded when agy advertises it, as before the handler table existed.
-  const pickerWithArgs =
-    slash.args.trim() !== "" && PICKER_COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
-  if (handler && !pickerWithArgs) {
+  // A picker command with arguments (`/model x`) or `/plan <task>` is forwarded when agy
+  // advertises it, rather than running the local no-arg shortcut.
+  const forwardWithArgs =
+    slash.args.trim() !== "" && COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
+  if (handler && !forwardWithArgs) {
     handler(ctx, slash.args);
     return "handled";
   }
