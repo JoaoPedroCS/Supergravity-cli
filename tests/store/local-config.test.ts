@@ -29,22 +29,22 @@ describe("local-config", () => {
     );
   });
 
-  it("defaults to quotaEnabled true for missing/invalid content", () => {
+  it("defaults to quotaEnabled true and stickyHeader true for missing/invalid content", () => {
     const dir = mk();
     const f = path.join(dir, "config.json");
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true });
-    for (const content of ["", "{nope", "[]", '{"quotaEnabled":"no"}']) {
+    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, stickyHeader: true });
+    for (const content of ["", "{nope", "[]", '{"quotaEnabled":"no","stickyHeader":"nope"}']) {
       fs.writeFileSync(f, content);
-      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true });
+      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, stickyHeader: true });
     }
-    fs.writeFileSync(f, '{"quotaEnabled":false}');
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false });
+    fs.writeFileSync(f, '{"quotaEnabled":false,"stickyHeader":false}');
+    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, stickyHeader: false });
   });
 
   it("saves atomically with 0700 dir and 0600 file", () => {
     const dir = path.join(mk(), "nested", "supergravity");
     const f = path.join(dir, "config.json");
-    saveLocalConfig({ quotaEnabled: false }, f);
+    saveLocalConfig({ quotaEnabled: false, stickyHeader: true }, f);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     expect(fs.statSync(f).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(dir)).toEqual(["config.json"]);
@@ -53,22 +53,26 @@ describe("local-config", () => {
   it("store persists across reloads", () => {
     const f = path.join(mk(), "config.json");
     const store = createLocalConfigStore(f);
-    expect(store.get()).toEqual({ quotaEnabled: true });
-    expect(store.setQuotaEnabled(false)).toEqual({ quotaEnabled: false });
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: false });
+    expect(store.get()).toEqual({ quotaEnabled: true, stickyHeader: true });
+    expect(store.setQuotaEnabled(false)).toEqual({ quotaEnabled: false, stickyHeader: true });
+    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: false, stickyHeader: true });
     store.setQuotaEnabled(true);
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true });
+    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true, stickyHeader: true });
   });
 
   it("loads valid defaultEffort values and ignores invalid strings/numbers", () => {
     const f = path.join(mk(), "config.json");
     for (const effort of VALID_EFFORT_LEVELS) {
       fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true, defaultEffort: effort }));
-      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, defaultEffort: effort });
+      expect(loadLocalConfig(f)).toEqual({
+        quotaEnabled: true,
+        stickyHeader: true,
+        defaultEffort: effort,
+      });
     }
     for (const invalid of ["turbo", "", "HIGH", 42, null, true, {}]) {
       fs.writeFileSync(f, JSON.stringify({ quotaEnabled: false, defaultEffort: invalid }));
-      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false });
+      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, stickyHeader: true });
     }
   });
 
@@ -78,22 +82,145 @@ describe("local-config", () => {
 
     expect(store.setDefaultEffort("high" as EffortLevel)).toEqual({
       quotaEnabled: true,
+      stickyHeader: true,
       defaultEffort: "high",
     });
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, defaultEffort: "high" });
+    expect(loadLocalConfig(f)).toEqual({
+      quotaEnabled: true,
+      stickyHeader: true,
+      defaultEffort: "high",
+    });
 
     expect(store.setQuotaEnabled(false)).toEqual({
       quotaEnabled: false,
+      stickyHeader: true,
       defaultEffort: "high",
     });
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, defaultEffort: "high" });
+    expect(loadLocalConfig(f)).toEqual({
+      quotaEnabled: false,
+      stickyHeader: true,
+      defaultEffort: "high",
+    });
 
     // Simulate an external sibling update before calling setDefaultEffort.
-    saveLocalConfig({ quotaEnabled: true, defaultEffort: "high" }, f);
-    expect(store.setDefaultEffort(undefined)).toEqual({ quotaEnabled: true });
+    saveLocalConfig({ quotaEnabled: true, stickyHeader: true, defaultEffort: "high" }, f);
+    expect(store.setDefaultEffort(undefined)).toEqual({ quotaEnabled: true, stickyHeader: true });
     const rawOnDisk = JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
-    expect(rawOnDisk).toEqual({ quotaEnabled: true });
+    expect(rawOnDisk).toEqual({ quotaEnabled: true, stickyHeader: true });
     expect("defaultEffort" in rawOnDisk).toBe(false);
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true });
+    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true, stickyHeader: true });
+  });
+
+  it("persists stickyHeader and autoCompactOverride, ignores invalid overrides, and preserves all fields across read-merge-write", () => {
+    const f = path.join(mk(), "config.json");
+    const store = createLocalConfigStore(f);
+
+    expect(store.get().stickyHeader).toBe(true);
+    expect(store.get().autoCompactOverride).toBeUndefined();
+
+    expect(store.setStickyHeader(false)).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+    });
+    expect(createLocalConfigStore(f).get()).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+    });
+
+    expect(store.setAutoCompactOverride("600k")).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+      autoCompactOverride: "600K",
+    });
+    expect(createLocalConfigStore(f).get()).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+      autoCompactOverride: "600K",
+    });
+
+    // Invalid overrides via JSON or setter are ignored without clobbering valid values.
+    for (const bad of ["off", "0", "-50", "0%", "150%", "50.5%", "abc", ""]) {
+      expect(store.setAutoCompactOverride(bad)).toEqual({
+        quotaEnabled: true,
+        stickyHeader: false,
+        autoCompactOverride: "600K",
+      });
+    }
+
+    fs.writeFileSync(
+      f,
+      JSON.stringify({
+        quotaEnabled: false,
+        stickyHeader: false,
+        defaultEffort: "medium",
+        autoCompactOverride: "off",
+      }),
+    );
+    expect(loadLocalConfig(f)).toEqual({
+      quotaEnabled: false,
+      stickyHeader: false,
+      defaultEffort: "medium",
+    });
+
+    fs.writeFileSync(
+      f,
+      JSON.stringify({
+        quotaEnabled: false,
+        stickyHeader: false,
+        defaultEffort: "medium",
+        autoCompactOverride: "150%",
+      }),
+    );
+    expect(loadLocalConfig(f)).toEqual({
+      quotaEnabled: false,
+      stickyHeader: false,
+      defaultEffort: "medium",
+    });
+
+    // Simulate external sibling updates before each setter to verify read-merge-write preservation.
+    saveLocalConfig(
+      {
+        quotaEnabled: false,
+        stickyHeader: false,
+        defaultEffort: "high",
+        autoCompactOverride: "80%",
+      },
+      f,
+    );
+    expect(store.setQuotaEnabled(true)).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+      defaultEffort: "high",
+      autoCompactOverride: "80%",
+    });
+    expect(store.setDefaultEffort("xhigh")).toEqual({
+      quotaEnabled: true,
+      stickyHeader: false,
+      defaultEffort: "xhigh",
+      autoCompactOverride: "80%",
+    });
+    expect(store.setStickyHeader(true)).toEqual({
+      quotaEnabled: true,
+      stickyHeader: true,
+      defaultEffort: "xhigh",
+      autoCompactOverride: "80%",
+    });
+    expect(store.setAutoCompactOverride(undefined)).toEqual({
+      quotaEnabled: true,
+      stickyHeader: true,
+      defaultEffort: "xhigh",
+    });
+    const rawAfterClear = JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
+    expect(rawAfterClear).toEqual({
+      quotaEnabled: true,
+      stickyHeader: true,
+      defaultEffort: "xhigh",
+    });
+    expect("autoCompactOverride" in rawAfterClear).toBe(false);
+    expect(createLocalConfigStore(f).get()).toEqual({
+      quotaEnabled: true,
+      stickyHeader: true,
+      defaultEffort: "xhigh",
+    });
   });
 });

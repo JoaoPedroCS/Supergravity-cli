@@ -822,6 +822,27 @@ describe("formatContextText auto-compact line", () => {
     );
     expect(text).not.toContain("Auto-compact");
   });
+
+  it("uses autoCompactOverride in formatContextText and formatUsageText and ignores invalid overrides", () => {
+    const session = makeSession({ contextUsage: { used: 300_000, size: 1_048_576 } });
+    expect(formatContextText(session, "600K")).toContain("Auto-compact (600K): 50%");
+    expect(formatUsageText(session, null, undefined, "600K")).toContain(
+      "Auto-compact (600K): 50%",
+    );
+
+    const pctSession = makeSession({
+      contextUsage: { used: Math.round(1_048_576 * 0.4), size: 1_048_576 },
+    });
+    expect(formatContextText(pctSession, "80%")).toContain("Auto-compact (80%): 50%");
+    expect(formatUsageText(pctSession, null, undefined, "80%")).toContain(
+      "Auto-compact (80%): 50%",
+    );
+
+    expect(formatContextText(session, "off")).toContain("Auto-compact (400K): 75%");
+    expect(formatUsageText(session, null, undefined, "off")).toContain(
+      "Auto-compact (400K): 75%",
+    );
+  });
 });
 
 describe("formatContextText (#37)", () => {

@@ -252,6 +252,56 @@ describe("AcpClient", () => {
     expect(lines.some((l) => l.direction === "in" && l.payload.id === receivedInit[0]?.id)).toBe(true);
   });
 
+  it("forwards valid autoCompactOverride as AGY_CLI_AUTO_COMPACT_OVERRIDE and omits env when unset or invalid", async () => {
+    const recordedOpts: Array<{ stdio?: unknown; env?: NodeJS.ProcessEnv } | undefined> = [];
+    const makeSpawn = () =>
+      asSpawnFn((_cmd, _args, opts) => {
+        recordedOpts.push(opts as { stdio?: unknown; env?: NodeJS.ProcessEnv } | undefined);
+        const child = new FakeChildProcess();
+        child.onClientMessage((msg) => {
+          if (msg.method === "initialize" && msg.id != null) {
+            child.respond(msg.id, {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            });
+          }
+        });
+        return child as unknown as ChildProcess;
+      });
+
+    const withOverride = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      autoCompactOverride: "600k",
+      spawnFn: makeSpawn(),
+    });
+    clientsToStop.push(withOverride);
+    await withOverride.start();
+
+    const withoutOverride = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      spawnFn: makeSpawn(),
+    });
+    clientsToStop.push(withoutOverride);
+    await withoutOverride.start();
+
+    const withInvalid = new AcpClient({
+      store: new SessionStore(),
+      debugLogger: createDebugLogger({ enabled: false }),
+      autoCompactOverride: "off",
+      spawnFn: makeSpawn(),
+    });
+    clientsToStop.push(withInvalid);
+    await withInvalid.start();
+
+    expect(recordedOpts[0]?.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("600K");
+    expect(recordedOpts[1]).toEqual({ stdio: ["pipe", "pipe", "pipe"] });
+    expect(recordedOpts[1]?.env).toBeUndefined();
+    expect(recordedOpts[2]).toEqual({ stdio: ["pipe", "pipe", "pipe"] });
+    expect(recordedOpts[2]?.env).toBeUndefined();
+  });
+
   it("maps unauthenticated initialize/auth errors and startup auth stderr to an actionable agy acp --login message", async () => {
     const rpcAuthSpawn = asSpawnFn(() => {
       const child = new FakeChildProcess();

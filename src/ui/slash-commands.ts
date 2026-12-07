@@ -1,10 +1,10 @@
-import type { AvailableCommand, SessionState } from "../types/acp.js";
+import type { AvailableCommand, ContextUsage, SessionState } from "../types/acp.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import {
-  AUTO_COMPACT_WINDOW_TOKENS,
   computeAutoCompactPercent,
-  formatTokenCount,
-} from "./StatusLine.js";
+  resolveAutoCompactWindow,
+} from "../store/auto-compact.js";
+import { formatTokenCount } from "./StatusLine.js";
 import { formatQuotaReport } from "./quota-format.js";
 
 export type PickerKind = "model" | "mode" | "thought_level" | "color";
@@ -50,6 +50,7 @@ export function formatUsageText(
   session: SessionState,
   quotaState?: QuotaViewState | null,
   now?: number,
+  autoCompactOverride?: string,
 ): string {
   const lines: string[] = [];
   const totals = session.sessionUsage;
@@ -77,7 +78,7 @@ export function formatUsageText(
       `Context window: ${formatTokenCount(used)} / ${formatTokenCount(size)} (${pct}%)`,
     );
     if (size > 0) {
-      lines.push(formatAutoCompactLine(session.contextUsage));
+      lines.push(formatAutoCompactLine(session.contextUsage, autoCompactOverride));
     }
   } else {
     lines.push("Context window: —");
@@ -92,9 +93,12 @@ export function formatUsageText(
 }
 
 /** Auto-compact line matching the status bar `Ctx:` percentage. */
-function formatAutoCompactLine(contextUsage: { used: number; size: number }): string {
-  const window = Math.min(contextUsage.size, AUTO_COMPACT_WINDOW_TOKENS);
-  return `Auto-compact (${Math.round(window / 1000)}K): ${computeAutoCompactPercent(contextUsage)}%`;
+function formatAutoCompactLine(
+  contextUsage: ContextUsage,
+  autoCompactOverride?: string,
+): string {
+  const { label } = resolveAutoCompactWindow(contextUsage.size, autoCompactOverride);
+  return `Auto-compact (${label}): ${computeAutoCompactPercent(contextUsage, autoCompactOverride)}%`;
 }
 
 function formatExactTokens(count: number): string {
@@ -105,7 +109,10 @@ function formatExactTokens(count: number): string {
  * Format the local `/context` output: context window occupancy from `usage_update`
  * and the last completed turn's in/out/thought/cached token breakdown.
  */
-export function formatContextText(session: SessionState): string {
+export function formatContextText(
+  session: SessionState,
+  autoCompactOverride?: string,
+): string {
   const lines: string[] = [];
 
   if (session.contextUsage && session.contextUsage.size > 0) {
@@ -115,7 +122,7 @@ export function formatContextText(session: SessionState): string {
     lines.push(
       `Context window: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${pct}%)`,
     );
-    lines.push(formatAutoCompactLine(session.contextUsage));
+    lines.push(formatAutoCompactLine(session.contextUsage, autoCompactOverride));
   } else {
     lines.push("Context window: not yet reported by agent");
   }

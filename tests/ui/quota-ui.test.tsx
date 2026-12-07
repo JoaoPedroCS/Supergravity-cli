@@ -13,6 +13,7 @@ import {
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
 import type { QuotaManager, QuotaViewState, QuotaBucket } from "../../src/acp/quota.js";
+import type { LocalConfigStore } from "../../src/store/local-config.js";
 import type { SessionState } from "../../src/types/acp.js";
 
 (
@@ -199,6 +200,30 @@ describe("StatusLine narrow width", () => {
     expect(narrow.lastFrame()).toContain("Ctx:");
     expect(narrow.lastFrame()).not.toContain("Gem");
   });
+
+  it("computes Ctx percentage using autoCompactOverride when provided", () => {
+    let custom!: ReturnType<typeof render>;
+    act(() => {
+      custom = render(
+        <StatusLine
+          contextUsage={{ used: 300_000, size: 1_048_576 }}
+          autoCompactOverride="600K"
+        />,
+      );
+    });
+    expect(custom.lastFrame()).toContain("Ctx: 50%");
+
+    let pct!: ReturnType<typeof render>;
+    act(() => {
+      pct = render(
+        <StatusLine
+          contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
+          autoCompactOverride="80%"
+        />,
+      );
+    });
+    expect(pct.lastFrame()).toContain("Ctx: 50%");
+  });
 });
 
 function makeSession(): SessionState {
@@ -377,5 +402,59 @@ describe("App quota commands", () => {
       t.store.completeTurn("s-1", "end_turn");
     });
     expect(t.fake.manager.notifyTurnCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes localConfigStore.get().autoCompactOverride into StatusLine, /usage, and /context", async () => {
+    const store = new SessionStore();
+    store.upsertSession({
+      ...makeSession(),
+      contextUsage: { used: 300_000, size: 1_048_576 },
+    });
+    store.setActiveSession("s-1");
+    const client = makeClient();
+    const fake = makeFakeManager(makeState({}, Date.now()));
+    const localConfigStore: LocalConfigStore = {
+      get: () => ({ quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" }),
+      setQuotaEnabled: () => ({ quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" }),
+      setDefaultEffort: () => ({ quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" }),
+      setStickyHeader: () => ({ quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" }),
+      setAutoCompactOverride: () => ({ quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" }),
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(App, {
+          store,
+          client,
+          workspaceRoot: "/w",
+          quotaManager: fake.manager as unknown as QuotaManager,
+          localConfigStore,
+        }),
+        { columns: 120, rows: 35 },
+      );
+    });
+    expect(instance.lastFrame()).toContain("Ctx: 50%");
+
+    const run = async (cmd: string): Promise<void> => {
+      await act(async () => {
+        instance.stdin.write(cmd);
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 120));
+      });
+    };
+    const lastSystem = (): string =>
+      [...(store.getActiveSession()?.entries ?? [])].reverse().find((e) => e.role === "system")
+        ?.text ?? "";
+
+    await run("/usage");
+    expect(lastSystem()).toContain("Auto-compact (600K): 50%");
+
+    await run("/context");
+    expect(lastSystem()).toContain("Auto-compact (600K): 50%");
   });
 });

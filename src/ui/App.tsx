@@ -576,7 +576,12 @@ export function App({
         if (slash.name === "usage") {
           store.appendSystemMessage(
             activeSessionId,
-            formatUsageText(activeSession, quotaManager?.getState() ?? quotaState),
+            formatUsageText(
+              activeSession,
+              quotaManager?.getState() ?? quotaState,
+              undefined,
+              localConfigStore?.get().autoCompactOverride,
+            ),
           );
           return;
         }
@@ -618,7 +623,7 @@ export function App({
         if (slash.name === "context") {
           store.appendSystemMessage(
             activeSessionId,
-            formatContextText(activeSession),
+            formatContextText(activeSession, localConfigStore?.get().autoCompactOverride),
           );
           return;
         }
@@ -1132,6 +1137,7 @@ export function App({
         modelId={activeSession.modelId}
         notice={exitNotice}
         quotaState={quotaState}
+        autoCompactOverride={localConfigStore?.get().autoCompactOverride}
       />
     </Box>
   );

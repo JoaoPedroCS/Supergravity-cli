@@ -150,7 +150,7 @@ describe("cli flags", () => {
 
   it("applies saved defaultEffort on startup when supported by initial session, and passes localConfigStore to App", async () => {
     saveLocalConfig(
-      { quotaEnabled: true, defaultEffort: "high" },
+      { quotaEnabled: true, stickyHeader: true, defaultEffort: "high" },
       path.join(tmpDir, "supergravity", "config.json"),
     );
 
@@ -233,7 +233,7 @@ describe("cli flags", () => {
 
   it("skips saved defaultEffort on startup cleanly when unsupported by initial session", async () => {
     saveLocalConfig(
-      { quotaEnabled: true, defaultEffort: "xhigh" },
+      { quotaEnabled: true, stickyHeader: true, defaultEffort: "xhigh" },
       path.join(tmpDir, "supergravity", "config.json"),
     );
 
@@ -309,7 +309,7 @@ describe("cli flags", () => {
 
   it("skips redundant setConfigOption when defaultEffort already matches initial session and survives setConfigOption failure", async () => {
     saveLocalConfig(
-      { quotaEnabled: true, defaultEffort: "high" },
+      { quotaEnabled: true, stickyHeader: true, defaultEffort: "high" },
       path.join(tmpDir, "supergravity", "config.json"),
     );
 
@@ -391,5 +391,68 @@ describe("cli flags", () => {
     expect(setConfigOption).toHaveBeenCalledTimes(1);
     expect(renderSpy).toHaveBeenCalledTimes(2);
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it("forwards saved autoCompactOverride from localConfigStore to createClient and omits when unset", async () => {
+    saveLocalConfig(
+      { quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" },
+      path.join(tmpDir, "supergravity", "config.json"),
+    );
+
+    const capturedOptions: Array<Record<string, unknown>> = [];
+    const renderSpy = vi.fn(() => ({
+      unmount: vi.fn(),
+      waitUntilExit: async () => {},
+      rerender: vi.fn(),
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+      waitUntilRenderFlush: async () => {},
+    }));
+
+    const runOnce = async (stateDir: string) =>
+      main(
+        [],
+        { XDG_STATE_HOME: stateDir },
+        {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          createClient: (options) => {
+            capturedOptions.push(options as unknown as Record<string, unknown>);
+            return {
+              start: vi.fn(async () => {}),
+              stop: vi.fn(async () => {}),
+              createSession: vi.fn(async () => "s-init"),
+              listSessions: vi.fn(async () => []),
+              loadSession: vi.fn(async () => {}),
+              sendPrompt: vi.fn(async () => {}),
+              cancelTurn: vi.fn(async () => {}),
+              closeSession: vi.fn(async () => {}),
+              setModel: vi.fn(async () => {}),
+              setConfigOption: vi.fn(async () => {}),
+              resolvePermission: vi.fn(),
+            } as never;
+          },
+          quotaManager: {
+            start: vi.fn(),
+            dispose: vi.fn(),
+            getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+            subscribe: () => () => {},
+          } as never,
+          stderr: vi.fn(),
+          stdout: makeStdout().stream,
+          render: renderSpy as never,
+        },
+      );
+
+    await runOnce(tmpDir);
+    expect(capturedOptions[0]?.autoCompactOverride).toBe("600K");
+
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-empty-"));
+    try {
+      await runOnce(emptyDir);
+      expect(capturedOptions[1]).not.toHaveProperty("autoCompactOverride");
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
   });
 });

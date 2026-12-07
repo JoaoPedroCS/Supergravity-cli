@@ -223,10 +223,12 @@ export async function main(
       cacheFilePath: resolveQuotaCachePath(env),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
+  const autoCompactOverride = localConfigStore.get().autoCompactOverride;
   const client = createClient({
     store,
     debugLogger,
     isolated: flags.isolated,
+    ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
   });
 
   // Probe quota in parallel with `agy acp` boot and session creation.

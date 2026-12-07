@@ -2,6 +2,10 @@ import React, { useEffect, useState } from "react";
 import { Box, Text, useStdout } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import { formatStatusLineQuota } from "./quota-format.js";
+import {
+  DEFAULT_AUTO_COMPACT_TOKENS,
+  computeAutoCompactPercent,
+} from "../store/auto-compact.js";
 import type { ContextUsage } from "../types/acp.js";
 
 export const STATUS_HINT_INTERVAL_MS = 6000;
@@ -20,6 +24,8 @@ export interface StatusLineProps {
   notice?: string | null;
   /** Account quota state; the compact segment is hidden when unavailable. */
   quotaState?: QuotaViewState | null;
+  /** Optional auto-compact threshold override (e.g. "600K", "80%"). */
+  autoCompactOverride?: string;
 }
 
 /**
@@ -36,14 +42,9 @@ export function formatTokenCount(count: number): string {
   return `${Math.floor(n / 1000)}k`;
 }
 
-export const AUTO_COMPACT_WINDOW_TOKENS = 400_000;
+export const AUTO_COMPACT_WINDOW_TOKENS = DEFAULT_AUTO_COMPACT_TOKENS;
 
-/** Context usage as a percent of the auto-compact window (min of model window and 400k). */
-export function computeAutoCompactPercent(contextUsage: ContextUsage): number {
-  if (contextUsage.size <= 0) return 0;
-  const window = Math.min(contextUsage.size, AUTO_COMPACT_WINDOW_TOKENS);
-  return Math.round((contextUsage.used / window) * 100);
-}
+export { computeAutoCompactPercent };
 
 /**
  * Render the persistent 1-row bottom status line showing a rotating hint (or transient notice), and context window occupancy.
@@ -53,6 +54,7 @@ export function StatusLine({
   modelId,
   notice = null,
   quotaState = null,
+  autoCompactOverride,
 }: StatusLineProps): React.JSX.Element {
   const [hintIndex, setHintIndex] = useState(0);
 
@@ -69,7 +71,7 @@ export function StatusLine({
   let ctxText = "Ctx: —";
   let ctxColor: string | undefined;
   if (contextUsage) {
-    const pct = computeAutoCompactPercent(contextUsage);
+    const pct = computeAutoCompactPercent(contextUsage, autoCompactOverride);
     ctxText = `Ctx: ${pct}%`;
     if (pct >= 95) {
       ctxColor = "red";

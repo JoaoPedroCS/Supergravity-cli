@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
@@ -21,13 +22,29 @@ export function isValidEffortLevel(value: unknown): value is EffortLevel {
 
 export interface LocalConfig {
   quotaEnabled: boolean;
+  stickyHeader: boolean;
   defaultEffort?: EffortLevel;
+  autoCompactOverride?: string;
 }
 
 export interface LocalConfigStore {
   get(): LocalConfig;
   setQuotaEnabled(enabled: boolean): LocalConfig;
   setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
+  setStickyHeader(sticky: boolean): LocalConfig;
+  setAutoCompactOverride(override: string | undefined): LocalConfig;
+}
+
+function normalizeLocalConfig(raw: Record<string, unknown> | LocalConfig): LocalConfig {
+  const quotaEnabled = typeof raw.quotaEnabled === "boolean" ? raw.quotaEnabled : true;
+  const stickyHeader = typeof raw.stickyHeader === "boolean" ? raw.stickyHeader : true;
+  const parsedOverride = parseAutoCompactOverride(raw.autoCompactOverride);
+  return {
+    quotaEnabled,
+    stickyHeader,
+    ...(isValidEffortLevel(raw.defaultEffort) ? { defaultEffort: raw.defaultEffort } : {}),
+    ...(parsedOverride ? { autoCompactOverride: parsedOverride.normalized } : {}),
+  };
 }
 
 /** `<stateHome>/supergravity/config.json`. */
@@ -40,23 +57,16 @@ export function resolveConfigPath(
 
 /** Load `config.json`; missing or malformed content yields defaults. */
 export function loadLocalConfig(filePath: string = resolveConfigPath()): LocalConfig {
-  const config: LocalConfig = { quotaEnabled: true };
   let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
   } catch {
-    return config;
+    return { quotaEnabled: true, stickyHeader: true };
   }
   if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-    const record = parsed as Record<string, unknown>;
-    if (typeof record.quotaEnabled === "boolean") {
-      config.quotaEnabled = record.quotaEnabled;
-    }
-    if (isValidEffortLevel(record.defaultEffort)) {
-      config.defaultEffort = record.defaultEffort;
-    }
+    return normalizeLocalConfig(parsed as Record<string, unknown>);
   }
-  return config;
+  return { quotaEnabled: true, stickyHeader: true };
 }
 
 /** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
@@ -70,12 +80,7 @@ export function saveLocalConfig(
   const tmpName = `.config.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
-  const serialized: LocalConfig = {
-    quotaEnabled: config.quotaEnabled,
-    ...(isValidEffortLevel(config.defaultEffort)
-      ? { defaultEffort: config.defaultEffort }
-      : {}),
-  };
+  const serialized = normalizeLocalConfig(config);
   const payload = `${JSON.stringify(serialized, null, 2)}\n`;
 
   let fd: number | null = null;
@@ -107,7 +112,7 @@ export function createLocalConfigStore(
 ): LocalConfigStore {
   let current = loadLocalConfig(filePath);
   const update = (buildNext: (latest: LocalConfig) => LocalConfig): LocalConfig => {
-    const next = buildNext(loadLocalConfig(filePath));
+    const next = normalizeLocalConfig(buildNext(loadLocalConfig(filePath)));
     saveLocalConfig(next, filePath);
     current = next;
     return current;
@@ -115,20 +120,34 @@ export function createLocalConfigStore(
   return {
     get: () => current,
     setQuotaEnabled(enabled: boolean): LocalConfig {
-      return update((latest) => ({
-        quotaEnabled: enabled,
-        ...(latest.defaultEffort ? { defaultEffort: latest.defaultEffort } : {}),
-      }));
+      return update((latest) => ({ ...latest, quotaEnabled: enabled }));
     },
     setDefaultEffort(effort: EffortLevel | undefined): LocalConfig {
       return update((latest) => {
         if (effort === undefined) {
-          return { quotaEnabled: latest.quotaEnabled };
+          const { defaultEffort: _omitted, ...rest } = latest;
+          return rest;
         }
         if (!isValidEffortLevel(effort)) {
           return latest;
         }
-        return { quotaEnabled: latest.quotaEnabled, defaultEffort: effort };
+        return { ...latest, defaultEffort: effort };
+      });
+    },
+    setStickyHeader(sticky: boolean): LocalConfig {
+      return update((latest) => ({ ...latest, stickyHeader: sticky }));
+    },
+    setAutoCompactOverride(override: string | undefined): LocalConfig {
+      return update((latest) => {
+        if (override === undefined) {
+          const { autoCompactOverride: _omitted, ...rest } = latest;
+          return rest;
+        }
+        const parsed = parseAutoCompactOverride(override);
+        if (!parsed) {
+          return latest;
+        }
+        return { ...latest, autoCompactOverride: parsed.normalized };
       });
     },
   };

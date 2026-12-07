@@ -25,6 +25,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
+import { parseAutoCompactOverride } from "../store/auto-compact.js";
 import { normalizeStopReason, type SessionStore } from "../store/session-store.js";
 import { extractModelThoughtLevels } from "../ui/effort-catalog.js";
 import type {
@@ -46,6 +47,8 @@ export interface AcpClientOptions {
   spawnFn?: typeof spawn;
   /** How long `stop()` waits after SIGTERM before sending SIGKILL (default 2000ms). */
   killGraceMs?: number;
+  /** Optional `AGY_CLI_AUTO_COMPACT_OVERRIDE` forwarded to `agy acp` env when valid. */
+  autoCompactOverride?: string;
 }
 
 export interface ListedSession {
@@ -605,6 +608,7 @@ export class AcpClient {
   private readonly isolated: boolean;
   private readonly spawnFn: typeof spawn;
   private readonly killGraceMs: number;
+  private readonly autoCompactOverride: string | undefined;
 
   private child: ChildProcess | null = null;
   private connection: ClientConnection | null = null;
@@ -628,6 +632,7 @@ export class AcpClient {
     this.isolated = options.isolated ?? false;
     this.spawnFn = options.spawnFn ?? spawn;
     this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+    this.autoCompactOverride = parseAutoCompactOverride(options.autoCompactOverride)?.normalized;
   }
 
   async start(): Promise<void> {
@@ -983,6 +988,14 @@ export class AcpClient {
     try {
       child = this.spawnFn("agy", args, {
         stdio: ["pipe", "pipe", "pipe"],
+        ...(this.autoCompactOverride
+          ? {
+              env: {
+                ...process.env,
+                AGY_CLI_AUTO_COMPACT_OVERRIDE: this.autoCompactOverride,
+              },
+            }
+          : {}),
       });
     } catch (error) {
       throw formatStartupError(error);
