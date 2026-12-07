@@ -15,6 +15,7 @@ import {
   SESSION_ACCENT_COLORS,
 } from "../session-colors.js";
 import {
+  AGY_BUILTIN_COMMANDS,
   formatHelpText,
   isAdvertisedCommand,
   LOCAL_SLASH_COMMANDS,
@@ -51,6 +52,33 @@ export interface SlashContext {
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
 
+export type SessionlessSlashContext = Omit<SlashContext, "session"> & {
+  session: SessionState | null;
+};
+
+export type SessionlessSlashHandler = (ctx: SessionlessSlashContext, args: string) => void;
+
+export interface SlashCommandEntry {
+  handler: SlashHandler;
+  needsSession: boolean;
+}
+
+export const SESSIONLESS_LOCAL_COMMANDS: ReadonlySet<string> = new Set([
+  "resume",
+  "usage",
+  "quota",
+  "config",
+  "help",
+  "logout",
+  "remote-control",
+  "new",
+  "clear",
+]);
+
+export function isSessionlessSlashCommand(name: string): boolean {
+  return SESSIONLESS_LOCAL_COMMANDS.has(name);
+}
+
 type ResumeContext = Pick<SlashContext, "openOverlay" | "setBannerError">;
 
 /** `/resume [filter]` needs no active session, so it only depends on these two callbacks. */
@@ -68,11 +96,11 @@ function openPicker(picker: PickerKind): SlashHandler {
   return (ctx) => ctx.openOverlay({ kind: "picker", picker });
 }
 
-const startFreshSession: SlashHandler = (ctx) => {
+const startFreshSession: SessionlessSlashHandler = (ctx) => {
   void createSessionWithDefaults(
     ctx.client,
     ctx.store,
-    ctx.session.cwd || ctx.workspaceRoot,
+    ctx.session?.cwd || ctx.workspaceRoot,
     ctx.newSessionDefaults ?? null,
   )
     .then(({ sessionId, warnings }) => {
@@ -86,11 +114,11 @@ const startFreshSession: SlashHandler = (ctx) => {
     });
 };
 
-function openUsage(ctx: SlashContext): void {
+function openUsage(ctx: SessionlessSlashContext): void {
   ctx.openOverlay({ kind: "settings", tab: "usage" });
 }
 
-const quotaHandler: SlashHandler = (ctx, args) => {
+const quotaHandler: SessionlessSlashHandler = (ctx, args) => {
   const { quotaManager } = ctx;
   const sub = args.trim().toLowerCase();
   if (sub === "") {
@@ -219,7 +247,7 @@ const addDirHandler: SlashHandler = (ctx, args) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
-const logoutHandler: SlashHandler = (ctx) => {
+const logoutHandler: SessionlessSlashHandler = (ctx) => {
   if (!ctx.store.getAgentInfo()?.canLogout) {
     ctx.setBannerError(LOGOUT_UNSUPPORTED_MESSAGE);
     return;
@@ -238,7 +266,7 @@ export function formatRemoteControlStatus(status: RemoteControlStatus): string {
   return `Remote control: ${status.state}${status.instanceName ? ` (instance ${status.instanceName})` : ""}`;
 }
 
-const remoteControlHandler: SlashHandler = (ctx, args) => {
+const remoteControlHandler: SessionlessSlashHandler = (ctx, args) => {
   const tokens = args.trim().split(/\s+/).filter(Boolean);
   const sub = tokens[0] && !tokens[0].startsWith("--") ? tokens.shift()!.toLowerCase() : "status";
   let name: string | undefined;
@@ -261,7 +289,7 @@ const remoteControlHandler: SlashHandler = (ctx, args) => {
     return;
   }
   ctx.setBannerError(null);
-  const sessionId = ctx.session.sessionId;
+  const sessionId = ctx.session?.sessionId ?? null;
   const result =
     sub === "start"
       ? rc.start({ ...(name ? { name } : {}), ...(session ? { session } : {}) })
@@ -269,7 +297,14 @@ const remoteControlHandler: SlashHandler = (ctx, args) => {
         ? rc.stop()
         : rc.status();
   result
-    .then((status) => ctx.store.appendSystemMessage(sessionId, formatRemoteControlStatus(status)))
+    .then((status) => {
+      const msg = formatRemoteControlStatus(status);
+      if (sessionId) {
+        ctx.store.appendSystemMessage(sessionId, msg);
+      } else {
+        ctx.showStatusNotice(msg);
+      }
+    })
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
@@ -329,29 +364,43 @@ for (const cmd of LOCAL_SLASH_COMMANDS) {
   }
 }
 
-/** One entry per local command; `/compact` is not local and is forwarded to agy. */
-export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
-  ...pickerHandlers,
-  clear: startFreshSession,
-  new: startFreshSession,
-  help: (ctx) => {
+const helpHandler: SessionlessSlashHandler = (ctx) => {
+  if (ctx.session) {
     ctx.store.appendSystemMessage(
       ctx.session.sessionId,
       formatHelpText(ctx.session.availableCommands),
     );
-  },
+  } else {
+    ctx.showStatusNotice(formatHelpText([]));
+  }
+};
+
+const configHandler: SessionlessSlashHandler = (ctx) => {
+  ctx.openOverlay({ kind: "settings", tab: "config" });
+};
+
+const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = {
+  clear: startFreshSession,
+  new: startFreshSession,
+  help: helpHandler,
   usage: openUsage,
   quota: quotaHandler,
+  config: configHandler,
+  resume: openResumeOverlay,
+  logout: logoutHandler,
+  "remote-control": remoteControlHandler,
+};
+
+/** One entry per local command; `/compact` is not local and is forwarded to agy. */
+export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
+  ...pickerHandlers,
+  ...SESSIONLESS_HANDLERS,
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
-  config: (ctx) => ctx.openOverlay({ kind: "settings", tab: "config" }),
   rename: renameHandler,
   color: colorHandler,
-  resume: openResumeOverlay,
   reload: reloadHandler,
   fork: forkHandler,
   "add-dir": addDirHandler,
-  logout: logoutHandler,
-  "remote-control": remoteControlHandler,
   focus: focusHandler,
   copy: copyHandler,
   plan: planHandler,
@@ -387,4 +436,33 @@ export function dispatchSlash(
   return isAdvertisedCommand(slash.name, ctx.session.availableCommands)
     ? "forward"
     : "unknown";
+}
+
+/**
+ * Dispatch a slash command when there may be no active session (e.g. on the Agents screen).
+ * Sessionless local commands run immediately; session-scoped local or built-in agy commands
+ * return `"needs_session"` when `ctx.session` is `null`.
+ */
+export function dispatchSessionlessSlash(
+  ctx: SessionlessSlashContext,
+  slash: ParsedSlashCommand,
+): "handled" | "needs_session" | "unknown" {
+  if (Object.hasOwn(SESSIONLESS_HANDLERS, slash.name)) {
+    SESSIONLESS_HANDLERS[slash.name]!(ctx, slash.args);
+    return "handled";
+  }
+  if (Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)) {
+    if (ctx.session === null) {
+      return "needs_session";
+    }
+    LOCAL_SLASH_HANDLERS[slash.name]!({ ...ctx, session: ctx.session }, slash.args);
+    return "handled";
+  }
+  if (
+    ctx.session === null &&
+    AGY_BUILTIN_COMMANDS.has(slash.name.toLowerCase())
+  ) {
+    return "needs_session";
+  }
+  return "unknown";
 }

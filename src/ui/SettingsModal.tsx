@@ -24,7 +24,7 @@ export type SettingsTab = "status" | "config" | "usage" | "stats";
 
 export interface SettingsModalProps {
   initialTab: SettingsTab;
-  session: SessionState;
+  session: SessionState | null;
   overrideTitle?: string;
   workspaceRoot: string;
   appVersion?: string;
@@ -66,6 +66,26 @@ const TAB_LABELS: Record<SettingsTab, string> = {
 };
 
 const STATS_RANGES: readonly StatsRange[] = ["all", "7d", "30d"];
+
+const EMPTY_USAGE_SESSION: SessionState = {
+  sessionId: "",
+  cwd: "",
+  additionalDirectories: [],
+  status: "idle",
+  modelId: "",
+  availableModels: [],
+  modeId: "",
+  availableModes: [],
+  thoughtLevel: "",
+  availableThoughtLevels: [],
+  availableCommands: [],
+  entries: [],
+  activeTurn: null,
+  taskSteps: null,
+  pendingPermission: null,
+  turnUsage: null,
+  contextUsage: null,
+};
 
 /**
  * Tabbed Settings overlay modal (`/config`, `/usage`, `/quota`) covering
@@ -276,7 +296,7 @@ export function SettingsModal({
             />
           ) : activeTab === "usage" ? (
             <UsageTabView
-              session={session}
+              session={session ?? EMPTY_USAGE_SESSION}
               accountTier={accountTier}
               quotaState={quotaState}
               launchAutoCompact={launchAutoCompact}

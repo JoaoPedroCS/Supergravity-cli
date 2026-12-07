@@ -31,7 +31,7 @@ export function StatusTabView({
   remoteStatus,
   contentBudget,
 }: {
-  session: SessionState;
+  session: SessionState | null;
   overrideTitle?: string;
   workspaceRoot: string;
   appVersion?: string;
@@ -41,27 +41,35 @@ export function StatusTabView({
   remoteStatus?: RemoteControlStatus | null;
   contentBudget: number | null;
 }): React.JSX.Element {
-  const displayTitle = resolveSessionDisplayTitle({
-    sessionId: session.sessionId,
-    title: session.title,
-    firstPrompt: getFirstUserPrompt(session.entries),
-    overrideTitle,
-  });
-  const modelName =
-    collapseWhitespace(
-      session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
-        (session.modelId || "default"),
-    ) || "default";
-  const effortName =
-    collapseWhitespace(
-      session.availableThoughtLevels.find((t) => t.value === session.thoughtLevel)
-        ?.name ?? (session.thoughtLevel || "fixed"),
-    ) || "fixed";
-  const modeName =
-    collapseWhitespace(
-      session.availableModes.find((m) => m.id === session.modeId)?.name ??
-        (session.modeId || "default"),
-    ) || "default";
+  const displayTitle = session
+    ? resolveSessionDisplayTitle({
+        sessionId: session.sessionId,
+        title: session.title,
+        firstPrompt: getFirstUserPrompt(session.entries),
+        overrideTitle,
+      })
+    : null;
+  const sessionText = session && displayTitle
+    ? `${displayTitle.text} (${session.sessionId})`
+    : "no session";
+  const modelName = session
+    ? collapseWhitespace(
+        session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
+          (session.modelId || "default"),
+      ) || "default"
+    : "no session";
+  const effortName = session
+    ? collapseWhitespace(
+        session.availableThoughtLevels.find((t) => t.value === session.thoughtLevel)
+          ?.name ?? (session.thoughtLevel || "fixed"),
+      ) || "fixed"
+    : "no session";
+  const modeName = session
+    ? collapseWhitespace(
+        session.availableModes.find((m) => m.id === session.modeId)?.name ??
+          (session.modeId || "default"),
+      ) || "default"
+    : "no session";
 
   const appVerText = appVersion
     ? appVersion.startsWith("v")
@@ -69,15 +77,15 @@ export function StatusTabView({
       : `v${appVersion}`
     : "unknown";
   const agyVerText = agentInfo?.version ?? agyVersion ?? "unknown";
-  const statusLabel = STATUS_LABELS[session.status];
-  const agyStatusText =
-    session.status === "error"
+  const agyStatusText = !session
+    ? "connected · no session"
+    : session.status === "error"
       ? session.errorMessage
         ? `error (${collapseWhitespace(session.errorMessage)})`
         : "error"
-      : `connected · ${statusLabel}`;
-  const cwdText = session.cwd || workspaceRoot;
-  const extraDirs = session.additionalDirectories ?? [];
+      : `connected · ${STATUS_LABELS[session.status]}`;
+  const cwdText = session?.cwd || workspaceRoot;
+  const extraDirs = session?.additionalDirectories ?? [];
 
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
@@ -87,13 +95,13 @@ export function StatusTabView({
   if (contentBudget !== null && contentBudget <= 4) {
     lines = [
       `App: Supergravity ${appVerText} · agy: ${agyVerText} (${agyStatusText})`,
-      `Session: ${displayTitle.text} (${session.sessionId}) · CWD: ${cwdText}`,
+      `Session: ${sessionText} · CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName} · Mode: ${modeName}`,
     ].slice(0, contentBudget);
   } else if (contentBudget === 5) {
     lines = [
       `App: Supergravity ${appVerText} · agy: ${agyVerText} (${agyStatusText})`,
-      `Session: ${displayTitle.text} (${session.sessionId})`,
+      `Session: ${sessionText}`,
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,
@@ -127,7 +135,7 @@ export function StatusTabView({
       `App: Supergravity ${appVerText}`,
       `agy: ${agyVerText} (${agyStatusText})`,
       ...pick("plan"),
-      `Session: ${displayTitle.text} (${session.sessionId})`,
+      `Session: ${sessionText}`,
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,

@@ -1660,4 +1660,39 @@ describe("<SettingsModal />", () => {
       }
     }
   });
+
+  it("renders global status rows and 'no session' for session rows when session is null, and switches tabs cleanly", async () => {
+    const props = makeProps({
+      initialTab: "status",
+      session: null,
+      accountTier: { id: "pro", name: "Google AI Pro" },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const statusFrame = instance.lastFrame() ?? "";
+    expect(statusFrame).toContain("v0.1.0");
+    expect(statusFrame).toContain("1.5.25");
+    expect(statusFrame).toContain("Google AI Pro");
+    expect(statusFrame).toContain("/workspace/supergravity");
+    expect(statusFrame).toContain("no session");
+
+    // Switch to Config -> Usage -> Stats via Right Arrow
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Quota");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Session tokens");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("All time");
+  });
 });

@@ -213,15 +213,12 @@ export function OverlayHost({
         />
       );
     case "settings":
-      if (!session) {
-        return <></>;
-      }
       return (
         <SettingsModal
           key="settings"
           initialTab={overlay.tab}
           session={session}
-          overrideTitle={localMeta[session.sessionId]?.title}
+          overrideTitle={session ? localMeta[session.sessionId]?.title : undefined}
           workspaceRoot={workspaceRoot}
           appVersion={appVersion}
           agyVersion={agyVersion}

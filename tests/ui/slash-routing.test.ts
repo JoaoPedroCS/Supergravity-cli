@@ -3,8 +3,11 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import type { SessionState } from "../../src/types/acp.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
 import {
+  dispatchSessionlessSlash,
   dispatchSlash,
+  isSessionlessSlashCommand,
   LOCAL_SLASH_HANDLERS,
+  type SessionlessSlashContext,
   type SlashContext,
 } from "../../src/ui/app/slash-dispatch.js";
 import {
@@ -271,4 +274,63 @@ describe("classifyAgentCommand & buildSlashSuggestions", () => {
     expect(matches[0]?.name).toBe("help");
   });
 
+});
+
+describe("dispatchSessionlessSlash", () => {
+  function makeSessionlessCtx(): {
+    ctx: SessionlessSlashContext;
+    opened: Overlay[];
+  } {
+    const opened: Overlay[] = [];
+    const ctx = {
+      session: null,
+      store: {
+        appendSystemMessage: vi.fn(),
+        setSessionLocalTitle: vi.fn(),
+        setSessionLocalColor: vi.fn(),
+        setActiveSession: vi.fn(),
+        getAgentInfo: vi.fn(() => undefined),
+      },
+      client: { createSession: vi.fn(async () => "s-new") },
+      workspaceRoot: "/w",
+      openOverlay: (o: Overlay) => opened.push(o),
+      setBannerError: vi.fn(),
+      setQuotaEnabled: vi.fn(),
+      toggleChatDetail: vi.fn(() => "focused" as const),
+      showStatusNotice: vi.fn(),
+      sendInitPrompt: vi.fn(),
+    } as unknown as SessionlessSlashContext;
+    return { ctx, opened };
+  }
+
+  it("handles /usage, /quota, /quota off, /config, /resume, and /help with session === null", () => {
+    const { ctx, opened } = makeSessionlessCtx();
+    expect(isSessionlessSlashCommand("usage")).toBe(true);
+    expect(isSessionlessSlashCommand("fork")).toBe(false);
+
+    expect(dispatchSessionlessSlash(ctx, parse("/usage"))).toBe("handled");
+    expect(dispatchSessionlessSlash(ctx, parse("/quota"))).toBe("handled");
+    expect(dispatchSessionlessSlash(ctx, parse("/quota off"))).toBe("handled");
+    expect(ctx.setQuotaEnabled).toHaveBeenCalledWith(false);
+    expect(dispatchSessionlessSlash(ctx, parse("/config"))).toBe("handled");
+    expect(dispatchSessionlessSlash(ctx, parse("/resume"))).toBe("handled");
+    expect(dispatchSessionlessSlash(ctx, parse("/help"))).toBe("handled");
+    expect(ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([]));
+
+    expect(opened).toEqual([
+      { kind: "settings", tab: "usage" },
+      { kind: "settings", tab: "usage" },
+      { kind: "settings", tab: "usage" },
+      { kind: "settings", tab: "config" },
+      { kind: "sessions", focus: "resume" },
+    ]);
+  });
+
+  it("returns needs_session for session-scoped commands and unknown for unrecognized ones", () => {
+    const { ctx, opened } = makeSessionlessCtx();
+    expect(dispatchSessionlessSlash(ctx, parse("/fork"))).toBe("needs_session");
+    expect(dispatchSessionlessSlash(ctx, parse("/compact"))).toBe("needs_session");
+    expect(dispatchSessionlessSlash(ctx, parse("/doesnotexist"))).toBe("unknown");
+    expect(opened).toEqual([]);
+  });
 });
