@@ -23,7 +23,7 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   1. Record fixtures from a real multi-step run that completes, fails and cancels steps.
   2. Extend `mapStatus`, `TaskStep` and the renderer to match, with tests on the captured payloads.
 
-## 2. Replace the genie with a model "element" tile
+## 2. Replace the genie with model art: an element tile and a welcome logo
 - **Goal:** the mascot shows which model is running. Each Gemini model becomes its periodic-table tile: a dark square with the atomic number, a big symbol and the name, drawn in the model's theme color from `src/ui/theme.ts`.
 
   | Model | Tile | Color |
@@ -34,7 +34,6 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   | Gemini 4 Argon | 18 · Ar · Argon | `#A970FF` |
 - **Size:** about as small as Claude Code's Clawd (9×3 cells), but a little narrower, because a terminal cell is about twice as tall as it is wide.
   - Header tile: 7×3 cells, with the number, the symbol and the name, on a dark fill.
-  - An optional 8×4 tile adds the atomic mass, for the welcome screen.
   - Draw it with text on a background color, not pixel art, so the letters stay sharp at this size.
 - **Layout:** use the compact header from idea 5, with the tile on the left and the info on the right, like Claude Code's header:
   ```
@@ -42,7 +41,20 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
    Ne      default mode · ~/Projects/Anti-friction
    Neon    Ctx 12% · ◔ 34% used
   ```
-  This replaces both genie sprites: the full genie on the welcome screen and the small one in the header and the Agents view.
+  The tile replaces the small genie in the header and the Agents view.
+- **Big model logo on the welcome screen (maybe a different design):** a new, empty session shows a large logo of the active model in the middle of the screen, where the full genie is today, so the model in use is obvious before the first prompt.
+  - **Neon:** the pixel-art "NEON" word logo.
+    - The previews are `Mascot-look/neon-pixel-preview.{png,ansi}` (pixel-art capitals) and `Mascot-look/neon-preview.{png,ansi}` (a downscaled photo). View them with `cat`.
+    - The pixel version is readable at 32×5 cells, good at 48×7, shows the tube outline at 64×9 and full detail at 96×14.
+    - The photo version is readable only from 32×9, and its glow is lost. Bold, straight letters survive downscaling; cursive does not.
+    - 64×9 fits well: under half the height of today's 34×24 genie.
+  - **Other Gemini models:** a word logo in the same style, or a large version of the element tile.
+  - **Orchestrator:** two images side by side, the Planner and the Executor, so the split is clear. For example, Carbon shows Carbon + Hydrogen.
+  - **Claude:** Clawd or the Anthropic logo, **only with Anthropic's permission**. Both are Anthropic trademarks and artwork, so we can't ship them by default; the default would be an original design in the model's theme color. The same applies to GPT.
+  - **Approach:**
+    - Hand-draw each logo at its target pixel size and paint the glow in, rather than downscaling a photo.
+    - Generate it with `scripts/generate-mascot.ts` (truecolor plus an ansi256 fallback).
+    - Show it only if it fits. Otherwise show the element tile, or nothing.
 - **Keep it alive like the genie:** it should react as much as the genie does today.
   - While a turn runs, the symbol glows like an excited gas tube. The brightness pulses through the shared `AnimationClock`, and `high`/`xhigh` effort makes it stronger.
   - A click makes the tile flicker.
@@ -53,8 +65,8 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   - On very narrow or short terminals, show only the symbol (`Ne`) in the model color.
 - **Open questions:**
   - Non-element models (Claude, GPT and the Orchestrator presets): an abbreviation in the same tile style (e.g. `Op` in Opus orange), or the preset's element (Neon, Carbon, Argon) in Orchestrator gold.
-  - Whether to keep the genie behind a config flag or delete it along with `scripts/generate-mascot.ts` and `pngjs`.
-  - The tile glyphs need no image assets, so the generator is only needed while the genie stays.
+  - Whether the welcome logo animates, for example a neon flicker.
+  - Whether to keep the genie behind a config flag or delete it. The sprite generator stays either way, for the welcome logos.
 
 ## 3. A header for the Agents view
 - **Goal:** replace the floating mascot in `SessionSwitcher.tsx` with a header bar.
