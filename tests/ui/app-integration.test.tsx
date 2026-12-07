@@ -3361,7 +3361,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
       expect(store.getActiveSession()?.entries).toHaveLength(0);
 
       // Edit the threshold to 80%: the saved value changes, the launch-time window does not.
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 5; i += 1) {
         await act(async () => {
           instance.stdin.write("\u001b[B");
         });
@@ -4202,6 +4202,44 @@ describe("App /reload", () => {
     await typeSlash(instance, "/reload");
     expect(instance.lastFrame() ?? "").toContain("Wait for the turn to finish before /reload");
   });
+  describe("/focus", () => {
+    it("toggles chatDetail, persists each time and prints a system line", async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-focus-"));
+      try {
+        const cfgPath = path.join(tmpDir, "config.json");
+        const localConfigStore = createLocalConfigStore(cfgPath);
+        const store = new SessionStore({ badgeThrottleMs: 0 });
+        store.upsertSession(makeSession());
+        store.setActiveSession("s-1");
+        const client = makeMockClient();
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(App, {
+              store,
+              client,
+              workspaceRoot: "/workspace/app",
+              localConfigStore,
+            } as React.ComponentProps<typeof App>),
+          );
+        });
+        await typeSlash(instance, "/focus");
+        await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+        expect(localConfigStore.get().chatDetail).toBe("focused");
+        expect(JSON.parse(fs.readFileSync(cfgPath, "utf8")).chatDetail).toBe("focused");
+        expect(instance.lastFrame() ?? "").toContain("Chat view: focused");
+        await typeSlash(instance, "/focus");
+        await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+        expect(localConfigStore.get().chatDetail).toBe("detailed");
+        expect(JSON.parse(fs.readFileSync(cfgPath, "utf8")).chatDetail).toBe("detailed");
+        expect(instance.lastFrame() ?? "").toContain("Chat view: detailed");
+        expect(client.sendPrompt).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("/remote-control", () => {
     async function open(rc: unknown) {
       const store = new SessionStore({ badgeThrottleMs: 0 });

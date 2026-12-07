@@ -494,7 +494,7 @@ describe("<SettingsModal />", () => {
     });
 
     // Move down 3 times to Auto-compact threshold
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });

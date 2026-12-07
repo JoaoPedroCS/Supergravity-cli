@@ -106,6 +106,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
 - **Layout:**
   - The root is terminal columns × rows. The prompt box and status line never shrink; only the message viewport does. Resize is debounced by 50 ms, then the screen is cleared and redrawn.
   - `stickyHeader` (`config.json` / `/config`) controls header placement: `pinned` (default) keeps `<Header />` fixed above the chat viewport; `scroll with chat` renders `<Header />` at the top of `<ChatStream />` once the session has messages so the header scrolls up with the transcript.
+  - `fileIcons` (`unicode` default, `nerd`, `off`) prefixes tool-call paths with a file-type icon; `chatDetail` (`detailed` default, `focused`) is toggled by `/focus` or `/config`: focused collapses thoughts to one `✻ Thinking…` line while a turn runs and renders one-line tool pills, detailed also shows the raw command and the first 3 output lines.
   - The transcript scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Each turn is drawn in arrival order: thought, then text, then tool calls. Thoughts appear as a dimmed "Thinking…" block.
   - Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. `supportsHyperlinks()` no longer treats `COLORTERM=truecolor` as OSC 8 support. `file://` links show paths relative to the workspace.

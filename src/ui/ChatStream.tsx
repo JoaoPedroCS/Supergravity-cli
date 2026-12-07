@@ -4,6 +4,8 @@ import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { TaskChecklist } from "./TaskChecklist.js";
+import { iconForPath } from "./file-icons.js";
+import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import type {
   ToolCallRecord,
@@ -28,6 +30,10 @@ export interface ChatStreamProps {
   workspaceRoot?: string;
   /** Override OSC 8 hyperlink support detection (defaults to terminal env check). */
   hyperlinksEnabled?: boolean;
+  /** File-type icon style for tool-call paths (default `unicode`). */
+  fileIcons?: FileIconMode;
+  /** `focused` collapses thoughts and tool details; `detailed` is the full view (default). */
+  chatDetail?: ChatDetail;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -117,6 +123,8 @@ type TextSegment =
 interface LinkRenderOptions {
   workspaceRoot?: string;
   hyperlinksEnabled: boolean;
+  fileIcons: FileIconMode;
+  chatDetail: ChatDetail;
 }
 
 function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | null {
@@ -340,46 +348,85 @@ const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
   HIDDEN_TOOL_NAMES.has(tc.name) && extractSteps(tc, {}) !== null;
 const FROZEN_CHECKLIST_ROWS = 12;
 
+const OUTPUT_PREVIEW_LINES = 3;
+const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
+
+/** First lines of `rawOutput.output`, defensively: anything but a string yields nothing. */
+export function outputPreviewLines(rawOutput: unknown): string[] {
+  if (typeof rawOutput !== "object" || rawOutput === null) return [];
+  const output = (rawOutput as { output?: unknown }).output;
+  if (typeof output !== "string") return [];
+  return output
+    .replace(OUTPUT_PREAMBLE_RE, "")
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(0, OUTPUT_PREVIEW_LINES);
+}
+
+function rawCommand(toolCall: ToolCallRecord): string {
+  const input = toolCall.rawInput;
+  if (typeof input === "object" && input !== null) {
+    const cmd = (input as { CommandLine?: unknown }).CommandLine;
+    if (typeof cmd === "string" && cmd.trim().length > 0) return cmd;
+  }
+  return toolCall.title || toolCall.name;
+}
+
 function ToolCallPill({
   toolCall,
   workspaceRoot,
+  fileIcons,
+  chatDetail,
 }: {
   toolCall: ToolCallRecord;
   workspaceRoot?: string;
+  fileIcons: FileIconMode;
+  chatDetail: ChatDetail;
 }): React.JSX.Element {
+  const detailed = chatDetail === "detailed";
   const color = TOOL_STATUS_COLORS[toolCall.status];
   const icon = TOOL_STATUS_ICONS[toolCall.status];
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
   const glyph = toolCall.kind ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·") : undefined;
   const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
-  const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>
-    relativeToolPath(p, workspaceRoot),
-  );
+  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
+  const paths = rawPaths.map((p) => relativeToolPath(p, workspaceRoot));
   const pathLabel =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
+  const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
   const showTitle = toolCall.summary !== undefined && baseLabel.length > 0;
+  const outputLines = detailed ? outputPreviewLines(toolCall.rawOutput) : [];
 
   return (
+    <Box flexDirection="column">
     <Box flexDirection="row" gap={1}>
       <Text color={color}>
         {icon} {glyph ? `${glyph} ` : ""}
         {label}
       </Text>
-      {showTitle ? (
-        <Box flexShrink={1}>
-          <Text dimColor wrap="truncate-end">
-            {baseLabel}
-          </Text>
-        </Box>
-      ) : null}
       {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
-        <Text dimColor>{pathLabel}</Text>
+        <Text dimColor>{pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}</Text>
       ) : null}
       {failed ? <Text color="red">✗ exit {toolCall.exitCode}</Text> : null}
       <Text color={color} dimColor={toolCall.status === "completed"}>
         [{toolCall.status}]
       </Text>
+    </Box>
+    {detailed && showTitle ? (
+      <Box paddingLeft={2}>
+        <Text dimColor wrap="truncate-end">
+          {rawCommand(toolCall)}
+        </Text>
+      </Box>
+    ) : null}
+    {outputLines.map((line, i) => (
+      <Box key={i} paddingLeft={2}>
+        <Text dimColor wrap="truncate-end">
+          {line}
+        </Text>
+      </Box>
+    ))}
     </Box>
   );
 }
@@ -461,11 +508,25 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
   }
 
   const renderedBlocks: Array<{ key: string; kind: string; node: React.JSX.Element }> = [];
+  let focusedThinkingShown = false;
   for (let i = 0; i < entry.blocks.length; i += 1) {
     const block = entry.blocks[i]!;
     if (block.kind === "thought") {
       const trimmedThought = block.text.trim();
-      if (trimmedThought.length > 0) {
+      if (trimmedThought.length > 0 && linkOptions.chatDetail === "focused") {
+        if (isStreaming && !focusedThinkingShown) {
+          focusedThinkingShown = true;
+          renderedBlocks.push({
+            key: `blk-thought-${i}`,
+            kind: "thought",
+            node: (
+              <Text dimColor italic>
+                ✻ Thinking…
+              </Text>
+            ),
+          });
+        }
+      } else if (trimmedThought.length > 0) {
         renderedBlocks.push({
           key: `blk-thought-${i}`,
           kind: "thought",
@@ -496,7 +557,12 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: `blk-tool-${tc.toolCallId}`,
           kind: "tool_call",
-          node: <ToolCallPill toolCall={tc} workspaceRoot={linkOptions.workspaceRoot} />,
+          node: <ToolCallPill
+              toolCall={tc}
+              workspaceRoot={linkOptions.workspaceRoot}
+              fileIcons={linkOptions.fileIcons}
+              chatDetail={linkOptions.chatDetail}
+            />,
         });
       }
     }
@@ -510,7 +576,12 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
       renderedBlocks.push({
         key: `blk-tool-${tc.toolCallId}`,
         kind: "tool_call",
-        node: <ToolCallPill toolCall={tc} workspaceRoot={linkOptions.workspaceRoot} />,
+        node: <ToolCallPill
+              toolCall={tc}
+              workspaceRoot={linkOptions.workspaceRoot}
+              fileIcons={linkOptions.fileIcons}
+              chatDetail={linkOptions.chatDetail}
+            />,
       });
     }
   }
@@ -553,13 +624,17 @@ export const ChatStream = memo(function ChatStream({
   mouseScrollActive = true,
   workspaceRoot,
   hyperlinksEnabled,
+  fileIcons = "unicode",
+  chatDetail = "detailed",
 }: ChatStreamProps): React.JSX.Element {
   const linkOptions = useMemo<LinkRenderOptions>(
     () => ({
       workspaceRoot,
       hyperlinksEnabled: hyperlinksEnabled ?? supportsHyperlinks(),
+      fileIcons,
+      chatDetail,
     }),
-    [workspaceRoot, hyperlinksEnabled],
+    [workspaceRoot, hyperlinksEnabled, fileIcons, chatDetail],
   );
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);

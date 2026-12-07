@@ -2,13 +2,15 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
-import type { LocalConfig } from "../../store/local-config.js";
+import type { FileIconMode, LocalConfig } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [
   undefined,
   ...VALID_EFFORT_LEVELS,
 ];
+
+export const FILE_ICON_CYCLE: readonly FileIconMode[] = ["unicode", "nerd", "off"];
 
 export interface ConfigListLayout {
   showTopLine: boolean;
@@ -58,7 +60,7 @@ export function resolveConfigListLayout({
 }
 
 export interface ConfigSettingRow {
-  id: "quota" | "effort" | "header" | "autocompact";
+  id: "quota" | "effort" | "header" | "fileicons" | "chatdetail" | "autocompact";
   label: string;
   value: string;
   note?: string;
@@ -90,6 +92,20 @@ export function buildConfigRows(
       value: localConfig.stickyHeader ? "pinned" : "scroll with chat",
       note: "Keep header pinned or scroll with chat",
       searchText: "session header sticky pinned scroll",
+    },
+    {
+      id: "fileicons",
+      label: "File icons",
+      value: localConfig.fileIcons,
+      note: "unicode, nerd (needs a Nerd Font) or off",
+      searchText: "file icons nerd unicode glyph",
+    },
+    {
+      id: "chatdetail",
+      label: "Chat view",
+      value: localConfig.chatDetail,
+      note: "focused hides thoughts; same as /focus",
+      searchText: "chat view focus focused detailed thinking",
     },
     {
       id: "autocompact",

@@ -1,7 +1,12 @@
 import { useCallback, useState } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import { isValidEffortLevel, type EffortLevel } from "../../domain/models.js";
-import type { LocalConfig, LocalConfigStore } from "../../store/local-config.js";
+import type {
+  ChatDetail,
+  FileIconMode,
+  LocalConfig,
+  LocalConfigStore,
+} from "../../store/local-config.js";
 import { errorMessage } from "../../util/guards.js";
 
 function normalizeConfigState(
@@ -13,6 +18,8 @@ function normalizeConfigState(
       typeof raw?.quotaEnabled === "boolean" ? raw.quotaEnabled : fallbackQuotaEnabled,
     stickyHeader:
       typeof raw?.stickyHeader === "boolean" ? raw.stickyHeader : true,
+    fileIcons: raw?.fileIcons ?? "unicode",
+    chatDetail: raw?.chatDetail ?? "detailed",
     ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
     ...(raw?.autoCompactOverride !== undefined
       ? { autoCompactOverride: raw.autoCompactOverride }
@@ -27,6 +34,8 @@ export interface LocalConfigActions {
   changeDefaultEffort(effort: EffortLevel | undefined): void;
   changeStickyHeader(sticky: boolean): void;
   changeAutoCompactOverride(override: string | undefined): void;
+  changeFileIcons(mode: FileIconMode): void;
+  changeChatDetail(detail: ChatDetail): void;
   /** Persists the effort picked with "save as default" when a config store exists. */
   saveDefaultEffortFromPicker(level: string): void;
 }
@@ -149,6 +158,40 @@ export function useLocalConfig({
     [localConfigStore, setBannerError],
   );
 
+  const changeFileIcons = useCallback(
+    (mode: FileIconMode) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setFileIcons(mode);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => ({ ...prev, fileIcons: mode }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save file icons setting: ${errorMessage(error)}`);
+      }
+    },
+    [localConfigStore, setBannerError],
+  );
+
+  const changeChatDetail = useCallback(
+    (detail: ChatDetail) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setChatDetail(detail);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => ({ ...prev, chatDetail: detail }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save chat view: ${errorMessage(error)}`);
+      }
+    },
+    [localConfigStore, setBannerError],
+  );
+
   const quotaEnabled = localConfig.quotaEnabled;
   const saveDefaultEffortFromPicker = useCallback(
     (level: string) => {
@@ -172,6 +215,8 @@ export function useLocalConfig({
     changeDefaultEffort,
     changeStickyHeader,
     changeAutoCompactOverride,
+    changeFileIcons,
+    changeChatDetail,
     saveDefaultEffortFromPicker,
   };
 }

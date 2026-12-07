@@ -6,9 +6,14 @@ import { writeFileAtomic } from "./atomic-file.js";
 import { isRecord } from "../util/guards.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
+export type FileIconMode = "nerd" | "unicode" | "off";
+export type ChatDetail = "focused" | "detailed";
+
 export interface LocalConfig {
   quotaEnabled: boolean;
   stickyHeader: boolean;
+  fileIcons: FileIconMode;
+  chatDetail: ChatDetail;
   defaultEffort?: EffortLevel;
   autoCompactOverride?: string;
 }
@@ -18,16 +23,31 @@ export interface LocalConfigStore {
   setQuotaEnabled(enabled: boolean): LocalConfig;
   setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
   setStickyHeader(sticky: boolean): LocalConfig;
+  setFileIcons(mode: FileIconMode): LocalConfig;
+  setChatDetail(detail: ChatDetail): LocalConfig;
   setAutoCompactOverride(override: string | undefined): LocalConfig;
 }
 
 const bool = (value: unknown): boolean | undefined =>
   typeof value === "boolean" ? value : undefined;
 
+const oneOf =
+  <T extends string>(allowed: readonly T[]) =>
+  (value: unknown): T | undefined =>
+    allowed.find((a) => a === value);
+
 /** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
   stickyHeader: { default: true, parse: bool },
+  fileIcons: {
+    default: "unicode" as FileIconMode,
+    parse: oneOf<FileIconMode>(["nerd", "unicode", "off"]),
+  },
+  chatDetail: {
+    default: "detailed" as ChatDetail,
+    parse: oneOf<ChatDetail>(["focused", "detailed"]),
+  },
   defaultEffort: { parse: (v: unknown) => (isValidEffortLevel(v) ? v : undefined) },
   autoCompactOverride: { parse: (v: unknown) => parseAutoCompactOverride(v)?.normalized },
 } as const;
@@ -111,6 +131,8 @@ export function createLocalConfigStore(
     setQuotaEnabled: (quotaEnabled) => update({ quotaEnabled }),
     setDefaultEffort: (defaultEffort) => update({ defaultEffort }),
     setStickyHeader: (stickyHeader) => update({ stickyHeader }),
+    setFileIcons: (fileIcons) => update({ fileIcons }),
+    setChatDetail: (chatDetail) => update({ chatDetail }),
     setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),
   };
 }

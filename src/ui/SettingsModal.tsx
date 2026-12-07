@@ -5,7 +5,7 @@ import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { EffortLevel } from "../domain/models.js";
-import type { LocalConfig } from "../store/local-config.js";
+import type { ChatDetail, FileIconMode, LocalConfig } from "../store/local-config.js";
 import {
   summarizeStats,
   type StatsRange,
@@ -42,6 +42,8 @@ export interface SettingsModalProps {
   onRefreshQuota: () => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
+  onChangeFileIcons?: (mode: FileIconMode) => void;
+  onChangeChatDetail?: (detail: ChatDetail) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
   onClose: () => void;
 }
@@ -89,6 +91,8 @@ export function SettingsModal({
   onRefreshQuota,
   onChangeDefaultEffort,
   onChangeStickyHeader,
+  onChangeFileIcons,
+  onChangeChatDetail,
   onChangeAutoCompactOverride,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
@@ -125,6 +129,8 @@ export function SettingsModal({
     onToggleQuota,
     onChangeDefaultEffort,
     onChangeStickyHeader,
+    ...(onChangeFileIcons ? { onChangeFileIcons } : {}),
+    ...(onChangeChatDetail ? { onChangeChatDetail } : {}),
     onChangeAutoCompactOverride,
   });
 

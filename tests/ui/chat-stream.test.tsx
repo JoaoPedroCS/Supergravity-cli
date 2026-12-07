@@ -944,3 +944,108 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✓ one");
   });
 });
+
+describe("focused / detailed chat view and file icons", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const thoughtEntry: TranscriptEntry = {
+    id: "t-th",
+    role: "assistant",
+    text: "final answer",
+    blocks: [
+      { kind: "thought", text: "secret reasoning about things" },
+      { kind: "text", text: "final answer" },
+    ],
+    toolCalls: [],
+  };
+
+  async function frame(props: Record<string, unknown>): Promise<string> {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ChatStream, {
+          entries: [],
+          activeTurn: null,
+          hideTrailingChoices: false,
+          ...props,
+        } as never),
+      );
+    });
+    return instance.lastFrame() ?? "";
+  }
+
+  it("focused hides thought text of a finished turn; detailed shows it", async () => {
+    const focused = await frame({ entries: [thoughtEntry], chatDetail: "focused" });
+    expect(focused).not.toContain("secret reasoning");
+    expect(focused).not.toContain("Thinking");
+    expect(focused).toContain("final answer");
+    const detailed = await frame({ entries: [thoughtEntry], chatDetail: "detailed" });
+    expect(detailed).toContain("secret reasoning");
+  });
+
+  it("focused shows one dim Thinking line while the turn runs", async () => {
+    const out = await frame({ activeTurn: { ...thoughtEntry, text: "" }, chatDetail: "focused" });
+    expect(out).toContain("✻ Thinking…");
+    expect(out).not.toContain("secret reasoning");
+  });
+
+  const execCall = {
+    toolCallId: "e1",
+    name: "run_command",
+    title: "ls -la",
+    status: "completed" as const,
+    kind: "execute" as const,
+    summary: "List files",
+    locations: [],
+    rawInput: { CommandLine: "ls -la" },
+    rawOutput: {
+      output: "Command exited with code 0.\n\nCommand output:\na\r\nb\r\nc\r\nd\r\n",
+      exit_code: 0,
+    },
+  };
+
+  it("detailed shows raw command and first 3 output lines; focused is one line", async () => {
+    const entry: TranscriptEntry = { id: "t-e", role: "assistant", text: "", blocks: [], toolCalls: [execCall] };
+    const detailed = await frame({ entries: [entry], chatDetail: "detailed" });
+    expect(detailed).toContain("ls -la");
+    expect(detailed).toMatch(/a\n[^\n]*b\n[^\n]*c/);
+    expect(detailed).not.toMatch(/\bd\b/);
+    expect(detailed).not.toContain("Command exited");
+    const focused = await frame({ entries: [entry], chatDetail: "focused" });
+    expect(focused).toContain("List files");
+    expect(focused).not.toContain("ls -la");
+  });
+
+  it("ignores a non-string rawOutput.output", async () => {
+    const entry: TranscriptEntry = {
+      id: "t-n",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [{ ...execCall, rawOutput: { output: 42 } }],
+    };
+    expect(await frame({ entries: [entry] })).toContain("List files");
+  });
+
+  it("prefixes paths with file icons and honors off", async () => {
+    const entry: TranscriptEntry = {
+      id: "t-i",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [
+        { toolCallId: "w1", name: "write_file", title: "Write", status: "completed", kind: "edit", locations: ["/ws/a.py"], diffPaths: ["/ws/a.py"] },
+      ],
+    };
+    const on = await frame({ entries: [entry], workspaceRoot: "/ws", fileIcons: "unicode" });
+    expect(on).toContain("π a.py");
+    const off = await frame({ entries: [entry], workspaceRoot: "/ws", fileIcons: "off" });
+    expect(off).toContain("a.py");
+    expect(off).not.toContain("π");
+  });
+});
+

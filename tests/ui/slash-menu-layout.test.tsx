@@ -107,7 +107,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
     // Scroll down 15 times to bring /finishing-a-development-branch into view alongside /config.
-    for (let i = 0; i < 19; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -171,7 +171,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     expect(collapsedBoxLines.join("\n")).not.toContain("(alias for /clear)");
 
     // Navigate down 11 more times (past /rename, /resume, /color, /quota, /config, /fork, /add-dir, /reload, and /logout) to highlight /finishing-a-development-branch.
-    for (let i = 0; i < 11; i += 1) {
+    for (let i = 0; i < 12; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -205,10 +205,10 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("/");
     });
 
-    // 17 local + 5 test commands + advertised extras; 8 visible, the rest below.
+    // 18 local + 5 test commands + advertised extras; 8 visible, the rest below.
     let boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 16 more");
+    expect(boxLines.join("\n")).toContain("↓ 17 more");
     const commandRowsInitial = boxLines.filter((line) => /│ [❯ ] \//.test(line));
     expect(commandRowsInitial).toHaveLength(8);
 
@@ -220,7 +220,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 16 more");
+    expect(boxLines.join("\n")).toContain("↓ 17 more");
 
     // Move down once more to index 8 (/help): window scrolls by 1 row.
     await act(async () => {
@@ -228,7 +228,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 15 more");
+    expect(boxLines.join("\n")).toContain("↓ 16 more");
     expect(boxLines.join("\n")).toContain("❯ /help");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
@@ -238,7 +238,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).toContain("↑ 1 more");
-    expect(boxLines.join("\n")).toContain("↓ 15 more");
+    expect(boxLines.join("\n")).toContain("↓ 16 more");
     expect(boxLines.join("\n")).not.toContain("/clear");
 
     // Move up past the top of the window (index 1 -> 0) scrolls back to top.
@@ -249,7 +249,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     }
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
     expect(boxLines.join("\n")).not.toMatch(/↑ \d+ more/);
-    expect(boxLines.join("\n")).toContain("↓ 16 more");
+    expect(boxLines.join("\n")).toContain("↓ 17 more");
     expect(boxLines.join("\n")).toContain("❯ /clear");
 
     // Wrapping upward from index 0 jumps cleanly to the bottom window.
@@ -257,7 +257,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
       instance.stdin.write("\u001b[A");
     });
     boxLines = extractSuggestionBoxLines(instance.lastFrame() ?? "");
-    expect(boxLines.join("\n")).toContain("↑ 16 more");
+    expect(boxLines.join("\n")).toContain("↑ 17 more");
     expect(boxLines.join("\n")).not.toMatch(/↓ \d+ more/);
     expect(boxLines.join("\n")).toContain("❯ /extra-two");
   });
@@ -287,7 +287,7 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     await act(async () => {
       instance.stdin.write("/");
     });
-    for (let i = 0; i < 19; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -298,9 +298,9 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     );
     expect(frame80).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 12 more                                                                    │
-      │   /quota                    Show account quota usage (refresh | on | off)    │
+      │ ↑ 13 more                                                                    │
       │   /config                   Open settings, status, usage, and stats panel    │
+      │   /focus                    Toggle focused / detailed chat view              │
       │   /fork                     Copy this conversation into a new session        │
       │   /add-dir <path>           Let this session work in another folder          │
       │   /reload                   Rebuild this session's transcript from agy's hi… │
@@ -321,9 +321,9 @@ describe("slash menu layout (#23, #24, #25, #26)", () => {
     ).join("\n");
     expect(frame120).toMatchInlineSnapshot(`
       "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-      │ ↑ 12 more                                                                                                            │
-      │   /quota                           Show account quota usage (refresh | on | off)                                     │
+      │ ↑ 13 more                                                                                                            │
       │   /config                          Open settings, status, usage, and stats panel                                     │
+      │   /focus                           Toggle focused / detailed chat view                                               │
       │   /fork                            Copy this conversation into a new session                                         │
       │   /add-dir <path>                  Let this session work in another folder                                           │
       │   /reload                          Rebuild this session's transcript from agy's history                              │

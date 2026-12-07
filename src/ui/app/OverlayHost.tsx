@@ -3,7 +3,7 @@ import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { EffortLevel } from "../../domain/models.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import type { LocalConfig } from "../../store/local-config.js";
+import type { ChatDetail, FileIconMode, LocalConfig } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { TurnStatRecord } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
@@ -32,6 +32,8 @@ export interface OverlayHandlers {
   onRefreshQuota: () => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
+  onChangeFileIcons: (mode: FileIconMode) => void;
+  onChangeChatDetail: (detail: ChatDetail) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
   onError: (message: string) => void;
   /** Close the logout confirm and show its outcome as the banner. */
@@ -210,6 +212,8 @@ export function OverlayHost({
           onRefreshQuota={handlers.onRefreshQuota}
           onChangeDefaultEffort={handlers.onChangeDefaultEffort}
           onChangeStickyHeader={handlers.onChangeStickyHeader}
+          onChangeFileIcons={handlers.onChangeFileIcons}
+          onChangeChatDetail={handlers.onChangeChatDetail}
           onChangeAutoCompactOverride={handlers.onChangeAutoCompactOverride}
           onClose={handlers.onClose}
         />

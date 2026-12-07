@@ -33,6 +33,8 @@ export interface SlashContext {
   setBannerError(msg: string | null): void;
   /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
   setQuotaEnabled(enabled: boolean): void;
+  /** Flips and persists `chatDetail` (`/focus`). */
+  toggleChatDetail(): "focused" | "detailed";
   /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
   newSessionDefaults?: NewSessionDefaults | null;
 }
@@ -257,6 +259,11 @@ const remoteControlHandler: SlashHandler = (ctx, args) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
+const focusHandler: SlashHandler = (ctx) => {
+  const next = ctx.toggleChatDetail();
+  ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -287,6 +294,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   "add-dir": addDirHandler,
   logout: logoutHandler,
   "remote-control": remoteControlHandler,
+  focus: focusHandler,
 };
 
 const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(

@@ -300,6 +300,11 @@ export function App({
           openOverlay: setOverlay,
           setBannerError,
           setQuotaEnabled: config.toggleQuota,
+          toggleChatDetail: () => {
+            const next = localConfig.chatDetail === "focused" ? "detailed" : "focused";
+            config.changeChatDetail(next);
+            return next;
+          },
           newSessionDefaults: newSessionDefaults.defaults,
         };
         const outcome = dispatchSlash(slashContext, slash);
@@ -376,6 +381,8 @@ export function App({
       workspaceRoot,
       quotaManager,
       config.toggleQuota,
+      config.changeChatDetail,
+      localConfig.chatDetail,
       launchAutoCompact,
     ],
   );
@@ -471,6 +478,8 @@ export function App({
     onRefreshQuota: config.refreshQuota,
     onChangeDefaultEffort: config.changeDefaultEffort,
     onChangeStickyHeader: config.changeStickyHeader,
+    onChangeFileIcons: config.changeFileIcons,
+    onChangeChatDetail: config.changeChatDetail,
     onChangeAutoCompactOverride: config.changeAutoCompactOverride,
     onError: setBannerError,
     onLogoutResult: setBannerError,
@@ -576,6 +585,8 @@ export function App({
           scrollKeysActive={pendingPermission === null}
           mouseScrollActive={mouseEnabled}
           workspaceRoot={workspaceRoot}
+          fileIcons={localConfig.fileIcons}
+          chatDetail={localConfig.chatDetail}
         />
       ) : (
         <Welcome
