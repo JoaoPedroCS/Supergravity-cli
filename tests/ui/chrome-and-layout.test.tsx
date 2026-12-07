@@ -18,6 +18,17 @@ import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
+import {
+  MODEL_BIG_ART,
+  MODEL_BIG_COLS,
+  MODEL_BIG_ROWS,
+  MODEL_NORMAL_COLS,
+  MODEL_NORMAL_ROWS,
+  MODEL_SMALL_COLS,
+  MODEL_SMALL_ROWS,
+  resolveModelArtKey,
+  type ModelArtKey,
+} from "../../src/mascot/model-art.generated.js";
 import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
@@ -1331,5 +1342,67 @@ describe("StatusLine narrow width", () => {
       );
     });
     expect(pct.lastFrame()).toContain("Ctx: 50%");
+  });
+});
+
+describe("model-art.generated", () => {
+  const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("resolveModelArtKey maps all 8 active agy acp model IDs (with or without effort suffix) and unknown IDs", () => {
+    const cases: Array<[string, ModelArtKey]> = [
+      ["gemini-4-neon", "neon"],
+      ["gemini-4-neon-high", "neon"],
+      ["gemini-4-carbon", "carbon"],
+      ["gemini-4-carbon-xhigh", "carbon"],
+      ["gemini-4-hydrogen", "hydrogen"],
+      ["gemini-4-hydrogen-low", "hydrogen"],
+      ["gemini-pro-orchestrator-neon", "orch-neon"],
+      ["gemini-pro-orchestrator", "orch-carbon"],
+      ["gemini-pro-orchestrator-argon", "orch-argon"],
+      ["claude-opus-5-5", "opus"],
+      ["claude-opus-5-5-max", "opus"],
+      ["claude-sonnet-5-5", "sonnet"],
+      ["claude-sonnet-5-5-medium", "sonnet"],
+      ["unknown-model", "default"],
+      ["", "default"],
+    ];
+
+    for (const [modelId, expected] of cases) {
+      expect(resolveModelArtKey(modelId)).toBe(expected);
+    }
+  });
+
+  it("MODEL_BIG_ART has 9-row static and 4-phase pulse frames for every key in truecolor and ansi256", () => {
+    expect(MODEL_BIG_COLS).toBe(64);
+    expect(MODEL_BIG_ROWS).toBe(9);
+    expect(MODEL_NORMAL_COLS).toBe(8);
+    expect(MODEL_NORMAL_ROWS).toBe(3);
+    expect(MODEL_SMALL_COLS).toBe(4);
+    expect(MODEL_SMALL_ROWS).toBe(2);
+
+    const keys: ModelArtKey[] = [
+      "neon",
+      "carbon",
+      "hydrogen",
+      "orch-neon",
+      "orch-carbon",
+      "orch-argon",
+      "opus",
+      "sonnet",
+      "default",
+    ];
+
+    for (const key of keys) {
+      const entry = MODEL_BIG_ART[key];
+      expect(entry).toBeDefined();
+      for (const mode of ["truecolor", "ansi256"] as const) {
+        const staticLines = stripAnsi(entry.static[mode]).split("\n");
+        expect(staticLines).toHaveLength(9);
+        expect(entry.pulse[mode]).toHaveLength(4);
+        for (const frame of entry.pulse[mode]) {
+          expect(stripAnsi(frame).split("\n")).toHaveLength(9);
+        }
+      }
+    }
   });
 });
