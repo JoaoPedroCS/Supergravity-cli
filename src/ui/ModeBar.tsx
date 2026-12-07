@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { AvailableMode } from "../types/acp.js";
+import { useTheme } from "./theme.js";
 
 export interface ModeDisplay {
   prefix: string;
@@ -12,6 +13,7 @@ export interface ModeDisplay {
 export function formatModeDisplay(
   modeId: string,
   availableModes: readonly AvailableMode[],
+  options?: { customColor?: string },
 ): ModeDisplay {
   switch (modeId) {
     case "auto":
@@ -24,7 +26,8 @@ export function formatModeDisplay(
       return { prefix: "▸", label: "default permissions", dim: true };
     default: {
       const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
-      return { prefix: "▸▸", label: name, color: "cyan" };
+      const color = options ? options.customColor : "cyan";
+      return { prefix: "▸▸", label: name, color };
     }
   }
 }
@@ -35,7 +38,8 @@ export interface ModeBarProps {
 }
 
 export function ModeBar({ modeId, availableModes }: ModeBarProps): React.JSX.Element {
-  const display = formatModeDisplay(modeId, availableModes);
+  const { accent } = useTheme();
+  const display = formatModeDisplay(modeId, availableModes, { customColor: accent });
   return (
     <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
       <Text color={display.color} dimColor={display.dim} bold={!display.dim}>

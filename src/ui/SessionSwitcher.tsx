@@ -18,6 +18,7 @@ import { formatQuotaSummaryLine } from "./quota-format.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface SessionSwitcherProps {
   badges: BadgeSummary[];
@@ -142,8 +143,7 @@ type ListLine =
 const NEW_KEY = "new";
 const DEFAULTS_KEY = "defaults";
 
-const BADGE_COLORS: Record<SessionBadge, string> = {
-  Working: "cyan",
+const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
   "Needs Approval": "yellow",
   "Needs Input": "magenta",
   Idle: "green",
@@ -186,6 +186,7 @@ export function SessionSwitcher({
   onCloseSession,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
+  const { accent } = useTheme();
   const windowSize = useWindowSize();
   const effectiveColumns = columns ?? windowSize.columns;
   const effectiveRows = rows ?? windowSize.rows;
@@ -397,7 +398,7 @@ export function SessionSwitcher({
       flexShrink={1}
       minHeight={0}
       borderStyle="round"
-      borderColor="cyan"
+      borderColor={accent}
       paddingX={1}
     >
       {mascotVariant !== "none" ? (
@@ -418,7 +419,7 @@ export function SessionSwitcher({
         minHeight={0}
         overflow="hidden"
       >
-        <Text bold color="cyan">
+        <Text bold color={accent}>
           Sessions
         </Text>
         {quotaLine ? (
@@ -451,7 +452,7 @@ export function SessionSwitcher({
               const isSelected = resolvedKey === NEW_KEY;
               return (
                 <Box key="new" flexDirection="row" gap={1}>
-                  <Text color={isSelected ? "cyan" : undefined}>
+                  <Text color={isSelected ? accent : undefined}>
                     {isSelected ? "›" : " "}
                   </Text>
                   <Text
@@ -468,7 +469,7 @@ export function SessionSwitcher({
               const enabled = newSessionDefaults?.enabled ?? false;
               return (
                 <Box key="defaults" flexDirection="row" gap={1}>
-                  <Text color={isSelected ? "cyan" : undefined}>
+                  <Text color={isSelected ? accent : undefined}>
                     {isSelected ? "›" : " "}
                   </Text>
                   <Text
@@ -514,7 +515,7 @@ export function SessionSwitcher({
               );
               return (
                 <Box key={badge.sessionId} flexDirection="row" gap={1}>
-                  <Text color={isSelected ? "cyan" : undefined}>
+                  <Text color={isSelected ? accent : undefined}>
                     {isSelected ? "›" : " "}
                   </Text>
                   <SessionLabel
@@ -523,7 +524,7 @@ export function SessionSwitcher({
                     isPlaceholder={displayTitle.isPlaceholder}
                     selected={isSelected}
                   />
-                  <Text color={BADGE_COLORS[badge.badge]}>[{badge.badge}]</Text>
+                  <Text color={BADGE_COLORS[badge.badge] ?? accent}>[{badge.badge}]</Text>
                   {progressText ? <Text dimColor>{progressText}</Text> : null}
                   {isActive && <Text color="green">(active)</Text>}
                 </Box>
@@ -535,7 +536,7 @@ export function SessionSwitcher({
 
       <Box flexDirection="column" flexShrink={0}>
         <Box flexDirection="row" gap={1}>
-          <Text color="cyan">›</Text>
+          <Text color={accent}>›</Text>
           {draft.length > 0 ? (
             <Text wrap="truncate-start">{draft}</Text>
           ) : (

@@ -18,6 +18,7 @@ import { useConfigTab } from "./settings/use-config-tab.js";
 import { StatsTabView } from "./settings/StatsTab.js";
 import { StatusTabView } from "./settings/StatusTab.js";
 import { UsageTabView } from "./settings/UsageTab.js";
+import { useTheme } from "./theme.js";
 
 export type SettingsTab = "status" | "config" | "usage" | "stats";
 
@@ -198,12 +199,13 @@ export function SettingsModal({
           ? "←/→ Tab · Enter Toggle · Esc Close"
           : "←/→ Tab · Esc Close";
 
+  const { accent } = useTheme();
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
       {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        ? { borderStyle: "round" as const, borderColor: accent }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -224,7 +226,7 @@ export function SettingsModal({
                 {idx > 0 ? <Text dimColor> | </Text> : null}
                 <Text
                   bold={isActive}
-                  color={isActive ? "cyan" : undefined}
+                  color={isActive ? accent : undefined}
                   underline={isActive}
                   dimColor={!isActive}
                 >

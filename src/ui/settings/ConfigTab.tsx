@@ -4,6 +4,7 @@ import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
 import type { FileIconMode, LocalConfig } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
+import { useTheme } from "../theme.js";
 
 export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [
   undefined,
@@ -177,6 +178,7 @@ export function ConfigTabView({
     aboveCount > 0 ? `↑ ${aboveCount} more` : null,
     belowCount > 0 ? `↓ ${belowCount} more` : null,
   ].filter(Boolean);
+  const { accent } = useTheme();
   const indicatorLine = indicatorParts.join(" · ");
 
   return (
@@ -185,7 +187,7 @@ export function ConfigTabView({
         editingAutoCompact ? (
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
-              <Text bold color="cyan">
+              <Text bold color={accent}>
                 Auto-compact threshold:{" "}
               </Text>
               <Text>{editBuffer}</Text>
@@ -234,7 +236,7 @@ export function ConfigTabView({
             return (
               <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">
                 <Box flexShrink={0}>
-                  <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                  <Text color={isSelected ? accent : undefined} bold={isSelected}>
                     {`${isSelected ? "❯" : " "} ${item.label}: `}
                   </Text>
                   <Text color={isSelected ? "green" : undefined}>{item.value}</Text>

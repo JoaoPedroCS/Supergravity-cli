@@ -6,6 +6,7 @@ import {
   collapseWhitespace,
   resolvePickerChromeLayout,
 } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_COPY_TARGETS = 8;
 
@@ -101,6 +102,7 @@ export function CopyPicker({
     }
   });
 
+  const { accent } = useTheme();
   const combinedIndicatorText = [
     aboveCount > 0 ? `↑ ${aboveCount} more` : null,
     belowCount > 0 ? `↓ ${belowCount} more` : null,
@@ -113,7 +115,7 @@ export function CopyPicker({
       flexShrink={0}
       flexDirection="column"
       {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        ? { borderStyle: "round" as const, borderColor: accent }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -121,7 +123,7 @@ export function CopyPicker({
       {layout.showTitle ? (
         <Box flexDirection="row" justifyContent="space-between" gap={2}>
           <Box flexShrink={0}>
-            <Text bold color="cyan" wrap="truncate">
+            <Text bold color={accent} wrap="truncate">
               Copy to clipboard
             </Text>
           </Box>
@@ -149,7 +151,7 @@ export function CopyPicker({
             return (
               <Box key={target.id} flexDirection="row" gap={1}>
                 <Box flexShrink={0}>
-                  <Text color={isSelected ? "cyan" : undefined} bold={isSelected} wrap="truncate">
+                  <Text color={isSelected ? accent : undefined} bold={isSelected} wrap="truncate">
                     {isSelected ? "❯" : " "} {target.label}
                   </Text>
                 </Box>

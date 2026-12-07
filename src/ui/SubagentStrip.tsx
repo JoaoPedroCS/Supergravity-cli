@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { ToolCallRecord } from "../types/acp.js";
+import { useTheme } from "./theme.js";
 
 /** Subagent calls still running (pending or in progress). */
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
@@ -19,6 +20,7 @@ export function SubagentStrip({
   toolCalls,
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
+  const { accent } = useTheme();
   const running = runningSubagents(toolCalls);
   if (running.length === 0 || maxRows < 1) return null;
   const overflow = running.length > maxRows;
@@ -26,7 +28,7 @@ export function SubagentStrip({
   return (
     <Box flexDirection="column" flexShrink={0}>
       {shown.map((tc) => (
-        <Text key={tc.toolCallId} color="cyan" wrap="truncate-end">
+        <Text key={tc.toolCallId} color={accent} wrap="truncate-end">
           {`◇ ${tc.subagent?.role ?? tc.name} · working`}
         </Text>
       ))}

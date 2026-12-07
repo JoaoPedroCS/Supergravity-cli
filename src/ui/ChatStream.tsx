@@ -7,6 +7,7 @@ import { TaskChecklist } from "./TaskChecklist.js";
 import { iconForPath } from "./file-icons.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
+import { useTheme } from "./theme.js";
 import type {
   ToolCallRecord,
   ToolCallStatus,
@@ -39,8 +40,7 @@ export interface ChatStreamProps {
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
 
-const TOOL_STATUS_COLORS: Record<ToolCallStatus, string> = {
-  in_progress: "cyan",
+const TOOL_STATUS_COLORS: Partial<Record<ToolCallStatus, string>> = {
   pending: "yellow",
   completed: "green",
   failed: "red",
@@ -195,11 +195,12 @@ function renderInlineLine(
   line: string,
   keyPrefix: string,
   linkOptions: LinkRenderOptions,
+  accent: string | undefined,
 ): React.JSX.Element {
   const headingMatch = /^(#{1,3})\s+(.*)$/.exec(line);
   if (headingMatch) {
     return (
-      <Text key={keyPrefix} bold color="cyan">
+      <Text key={keyPrefix} bold color={accent}>
         {headingMatch[2]}
       </Text>
     );
@@ -215,7 +216,7 @@ function renderInlineLine(
       {segments.map((seg, i) => {
         if (seg.kind === "code") {
           return (
-            <Text key={i} color="cyan">
+            <Text key={i} color={accent}>
               {seg.value}
             </Text>
           );
@@ -229,7 +230,7 @@ function renderInlineLine(
         }
         if (seg.kind === "link") {
           return (
-            <Text key={i} color="cyan" underline>
+            <Text key={i} color={accent} underline>
               {formatMarkdownLink(seg.label, seg.url, linkOptions)}
             </Text>
           );
@@ -290,6 +291,7 @@ function FormattedMarkdown({
   text: string;
   linkOptions: LinkRenderOptions;
 }): React.JSX.Element {
+  const { accent } = useTheme();
   const blocks = splitMarkdownBlocks(text);
   return (
     <Box flexDirection="column">
@@ -306,7 +308,7 @@ function FormattedMarkdown({
             >
               {block.lang ? <Text dimColor>{block.lang}</Text> : null}
               {block.lines.map((line, lIdx) => (
-                <Text key={`c-${lIdx}`} color="cyan">
+                <Text key={`c-${lIdx}`} color={accent}>
                   {line}
                 </Text>
               ))}
@@ -316,7 +318,7 @@ function FormattedMarkdown({
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
             {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions),
+              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, accent),
             )}
           </Box>
         );
@@ -383,8 +385,12 @@ function ToolCallPill({
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
 }): React.JSX.Element {
+  const { accent } = useTheme();
   const detailed = chatDetail === "detailed";
-  const color = TOOL_STATUS_COLORS[toolCall.status];
+  const color =
+    toolCall.status === "in_progress"
+      ? accent
+      : TOOL_STATUS_COLORS[toolCall.status];
   const icon = TOOL_STATUS_ICONS[toolCall.status];
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
@@ -586,9 +592,10 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
+  const { accent } = useTheme();
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
-      <Text bold color="cyan">
+      <Text bold color={accent}>
         ◆
       </Text>
       <Box flexDirection="column" flexGrow={1}>

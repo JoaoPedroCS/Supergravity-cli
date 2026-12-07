@@ -22,6 +22,7 @@ import {
   collapseWhitespace,
   resolvePickerChromeLayout,
 } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 
@@ -464,6 +465,7 @@ export function ModelPicker({
   onSelect,
   onClose,
 }: ModelPickerProps): React.JSX.Element {
+  const { accent } = useTheme();
   const models = session.availableModels;
   const { topLevelItems, orchestratorPresets } = useMemo(
     () => buildModelPickerItems(models),
@@ -716,7 +718,7 @@ export function ModelPicker({
       flexShrink={0}
       flexDirection="column"
       {...(showOuterBorder
-        ? { borderStyle: "round" as const, borderColor: confirmState ? "yellow" : "cyan" }
+        ? { borderStyle: "round" as const, borderColor: confirmState ? "yellow" : accent }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -724,7 +726,7 @@ export function ModelPicker({
       {showHeaderRow ? (
         <Box flexDirection="row" justifyContent="space-between" gap={2}>
           <Box flexShrink={0}>
-            <Text bold color={confirmState ? "yellow" : "cyan"}>
+            <Text bold color={confirmState ? "yellow" : accent}>
               {headerTitle}
             </Text>
           </Box>
@@ -779,7 +781,7 @@ export function ModelPicker({
                 return (
                   <Box key={preset.model.modelId} flexDirection="row" gap={1}>
                     <Box flexShrink={0}>
-                      <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                      <Text color={isSelected ? accent : undefined} bold={isSelected}>
                         {isSelected ? "❯" : " "} {preset.info.shortName}
                       </Text>
                     </Box>
@@ -830,7 +832,7 @@ export function ModelPicker({
                 return (
                   <Box key="__orchestrator__" flexDirection="row" gap={1}>
                     <Box flexShrink={0}>
-                      <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                      <Text color={isSelected ? accent : undefined} bold={isSelected}>
                         {isSelected ? "❯" : " "} Orchestrator
                       </Text>
                     </Box>
@@ -845,7 +847,7 @@ export function ModelPicker({
                       </Text>
                     </Box>
                     <Box flexShrink={0}>
-                      <Text color={isSelected ? "cyan" : undefined} dimColor={!isSelected}>
+                      <Text color={isSelected ? accent : undefined} dimColor={!isSelected}>
                         →
                       </Text>
                     </Box>
@@ -862,7 +864,7 @@ export function ModelPicker({
               return (
                 <Box key={model.modelId} flexDirection="row" gap={1}>
                   <Box flexShrink={0}>
-                    <Text color={isSelected ? "cyan" : undefined} bold={isSelected}>
+                    <Text color={isSelected ? accent : undefined} bold={isSelected}>
                       {isSelected ? "❯" : " "} {modelName}
                     </Text>
                   </Box>

@@ -4,6 +4,7 @@ import {
   getSessionPillForeground,
   resolveValidSessionColor,
 } from "./session-colors.js";
+import { useTheme } from "./theme.js";
 
 export interface SessionLabelProps {
   text: string;
@@ -19,6 +20,7 @@ export function SessionLabel({
   isPlaceholder = false,
   selected = false,
 }: SessionLabelProps): React.JSX.Element {
+  const { accent } = useTheme();
   const valid = resolveValidSessionColor(color);
   if (valid) {
     return (
@@ -34,7 +36,7 @@ export function SessionLabel({
   return (
     <Text
       bold={selected}
-      color={selected ? "cyan" : undefined}
+      color={selected ? accent : undefined}
       dimColor={isPlaceholder}
     >
       {text}

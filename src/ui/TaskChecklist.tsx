@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { TaskStep } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import { fitLayout } from "./fit-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface TaskChecklistProps {
   steps: TaskStep[];
@@ -42,6 +43,7 @@ export function TaskChecklist({
   running = false,
   accentColor,
 }: TaskChecklistProps): React.JSX.Element | null {
+  const { accent } = useTheme();
   if (steps.length === 0 || maxRows < 1) return null;
   const { done, total } = stepProgress(steps);
   const { start: hidden, end } = checklistWindow(steps, maxRows);
@@ -58,7 +60,7 @@ export function TaskChecklist({
         step.status === "done" ? (
           <Text key={`${hidden + i}`} color="green">{`✓ ${step.title}`}</Text>
         ) : step.status === "in_progress" ? (
-          <Text key={`${hidden + i}`} bold {...(accentColor ? { color: accentColor } : { color: "cyan" })}>
+          <Text key={`${hidden + i}`} bold color={accentColor ?? accent}>
             {`● ${step.title}`}
           </Text>
         ) : (

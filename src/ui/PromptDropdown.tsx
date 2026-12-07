@@ -10,6 +10,7 @@ import {
   truncateText,
   wrapDescriptionText,
 } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface DropdownItem {
   id: string;
@@ -57,9 +58,11 @@ export function PromptDropdown({
   maxVisible = MAX_VISIBLE_SUGGESTIONS,
   maxHeightRows,
   columns,
-  accentColor = "cyan",
+  accentColor,
   emptyLabel,
 }: PromptDropdownProps): React.JSX.Element | null {
+  const { accent } = useTheme();
+  const resolvedAccentColor = accentColor ?? accent;
   const hasDescriptions = useMemo(
     () => items.some((item) => item.description !== undefined && item.description.length > 0),
     [items],
@@ -182,7 +185,7 @@ export function PromptDropdown({
           return (
             <Box key={item.id} flexDirection="column">
               {showGroupHeader ? <Text dimColor>{item.group}</Text> : null}
-              <Text color={isSelected ? accentColor : undefined} bold={isSelected}>
+              <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
                 {prefix}
                 {singleLabel}
               </Text>
@@ -207,7 +210,7 @@ export function PromptDropdown({
             {showGroupHeader ? <Text dimColor>{item.group}</Text> : null}
             <Box flexDirection="row">
               <Box flexShrink={0}>
-                <Text color={isSelected ? accentColor : undefined} bold={isSelected}>
+                <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
                   {prefix}
                   {paddedLabel}
                 </Text>

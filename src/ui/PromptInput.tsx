@@ -31,6 +31,7 @@ import type { FileIconMode } from "../store/local-config.js";
 import { iconForPath } from "./file-icons.js";
 import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
 import { isSgrMouseSequence } from "./terminal.js";
+import { useTheme } from "./theme.js";
 
 /** Imperative handle the App uses for Ctrl+C. */
 export interface PromptInputHandle {
@@ -310,9 +311,10 @@ export function PromptInput({
   listWorkspaceEntries = listWorkspaceFiles,
   ref,
 }: PromptInputProps): React.JSX.Element {
+  const { accent } = useTheme();
   const effectiveBorderColor = disabled
     ? "gray"
-    : (resolveValidSessionColor(accentColor) ?? "cyan");
+    : (resolveValidSessionColor(accentColor) ?? accent);
   const { columns: windowColumns } = useWindowSize();
   const terminalColumns = columns ?? windowColumns;
 

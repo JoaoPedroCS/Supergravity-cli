@@ -10,6 +10,7 @@ import {
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
+import { useTheme } from "./theme.js";
 
 /** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
@@ -28,9 +29,9 @@ export interface HeaderProps {
   compact?: boolean;
 }
 
-const STATUS_META: Record<SessionStatus, { label: string; color: string }> = {
+const STATUS_META: Record<SessionStatus, { label: string; color?: string }> = {
   idle: { label: "Idle", color: "gray" },
-  thinking: { label: "Thinking...", color: "cyan" },
+  thinking: { label: "Thinking..." },
   working: { label: "Working...", color: "blue" },
   waiting_approval: { label: "Needs Approval", color: "yellow" },
   waiting_input: { label: "Needs Input", color: "magenta" },
@@ -47,13 +48,14 @@ function HeaderTitleRow({
 }: {
   displayTitle: { text: string; isPlaceholder: boolean };
   accentColor: string | undefined;
-  statusMeta: { label: string; color: string };
+  statusMeta: { label: string; color?: string };
 }): React.JSX.Element {
+  const { accent } = useTheme();
   return (
     <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
       <Box flexShrink={1}>
         <Text wrap="truncate">
-          <Text bold color="cyan">
+          <Text bold color={accent}>
             Supergravity
           </Text>
           <Text dimColor> · </Text>
@@ -65,7 +67,7 @@ function HeaderTitleRow({
         </Text>
       </Box>
       <Box flexShrink={0}>
-        <Text color={statusMeta.color} bold>
+        <Text color={statusMeta.color ?? accent} bold>
           {statusMeta.label}
         </Text>
       </Box>

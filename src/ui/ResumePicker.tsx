@@ -6,6 +6,7 @@ import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -43,6 +44,7 @@ export function ResumePicker({
   onResume,
   onClose,
 }: ResumePickerProps): React.JSX.Element {
+  const { accent } = useTheme();
   const windowSize = useWindowSize();
   const effectiveRows = rows ?? windowSize.rows;
   const effectiveColumns = columns ?? windowSize.columns;
@@ -113,10 +115,10 @@ export function ResumePicker({
       flexShrink={1}
       minHeight={0}
       borderStyle="round"
-      borderColor="cyan"
+      borderColor={accent}
       paddingX={1}
     >
-      <Text bold color="cyan" wrap="truncate">
+      <Text bold color={accent} wrap="truncate">
         {normalizedFilter
           ? `Resume Past Session (filter: "${normalizedFilter}")`
           : "Resume Past Session"}
@@ -161,7 +163,7 @@ export function ResumePicker({
             const cwdText = truncateText(session.cwd, cwdBudget);
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? "cyan" : undefined}>
+                <Text color={isSelected ? accent : undefined}>
                   {isSelected ? "›" : " "}
                 </Text>
                 <SessionLabel

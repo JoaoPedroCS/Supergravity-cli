@@ -14,6 +14,7 @@ import {
 } from "./effort-catalog.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface EffortBarProps {
   levels: readonly AvailableThoughtLevel[];
@@ -292,6 +293,7 @@ export function EffortPicker({
       defaultLevel,
     );
   }, [statsTurns, session.modelId, selectedLevel, defaultLevel]);
+  const { accent } = useTheme();
   const layout = resolveEffortPickerLayout({
     isFixedEffort,
     hasMultiplier: multiplierEstimate !== null,
@@ -304,7 +306,7 @@ export function EffortPicker({
       flexShrink={0}
       flexDirection="column"
       {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        ? { borderStyle: "round" as const, borderColor: accent }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -312,7 +314,7 @@ export function EffortPicker({
       {layout.showTitle ? (
         <Box flexDirection="row" justifyContent="space-between" gap={2} overflow="hidden">
           <Box flexShrink={0}>
-            <Text bold color="cyan" wrap="truncate">
+            <Text bold color={accent} wrap="truncate">
               Effort — {modelName}
             </Text>
           </Box>

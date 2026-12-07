@@ -40,6 +40,7 @@ import {
   type PickerKind,
 } from "./slash-commands.js";
 import { StatusLine } from "./StatusLine.js";
+import { ThemeProvider, useTheme } from "./theme.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
@@ -100,34 +101,16 @@ export interface AppProps {
   agyVersion?: string;
 }
 
-export interface AppProps {
-  store: SessionStore;
-  client: AcpClientLike;
-  workspaceRoot: string;
-  /** Whether mouse-wheel scrolling is active (disabled via `--no-mouse`). */
-  mouseEnabled?: boolean;
-  /** Clipboard image reader for Ctrl+V (injectable for tests). */
-  readClipboardImage?: () => Promise<PromptImage>;
-  /** Clipboard text writer for `/copy` (injectable for tests). */
-  writeClipboardText?: (text: string) => Promise<void>;
-  /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
-  ctrlCExitWindowMs?: number;
-  /** Account quota manager (omitted in tests that do not exercise quota). */
-  quotaManager?: QuotaManager;
-  /** Remote-control daemon wrapper (`/remote-control`); omitted in tests. */
-  remoteControl?: RemoteControl;
-  /** Local persistent preferences (`config.json`), e.g. saved default effort. */
-  localConfigStore?: LocalConfigStore;
-  launchAutoCompact?: ParsedAutoCompactOverride | null;
-  /** Local persistent usage stats store (`stats.jsonl`). */
-  statsStore?: LocalStatsStore;
-  /** App version string displayed in the Settings Status tab. */
-  appVersion?: string;
-  /** Detected agy CLI version string displayed in the Settings Status tab. */
-  agyVersion?: string;
-}
-
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
+
+function NoSessionBrandTitle(): React.JSX.Element {
+  const { accent } = useTheme();
+  return (
+    <Text bold color={accent}>
+      Supergravity
+    </Text>
+  );
+}
 const STATUS_NOTICE_DURATION_MS = 2000;
 
 function ErrorBanner({
@@ -573,50 +556,55 @@ export function App({
 
   if (overlay?.kind === "sessions") {
     return (
-      <Box flexDirection="column" width={columns} height={rows}>
-        {bannerError ? <ErrorBanner message={bannerError} /> : null}
-        {renderOverlay(overlay)}
-        {exitNoticeLine}
-      </Box>
+      <ThemeProvider
+        modelId={activeSession?.modelId ?? ""}
+        effort={activeSession?.thoughtLevel}
+      >
+        <Box flexDirection="column" width={columns} height={rows}>
+          {bannerError ? <ErrorBanner message={bannerError} /> : null}
+          {renderOverlay(overlay)}
+          {exitNoticeLine}
+        </Box>
+      </ThemeProvider>
     );
   }
 
   if (!activeSession) {
     return (
-      <Box flexDirection="column" width={columns} height={rows}>
-        {bannerError ? (
-          <ErrorBanner message={bannerError} fixedHeight={false} />
-        ) : null}
-        <Box
-          flexDirection="column"
-          borderStyle="round"
-          borderColor="gray"
-          paddingX={1}
-        >
-          <Text bold color="cyan">
-            Supergravity
-          </Text>
-          <Text dimColor>
-            No active session. Press ← to open Sessions or create a new one.
-          </Text>
+      <ThemeProvider modelId="" effort={undefined}>
+        <Box flexDirection="column" width={columns} height={rows}>
+          {bannerError ? (
+            <ErrorBanner message={bannerError} fixedHeight={false} />
+          ) : null}
+          <Box
+            flexDirection="column"
+            borderStyle="round"
+            borderColor="gray"
+            paddingX={1}
+          >
+            <NoSessionBrandTitle />
+            <Text dimColor>
+              No active session. Press ← to open Sessions or create a new one.
+            </Text>
+          </Box>
+          <PromptInput
+            ref={promptInputRef}
+            disabled={false}
+            isTurnRunning={false}
+            availableCommands={[]}
+            workspaceRoot={workspaceRoot}
+            fileIcons={localConfig.fileIcons}
+            onSubmit={handleSubmitPrompt}
+            onCancel={handleCancelTurn}
+            onOpenSwitcher={handleOpenSwitcher}
+            onOpenPicker={handleOpenPicker}
+            imagesSupported={client.supportsImagePrompts?.() ?? false}
+            onAttachError={setBannerError}
+            {...(readClipboardImage ? { readClipboardImage } : {})}
+          />
+          {exitNoticeLine}
         </Box>
-        <PromptInput
-          ref={promptInputRef}
-          disabled={false}
-          isTurnRunning={false}
-          availableCommands={[]}
-          workspaceRoot={workspaceRoot}
-          fileIcons={localConfig.fileIcons}
-          onSubmit={handleSubmitPrompt}
-          onCancel={handleCancelTurn}
-          onOpenSwitcher={handleOpenSwitcher}
-          onOpenPicker={handleOpenPicker}
-          imagesSupported={client.supportsImagePrompts?.() ?? false}
-          onAttachError={setBannerError}
-          {...(readClipboardImage ? { readClipboardImage } : {})}
-        />
-        {exitNoticeLine}
-      </Box>
+      </ThemeProvider>
     );
   }
 
@@ -631,7 +619,11 @@ export function App({
   );
 
   return (
-    <Box flexDirection="column" width={columns} height={rows}>
+    <ThemeProvider
+      modelId={activeSession.modelId}
+      effort={activeSession.thoughtLevel}
+    >
+      <Box flexDirection="column" width={columns} height={rows}>
       {headerScrollsWithChat ? null : headerElement}
 
       {bannerError ? <ErrorBanner message={bannerError} /> : null}
@@ -714,6 +706,7 @@ export function App({
         remoteActive={remoteStatus?.state === "active"}
         launchAutoCompact={launchAutoCompact}
       />
-    </Box>
+      </Box>
+    </ThemeProvider>
   );
 }

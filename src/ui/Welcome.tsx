@@ -3,6 +3,7 @@ import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
 import { Mascot } from "../mascot/Mascot.js";
 import { MASCOT_FULL_ROWS } from "../mascot/sprites.generated.js";
 import type { MascotState } from "../types/acp.js";
+import { useTheme } from "./theme.js";
 
 export interface WelcomeProps {
   mascotState: MascotState;
@@ -18,6 +19,7 @@ const WELCOME_TEXT_ROWS = 3;
  * (when it fits) above a short hint. Fills the transcript area.
  */
 export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.Element {
+  const { accent } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const spriteFits = hasMeasured && height >= MASCOT_FULL_ROWS + WELCOME_TEXT_ROWS;
@@ -34,7 +36,7 @@ export function Welcome({ mascotState, showMascot }: WelcomeProps): React.JSX.El
     >
       {showMascot && spriteFits ? <Mascot state={mascotState} variant="full" /> : null}
       <Box marginTop={showMascot && spriteFits ? 1 : 0}>
-        <Text bold color="cyan">
+        <Text bold color={accent}>
           Supergravity
         </Text>
       </Box>

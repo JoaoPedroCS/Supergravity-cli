@@ -16,6 +16,7 @@ import {
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { useTheme } from "./theme.js";
 
 export const DEFAULT_GRID_COLS = 20;
 export const DEFAULT_GRID_ROWS = 3;
@@ -190,7 +191,7 @@ function OccupancyGridRow({
   usedColor,
 }: {
   line: readonly GridCell[];
-  usedColor: string;
+  usedColor: string | undefined;
 }): React.JSX.Element {
   const segments: Array<{ kind: GridCell; text: string }> = [];
   for (const cell of line) {
@@ -269,12 +270,13 @@ export function ContextPanel({
     maxHeightRows,
   });
 
+  const { accent } = useTheme();
   let gridLines: GridCell[][] = [];
   let usedLine = "";
   let freeLine = "";
   let autoCompactLine = "";
   let compactSummaryLine = "";
-  let usedColor = "cyan";
+  let usedColor: string | undefined = accent;
   let autoCompactColor: string | undefined;
 
   if (contextUsage) {
@@ -300,7 +302,7 @@ export function ContextPanel({
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
     autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
     autoCompactColor = severityColor(autoPct);
-    usedColor = autoCompactColor ?? "cyan";
+    usedColor = autoCompactColor ?? accent;
     compactSummaryLine = layout.showAutoCompact
       ? `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} (${usedPct}%) · Free: ${formatExactTokens(free)} (${freePct}%)`
       : `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} (${usedPct}%) · ${autoCompactLine}`;
@@ -317,7 +319,7 @@ export function ContextPanel({
       flexShrink={0}
       flexDirection="column"
       {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: "cyan" }
+        ? { borderStyle: "round" as const, borderColor: accent }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -330,7 +332,7 @@ export function ContextPanel({
           overflow="hidden"
         >
           <Box flexShrink={1} overflow="hidden">
-            <Text bold color="cyan" wrap="truncate">
+            <Text bold color={accent} wrap="truncate">
               {`Context Usage — ${modelName}`}
             </Text>
           </Box>

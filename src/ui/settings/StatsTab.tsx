@@ -7,6 +7,7 @@ import type {
 } from "../../store/local-stats.js";
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { formatTokenCount } from "../token-format.js";
+import { useTheme } from "../theme.js";
 import { buildHeatmapGrid } from "./heatmap.js";
 
 const RANGE_LABELS: Record<StatsRange, string> = {
@@ -18,9 +19,11 @@ const RANGE_LABELS: Record<StatsRange, string> = {
 function HeatmapLine({
   prefix,
   cells,
+  midColor,
 }: {
   prefix?: string;
   cells: string;
+  midColor: string | undefined;
 }): React.JSX.Element {
   const segments: Array<{ ch: string; text: string }> = [];
   for (const ch of cells) {
@@ -44,7 +47,7 @@ function HeatmapLine({
                 : seg.ch === "▓"
                   ? "green"
                   : seg.ch === "▒"
-                    ? "cyan"
+                    ? midColor
                     : seg.ch === "░"
                       ? "blue"
                       : undefined
@@ -78,6 +81,7 @@ export function StatsTabView({
     return <Box />;
   }
 
+  const { accent } = useTheme();
   const heatmapWidth = Math.max(1, safeColumns - (showBorder ? 4 : 2));
   const innerCols = Math.max(20, heatmapWidth);
   const rangeLabel = RANGE_LABELS[statsRange];
@@ -86,7 +90,7 @@ export function StatsTabView({
     const emptyRows: React.JSX.Element[] = [
       <Text key="range" wrap="truncate">
         <Text bold>Range: </Text>
-        <Text color="cyan">{rangeLabel}</Text>
+        <Text color={accent}>{rangeLabel}</Text>
         <Text dimColor> (t to cycle)</Text>
       </Text>,
       <Text key="empty" dimColor wrap="truncate">
@@ -141,7 +145,7 @@ export function StatsTabView({
         <Box flexDirection="row" justifyContent="space-between" overflow="hidden">
           <Text wrap="truncate">
             <Text bold>Range: </Text>
-            <Text color="cyan">{rangeLabel}</Text>
+            <Text color={accent}>{rangeLabel}</Text>
             <Text dimColor> (t to cycle)</Text>
           </Text>
           <Text dimColor wrap="truncate">
@@ -153,6 +157,7 @@ export function StatsTabView({
           {gridRows.map((rowCells, idx) => (
             <HeatmapLine
               key={idx}
+              midColor={accent}
               prefix={showDayLabels ? dayLabels[idx] : undefined}
               cells={rowCells}
             />
@@ -194,7 +199,7 @@ export function StatsTabView({
   if (contentBudget <= 3) {
     const topModel = summary.perModel[0];
     const compactRows: React.JSX.Element[] = [
-      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
+      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
       <Text key="sum" wrap="truncate">
         {`Total: ${formatTokenCount(summary.totalTokens)} (${formatTokenCount(summary.inputTokens)} in · ${formatTokenCount(summary.outputTokens)} out · ${formatTokenCount(cachedTotal)} cached · ${formatTokenCount(summary.thoughtTokens)} thought) · Favorite: ${summary.favoriteModelId ?? "—"} · Sessions: ${summary.sessions} · Active days: ${summary.activeDays} · Streaks: ${summary.currentStreakDays}d/${summary.longestStreakDays}d`}
       </Text>,
@@ -216,7 +221,7 @@ export function StatsTabView({
   if (contentBudget <= 5) {
     const modelBudget = Math.max(0, contentBudget - 3);
     const mediumRows: React.JSX.Element[] = [
-      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
+      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
       <Text key="sum1" wrap="truncate">
         {`Total: ${formatTokenCount(summary.totalTokens)} · Sessions: ${summary.sessions} · Active days: ${summary.activeDays} · Streaks: ${summary.currentStreakDays}d/${summary.longestStreakDays}d · Favorite: ${summary.favoriteModelId ?? "—"}`}
       </Text>,
@@ -241,10 +246,10 @@ export function StatsTabView({
   const mediumRichRows: React.JSX.Element[] = [
     <Text key="range" wrap="truncate">
       <Text bold>Range: </Text>
-      <Text color="cyan">{rangeLabel}</Text>
+      <Text color={accent}>{rangeLabel}</Text>
       <Text dimColor> (t to cycle)</Text>
     </Text>,
-    <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
+    <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
     <Text key="sum1" wrap="truncate">
       {totalLine}
     </Text>,
