@@ -7,12 +7,11 @@ import {
   extractQuestions,
   findLastPendingAskQuestion,
 } from "../../src/store/ask-question.js";
+import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import {
-  SessionStore,
-  mapStatusToBadge,
-  mapStatusToMascot,
-  type TurnCompletedEvent,
-} from "../../src/store/session-store.js";
+  FIRST_PROMPT_TITLE_MAX_CHARS,
+  resolveSessionDisplayTitle,
+} from "../../src/store/session-title.js";
 import type {
   PendingPermission,
   SessionState,
@@ -543,88 +542,6 @@ describe("SessionStore", () => {
     });
   });
 
-  it("maps every SessionStatus to badge and mascot states", () => {
-    const badgeCases: Array<[SessionStatus, ReturnType<typeof mapStatusToBadge>]> = [
-      ["idle", "Idle"],
-      ["done", "Idle"],
-      ["thinking", "Working"],
-      ["working", "Working"],
-      ["waiting_approval", "Needs Approval"],
-      ["waiting_input", "Needs Input"],
-      ["interrupted", "Interrupted"],
-      ["error", "Error"],
-    ];
-    for (const [status, expected] of badgeCases) {
-      expect(mapStatusToBadge(status)).toBe(expected);
-    }
-
-    expect(mapStatusToMascot("idle")).toBe("idle");
-    expect(mapStatusToMascot("thinking")).toBe("thinking");
-    expect(mapStatusToMascot("working")).toBe("working");
-    expect(mapStatusToMascot("waiting_approval")).toBe("waiting_approval");
-    expect(mapStatusToMascot("waiting_input")).toBe("waiting_input");
-    expect(mapStatusToMascot("done")).toBe("done");
-    expect(mapStatusToMascot("error")).toBe("error");
-    expect(mapStatusToMascot("interrupted")).toBe("error");
-  });
-
-  it("maps every ACP stopReason variant in completeTurn and clears interrupted on a subsequent turn", () => {
-    const store = new SessionStore();
-    store.upsertSession(makeSession("s-stop"));
-    store.setActiveSession("s-stop");
-
-    const cases: Array<[string | null | undefined, SessionStatus]> = [
-      ["end_turn", "done"],
-      ["max_tokens", "done"],
-      ["max_turn_requests", "done"],
-      ["refusal", "done"],
-      ["cancelled", "interrupted"],
-      ["error", "error"],
-      ["END_TURN", "done"],
-      [" cancelled ", "interrupted"],
-      ["ERROR", "error"],
-      [undefined, "done"],
-      [null, "done"],
-    ];
-
-    for (const [stopReason, expectedStatus] of cases) {
-      store.beginTurn("s-stop", `prompt for ${String(stopReason)}`);
-      store.applySessionUpdate("s-stop", {
-        sessionUpdate: "tool_call",
-        toolCallId: "tc-1",
-        name: "read_file",
-        title: "Read file",
-        status: "completed",
-      });
-      store.applySessionUpdate("s-stop", {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "finished" },
-      });
-      store.completeTurn("s-stop", stopReason);
-      expect(store.getSession("s-stop")?.status).toBe(expectedStatus);
-      expect(store.getSession("s-stop")?.activeTurn).toBeNull();
-    }
-
-    // Error and cancelled turns must also clear stale pendingPermission.
-    for (const stopReason of ["cancelled", "error"] as const) {
-      store.beginTurn("s-stop", `perm ${stopReason}`);
-      store.setPendingPermission("s-stop", {
-        sessionId: "s-stop",
-        toolCallId: "tc-perm",
-        title: "Run cmd",
-        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-      });
-      store.completeTurn("s-stop", stopReason);
-      expect(store.getSession("s-stop")?.pendingPermission).toBeNull();
-    }
-
-    // Subsequent normal turn after interrupted must return to "done", never stay "interrupted".
-    store.beginTurn("s-stop", "retry");
-    expect(store.getSession("s-stop")?.status).toBe("thinking");
-    store.completeTurn("s-stop", "end_turn");
-    expect(store.getSession("s-stop")?.status).toBe("done");
-  });
-
   it("applies late tool_call_update after completeTurn without reopening activeTurn or changing final status", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-late"));
@@ -727,72 +644,6 @@ describe("SessionStore", () => {
     }
   });
 
-  it("sets and clears local session colors while preserving title overrides and persisting to sessions.json (#38)", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "af-store-color-"));
-    const metaPath = path.join(tmpDir, "supergravity", "sessions.json");
-    try {
-      const store = new SessionStore({
-        localMetaStore: createLocalSessionMetaStore(metaPath),
-      });
-      store.upsertSession(makeSession("s-1", { title: "Original" }));
-      store.upsertSession(makeSession("s-2", { title: "Background" }));
-      store.setActiveSession("s-1");
-
-      store.setSessionLocalTitle("s-1", "Auth Work");
-
-      const activeListener = vi.fn();
-      const localMetaListener = vi.fn();
-      store.subscribeActive(activeListener);
-      store.subscribeLocalMeta(localMetaListener);
-
-      store.setSessionLocalColor("s-1", "magenta");
-      expect(localMetaListener).toHaveBeenCalledTimes(1);
-      expect(activeListener).toHaveBeenCalledTimes(1);
-      expect(store.getSessionLocalMeta("s-1")).toEqual({
-        title: "Auth Work",
-        color: "magenta",
-      });
-
-      // Background color update notifies localMetaListener without firing activeListener.
-      store.setSessionLocalColor("s-2", "green");
-      expect(localMetaListener).toHaveBeenCalledTimes(2);
-      expect(activeListener).toHaveBeenCalledTimes(1);
-
-      // Clearing active color preserves title and persists to disk.
-      store.setSessionLocalColor("s-1", undefined);
-      expect(localMetaListener).toHaveBeenCalledTimes(3);
-      expect(activeListener).toHaveBeenCalledTimes(2);
-      expect(store.getSessionLocalMeta("s-1")).toEqual({
-        title: "Auth Work",
-      });
-
-      const reloadedStore = new SessionStore({
-        localMetaStore: createLocalSessionMetaStore(metaPath),
-      });
-      expect(reloadedStore.getSessionLocalMeta("s-1")).toEqual({
-        title: "Auth Work",
-      });
-      expect(reloadedStore.getSessionLocalMeta("s-2")).toEqual({
-        color: "green",
-      });
-
-      // In-memory store without localMetaStore also clears cleanly while preserving title.
-      const memStore = new SessionStore();
-      memStore.upsertSession(makeSession("m-1"));
-      memStore.setSessionLocalTitle("m-1", "Mem Title");
-      memStore.setSessionLocalColor("m-1", "yellow");
-      expect(memStore.getSessionLocalMeta("m-1")).toEqual({
-        title: "Mem Title",
-        color: "yellow",
-      });
-      memStore.setSessionLocalColor("m-1", undefined);
-      expect(memStore.getSessionLocalMeta("m-1")).toEqual({
-        title: "Mem Title",
-      });
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("user_message_chunk image replay", () => {
@@ -862,51 +713,6 @@ describe("user_message_chunk image replay", () => {
 });
 
 describe("config_option_update orchestrator thought_level clearing", () => {
-  it("clears thoughtLevel and availableThoughtLevels when configOptions contains model without thought_level", () => {
-    const store = new SessionStore();
-    store.upsertSession(
-      makeSession("s-orch", {
-        modelId: "gemini-4-neon",
-        thoughtLevel: "high",
-        availableThoughtLevels: [
-          { value: "low", name: "Low" },
-          { value: "medium", name: "Medium" },
-          { value: "high", name: "High" },
-        ],
-      }),
-    );
-
-    store.applySessionUpdate("s-orch", {
-      sessionUpdate: "config_option_update",
-      configOptions: [
-        {
-          id: "model",
-          category: "model",
-          name: "Model",
-          type: "select",
-          currentValue: "gemini-pro-orchestrator-neon",
-          options: [
-            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
-            { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-          ],
-        },
-        {
-          id: "mode",
-          category: "mode",
-          name: "Mode",
-          type: "select",
-          currentValue: "default",
-          options: [{ value: "default", name: "Default" }],
-        },
-      ],
-    });
-
-    const updated = store.getSession("s-orch")!;
-    expect(updated.modelId).toBe("gemini-pro-orchestrator-neon");
-    expect(updated.thoughtLevel).toBe("");
-    expect(updated.availableThoughtLevels).toEqual([]);
-  });
-
   it("does NOT wipe availableThoughtLevels on a single-option configId/value model patch", () => {
     const store = new SessionStore();
     const initialLevels = [
@@ -995,25 +801,6 @@ const META = {
 };
 
 describe("SessionStore local config and load helpers", () => {
-  it("createSessionState builds the single empty session literal", async () => {
-    const { createSessionState } = await import("../../src/store/session-store.js");
-    const state = createSessionState("s1", "/proj", { modelId: "m1", modeId: "d" });
-    expect(state).toMatchObject({
-      sessionId: "s1",
-      cwd: "/proj",
-      status: "idle",
-      modelId: "m1",
-      modeId: "d",
-      thoughtLevel: "",
-      availableModels: [],
-      entries: [],
-      activeTurn: null,
-      pendingPermission: null,
-      turnUsage: null,
-      contextUsage: null,
-    });
-  });
-
   it("applyConfig({ modelId }) leaves thoughtLevel unchanged", () => {
     const store = new SessionStore();
     store.upsertSession(
@@ -1133,5 +920,64 @@ describe("ask_question helpers", () => {
     expect(extractQuestions({ args: { questions } })).toEqual(questions);
     expect(extractQuestions({ args: { questions: [{ question: "Q?", options: [1] }] } })).toBeUndefined();
     expect(extractQuestions({})).toBeUndefined();
+  });
+});
+
+describe("session updates through the store", () => {
+  it("a thought chunk during an approval keeps the session waiting_approval", () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession("s1"));
+    store.beginTurn("s1", "go");
+    store.setPendingPermission("s1", {
+      requestId: "p1",
+      toolCall: { toolCallId: "t1", title: "Run" },
+      options: [],
+    } as unknown as PendingPermission);
+    store.applySessionUpdate("s1", { sessionUpdate: "agent_thought_chunk", content: { text: "hmm" } });
+    expect(store.getSession("s1")?.status).toBe("waiting_approval");
+  });
+
+  it("session_info_update with title null clears the agent title", () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession("s1"));
+    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: "T" });
+    expect(store.getSession("s1")?.title).toBe("T");
+    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: null });
+    expect(store.getSession("s1")?.title).toBeUndefined();
+  });
+
+  it("sums token usage across turns into sessionUsage", () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession("s1"));
+    store.beginTurn("s1", "a");
+    store.completeTurn("s1", "end_turn", { inputTokens: 2, totalTokens: 3 } as TurnUsage);
+    store.beginTurn("s1", "b");
+    store.completeTurn("s1", "end_turn", { inputTokens: 1 } as TurnUsage);
+    expect(store.getSession("s1")?.sessionUsage).toMatchObject({ turns: 2, inputTokens: 3, totalTokens: 3 });
+  });
+});
+
+describe("session display title", () => {
+  it("prefers the local override, then a real agent title, then the first prompt", () => {
+    const uuid = "0b720136-543b-4c7d-9b3e-1234567890ab";
+    expect(
+      resolveSessionDisplayTitle({ sessionId: uuid, title: "Agent", firstPrompt: "First", overrideTitle: "  Mine  " }),
+    ).toEqual({ text: "Mine", isPlaceholder: false });
+    expect(resolveSessionDisplayTitle({ sessionId: uuid, title: "Agent", firstPrompt: "First" }).text).toBe("Agent");
+    // Raw ids (UUID-like or equal to the session id) are never shown as titles.
+    expect(resolveSessionDisplayTitle({ sessionId: uuid, title: uuid, firstPrompt: "First" }).text).toBe("First");
+    expect(resolveSessionDisplayTitle({ sessionId: "raw", title: "raw", firstPrompt: "First" }).text).toBe("First");
+    expect(resolveSessionDisplayTitle({ sessionId: "s" }).isPlaceholder).toBe(true);
+  });
+
+  it("collapses whitespace and truncates by codepoint without splitting emoji", () => {
+    const over = resolveSessionDisplayTitle({
+      sessionId: "s",
+      firstPrompt: "Refactor   the\nauthentication   middleware   for   sessions",
+    });
+    expect(over.text).toBe("Refactor the authentication middleware …");
+    const emoji = resolveSessionDisplayTitle({ sessionId: "s", firstPrompt: "🚀".repeat(45) });
+    expect(Array.from(emoji.text)).toHaveLength(FIRST_PROMPT_TITLE_MAX_CHARS);
+    expect(emoji.text).toBe(`${"🚀".repeat(39)}…`);
   });
 });

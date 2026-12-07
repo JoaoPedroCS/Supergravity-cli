@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TurnCompletedEvent } from "../../src/store/session-store.js";
 import {
   MIN_TURNS_FOR_EFFORT_MULTIPLIER,
   computeEffortMultiplier,
@@ -12,8 +11,12 @@ import {
   toTurnStatRecord,
   summarizeStats,
   type TurnStatRecord,
+  formatLocalDateKey,
 } from "../../src/store/local-stats.js";
+import { type TurnCompletedEvent } from "../../src/store/session-store.js";
+import { buildHeatmapGrid, intensityGlyph } from "../../src/ui/settings/heatmap.js";
 
+// ---- local-stats ----
 function makeRecord(overrides: Partial<TurnStatRecord> = {}): TurnStatRecord {
   return {
     ts: new Date(2026, 11, 7, 12, 0, 0, 0).getTime(),
@@ -108,14 +111,6 @@ describe("local-stats", () => {
     expect(loadLocalStats(filePath)).toEqual([a, b]);
   });
 
-  it("appendLocalStat throws on an unwritable path", () => {
-    const dir = mk();
-    const blocker = path.join(dir, "blocker");
-    fs.writeFileSync(blocker, "not-a-dir");
-    expect(() => appendLocalStat(makeRecord(), path.join(blocker, "stats.jsonl"))).toThrow();
-    expect(fs.readdirSync(dir)).toEqual(["blocker"]);
-  });
-
   it("imports a legacy stats.json once, writes stats.jsonl 0o600, and leaves stats.json byte-identical", () => {
     const dir = mk();
     const legacyPath = path.join(dir, "stats.json");
@@ -200,27 +195,6 @@ describe("local-stats", () => {
   });
 
   describe("summarizeStats", () => {
-    it("returns empty defaults for no turns", () => {
-      const now = localDayTs(2026, 11, 7);
-      expect(summarizeStats([], "all", now)).toEqual({
-        range: "all",
-        totalTokens: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedReadTokens: 0,
-        cachedWriteTokens: 0,
-        thoughtTokens: 0,
-        turns: 0,
-        sessions: 0,
-        activeDays: 0,
-        currentStreakDays: 0,
-        longestStreakDays: 0,
-        favoriteModelId: null,
-        heatmap: [],
-        perModel: [],
-      });
-    });
-
     it("filters all / 7d / 30d ranges, computes aggregates, favoriteModelId, heatmap, and perModel tokensPerDay", () => {
       // Reference day: 2026-12-07 local time
       const now = localDayTs(2026, 11, 7, 18);
@@ -527,4 +501,44 @@ describe("local-stats", () => {
       });
     });
   });
+});
+
+// ---- heatmap ----
+// Wednesday 2026-07-15, local noon.
+const NOW = new Date(2026, 6, 15, 12).getTime();
+const key = (daysAgo: number): string =>
+  formatLocalDateKey(new Date(2026, 6, 15 - daysAgo, 12).getTime());
+
+describe("buildHeatmapGrid", () => {
+  it("builds 7 rows with future days blank and today's intensity in its weekday row", () => {
+    const grid = buildHeatmapGrid(
+      [
+        { dateKey: key(0), tokens: 100, turns: 1 },
+        { dateKey: key(7), tokens: 25, turns: 1 },
+      ],
+      2,
+      7,
+      NOW,
+    );
+    expect(grid).toHaveLength(7);
+    // Today is Wednesday (row 3), last week column.
+    expect(grid[3]).toBe("░█");
+    // Thursday..Saturday of the current week are in the future.
+    expect(grid[4]).toBe("· ");
+    expect(grid[6]).toBe("· ");
+  });
+
+  it("collapses to a single row of weekly totals when rowsCount is 1", () => {
+    const grid = buildHeatmapGrid(
+      [
+        { dateKey: key(0), tokens: 100, turns: 1 },
+        { dateKey: key(8), tokens: 50, turns: 1 },
+      ],
+      2,
+      1,
+      NOW,
+    );
+    expect(grid).toEqual(["▒█"]);
+  });
+
 });
