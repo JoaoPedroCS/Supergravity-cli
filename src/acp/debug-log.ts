@@ -40,15 +40,7 @@ function defaultDebugLogPath(env: NodeJS.ProcessEnv): string {
   return path.join(debugLogDirectory(env), `debug-${stamp}-${process.pid}.jsonl`);
 }
 
-/**
- * Copy of a payload with inline base64 image data replaced by a length marker, so debug
- * logs stay small and never hold image bytes. The input is not mutated.
- */
-export function redactDebugPayload(payload: unknown): unknown {
-  const serialized = JSON.stringify(payload, imageDataReplacer);
-  return serialized === undefined ? undefined : (JSON.parse(serialized) as unknown);
-}
-
+/** JSON replacer that swaps inline base64 image data for a length marker. */
 function imageDataReplacer(_key: string, value: unknown): unknown {
   if (
     typeof value === "object" &&
