@@ -87,6 +87,9 @@ describe("ANSI accent color rendering (#38)", () => {
     await act(async () => {
       switcherInst = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: () => {},
+          onSubmitPrompt: () => {},
           badges: [
             {
               sessionId: "s-1",

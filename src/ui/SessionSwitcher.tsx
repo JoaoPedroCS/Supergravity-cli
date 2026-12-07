@@ -33,6 +33,13 @@ export interface SessionSwitcherProps {
   quotaState?: QuotaViewState | null;
   /** Per-session checklist progress (`done/total`), rendered after the badge. */
   stepProgress?: Record<string, { done: number; total: number }>;
+  /** Text typed in the pinned prompt row (owned by the parent). */
+  draft: string;
+  onDraftChange: (draft: string) => void;
+  /** Enter with a non-blank draft. */
+  onSubmitPrompt: (text: string) => void;
+  /** Yellow hint shown below the prompt row. */
+  draftHint?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   /**
@@ -146,6 +153,9 @@ const BADGE_COLORS: Record<SessionBadge, string> = {
 const REMOVE_CONFIRM_MS = 2000;
 const TITLE_ROWS = 1;
 const FOOTER_BLOCK_ROWS = 2;
+const PROMPT_ROW_PLACEHOLDER =
+  "Type a prompt and press Enter to start a new session";
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 
 /**
  * Render the full-screen Agents view: open sessions grouped by state with live
@@ -163,6 +173,10 @@ export function SessionSwitcher({
   rows,
   quotaState,
   stepProgress,
+  draft,
+  onDraftChange,
+  onSubmitPrompt,
+  draftHint,
   onSelectSession,
   onNewSession,
   newSessionDefaults,
@@ -235,6 +249,10 @@ export function SessionSwitcher({
         clearConfirm();
         return;
       }
+      if (draft.length > 0) {
+        onDraftChange("");
+        return;
+      }
       onClose();
       return;
     }
@@ -271,6 +289,10 @@ export function SessionSwitcher({
 
     if (key.return) {
       clearConfirm();
+      if (draft.trim().length > 0) {
+        onSubmitPrompt(draft);
+        return;
+      }
       if (resolvedKey === NEW_KEY) {
         onNewSession();
       } else if (resolvedKey === DEFAULTS_KEY) {
@@ -279,6 +301,22 @@ export function SessionSwitcher({
         }
       } else {
         onSelectSession(resolvedKey);
+      }
+      return;
+    }
+
+    if (key.backspace || key.delete) {
+      if (draft.length > 0) {
+        onDraftChange(Array.from(draft).slice(0, -1).join(""));
+      }
+      return;
+    }
+
+    if (!key.ctrl && !key.meta && !key.tab && !key.escape) {
+      const text = input.replace(CONTROL_CHARS, "");
+      if (text.length > 0) {
+        clearConfirm();
+        onDraftChange(draft + text);
       }
     }
   });
@@ -303,6 +341,7 @@ export function SessionSwitcher({
 
   const quotaLine = formatQuotaSummaryLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
+  const promptRows = 1 + (draftHint ? 1 : 0);
   const mascotVariant = selectAgentsMascotVariant({
     columns: effectiveColumns,
     rows: effectiveRows,
@@ -321,6 +360,7 @@ export function SessionSwitcher({
       mascotRows -
       TITLE_ROWS -
       quotaRows -
+      promptRows -
       FOOTER_BLOCK_ROWS,
   );
 
@@ -483,9 +523,27 @@ export function SessionSwitcher({
         })}
       </Box>
 
+      <Box flexDirection="column" flexShrink={0}>
+        <Box flexDirection="row" gap={1}>
+          <Text color="cyan">›</Text>
+          {draft.length > 0 ? (
+            <Text wrap="truncate-start">{draft}</Text>
+          ) : (
+            <Text dimColor wrap="truncate">
+              {PROMPT_ROW_PLACEHOLDER}
+            </Text>
+          )}
+        </Box>
+        {draftHint ? (
+          <Text color="yellow" wrap="truncate">
+            {draftHint}
+          </Text>
+        ) : null}
+      </Box>
+
       <Box flexShrink={0} marginTop={1}>
         <Text dimColor wrap="truncate">
-          ↑/↓ navigate · Enter select · Ctrl+X cancel/close · Esc back
+          ↑/↓ navigate · Enter select/start · Ctrl+X cancel/close · Esc back
         </Text>
       </Box>
     </Box>

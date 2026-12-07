@@ -99,6 +99,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges(),
           activeSessionId: "s-working",
           onSelectSession: vi.fn(),
@@ -133,6 +136,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges,
           activeSessionId: "s-working",
           onSelectSession,
@@ -173,6 +179,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           onSelectSession: vi.fn(),
@@ -213,6 +222,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           onSelectSession: vi.fn(),
@@ -252,6 +264,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           onSelectSession: vi.fn(),
@@ -292,6 +307,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 100,
@@ -331,6 +349,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       medium = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 100,
@@ -352,6 +373,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       shortTerm = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 100,
@@ -376,6 +400,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       narrow = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 69,
@@ -402,6 +429,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: [
             {
               sessionId: openUuidEmpty,
@@ -457,6 +487,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: [
             {
               sessionId: "s-open-1",
@@ -493,6 +526,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: [
             {
               sessionId: "s-colored",
@@ -567,6 +603,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 100,
@@ -603,6 +642,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           ...props,
           badges: [base[0]!, base[3]!],
         }),
@@ -612,6 +654,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.rerender(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           ...props,
           badges: [
             base[0]!,
@@ -629,6 +674,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance.rerender(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           ...props,
           badges: [{ ...base[0]!, badge: "Needs Input", status: "waiting_input" }, base[3]!],
         }),
@@ -666,6 +714,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           ...props,
           badges: [mk(0), mk(1), mk(2)],
         }),
@@ -677,7 +728,10 @@ describe("SessionSwitcher", () => {
     });
     await act(async () => {
       instance.rerender(
-        React.createElement(SessionSwitcher, { ...props, badges: [mk(0), mk(2)] }),
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(), ...props, badges: [mk(0), mk(2)] }),
       );
     });
     await act(async () => {
@@ -688,7 +742,10 @@ describe("SessionSwitcher", () => {
     // Cursor on the last session s-2, which disappears: clamp to the new last item (New Session).
     await act(async () => {
       instance.rerender(
-        React.createElement(SessionSwitcher, { ...props, badges: [mk(0)] }),
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(), ...props, badges: [mk(0)] }),
       );
     });
     await act(async () => {
@@ -715,6 +772,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           ...props,
           badges: makeBadges().slice(0, 1),
         }),
@@ -728,7 +788,10 @@ describe("SessionSwitcher", () => {
     });
     await act(async () => {
       instance.rerender(
-        React.createElement(SessionSwitcher, { ...props, badges: [] }),
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(), ...props, badges: [] }),
       );
     });
     await act(async () => {
@@ -751,6 +814,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: many,
           activeSessionId: "s-0",
           columns: 100,
@@ -779,6 +845,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges().slice(0, 1),
           activeSessionId: "s-working",
           columns: 100,
@@ -841,6 +910,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: makeBadges(),
           activeSessionId: "s-working",
           rows: 12,
@@ -874,6 +946,9 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       instance = render(
         React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
           badges: [],
           activeSessionId: null,
           newSessionDefaults: { label: "agy default", enabled: false },
@@ -894,5 +969,139 @@ describe("SessionSwitcher", () => {
       instance.stdin.write("\r");
     });
     expect(onOpenDefaults).not.toHaveBeenCalled();
+  });
+  describe("prompt row", () => {
+    function Harness(props: {
+      onSubmitPrompt: (t: string) => void;
+      onSelectSession?: (id: string) => void;
+      onNewSession?: () => void;
+      onClose?: () => void;
+      hint?: string | null;
+      rows?: number;
+      badges?: BadgeSummary[];
+      initial?: string;
+    }): React.JSX.Element {
+      const [draft, setDraft] = React.useState(props.initial ?? "");
+      return React.createElement(SessionSwitcher, {
+        badges: props.badges ?? makeBadges().slice(0, 2),
+        activeSessionId: "s-working",
+        draft,
+        onDraftChange: setDraft,
+        onSubmitPrompt: props.onSubmitPrompt,
+        draftHint: props.hint ?? null,
+        ...(props.rows ? { rows: props.rows, columns: 80 } : {}),
+        onSelectSession: props.onSelectSession ?? vi.fn(),
+        onNewSession: props.onNewSession ?? vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: props.onClose ?? vi.fn(),
+      });
+    }
+
+    it("shows the dim placeholder and the typed draft", async () => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(Harness, { onSubmitPrompt: vi.fn() }));
+      });
+      expect(instance.lastFrame() ?? "").toContain(
+        "Type a prompt and press Enter to start a new session",
+      );
+      await act(async () => {
+        instance.stdin.write("hi x");
+      });
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("› hi x");
+      expect(frame).not.toContain("Type a prompt and press Enter");
+      await act(async () => {
+        instance.stdin.write("\u007f");
+      });
+      expect(instance.lastFrame() ?? "").toContain("› hi");
+      expect(instance.lastFrame() ?? "").not.toContain("hi x");
+    });
+
+    it("Enter submits a non-blank draft, acts on the row when blank", async () => {
+      const onSubmitPrompt = vi.fn();
+      const onSelectSession = vi.fn();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, { onSubmitPrompt, onSelectSession }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSubmitPrompt).not.toHaveBeenCalled();
+      expect(onSelectSession).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        instance.stdin.write("explain the repo");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSubmitPrompt).toHaveBeenCalledWith("explain the repo");
+      expect(onSelectSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("Esc clears the draft first, then closes", async () => {
+      const onClose = vi.fn();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, { onSubmitPrompt: vi.fn(), onClose }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("abc");
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b");
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").not.toContain("› abc");
+      await act(async () => {
+        instance.stdin.write("\u001b");
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the hint below the row", async () => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, {
+            onSubmitPrompt: vi.fn(),
+            hint: "Slash commands run inside a session",
+            initial: "/model",
+          }),
+        );
+      });
+      expect(instance.lastFrame() ?? "").toContain(
+        "Slash commands run inside a session",
+      );
+    });
+
+    it("keeps the prompt row and footer visible at 12 rows with 6 sessions", async () => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, {
+            onSubmitPrompt: vi.fn(),
+            rows: 12,
+            badges: makeBadges(),
+            hint: "Slash commands run inside a session",
+            initial: "/m",
+          }),
+        );
+      });
+      const lines = (instance.lastFrame() ?? "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(12);
+      const frame = lines.join("\n");
+      expect(frame).toContain("› /m");
+      expect(frame).toContain("Slash commands run inside a session");
+      expect(frame).toContain("Esc back");
+    });
   });
 });

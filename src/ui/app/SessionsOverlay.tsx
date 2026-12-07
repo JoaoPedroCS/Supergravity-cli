@@ -13,10 +13,11 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { SessionSwitcher } from "../SessionSwitcher.js";
+import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
 import {
   buildDefaultsTemplateSession,
-  createSessionWithDefaults,
+  createAndActivateSession,
   formatDefaultsLabel,
   type NewSessionDefaults,
 } from "../new-session.js";
@@ -37,6 +38,8 @@ export interface SessionsOverlayProps {
   onChangeNewSessionDefaults?: (defaults: NewSessionDefaults | null) => void;
   onClose: () => void;
   onError: (message: string) => void;
+  /** Put text back into the main prompt (Agents-view prompt whose send failed). */
+  onRestorePrompt?: (text: string) => void;
 }
 
 /**
@@ -58,6 +61,7 @@ export function SessionsOverlay({
   onChangeNewSessionDefaults,
   onClose,
   onError,
+  onRestorePrompt,
 }: SessionsOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -135,22 +139,26 @@ export function SessionsOverlay({
 
   const handleNewSession = useCallback(() => {
     onClose();
-    void createSessionWithDefaults(
+    void createAndActivateSession(
       client,
       store,
       workspaceRoot,
       newSessionDefaults,
-    )
-      .then(({ sessionId, warnings }) => {
-        store.setActiveSession(sessionId);
-        if (warnings[0]) {
-          onError(warnings[0]);
-        }
-      })
-      .catch((error) => {
+      onError,
+    ).catch((error) => {
         onError(`Failed to create session: ${errorMessage(error)}`);
       });
   }, [client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
+
+  const agentsDraft = useAgentsDraft({
+    client,
+    store,
+    workspaceRoot,
+    defaults: newSessionDefaults,
+    closeOverlay: onClose,
+    onError,
+    restorePrompt: (text) => onRestorePrompt?.(text),
+  });
 
   const [pickingDefaults, setPickingDefaults] = useState(false);
   const templateSource = activeSessionId
@@ -239,6 +247,10 @@ export function SessionsOverlay({
       columns={columns}
       rows={rows}
       quotaState={quotaState ?? null}
+      draft={agentsDraft.draft}
+      draftHint={agentsDraft.hint}
+      onDraftChange={agentsDraft.setDraft}
+      onSubmitPrompt={(text) => void agentsDraft.submit(text)}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
       newSessionDefaults={{

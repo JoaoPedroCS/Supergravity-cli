@@ -32,6 +32,7 @@ export interface OverlayHandlers {
   onChangeStickyHeader: (sticky: boolean) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
   onError: (message: string) => void;
+  onRestorePrompt: (text: string) => void;
 }
 
 export interface OverlayHostProps {
@@ -101,6 +102,7 @@ export function OverlayHost({
           onChangeNewSessionDefaults={handlers.onChangeNewSessionDefaults}
           onClose={handlers.onClose}
           onError={handlers.onError}
+          onRestorePrompt={handlers.onRestorePrompt}
         />
       );
     case "picker": {

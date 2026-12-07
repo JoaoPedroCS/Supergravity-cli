@@ -1,0 +1,91 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { SessionStore } from "../../store/session-store.js";
+import { errorMessage } from "../../util/guards.js";
+import type { AcpClientLike } from "../App.js";
+import {
+  createAndActivateSession,
+  type NewSessionDefaults,
+} from "../new-session.js";
+
+export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
+
+export interface AgentsDraftDeps {
+  client: AcpClientLike;
+  store: SessionStore;
+  workspaceRoot: string;
+  defaults: NewSessionDefaults | null;
+  closeOverlay: () => void;
+  onError: (message: string) => void;
+  /** Put text back into the main prompt (used when `sendPrompt` rejects). */
+  restorePrompt: (text: string) => void;
+}
+
+/**
+ * Draft typed in the Agents view. Submitting starts a new session with the
+ * in-memory defaults and sends the text unchanged as its first prompt.
+ */
+export function useAgentsDraft(deps: AgentsDraftDeps): {
+  draft: string;
+  hint: string | null;
+  setDraft: (draft: string) => void;
+  submit: (text: string) => Promise<void>;
+} {
+  const [draft, setDraftState] = useState("");
+  const [hint, setHint] = useState<string | null>(null);
+  const depsRef = useRef(deps);
+  depsRef.current = deps;
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setDraft = useCallback((next: string) => {
+    setDraftState(next);
+    setHint(null);
+  }, []);
+
+  const submit = useCallback(async (text: string): Promise<void> => {
+    if (text.trimStart().startsWith("/")) {
+      setHint(SLASH_DRAFT_HINT);
+      return;
+    }
+    if (busyRef.current) {
+      return;
+    }
+    busyRef.current = true;
+    const d = depsRef.current;
+    let sessionId: string;
+    try {
+      sessionId = await createAndActivateSession(
+        d.client,
+        d.store,
+        d.workspaceRoot,
+        d.defaults,
+        d.onError,
+      );
+    } catch (error) {
+      busyRef.current = false;
+      d.onError(`Failed to create session: ${errorMessage(error)}`);
+      return;
+    }
+    busyRef.current = false;
+    d.closeOverlay();
+    if (mountedRef.current) {
+      setDraftState("");
+      setHint(null);
+    }
+    try {
+      await d.client.sendPrompt(sessionId, text);
+    } catch (error) {
+      d.restorePrompt(text);
+      d.onError(`Failed to send prompt: ${errorMessage(error)}`);
+    }
+  }, []);
+
+  return { draft, hint, setDraft, submit };
+}

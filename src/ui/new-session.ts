@@ -87,6 +87,31 @@ export async function createSessionWithDefaults(
   return { sessionId, warnings };
 }
 
+/**
+ * Create a session with the defaults, make it the active session and report the
+ * first defaults warning (if any) through `onWarning`. Rejects when the session
+ * itself can't be created.
+ */
+export async function createAndActivateSession(
+  client: Pick<AcpClientLike, "createSession" | "setModel" | "setConfigOption">,
+  store: Pick<SessionStore, "getSession" | "setActiveSession">,
+  cwd: string,
+  defaults: NewSessionDefaults | null,
+  onWarning: (message: string) => void,
+): Promise<string> {
+  const { sessionId, warnings } = await createSessionWithDefaults(
+    client,
+    store,
+    cwd,
+    defaults,
+  );
+  store.setActiveSession(sessionId);
+  if (warnings[0]) {
+    onWarning(warnings[0]);
+  }
+  return sessionId;
+}
+
 /** Session snapshot for `ModelPicker` that shows the current defaults as selected. */
 export function buildDefaultsTemplateSession(
   source: SessionState,

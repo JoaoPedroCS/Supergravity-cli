@@ -424,6 +424,19 @@ export function App({
   const activeAccentColor = resolveValidSessionColor(
     activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
   );
+  // The main prompt is unmounted while the Agents view is open; retry briefly
+  // until it remounts after the overlay closes.
+  const restorePrompt = (text: string): void => {
+    const attempt = (left: number): void => {
+      const input = promptInputRef.current;
+      if (input) {
+        input.restore({ text });
+      } else if (left > 0 && mountedRef.current) {
+        setTimeout(() => attempt(left - 1), 20);
+      }
+    };
+    attempt(10);
+  };
   const overlayHandlers: OverlayHandlers = {
     onClose: closeOverlay,
     onChangeNewSessionDefaults: newSessionDefaults.setDefaults,
@@ -437,6 +450,7 @@ export function App({
     onChangeStickyHeader: config.changeStickyHeader,
     onChangeAutoCompactOverride: config.changeAutoCompactOverride,
     onError: setBannerError,
+    onRestorePrompt: restorePrompt,
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost

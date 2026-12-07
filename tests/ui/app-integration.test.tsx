@@ -1124,6 +1124,141 @@ describe("<App /> integration", () => {
     });
   });
 
+  describe("agents prompt row", () => {
+    async function openAgents(client: AcpClientLike) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      const original = client.createSession;
+      client.createSession = vi.fn(async (cwd: string) => {
+        const id = await original(cwd);
+        store.upsertSession(makeSession({ sessionId: id }));
+        return id;
+      });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return { instance, store };
+    }
+    const flush = async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 100));
+      });
+    };
+
+    it("Enter creates a session, applies defaults, then sends the prompt unchanged", async () => {
+      const client = makeMockClient();
+      const { instance } = await openAgents(client);
+      await act(async () => {
+        instance.stdin.write("explain the repo");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await flush();
+      expect(client.createSession).toHaveBeenCalledWith("/workspace/app");
+      expect(client.sendPrompt).toHaveBeenCalledWith("s-new", "explain the repo");
+      expect(instance.lastFrame() ?? "").not.toContain("› explain the repo");
+    });
+
+    it("applies the in-memory defaults before sending", async () => {
+      const client = makeMockClient();
+      const { instance } = await openAgents(client);
+      // pick a default model: down x2 to the defaults row, Enter, down, Enter
+      for (const k of ["\u001b[B", "\u001b[B", "\r", "\u001b[B", "\r"]) {
+        await act(async () => {
+          instance.stdin.write(k);
+        });
+      }
+      await flush();
+      await act(async () => {
+        instance.stdin.write("explain the repo");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await flush();
+      const order = (fn: unknown) =>
+        (fn as { mock: { invocationCallOrder: number[] } }).mock
+          .invocationCallOrder[0] ?? Infinity;
+      expect(client.setModel).toHaveBeenCalledWith("s-new", "gemini-2.5-flash");
+      expect(order(client.createSession)).toBeLessThan(order(client.setModel));
+      expect(order(client.setModel)).toBeLessThan(order(client.sendPrompt));
+      expect(client.sendPrompt).toHaveBeenCalledWith("s-new", "explain the repo");
+    });
+
+    it("a slash draft shows the hint and creates nothing", async () => {
+      const client = makeMockClient();
+      const { instance } = await openAgents(client);
+      await act(async () => {
+        instance.stdin.write("/model");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await flush();
+      expect(instance.lastFrame() ?? "").toContain(
+        "Slash commands run inside a session",
+      );
+      expect(client.createSession).not.toHaveBeenCalled();
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("keeps the draft and shows a banner when createSession rejects", async () => {
+      const client = makeMockClient({
+        createSession: vi.fn(async () => {
+          throw new Error("boom");
+        }),
+      });
+      const { instance } = await openAgents(client);
+      await act(async () => {
+        instance.stdin.write("explain the repo");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await flush();
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Failed to create session: boom");
+      expect(frame).toContain("› explain the repo");
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+    });
+
+    it("restores the text into the main prompt when sendPrompt rejects", async () => {
+      const client = makeMockClient({
+        sendPrompt: vi.fn(async () => {
+          throw new Error("nope");
+        }),
+      });
+      const { instance } = await openAgents(client);
+      await act(async () => {
+        instance.stdin.write("explain the repo");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await flush();
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Failed to send prompt: nope");
+      expect(frame).toContain("explain the repo");
+      expect(frame).not.toContain("Type a prompt and press Enter");
+      expect(frame).toContain("> explain the repo");
+    });
+  });
+
   it("enables SGR mouse reporting on start and disables on exit unless --no-mouse is passed (#45)", async () => {
     const runWithArgs = async (argv: string[]) => {
       const writes: string[] = [];
