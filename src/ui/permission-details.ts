@@ -1,4 +1,5 @@
 import type { PendingPermission, PermissionContent } from "../types/acp.js";
+import { isRecord } from "../util/guards.js";
 
 /** One terminal row of the permission modal's scrollable detail area. */
 export interface DetailLine {
@@ -12,10 +13,6 @@ type DiffOp = { op: " " | "-" | "+"; line: string };
 
 const DIFF_CONTEXT_LINES = 3;
 const MAX_LCS_CELLS = 2_000_000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -74,37 +75,8 @@ export function saveLocalConfig(
   config: LocalConfig,
   filePath: string = resolveConfigPath(),
 ): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-  const tmpName = `.config.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
   const serialized = normalizeLocalConfig(config);
-  const payload = `${JSON.stringify(serialized, null, 2)}\n`;
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
-    fs.writeSync(fd, payload, null, "utf8");
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, filePath);
-  } catch (error) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup.
-      }
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors if temp file was never created or already moved.
-    }
-    throw error;
-  }
+  writeFileAtomic(filePath, `${JSON.stringify(serialized, null, 2)}\n`);
 }
 
 export function createLocalConfigStore(

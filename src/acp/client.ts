@@ -39,6 +39,8 @@ import type {
   SessionStatus,
   TurnUsage,
 } from "../types/acp.js";
+import { isRecord, errorMessage } from "../util/guards.js";
+import { compareSemver, extractVersion } from "../util/semver.js";
 
 export interface AcpClientOptions {
   store: SessionStore;
@@ -164,56 +166,12 @@ const REPLAY_CONTENT_UPDATES: ReadonlySet<string> = new Set([
   "tool_call_update",
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function appendTail(current: string, chunk: unknown): string {
   const next = `${current}${String(chunk)}`;
   if (next.length <= MAX_STDERR_CHARS) {
     return next;
   }
   return next.slice(next.length - MAX_STDERR_CHARS);
-}
-
-function parseSemver(version: string): [number, number, number] | null {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
-  if (!match) {
-    return null;
-  }
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-export function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) {
-    return 0;
-  }
-  for (let i = 0; i < 3; i += 1) {
-    if (pa[i]! !== pb[i]!) {
-      return pa[i]! - pb[i]!;
-    }
-  }
-  return 0;
-}
-
-function extractVersion(text: string): string | undefined {
-  const match = /(?:^|[\sv])(\d+\.\d+\.\d+)\b/.exec(text);
-  return match?.[1];
-}
-
-function formatErrorMessage(error: unknown): string {
-  if (error instanceof RequestError) {
-    return error.message;
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (isRecord(error) && typeof error.message === "string") {
-    return error.message;
-  }
-  return String(error);
 }
 
 function isRequestCancelledError(error: unknown): boolean {
@@ -230,14 +188,14 @@ function isAuthError(error: unknown, stderrText = ""): boolean {
   if (isRecord(error) && error.code === -32000) {
     return true;
   }
-  const combined = `${formatErrorMessage(error)}\n${stderrText}`;
+  const combined = `${errorMessage(error)}\n${stderrText}`;
   return /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|agy\s+acp\s+--login|sign\s*in/i.test(
     combined,
   );
 }
 
 function formatStartupError(error: unknown, stderrText = ""): Error {
-  const detail = formatErrorMessage(error);
+  const detail = errorMessage(error);
   if (isAuthError(error, stderrText)) {
     return new Error(
       `Authentication required for 'agy acp'. Run 'agy acp --login' (or sign in via 'agy') and try again. (${detail})`,
@@ -517,7 +475,7 @@ export function checkAgyAvailability(
     } catch (error) {
       resolve({
         ok: false,
-        error: `Unable to launch Antigravity CLI ('agy'): ${formatErrorMessage(error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
+        error: `Unable to launch Antigravity CLI ('agy'): ${errorMessage(error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
       });
       return;
     }
@@ -573,7 +531,7 @@ export function checkAgyAvailability(
     child.once("error", (error) => {
       finish({
         ok: false,
-        error: `Antigravity CLI ('agy') could not be executed (${formatErrorMessage(error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
+        error: `Antigravity CLI ('agy') could not be executed (${errorMessage(error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
       });
     });
 
@@ -883,7 +841,7 @@ export class AcpClient {
       }
       // Never drop a pending permission from the store without settling it.
       this.resolvePermission(sessionId, { outcome: "cancelled" });
-      this.store.setSessionError(sessionId, formatErrorMessage(error));
+      this.store.setSessionError(sessionId, errorMessage(error));
       throw error;
     } finally {
       if (this.activeTurns.get(sessionId) === turnToken) {
@@ -1292,7 +1250,7 @@ export class AcpClient {
         if (this.intentionallyStopped) {
           return;
         }
-        const message = formatErrorMessage(error);
+        const message = errorMessage(error);
         for (const session of this.store.listSessions()) {
           this.store.setSessionError(session.sessionId, message);
         }
@@ -1326,7 +1284,7 @@ export class AcpClient {
           ) {
             return;
           }
-          this.store.setSessionError(session.sessionId, formatErrorMessage(error));
+          this.store.setSessionError(session.sessionId, errorMessage(error));
         }
       }
     };

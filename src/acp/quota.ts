@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { compareSemver } from "./client.js";
+import { writeFileAtomic } from "../store/atomic-file.js";
+import { isRecord } from "../util/guards.js";
+import { compareSemver } from "../util/semver.js";
 import type { LocalConfigStore } from "../store/local-config.js";
 
 export const MINIMUM_AGY_QUOTA_VERSION = "1.5.22";
@@ -61,10 +63,6 @@ export interface QuotaManagerOptions {
   now?: () => number;
   /** Persistent last-snapshot cache (inside Supergravity's own state dir). */
   cacheFilePath?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function deriveWindow(id: string): string {
@@ -290,35 +288,7 @@ export function loadCachedQuotaSnapshot(filePath: string): QuotaSnapshot | null 
 
 /** Persist atomically (temp file + rename) with `0o700` dir and `0o600` file. */
 export function saveCachedQuotaSnapshot(snapshot: QuotaSnapshot, filePath: string): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = path.join(
-    dir,
-    `.quota-cache.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`,
-  );
-  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
-    fs.writeSync(fd, `${JSON.stringify(snapshot)}\n`, null, "utf8");
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, filePath);
-  } catch (error) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup.
-      }
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors if the temp file was never created or already moved.
-    }
-    throw error;
-  }
+  writeFileAtomic(filePath, `${JSON.stringify(snapshot)}\n`);
 }
 
 export class QuotaManager {

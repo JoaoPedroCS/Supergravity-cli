@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
+import { isRecord } from "../util/guards.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 export interface SessionLocalMeta {
   title?: string;
@@ -20,10 +22,6 @@ export interface LocalSessionMetaStore {
 }
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Resolve the path to the local session metadata store:
@@ -62,13 +60,13 @@ export function loadSessionMeta(
     return {};
   }
 
-  if (!isPlainObject(parsed)) {
+  if (!isRecord(parsed)) {
     return {};
   }
 
   const result: SessionLocalMetaMap = {};
   for (const [sessionId, entry] of Object.entries(parsed)) {
-    if (UNSAFE_KEYS.has(sessionId) || !isPlainObject(entry)) {
+    if (UNSAFE_KEYS.has(sessionId) || !isRecord(entry)) {
       continue;
     }
     const meta: SessionLocalMeta = {};
@@ -93,36 +91,7 @@ export function saveSessionMeta(
   map: SessionLocalMetaMap,
   filePath: string = resolveSessionsMetaPath(),
 ): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-  const tmpName = `.sessions.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
-  const payload = `${JSON.stringify(map, null, 2)}\n`;
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
-    fs.writeSync(fd, payload, null, "utf8");
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, filePath);
-  } catch (error) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup.
-      }
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors if temp file was never created or already moved.
-    }
-    throw error;
-  }
+  writeFileAtomic(filePath, `${JSON.stringify(map, null, 2)}\n`);
 }
 
 /**

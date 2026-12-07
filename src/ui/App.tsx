@@ -66,6 +66,7 @@ import {
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
 } from "./session-colors.js";
+import { errorMessage } from "../util/guards.js";
 
 export { MASCOT_MIN_COLUMNS };
 /** Prompt input box (3) + status line (1). */
@@ -161,10 +162,6 @@ function findPendingAskQuestions(
     }
   }
   return null;
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -276,7 +273,7 @@ function SessionSwitcherOverlay({
       setPastSessions(scoped);
     } catch (error) {
       if (mountedRef.current && reqId === listRequestSeqRef.current) {
-        onError(`Failed to list sessions: ${formatError(error)}`);
+        onError(`Failed to list sessions: ${errorMessage(error)}`);
       }
     } finally {
       if (mountedRef.current && reqId === listRequestSeqRef.current) {
@@ -309,7 +306,7 @@ function SessionSwitcherOverlay({
         store.setActiveSession(newId);
       })
       .catch((error) => {
-        onError(`Failed to create session: ${formatError(error)}`);
+        onError(`Failed to create session: ${errorMessage(error)}`);
       });
   }, [client, store, workspaceRoot, onClose, onError]);
 
@@ -322,7 +319,7 @@ function SessionSwitcherOverlay({
           store.setActiveSession(sessionId);
         })
         .catch((error) => {
-          onError(`Failed to resume session: ${formatError(error)}`);
+          onError(`Failed to resume session: ${errorMessage(error)}`);
         });
     },
     [client, store, onClose, onError],
@@ -331,7 +328,7 @@ function SessionSwitcherOverlay({
   const handleCancelSession = useCallback(
     (sessionId: string) => {
       void client.cancelTurn(sessionId).catch((error) => {
-        onError(`Failed to cancel turn: ${formatError(error)}`);
+        onError(`Failed to cancel turn: ${errorMessage(error)}`);
       });
     },
     [client, onError],
@@ -366,7 +363,7 @@ function SessionSwitcherOverlay({
             // (refreshPastSessions also settles loadingPast).
             void refreshPastSessions();
           }
-          onError(`Failed to close session: ${formatError(error)}`);
+          onError(`Failed to close session: ${errorMessage(error)}`);
         });
     },
     [client, store, workspaceRoot, refreshPastSessions, onError],
@@ -618,7 +615,7 @@ export function App({
           setLocalConfig((prev) => ({ ...prev, quotaEnabled: enabled }));
         }
       } catch (error) {
-        setBannerError(`Failed to save quota setting: ${formatError(error)}`);
+        setBannerError(`Failed to save quota setting: ${errorMessage(error)}`);
       }
     },
     [quotaManager, localConfigStore],
@@ -645,7 +642,7 @@ export function App({
           });
         }
       } catch (error) {
-        setBannerError(`Failed to save default effort: ${formatError(error)}`);
+        setBannerError(`Failed to save default effort: ${errorMessage(error)}`);
       }
     },
     [localConfigStore],
@@ -662,7 +659,7 @@ export function App({
           setLocalConfig((prev) => ({ ...prev, stickyHeader: sticky }));
         }
       } catch (error) {
-        setBannerError(`Failed to save header setting: ${formatError(error)}`);
+        setBannerError(`Failed to save header setting: ${errorMessage(error)}`);
       }
     },
     [localConfigStore],
@@ -686,7 +683,7 @@ export function App({
         }
       } catch (error) {
         setBannerError(
-          `Failed to save auto-compact threshold: ${formatError(error)}`,
+          `Failed to save auto-compact threshold: ${errorMessage(error)}`,
         );
       }
     },
@@ -735,7 +732,7 @@ export function App({
               store.setActiveSession(newId);
             })
             .catch((error) => {
-              setBannerError(`Failed to create session: ${formatError(error)}`);
+              setBannerError(`Failed to create session: ${errorMessage(error)}`);
             });
           return;
         }
@@ -817,7 +814,7 @@ export function App({
               `Renamed session to "${nextTitle}".`,
             );
           } catch (error) {
-            setBannerError(`Failed to save session title: ${formatError(error)}`);
+            setBannerError(`Failed to save session title: ${errorMessage(error)}`);
           }
           return;
         }
@@ -853,7 +850,7 @@ export function App({
               );
             }
           } catch (error) {
-            setBannerError(`Failed to save session color: ${formatError(error)}`);
+            setBannerError(`Failed to save session color: ${errorMessage(error)}`);
           }
           return;
         }
@@ -902,7 +899,7 @@ export function App({
         })
         .catch((error) => {
           if (mountedRef.current) {
-            setBannerError(`Failed to send prompt: ${formatError(error)}`);
+            setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
           }
         })
         .finally(() => {
@@ -985,14 +982,14 @@ export function App({
         try {
           await client.setModel(activeSessionId, modelId);
         } catch (error) {
-          setBannerError(`Failed to change model: ${formatError(error)}`);
+          setBannerError(`Failed to change model: ${errorMessage(error)}`);
           return;
         }
         if (effort && effort.length > 0) {
           try {
             await client.setConfigOption(activeSessionId, "thought_level", effort);
           } catch (error) {
-            setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+            setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
           }
         }
         return;
@@ -1001,7 +998,7 @@ export function App({
         try {
           await client.setConfigOption(activeSessionId, "thought_level", effort);
         } catch (error) {
-          setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+          setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
         }
       }
     },
@@ -1018,7 +1015,7 @@ export function App({
       void client
         .setConfigOption(activeSessionId, configId, value)
         .catch((error) => {
-          setBannerError(`Failed to change ${configId}: ${formatError(error)}`);
+          setBannerError(`Failed to change ${configId}: ${errorMessage(error)}`);
         });
     },
     [client, activeSessionId],
@@ -1034,14 +1031,14 @@ export function App({
       void client
         .setConfigOption(activeSessionId, "thought_level", level)
         .catch((error) => {
-          setBannerError(`Failed to change thought_level: ${formatError(error)}`);
+          setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
         });
       if (options.saveAsDefault && localConfigStore && isValidEffortLevel(level)) {
         try {
           const next = localConfigStore.setDefaultEffort(level);
           setLocalConfig(normalizeConfigState(next, localConfig.quotaEnabled));
         } catch (error) {
-          setBannerError(`Failed to save default effort: ${formatError(error)}`);
+          setBannerError(`Failed to save default effort: ${errorMessage(error)}`);
         }
       }
     },
@@ -1068,7 +1065,7 @@ export function App({
     client
       .setConfigOption(activeSessionId, "mode", nextMode.id)
       .catch((error) => {
-        setBannerError(`Failed to change mode: ${formatError(error)}`);
+        setBannerError(`Failed to change mode: ${errorMessage(error)}`);
       })
       .finally(() => {
         modeCyclingRef.current = false;
@@ -1088,7 +1085,7 @@ export function App({
           color === "default" ? undefined : color,
         );
       } catch (error) {
-        setBannerError(`Failed to save session color: ${formatError(error)}`);
+        setBannerError(`Failed to save session color: ${errorMessage(error)}`);
       }
     },
     [store, activeSessionId],
@@ -1125,7 +1122,7 @@ export function App({
       setBannerError(null);
       store.markAskQuestionAnswered(activeSessionId);
       void client.sendPrompt(activeSessionId, answerText).catch((error) => {
-        setBannerError(`Failed to send answer: ${formatError(error)}`);
+        setBannerError(`Failed to send answer: ${errorMessage(error)}`);
       });
     },
     [client, store, activeSessionId],

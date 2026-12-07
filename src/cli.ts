@@ -35,6 +35,7 @@ import {
   ENABLE_SGR_MOUSE,
   installResizeClear,
 } from "./ui/terminal.js";
+import { errorMessage } from "./util/guards.js";
 
 export interface CliFlags {
   isolated: boolean;
@@ -78,21 +79,6 @@ export const EXIT_CODE_SIGTERM = 143;
 const AUTH_ERROR_RE =
   /auth(?:entication)?\s*(?:required|failed|error)|unauthenticated|unauthorized|not\s+logged\s+in|login\s+required|sign\s*in/i;
 
-function extractErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "message" in error &&
-    typeof (error as { message: unknown }).message === "string"
-  ) {
-    return (error as { message: string }).message;
-  }
-  return String(error);
-}
-
 function isAuthStartupError(error: unknown, detail: string): boolean {
   if (
     typeof error === "object" &&
@@ -110,7 +96,7 @@ function isAuthStartupError(error: unknown, detail: string): boolean {
  * from `session/new`) always include actionable `agy acp --login` instructions.
  */
 export function formatCliStartupError(error: unknown): string {
-  const detail = extractErrorMessage(error);
+  const detail = errorMessage(error);
   if (/agy\s+acp\s+--login/i.test(detail)) {
     return detail;
   }
@@ -204,7 +190,7 @@ export async function main(
   try {
     migrationWarning = migrateLegacyStateDir(env).warning;
   } catch (error) {
-    migrationWarning = `State directory migration failed: ${extractErrorMessage(error)}`;
+    migrationWarning = `State directory migration failed: ${errorMessage(error)}`;
   }
   const debugLogger = createDebugLogger({
     enabled: flags.debug || isDebugEnabled(argv, env),

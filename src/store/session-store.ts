@@ -24,6 +24,7 @@ import type {
   SessionLocalMetaMap,
 } from "./local-session-meta.js";
 import type { TurnStatRecord } from "./local-stats.js";
+import { isRecord } from "../util/guards.js";
 
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
@@ -95,10 +96,6 @@ export function mapStatusToMascot(status: SessionStatus): MascotState {
     case "error":
       return "error";
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isToolCallStatus(value: unknown): value is ToolCallStatus {

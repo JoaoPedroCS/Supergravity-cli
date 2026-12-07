@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { VALID_EFFORT_LEVELS } from "./local-config.js";
 import { resolveStatsPath } from "./state-dir.js";
+import { isRecord } from "../util/guards.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 export type StatsRange = "all" | "7d" | "30d";
 
@@ -69,10 +71,6 @@ const YEAR_HEATMAP_DAYS = 365;
 const MS_PER_DAY = 86_400_000;
 const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function parseNonNegativeNumber(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return null;
@@ -81,7 +79,7 @@ function parseNonNegativeNumber(value: unknown): number | null {
 }
 
 function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
-  if (!isPlainObject(raw)) {
+  if (!isRecord(raw)) {
     return null;
   }
   const ts = parseNonNegativeNumber(raw.ts);
@@ -210,7 +208,7 @@ export function loadLocalStats(filePath: string = resolveStatsPath()): TurnStatR
 
   const candidateList: unknown = Array.isArray(parsed)
     ? parsed
-    : isPlainObject(parsed) && Array.isArray(parsed.turns)
+    : isRecord(parsed) && Array.isArray(parsed.turns)
       ? parsed.turns
       : null;
   if (!Array.isArray(candidateList)) {
@@ -245,33 +243,7 @@ export function saveLocalStats(
     }
   }
 
-  const tmpName = `.stats.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
-  const payload = `${JSON.stringify(sanitized)}\n`;
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
-    fs.writeSync(fd, payload, null, "utf8");
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, filePath);
-  } catch (error) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup.
-      }
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors if temp file was never created or already moved.
-    }
-    throw error;
-  }
+  writeFileAtomic(filePath, `${JSON.stringify(sanitized)}\n`);
 }
 
 /**
