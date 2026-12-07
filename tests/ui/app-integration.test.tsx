@@ -1029,6 +1029,101 @@ describe("<App /> integration", () => {
     expect(instance.lastFrame() ?? "").toContain("RPC session/new failed");
   });
 
+  describe("new session defaults", () => {
+    async function openAgentsAndPickFlash(
+      store: SessionStore,
+      client: AcpClientLike,
+    ) {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return instance;
+    }
+
+    function seed(client: { createSession: () => Promise<string> }) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      const original = client.createSession;
+      client.createSession = async () => {
+        const id = await original();
+        store.upsertSession(makeSession({ sessionId: id }));
+        return id;
+      };
+      return store;
+    }
+
+    it("shows agy default on a fresh App and applies picked defaults for + New Session and /new", async () => {
+      const client = makeMockClient();
+      const store = seed(client as never);
+      const instance = await openAgentsAndPickFlash(store, client);
+      expect(instance.lastFrame() ?? "").toContain("New sessions use: agy default");
+
+      // down x2: + New Session, then the defaults row
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // ModelPicker: choose the second model
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(instance.lastFrame() ?? "").toContain("Gemini 2.5 Flash");
+      expect(client.setModel).not.toHaveBeenCalled();
+
+      // The switcher remounts with the first row selected; + New Session is below the session
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(client.setModel).toHaveBeenCalledWith("s-new", "gemini-2.5-flash");
+
+      // /new from the chat applies the same in-memory defaults
+      await act(async () => {
+        instance.stdin.write("/new");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(client.setModel).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("enables SGR mouse reporting on start and disables on exit unless --no-mouse is passed (#45)", async () => {
     const runWithArgs = async (argv: string[]) => {
       const writes: string[] = [];

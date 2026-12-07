@@ -150,6 +150,7 @@ Approaches B (`--process-per-session` as the default) and C (the client spawning
   - Esc dismisses the picker, shows the numbered choices again and returns the session to `idle`.
 - **Agents view (←) and `/resume` picker:**
   - `←` opens the Agents view: open sessions grouped as Needs input / Working / Idle, a `% used` quota line (existing QuotaManager state only, never starts a probe), and + New Session; it never calls `session/list`. The list is windowed so the selected row and footer stay visible; with open sessions only the small genie shows (the full genie only when none are open).
+  - A `New sessions use: <label>` row after + New Session opens the model/effort picker (template built from the active session); defaults live in memory only (never `config.json`) and `+ New Session`, `/new` and `/clear` apply them through `session/set_model` / `session/set_config_option` (first failure shown as a banner warning; the session is still selected).
   - `/resume [text]` opens a dedicated Resume Past Session picker (`session/list`, filtered to the workspace, `title · cwd` rows, Enter resumes, Esc goes back).
   - The workspace is `git rev-parse --show-toplevel`, falling back to the current directory.
   - Ctrl+X on a session: the 1st press sends `session/cancel` only. A 2nd press within 2 s sends `session/close` and removes the session from Open Sessions (it can be found again via `/resume`). Esc keeps it.

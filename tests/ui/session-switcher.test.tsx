@@ -834,4 +834,65 @@ describe("SessionSwitcher", () => {
       selectAgentsMascotVariant({ columns: 60, rows: 60, openCount: 2, listRows: 6 }),
     ).toBe("none");
   });
+
+  it("renders the defaults row as a selectable item and keeps footer on 12 rows", async () => {
+    const onOpenDefaults = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: makeBadges(),
+          activeSessionId: "s-working",
+          rows: 12,
+          columns: 100,
+          newSessionDefaults: { label: "agy default", enabled: true },
+          onOpenDefaults,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    // 6 sessions + New + defaults rows: Up from the first row wraps to the defaults row
+    await act(async () => {
+      instance.stdin.write("\u001b[A");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("New sessions use: agy default");
+    expect(frame).toContain("Esc back");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the defaults row when there is no template", async () => {
+    const onOpenDefaults = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          badges: [],
+          activeSessionId: null,
+          newSessionDefaults: { label: "agy default", enabled: false },
+          onOpenDefaults,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("Open a session to choose defaults");
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onOpenDefaults).not.toHaveBeenCalled();
+  });
 });

@@ -14,6 +14,7 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "../slash-commands.js";
+import { createSessionWithDefaults, type NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 
 export interface SlashContext {
@@ -26,6 +27,8 @@ export interface SlashContext {
   setBannerError(msg: string | null): void;
   /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
   setQuotaEnabled(enabled: boolean): void;
+  /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
+  newSessionDefaults?: NewSessionDefaults | null;
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -48,10 +51,17 @@ function openPicker(picker: PickerKind): SlashHandler {
 }
 
 const startFreshSession: SlashHandler = (ctx) => {
-  void ctx.client
-    .createSession(ctx.session.cwd || ctx.workspaceRoot)
-    .then((newId) => {
-      ctx.store.setActiveSession(newId);
+  void createSessionWithDefaults(
+    ctx.client,
+    ctx.store,
+    ctx.session.cwd || ctx.workspaceRoot,
+    ctx.newSessionDefaults ?? null,
+  )
+    .then(({ sessionId, warnings }) => {
+      ctx.store.setActiveSession(sessionId);
+      if (warnings[0]) {
+        ctx.setBannerError(warnings[0]);
+      }
     })
     .catch((error) => {
       ctx.setBannerError(`Failed to create session: ${errorMessage(error)}`);

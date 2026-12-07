@@ -13,6 +13,13 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { SessionSwitcher } from "../SessionSwitcher.js";
+import { ModelPicker } from "../ModelPicker.js";
+import {
+  buildDefaultsTemplateSession,
+  createSessionWithDefaults,
+  formatDefaultsLabel,
+  type NewSessionDefaults,
+} from "../new-session.js";
 
 export interface SessionsOverlayProps {
   store: SessionStore;
@@ -25,6 +32,9 @@ export interface SessionsOverlayProps {
   focus?: "open" | "resume";
   resumeFilter?: string;
   quotaState?: QuotaViewState | null;
+  /** In-memory model/effort defaults applied to new sessions. */
+  newSessionDefaults?: NewSessionDefaults | null;
+  onChangeNewSessionDefaults?: (defaults: NewSessionDefaults | null) => void;
   onClose: () => void;
   onError: (message: string) => void;
 }
@@ -44,6 +54,8 @@ export function SessionsOverlay({
   focus = "open",
   resumeFilter,
   quotaState,
+  newSessionDefaults = null,
+  onChangeNewSessionDefaults,
   onClose,
   onError,
 }: SessionsOverlayProps): React.JSX.Element {
@@ -123,15 +135,30 @@ export function SessionsOverlay({
 
   const handleNewSession = useCallback(() => {
     onClose();
-    void client
-      .createSession(workspaceRoot)
-      .then((newId) => {
-        store.setActiveSession(newId);
+    void createSessionWithDefaults(
+      client,
+      store,
+      workspaceRoot,
+      newSessionDefaults,
+    )
+      .then(({ sessionId, warnings }) => {
+        store.setActiveSession(sessionId);
+        if (warnings[0]) {
+          onError(warnings[0]);
+        }
       })
       .catch((error) => {
         onError(`Failed to create session: ${errorMessage(error)}`);
       });
-  }, [client, store, workspaceRoot, onClose, onError]);
+  }, [client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
+
+  const [pickingDefaults, setPickingDefaults] = useState(false);
+  const templateSource = activeSessionId
+    ? (store.getSession(activeSessionId) ?? null)
+    : null;
+  const template = templateSource
+    ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
+    : null;
 
   const handleResumeSession = useCallback(
     (sessionId: string, cwd: string) => {
@@ -185,6 +212,24 @@ export function SessionsOverlay({
     );
   }
 
+  if (pickingDefaults && template) {
+    return (
+      <ModelPicker
+        session={template}
+        hasHistory={false}
+        maxHeightRows={rows}
+        onSelect={(modelId, effort) => {
+          onChangeNewSessionDefaults?.({
+            modelId,
+            ...(effort ? { effort } : {}),
+          });
+          setPickingDefaults(false);
+        }}
+        onClose={() => setPickingDefaults(false)}
+      />
+    );
+  }
+
   return (
     <SessionSwitcher
       badges={badges}
@@ -196,6 +241,11 @@ export function SessionsOverlay({
       quotaState={quotaState ?? null}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
+      newSessionDefaults={{
+        label: formatDefaultsLabel(template, newSessionDefaults),
+        enabled: template !== null,
+      }}
+      onOpenDefaults={() => setPickingDefaults(true)}
       onCancelSession={handleCancelSession}
       onCloseSession={handleCloseSession}
       onClose={onClose}

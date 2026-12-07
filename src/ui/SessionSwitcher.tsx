@@ -35,6 +35,12 @@ export interface SessionSwitcherProps {
   stepProgress?: Record<string, { done: number; total: number }>;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
+  /**
+   * Row after `+ New Session` showing the in-memory defaults for new sessions.
+   * Omit to hide the row; `enabled: false` renders it dim and inert.
+   */
+  newSessionDefaults?: { label: string; enabled: boolean };
+  onOpenDefaults?: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
   onCancelSession: (sessionId: string) => void;
   /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
@@ -122,9 +128,11 @@ type ListLine =
   | { kind: "heading"; label: string }
   | { kind: "open"; badge: BadgeSummary }
   | { kind: "pending" }
-  | { kind: "new" };
+  | { kind: "new" }
+  | { kind: "defaults" };
 
 const NEW_KEY = "new";
+const DEFAULTS_KEY = "defaults";
 
 const BADGE_COLORS: Record<SessionBadge, string> = {
   Working: "cyan",
@@ -157,6 +165,8 @@ export function SessionSwitcher({
   stepProgress,
   onSelectSession,
   onNewSession,
+  newSessionDefaults,
+  onOpenDefaults,
   onCancelSession,
   onCloseSession,
   onClose,
@@ -166,9 +176,14 @@ export function SessionSwitcher({
   const effectiveRows = rows ?? windowSize.rows;
 
   const groups = useMemo(() => groupAgentBadges(badges), [badges]);
+  const hasDefaultsRow = newSessionDefaults !== undefined;
   const itemKeys = useMemo(
-    () => [...groups.flatMap((g) => g.badges.map((b) => b.sessionId)), NEW_KEY],
-    [groups],
+    () => [
+      ...groups.flatMap((g) => g.badges.map((b) => b.sessionId)),
+      NEW_KEY,
+      ...(hasDefaultsRow ? [DEFAULTS_KEY] : []),
+    ],
+    [groups, hasDefaultsRow],
   );
 
   const [selectedKey, setSelectedKey] = useState<string>(
@@ -234,7 +249,7 @@ export function SessionSwitcher({
     }
 
     if (input === "x" && key.ctrl) {
-      if (resolvedKey === NEW_KEY) {
+      if (resolvedKey === NEW_KEY || resolvedKey === DEFAULTS_KEY) {
         return;
       }
       const targetId = resolvedKey;
@@ -258,6 +273,10 @@ export function SessionSwitcher({
       clearConfirm();
       if (resolvedKey === NEW_KEY) {
         onNewSession();
+      } else if (resolvedKey === DEFAULTS_KEY) {
+        if (newSessionDefaults?.enabled) {
+          onOpenDefaults?.();
+        }
       } else {
         onSelectSession(resolvedKey);
       }
@@ -276,8 +295,11 @@ export function SessionSwitcher({
       }
     }
     list.push({ kind: "new" });
+    if (hasDefaultsRow) {
+      list.push({ kind: "defaults" });
+    }
     return list;
-  }, [groups, pendingRemoveSessionId]);
+  }, [groups, pendingRemoveSessionId, hasDefaultsRow]);
 
   const quotaLine = formatQuotaSummaryLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
@@ -305,7 +327,9 @@ export function SessionSwitcher({
   const selectedLine = lines.findIndex((line) =>
     line.kind === "new"
       ? resolvedKey === NEW_KEY
-      : line.kind === "open" && line.badge.sessionId === resolvedKey,
+      : line.kind === "defaults"
+        ? resolvedKey === DEFAULTS_KEY
+        : line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
   const start = adjustScrollWindow(
     windowStartRef.current,
@@ -385,6 +409,26 @@ export function SessionSwitcher({
                     color={isSelected ? "green" : undefined}
                   >
                     + New Session
+                  </Text>
+                </Box>
+              );
+            }
+            case "defaults": {
+              const isSelected = resolvedKey === DEFAULTS_KEY;
+              const enabled = newSessionDefaults?.enabled ?? false;
+              return (
+                <Box key="defaults" flexDirection="row" gap={1}>
+                  <Text color={isSelected ? "cyan" : undefined}>
+                    {isSelected ? "›" : " "}
+                  </Text>
+                  <Text
+                    wrap="truncate"
+                    dimColor={!enabled}
+                    bold={isSelected && enabled}
+                  >
+                    {enabled
+                      ? `New sessions use: ${newSessionDefaults?.label ?? ""}`
+                      : "New sessions use: Open a session to choose defaults"}
                   </Text>
                 </Box>
               );

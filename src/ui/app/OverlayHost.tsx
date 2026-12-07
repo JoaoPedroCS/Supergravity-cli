@@ -14,12 +14,14 @@ import { EffortPicker } from "../EffortPicker.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import { SettingsModal } from "../SettingsModal.js";
+import type { NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 import { SessionsOverlay } from "./SessionsOverlay.js";
 
 export interface OverlayHandlers {
   /** Closes the open overlay and clears the banner error. */
   onClose: () => void;
+  onChangeNewSessionDefaults: (defaults: NewSessionDefaults | null) => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor: (color: SessionAccentColor | "default") => void;
@@ -51,6 +53,7 @@ export interface OverlayHostProps {
   accentColor: SessionAccentColor | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
+  newSessionDefaults: NewSessionDefaults | null;
   statsTurns: readonly TurnStatRecord[];
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
@@ -74,6 +77,7 @@ export function OverlayHost({
   accentColor,
   launchAutoCompact,
   quotaState,
+  newSessionDefaults,
   statsTurns,
   appVersion,
   agyVersion,
@@ -93,6 +97,8 @@ export function OverlayHost({
           focus={overlay.focus}
           resumeFilter={overlay.resumeFilter}
           quotaState={quotaState}
+          newSessionDefaults={newSessionDefaults}
+          onChangeNewSessionDefaults={handlers.onChangeNewSessionDefaults}
           onClose={handlers.onClose}
           onError={handlers.onError}
         />

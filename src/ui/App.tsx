@@ -45,6 +45,7 @@ import {
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
 import { useLocalConfig } from "./app/use-local-config.js";
+import { useNewSessionDefaults } from "./app/use-new-session-defaults.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
 import { useQuotaState, useStatsTurns } from "./app/use-store-snapshots.js";
@@ -240,6 +241,7 @@ export function App({
   }, []);
   const closeOverlayKeepBanner = useCallback(() => setOverlay(null), []);
 
+  const newSessionDefaults = useNewSessionDefaults();
   const config = useLocalConfig({
     localConfigStore,
     quotaManager,
@@ -285,6 +287,7 @@ export function App({
           openOverlay: setOverlay,
           setBannerError,
           setQuotaEnabled: config.toggleQuota,
+          newSessionDefaults: newSessionDefaults.defaults,
         };
         const outcome = dispatchSlash(slashContext, slash);
         if (outcome === "handled") {
@@ -423,6 +426,7 @@ export function App({
   );
   const overlayHandlers: OverlayHandlers = {
     onClose: closeOverlay,
+    onChangeNewSessionDefaults: newSessionDefaults.setDefaults,
     onSelectModelAndEffort: actions.selectModelAndEffort,
     onSelectConfig: actions.selectConfig,
     onSelectColor: actions.selectColor,
@@ -451,6 +455,7 @@ export function App({
       accentColor={activeAccentColor}
       launchAutoCompact={launchAutoCompact}
       quotaState={quotaState}
+      newSessionDefaults={newSessionDefaults.defaults}
       statsTurns={statsTurns}
       appVersion={appVersion}
       agyVersion={agyVersion}
