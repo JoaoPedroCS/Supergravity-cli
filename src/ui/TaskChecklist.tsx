@@ -13,25 +13,27 @@ export interface TaskChecklistProps {
   accentColor?: string;
 }
 
-interface Window {
-  hidden: number;
-}
-
-/** Rows used by a window: header, marker (when something is hidden) and visible steps. */
-function windowRows(steps: TaskStep[], w: Window): number {
-  return 1 + (w.hidden > 0 ? 1 : 0) + (steps.length - w.hidden);
-}
-
-/**
- * Collapse the earliest steps first, never past the first in-progress step.
- * With a marker the visible steps are `maxRows - 2`, otherwise `maxRows - 1`.
- */
-export function checklistWindow(steps: TaskStep[], maxRows: number): number {
-  const active = steps.findIndex((s) => s.status === "in_progress");
-  const maxHidden = active >= 0 ? active : steps.length;
-  const candidates: Window[] = [{ hidden: 0 }];
-  for (let hidden = 1; hidden <= maxHidden; hidden += 1) candidates.push({ hidden });
-  return fitLayout(candidates, (w) => windowRows(steps, w), maxRows).hidden;
+/** Visible slice `[start, end)` of the steps; the rest collapse into markers. */
+export function checklistWindow(
+  steps: TaskStep[],
+  maxRows: number,
+): { start: number; end: number } {
+  const n = steps.length;
+  if (n + 1 <= maxRows) return { start: 0, end: n };
+  let active = steps.findIndex((s) => s.status === "in_progress");
+  if (active < 0) active = steps.findIndex((s) => s.status === "pending");
+  if (active < 0) active = n - 1;
+  // Degenerate: only header + the active row fit (no markers).
+  if (maxRows <= 2) return maxRows === 2 ? { start: active, end: active + 1 } : { start: 0, end: 0 };
+  // Collapse the earliest steps first (one marker).
+  const hidden = n - (maxRows - 2);
+  if (hidden >= 1 && hidden <= active) return { start: hidden, end: n };
+  // Otherwise collapse trailing steps too, keeping the active step visible.
+  if (active === 0) return { start: 0, end: maxRows - 2 };
+  // Three rows: header + earlier marker + the active row.
+  if (maxRows === 3) return { start: active, end: active + 1 };
+  const visible = Math.max(1, maxRows - 3);
+  return { start: active, end: Math.min(n, active + visible) };
 }
 
 export function TaskChecklist({
@@ -42,15 +44,16 @@ export function TaskChecklist({
 }: TaskChecklistProps): React.JSX.Element | null {
   if (steps.length === 0 || maxRows < 1) return null;
   const { done, total } = stepProgress(steps);
-  const hidden = checklistWindow(steps, maxRows);
-  const visible = steps.slice(hidden);
+  const { start: hidden, end } = checklistWindow(steps, maxRows);
+  const visible = steps.slice(hidden, end);
+  const later = steps.length - end;
   return (
     <Box flexDirection="column" flexShrink={0}>
       <Text dimColor>
         {`${done}/${total} steps`}
         {running ? " · Working..." : ""}
       </Text>
-      {hidden > 0 ? <Text dimColor>{`⋮ ${hidden} earlier`}</Text> : null}
+      {hidden > 0 && maxRows >= 3 ? <Text dimColor>{`⋮ ${hidden} earlier`}</Text> : null}
       {visible.map((step, i) =>
         step.status === "done" ? (
           <Text key={`${hidden + i}`} color="green">{`✓ ${step.title}`}</Text>
@@ -62,6 +65,7 @@ export function TaskChecklist({
           <Text key={`${hidden + i}`} dimColor>{`○ ${step.title}`}</Text>
         ),
       )}
+      {later > 0 && maxRows >= 4 ? <Text dimColor>{`⋮ ${later} more`}</Text> : null}
     </Box>
   );
 }

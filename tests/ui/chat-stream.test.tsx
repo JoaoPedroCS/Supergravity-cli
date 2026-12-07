@@ -909,7 +909,7 @@ describe("ToolCallPill rich lines", () => {
       role: "assistant",
       text: "",
       toolCalls: [
-        { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "completed", locations: [] },
+        { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "completed", locations: [], rawInput: { steps: [{ title: "one", status: "done" }] } },
       ],
       blocks: [
         { kind: "tool_call", toolCallId: "u1" },

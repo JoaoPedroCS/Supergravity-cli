@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
+import { extractSteps } from "../store/task-steps.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
 import type {
@@ -334,6 +335,9 @@ function relativeToolPath(p: string, workspaceRoot?: string): string {
 
 /** Tool calls shown in the activity dock / frozen checklist instead of as pills. */
 const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(["update_steps"]);
+/** Hidden only when its steps parsed; a malformed payload stays a plain tool line. */
+const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
+  HIDDEN_TOOL_NAMES.has(tc.name) && extractSteps(tc, {}) !== null;
 const FROZEN_CHECKLIST_ROWS = 12;
 
 function ToolCallPill({
@@ -488,7 +492,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
       });
     } else if (block.kind === "tool_call") {
       const tc = toolMap.get(block.toolCallId);
-      if (tc && !HIDDEN_TOOL_NAMES.has(tc.name)) {
+      if (tc && !isHiddenToolCall(tc)) {
         renderedBlocks.push({
           key: `blk-tool-${tc.toolCallId}`,
           kind: "tool_call",
@@ -502,7 +506,7 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
   );
   for (const tc of entry.toolCalls) {
-    if (!placedToolCallIds.has(tc.toolCallId) && !HIDDEN_TOOL_NAMES.has(tc.name)) {
+    if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
       renderedBlocks.push({
         key: `blk-tool-${tc.toolCallId}`,
         kind: "tool_call",

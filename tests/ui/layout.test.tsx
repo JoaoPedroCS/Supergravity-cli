@@ -165,7 +165,7 @@ describe("StatusLine rotating hint (#43)", () => {
         entries: makeLongEntries(10),
         activeTurn: assistantEntry({
           toolCalls: [
-            { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "in_progress", locations: [] },
+            { toolCallId: "u1", name: "update_steps", title: "Run update_steps", status: "in_progress", locations: [], rawInput: { steps: [{ title: "alpha", status: "done" }] } },
           ],
           blocks: [{ kind: "tool_call", toolCallId: "u1" }],
         }),

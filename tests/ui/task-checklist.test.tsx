@@ -57,7 +57,34 @@ describe("TaskChecklist", () => {
 
   it("keeps the in-progress step visible even when it does not fit", async () => {
     const out = await frame(<TaskChecklist maxRows={2} steps={eight} />);
-    expect(out).toContain("● s7");
+    expect(out.split("\n")).toEqual(["6/8 steps", "● s7"]);
+  });
+});
+
+describe("TaskChecklist row cap", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("collapses trailing pending steps: 20 steps, active at index 1, maxRows 6", async () => {
+    const steps: TaskStep[] = Array.from({ length: 20 }, (_, i) => ({
+      title: `p${i}`,
+      status: i === 0 ? "done" : i === 1 ? "in_progress" : "pending",
+    }));
+    const lines = (await frame(<TaskChecklist maxRows={6} steps={steps} />)).split("\n");
+    expect(lines).toEqual(["1/20 steps", "⋮ 1 earlier", "● p1", "○ p2", "○ p3", "⋮ 16 more"]);
+  });
+
+  it("never exceeds maxRows and handles degenerate sizes", async () => {
+    for (let rows = 1; rows <= 12; rows += 1) {
+      const out = await frame(<TaskChecklist maxRows={rows} steps={eight} />);
+      expect(out.split("\n").length).toBeLessThanOrEqual(rows);
+      if (rows >= 2) expect(out).toContain("● s7");
+    }
+    expect(await frame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
+    expect((await frame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(["6/8 steps"]);
   });
 });
 
