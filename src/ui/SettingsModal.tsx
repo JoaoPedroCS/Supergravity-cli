@@ -201,7 +201,7 @@ function buildHeatmapGrid(
     12,
   );
   const todayDow = todayNoon.getDay();
-  const safeWeeks = Math.max(4, Math.min(53, Math.floor(maxWeeks)));
+  const safeWeeks = Math.max(1, Math.min(53, Math.floor(maxWeeks)));
   const totalDaysBeforeToday = (safeWeeks - 1) * 7 + todayDow;
 
   if (rowsCount === 1) {
@@ -270,29 +270,78 @@ function HeatmapLine({
     }
   }
   return (
-    <Box flexDirection="row" overflow="hidden">
-      {prefix ? <Text dimColor>{prefix}</Text> : null}
-      {segments.map((seg, idx) => (
-        <Text
-          key={idx}
-          color={
-            seg.ch === "█"
-              ? "greenBright"
-              : seg.ch === "▓"
-                ? "green"
-                : seg.ch === "▒"
-                  ? "cyan"
-                  : seg.ch === "░"
-                    ? "blue"
-                    : undefined
-          }
-          dimColor={seg.ch === "·"}
-        >
-          {seg.text}
-        </Text>
-      ))}
+    <Box flexDirection="row" flexShrink={0} overflow="hidden">
+      <Text wrap="truncate">
+        {prefix ? <Text dimColor>{prefix}</Text> : null}
+        {segments.map((seg, idx) => (
+          <Text
+            key={idx}
+            color={
+              seg.ch === "█"
+                ? "greenBright"
+                : seg.ch === "▓"
+                  ? "green"
+                  : seg.ch === "▒"
+                    ? "cyan"
+                    : seg.ch === "░"
+                      ? "blue"
+                      : undefined
+            }
+            dimColor={seg.ch === "·"}
+          >
+            {seg.text}
+          </Text>
+        ))}
+      </Text>
     </Box>
   );
+}
+
+interface ConfigListLayout {
+  showTopLine: boolean;
+  listBudget: number | null;
+  windowCap: number;
+}
+
+function resolveConfigListLayout({
+  rowCount,
+  editingAutoCompact,
+  editError,
+  searchQueryLength,
+  searchFocused,
+  contentBudget,
+}: {
+  rowCount: number;
+  editingAutoCompact: boolean;
+  editError: string | null;
+  searchQueryLength: number;
+  searchFocused: boolean;
+  contentBudget: number | null;
+}): ConfigListLayout {
+  const showTopLine =
+    editingAutoCompact ||
+    contentBudget === null ||
+    contentBudget >= 4 ||
+    searchQueryLength > 0 ||
+    searchFocused;
+
+  const topLinesCount =
+    (showTopLine ? 1 : 0) +
+    (editingAutoCompact &&
+    editError &&
+    (contentBudget === null || contentBudget >= 2)
+      ? 1
+      : 0);
+
+  const listBudget =
+    contentBudget === null ? null : Math.max(0, contentBudget - topLinesCount);
+
+  const windowCap =
+    listBudget === null || rowCount <= listBudget
+      ? Math.max(1, rowCount)
+      : Math.max(1, listBudget - 1);
+
+  return { showTopLine, listBudget, windowCap };
 }
 
 interface ConfigSettingRow {
@@ -439,6 +488,7 @@ function ConfigTabView({
   editBuffer,
   editError,
   contentBudget,
+  listLayout,
 }: {
   rows: readonly ConfigSettingRow[];
   selectedIndex: number;
@@ -449,23 +499,13 @@ function ConfigTabView({
   editBuffer: string;
   editError: string | null;
   contentBudget: number | null;
+  listLayout: ConfigListLayout;
 }): React.JSX.Element {
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
 
-  const showTopLine =
-    editingAutoCompact ||
-    contentBudget === null ||
-    contentBudget >= 4 ||
-    searchQuery.length > 0 ||
-    searchFocused;
-
-  const topLinesCount =
-    (showTopLine ? 1 : 0) +
-    (editingAutoCompact && editError && (contentBudget === null || contentBudget >= 2) ? 1 : 0);
-  const listBudget =
-    contentBudget === null ? null : Math.max(0, contentBudget - topLinesCount);
+  const { showTopLine, listBudget, windowCap } = listLayout;
 
   let visibleRows: readonly ConfigSettingRow[] = rows;
   let aboveCount = 0;
@@ -480,14 +520,13 @@ function ConfigTabView({
       const idx = Math.max(0, Math.min(selectedIndex, rows.length - 1));
       visibleRows = [rows[idx]!];
     } else {
-      const cap = listBudget - 1;
       const clampedStart = adjustScrollWindow(
         windowStart,
         selectedIndex,
         rows.length,
-        cap,
+        windowCap,
       );
-      visibleRows = rows.slice(clampedStart, clampedStart + cap);
+      visibleRows = rows.slice(clampedStart, clampedStart + windowCap);
       aboveCount = clampedStart;
       belowCount = Math.max(0, rows.length - (clampedStart + visibleRows.length));
     }
@@ -824,7 +863,8 @@ function StatsTabView({
     return <Box />;
   }
 
-  const innerCols = Math.max(20, safeColumns - (showBorder ? 4 : 2));
+  const heatmapWidth = Math.max(1, safeColumns - (showBorder ? 4 : 2));
+  const innerCols = Math.max(20, heatmapWidth);
   const rangeLabel = RANGE_LABELS[statsRange];
 
   if (statsTurns.length === 0) {
@@ -869,11 +909,11 @@ function StatsTabView({
 
   const fullMode = contentBudget === null || contentBudget >= 17;
   if (fullMode) {
-    const showDayLabels = innerCols >= 32;
+    const showDayLabels = heatmapWidth >= 32;
     const prefixW = showDayLabels ? 4 : 0;
     const gridRows = buildHeatmapGrid(
       summary.heatmap,
-      innerCols - prefixW,
+      Math.max(1, heatmapWidth - prefixW),
       7,
     );
     const dayLabels = ["Sun ", "    ", "Tue ", "    ", "Thu ", "    ", "Sat "];
@@ -927,9 +967,14 @@ function StatsTabView({
   }
 
   // Condensed Stats view for tight budgets (contentBudget < 17)
-  const stripPrefix = `1y (${rangeLabel}): `;
+  const stripPrefix =
+    contentBudget > 5 ? "Activity (1y): " : `1y (${rangeLabel}): `;
   const stripCells =
-    buildHeatmapGrid(summary.heatmap, innerCols - stripPrefix.length, 1)[0] ?? "";
+    buildHeatmapGrid(
+      summary.heatmap,
+      Math.max(1, heatmapWidth - stripPrefix.length),
+      1,
+    )[0] ?? "";
 
   if (contentBudget <= 3) {
     const topModel = summary.perModel[0];
@@ -984,7 +1029,7 @@ function StatsTabView({
       <Text color="cyan">{rangeLabel}</Text>
       <Text dimColor> (t to cycle)</Text>
     </Text>,
-    <HeatmapLine key="hm" prefix="Activity (1y): " cells={stripCells} />,
+    <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
     <Text key="sum1" wrap="truncate">
       {totalLine}
     </Text>,
@@ -1080,27 +1125,15 @@ export function SettingsModal({
   );
 
   const layout = resolveOuterLayout(maxHeightRows);
-  const configTopLineShown =
-    editingAutoCompact ||
-    layout.contentBudget === null ||
-    layout.contentBudget >= 4 ||
-    searchQuery.length > 0 ||
-    searchFocused;
-  const configTopLines =
-    (configTopLineShown ? 1 : 0) +
-    (editingAutoCompact &&
-    editError &&
-    (layout.contentBudget === null || layout.contentBudget >= 2)
-      ? 1
-      : 0);
-  const configListBudget =
-    layout.contentBudget === null
-      ? filteredConfigRows.length
-      : Math.max(0, layout.contentBudget - configTopLines);
-  const configWindowCap =
-    filteredConfigRows.length <= configListBudget
-      ? Math.max(1, filteredConfigRows.length)
-      : Math.max(1, configListBudget - 1);
+  const configLayout = resolveConfigListLayout({
+    rowCount: filteredConfigRows.length,
+    editingAutoCompact,
+    editError,
+    searchQueryLength: searchQuery.length,
+    searchFocused,
+    contentBudget: layout.contentBudget,
+  });
+  const configWindowCap = configLayout.windowCap;
 
   const switchTab = (delta: -1 | 1): void => {
     setActiveTab((prevTab) => {
@@ -1403,6 +1436,7 @@ export function SettingsModal({
               editBuffer={editBuffer}
               editError={editError}
               contentBudget={layout.contentBudget}
+              listLayout={configLayout}
             />
           ) : activeTab === "usage" ? (
             <UsageTabView

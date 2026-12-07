@@ -588,12 +588,18 @@ export function App({
           quotaManager.setEnabled(enabled);
           setLocalConfig((prev) =>
             localConfigStore
-              ? normalizeConfigState(localConfigStore.get(), enabled)
+              ? {
+                  ...normalizeConfigState(localConfigStore.get(), enabled),
+                  quotaEnabled: enabled,
+                }
               : { ...prev, quotaEnabled: enabled },
           );
         } else if (localConfigStore) {
           const next = localConfigStore.setQuotaEnabled(enabled);
-          setLocalConfig(normalizeConfigState(next, enabled));
+          setLocalConfig({
+            ...normalizeConfigState(next, enabled),
+            quotaEnabled: enabled,
+          });
         } else {
           setLocalConfig((prev) => ({ ...prev, quotaEnabled: enabled }));
         }

@@ -3369,4 +3369,73 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("Failed to save header setting: sticky write failed");
   });
+
+  it("syncs Config tab 'Quota polling' row when quotaManager does not write to localConfigStore", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-quota-desync-"));
+    try {
+      const localConfigStore = createLocalConfigStore(path.join(tmpDir, "config.json"));
+      expect(localConfigStore.get().quotaEnabled).toBe(true);
+
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      const client = makeMockClient();
+      const quotaManager = stubQuotaManager(); // decoupled from localConfigStore
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+            quotaManager,
+            localConfigStore,
+          }),
+        );
+      });
+
+      // Open /config: initially shows localConfigStore's true -> on
+      await act(async () => {
+        instance.stdin.write("/config");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(instance.lastFrame() ?? "").toContain("Quota polling: on");
+
+      // Toggle Quota polling off via Config tab; localConfigStore still returns quotaEnabled: true
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(quotaManager.setEnabled).toHaveBeenCalledWith(false);
+      expect(localConfigStore.get().quotaEnabled).toBe(true);
+      expect(instance.lastFrame() ?? "").toContain("Quota polling: off");
+
+      // Toggle back on via Config tab
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(quotaManager.setEnabled).toHaveBeenCalledWith(true);
+      expect(instance.lastFrame() ?? "").toContain("Quota polling: on");
+
+      // Close, run /quota off, then switch left to Config tab -> still shows off
+      await act(async () => {
+        instance.stdin.write("\u001b");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await act(async () => {
+        instance.stdin.write("/quota off");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[D");
+      });
+      expect(instance.lastFrame() ?? "").toContain("Quota polling: off");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

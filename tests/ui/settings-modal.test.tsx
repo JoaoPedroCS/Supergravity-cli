@@ -1,5 +1,8 @@
 import React, { act } from "react";
+import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import {
   SettingsModal,
@@ -593,6 +596,81 @@ describe("<SettingsModal />", () => {
           inst.unmount();
         });
       }
+    }
+  });
+
+  it("keeps Stats tab within 12 rows on <66-col terminals (columns=50, maxHeightRows=12) while cycling ranges with t", async () => {
+    const props = makeProps({
+      initialTab: "stats",
+      maxHeightRows: 12,
+      columns: 50,
+    });
+    const stdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 50,
+      rows: 12,
+    });
+    let lastFrame = "";
+    stdout.on("data", (chunk: Buffer) => {
+      const text = stripVTControlCharacters(chunk.toString());
+      if (text.trim().length > 0) {
+        lastFrame = text;
+      }
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    let inst!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      inst = inkRender(React.createElement(SettingsModal, props), {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        debug: true,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    try {
+      const checkRange = (expectedLabel: string) => {
+        const lines = lastFrame.split("\n");
+        expect(lastFrame).toContain(expectedLabel);
+        expect(lastFrame).toContain("Activity (1y):");
+        expect(lines.length).toBeLessThanOrEqual(12);
+      };
+
+      checkRange("All time");
+
+      // t -> 7d (narrowest strip prefix mismatch before fix caused 13 lines at columns=50)
+      await act(async () => {
+        stdin.write("t");
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      checkRange("7d");
+
+      // t -> 30d
+      await act(async () => {
+        stdin.write("t");
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      checkRange("30d");
+
+      // t -> All time
+      await act(async () => {
+        stdin.write("t");
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      checkRange("All time");
+    } finally {
+      await act(async () => {
+        inst.unmount();
+        await inst.waitUntilExit().catch(() => {});
+      });
     }
   });
 });
