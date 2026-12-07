@@ -364,6 +364,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("model down"));
+    // Shift+Tab never changes the permission mode while an approval is pending.
+    await writeKeys(instance, ["\u001b[Z"]);
+    expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
     expect(instance.lastFrame() ?? "").toContain("Allow once");
     await writeKeys(instance, ["\r"]);
