@@ -2,6 +2,9 @@ import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import { MASCOT_SPRITES } from "./sprites.generated.js";
 import type { MascotState } from "../types/acp.js";
+import { supportsTruecolor } from "../ui/terminal.js";
+
+export { supportsTruecolor };
 
 const ANIMATION_INTERVAL_MS = 450;
 
@@ -14,16 +17,6 @@ export interface MascotProps {
   state: MascotState;
   /** `full` = whole 34×24 sprite (welcome screen); `small` = 18×13 small genie (header). */
   variant?: MascotVariant;
-}
-
-/**
- * Determine whether the current terminal environment advertises 24-bit truecolor support.
- */
-export function supportsTruecolor(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const colorterm = env.COLORTERM?.trim().toLowerCase();
-  return colorterm === "truecolor" || colorterm === "24bit";
 }
 
 /**

@@ -65,6 +65,16 @@ export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> 
 const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|Tabby|WarpTerminal|rio)$/i;
 
 /**
+ * Determine whether the current terminal environment advertises 24-bit truecolor support.
+ */
+export function supportsTruecolor(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const colorterm = env.COLORTERM?.trim().toLowerCase();
+  return colorterm === "truecolor" || colorterm === "24bit";
+}
+
+/**
  * Best-effort check for whether the current terminal supports OSC 8 clickable hyperlinks.
  */
 export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolean {
