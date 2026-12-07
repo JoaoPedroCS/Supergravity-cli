@@ -18,7 +18,7 @@ Single source of truth for upcoming work, reconciling the previous `Next_Improve
 
 ---
 
-## Already Done (Shipped in Batches 3, 4, 5A and 5B)
+## Already Done (Shipped in Batches 3, 4, 5A, 5B and 6)
 
 ### Batch 3
 Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-3--rename-quota-used--mode-bar-b301660b385ff8):
@@ -46,6 +46,14 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5b--context-pop-u
 
 ---
 
+### Batch 6 — Sessions, Account Info & Live Activity (`b058490`..`d6a44e7`)
+Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-6--sessions-account-info--live-activity-b058490d6a44e7). Behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
+- **6.1 Sessions:** prompt draft restored when `sendPrompt` fails; colored session pills; Agents view (`←`) grouped by state with a `% used` line and in-memory new-session model/effort defaults; typing a prompt there starts a session; `/resume` picker; `/reload`, `/fork`, `/add-dir` (`session/fork`, `session/resume` with `additionalDirectories`).
+- **6.2 Account info:** plan tier, agy version and login methods in Status/Usage, `/logout`, `/remote-control start|status|stop` with a `⇄ remote` status segment, clearer context-window labels.
+- **6.3 Live activity:** typed tool-call model (summaries, exit codes, relative paths), pinned activity dock with a live `update_steps` checklist and a subagent strip, file-type icons (`unicode` default per B6-D1) and `/focus`.
+
+---
+
 ### Refactor R — behavior-preserving restructuring (`555bd73`..`44cea35`)
 - Shared guards/semver/atomic-file helpers, `src/domain/models.ts`, single usage normalization and token formatting.
 - Auto-compact override parsed once at launch (`1841624`); append-only `stats.jsonl` (`4f76e33`).
@@ -56,13 +64,13 @@ Recorded with commits in [BUGS_FIXED.md](./BUGS_FIXED.md#batch-5b--context-pop-u
 
 ---
 
-## Remaining Work: Two Batches
+## Remaining Work: Batch 7
 
-Everything not yet shipped is grouped into **two batches**. Items are grouped by the code they share, so each shared piece is built once:
+Everything not yet shipped is Batch 7. Items are grouped by the code they share, so each shared piece is built once:
 
 | Shared piece | Built in | Used by |
 |---|---|---|
-| Slash-command handler table, session-update handler table, transcript `blocks`, `fitLayout`, `runAgyCommand` | Refactor R (before Batch 6) | everything after it |
+| Slash-command handler table, session-update handler table, transcript `blocks`, `fitLayout`, `runAgyCommand` | Refactor R | everything after it |
 | Session lifecycle in `client.ts` / `session-store.ts` (load, reload, fork, resume, close) | 6.1 | Agents view, `/reload`, `/fork`, `/add-dir`, input-loss fix |
 | `runAgyCommand` (bounded agy subprocess, as in `quota.ts`) | Refactor R → 6.2 | quota, `/remote-control` |
 | `session/new` + `initialize` metadata (tier, version, auth methods, window size) | 6.2 | Status tab, Usage tab, Agents view |
@@ -74,139 +82,11 @@ Everything not yet shipped is grouped into **two batches**. Items are grouped by
 
 **Why this order:**
 - Refactor R runs first, on its own, so both batches build on its tables instead of adding branches.
-- Batch 6 changes data and behavior on top of the refactor.
 - Batch 7 is input and look. The theme comes last, so it is applied once across finished views instead of restyling them twice.
 
 **Existing plans:**
 - [REFACTOR_PLAN.md](./REFACTOR_PLAN.md) is done (prerequisite step, complete through `44cea35`).
-- **Next:** [BATCH_6_PLAN.md](./BATCH_6_PLAN.md) covers all of Batch 6 (6.1–6.3, Tasks 1–15), written against the post-refactor module layout. In progress: Tasks 1–3 done (`b058490`..`ab8773f`); next is Task 4.
-- Batch 7 gets its own plan when Batch 6 is done.
-
-## Batch 6 — Sessions, Account Info & Live Activity
-
-### 6.1 Session lifecycle & Agents view
-All of these change how sessions are opened, reloaded, copied and closed in `client.ts` / `session-store.ts`, so they ship together.
-
-#### Fix: input lost when `sendPrompt` throws *(was `BUGS_OPEN.md` #1)*
-- Clear the prompt draft and its image chips only after `sendPrompt` succeeds; restore them on error (`src/acp/client.ts`, `src/ui/App.tsx`).
-
-#### Reworked Agents view (`←`) *(was 6.1)*
-- `←` shows **open sessions only**, grouped by state (`Needs input` / `Needs approval`, `Working`, `Idle` / `Done`). Past sessions are no longer listed here; `/resume` stays the dedicated way to bring a past session back into the view.
-- `Ctrl+X` cancels/closes a session and removes it from the view.
-- `+ New Session` stays, plus typing a prompt directly inside the Agents view and pressing Enter starts a new session with that prompt and opens it.
-- Quota usage (`% used`) is visible right inside the Agents view without creating or opening a session.
-- Choosing a default model & effort in the Agents view applies to every new session until Supergravity restarts.
-- **Mascot rule:** big genie only on a new, blank session; in the Agents view when sessions are open, only the small genie in the top bar.
-
-#### Colored session labels (`/color`) *(was 6.2)*
-- Render a session's chosen color as a **background pill/label** behind its name characters (with readable contrasting foreground text) in both the header and the Agents view, instead of a trailing colored dot.
-
-#### Resumed `agy` session sync & `/reload` *(was 8.6)*
-- **Symptom:** resuming a session that was started in native `agy` loads its history, but if you continue chatting in that same session in native `agy`, the new messages and replies do not appear in Supergravity.
-- **Root causes found:**
-  1. `agy acp` does not live-stream turns made in a separate native `agy` TUI process over ACP.
-  2. In `src/acp/client.ts` (`loadSessionInternal`), calling `loadSession` on an already-open session (`isExisting === true`) adds it to `rehydratingSessions`, which silently drops all `REPLAY_CONTENT_UPDATES` (`agent_message_chunk`, `user_message_chunk`, `tool_call`, etc.). That suppression was intended only for crash recovery so existing entries aren't duplicated — it prevents an explicit reload from pulling newer messages.
-- **Fix & verification:**
-  1. **Verify live on `agy 1.5.25`:** confirm whether `session/load` (or `session/close` followed by `session/load`) replays newly persisted turns written by another `agy` process.
-  2. Keep `rehydratingSessions` replay-suppression **only** for crash recovery; add an explicit reload path (e.g. `/reload` and re-selecting an already-open session via `/resume`) that resets the local transcript for that session and replays the latest history from `agy acp`.
-  3. Surface a clear one-line note in `/resume` / `/help` that turns made in a separate native `agy` window require `/reload` (or re-resuming) to appear in Supergravity.
-
-#### `/fork`, `/add-dir` & `session/resume` *(was 8.9)*
-- **Live-verified:** `initialize` advertises `sessionCapabilities.fork`, `.resume` and `.additionalDirectories`. Supergravity uses none of them.
-- **`/fork`:**
-  - Calls `session/fork` to copy the whole current conversation into a new session, titled `<title> (fork)`, and switches to it. The original stays untouched.
-  - This is a full copy, not `/rewind`: ACP has no documented fork point (see the Watch List).
-  - Uses only the documented request shape. Before implementing, confirm the exact params against the ACP spec / SDK types.
-- **SDK facts (`@agentclientprotocol/sdk` 2.12.1, 2026-12-06):**
-  - `session/fork` is **unstable** in ACP: `{ sessionId, cwd, mcpServers?, additionalDirectories? }` → `{ sessionId, modes?, configOptions? }`. agy 1.5.25 advertises `sessionCapabilities.fork`.
-  - `additionalDirectories` exists **only** on `session/new`, `session/load`, `session/resume` and `session/fork`; there is no mid-session method. `/add-dir` therefore re-attaches the **same** session with `session/resume { sessionId, cwd, mcpServers: [], additionalDirectories }` (no history replay), keeping its id and transcript.
-  - `session/resume` is stable: `{ sessionId, cwd, additionalDirectories?, mcpServers? }`, returns `{ modes?, configOptions? }` and replays no messages.
-- **`/add-dir <path>`:**
-  - Adds an extra working folder to the session through the documented `additionalDirectories` session parameter, like Claude Code's `/add-dir`.
-  - Show the extra folders in the header and the Status tab.
-  - **Verify first** whether agy accepts the field only on `session/new` / `session/load` or also mid-session, and whether it persists on resume.
-  - If it works only at creation, `/add-dir` starts a new session with the folder added, and must say so.
-- **`session/resume` (verify-first):** test whether `resume` reopens a past session faster than `session/load` (no full replay), and whether it helps the sync bug above. Adopt it only if it is behaviorally equivalent.
-
-### 6.2 Account, agy & remote-control info
-All of these read agy metadata or run first-party agy subcommands, and they all show up in the Status tab (5.4) built in Batch 5B.
-
-#### Account tier, agy version & login method *(was 8.10)*
-- **Live-verified:**
-  - The `session/new` response carries `_meta.antigravity.tier = { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri }`.
-  - `initialize` returns `agentInfo.version` (`"1.5.25"`), `authMethods` (Google, Gemini Enterprise, API key, Agent Platform) and `agentCapabilities.auth.logout`.
-- **Use them:**
-  - Show the plan name (`Google AI Pro`) in the Status tab (5.4), next to the quota in the Usage tab, and optionally in the Agents view (6.2).
-  - Take the agy version shown in Status from `agentInfo.version` instead of a separate `agy --version` (the startup version gate stays as is).
-  - Optional `/logout` through the documented ACP logout method (confirm prompt first), only after verifying its exact request shape.
-- **Never use** `_meta.antigravity.systemPrompt.append` (it would add prompt text, against the zero-overhead rule), and don't build on the undocumented `_meta.antigravity.autoReview` flag.
-
-#### Remote-control support (`/remote-control`) *(was 8.5)*
-- Runs through the shared `runAgyCommand` from Refactor R (same bounds as the quota probe).
-- **Verified on `agy 1.5.25`:** `agy acp` does **not** accept `--remote-control`, but the `agy` CLI provides a first-party `agy remote-control` subcommand:
-  - `agy remote-control start [--name <name>] [--session]` — register and start the remote-control daemon
-  - `agy remote-control status` — show daemon status
-  - `agy remote-control stop` — stop and unregister the daemon
-- **Implementation:** add a policy-safe wrapper (similar to `src/acp/quota.ts`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, bounded timeout/output, no private file access) exposed via `/remote-control [start|status|stop]` (with optional `--name` / `--session` flags).
-- Show current remote-control state (connected / stopped) in the `/config` Status tab (5.4) and optionally a compact indicator in `StatusLine` when active.
-
-#### Clearer context-window labels *(was 8.12)*
-- `usage_update.size` reports the model's full window (`1,048,576` tokens for Gemini 4 Neon), while the status bar `Ctx:` %, `/context` and `/usage` measure against the 400K auto-compact threshold (or the configured value from 5.4).
-- Label both, e.g. `Ctx 31% of auto-compact (400K) · model window 1M`, so the two numbers never look contradictory.
-
-### 6.3 Live activity from tool calls
-- **Shared base:**
-  - One pure `parseToolCall(update)` in the store's session-update handler table (Refactor R) turns every `tool_call` / `tool_call_update` into a typed model. All four items below read that model, so the fields are parsed once.
-  - One **activity dock** pinned above the prompt hosts the task checklist and the subagent strip.
-
-#### Richer tool-call lines *(was 8.8)*
-- **Live-verified on `agy 1.5.25`:** every `tool_call` / `tool_call_update` carries fields Supergravity ignores today:
-  - `name` plus `args`, including `args.toolSummary`, a plain-language description such as `"List files in workspace"` for `run_command`.
-  - `kind`: `execute`, `edit` or `other`.
-  - `locations: [{ path }]`: the files touched.
-  - `rawOutput.exit_code` on commands.
-  - Diff content `{ type: "diff", path, newText }` on edits.
-- **Use them:**
-  - Show `toolSummary` as the main label, with the raw command dimmed after it (or only in Detailed `/focus` view, below).
-  - Mark a non-zero `exit_code` in red with the code (`✗ exit 1`).
-  - Take file paths from `locations` / diff `path` for the file-type icons below, shown relative to the workspace.
-  - Choose an icon or verb by `kind` (`$` run, `✎` edit), falling back to today's title when a field is missing.
-- Read-only rendering of data agy already sends; nothing is sent back.
-
-#### Live task checklist (`update_steps`) *(was 8.7)*
-- **Goal:** like Claude Code's task list, show agy's multi-step plan as a live checklist under the current turn, with a progress header (`6/8 steps · Working...`).
-  - `✓` completed (green), `●` in progress (accent/theme color, bold), `○` pending (dim).
-  - Older completed steps collapse into `⋮ N earlier`.
-- **ACP transport (live-verified on `agy 1.5.25`, 2026-12-06):** agy does **not** send the ACP `plan` update. It reports the checklist as an `update_steps` tool call, sent again on every step change with the **whole** list:
-  ```json
-  {"sessionUpdate":"tool_call","name":"update_steps","kind":"other","title":"Run update_steps",
-   "args":{"steps":[{"title":"List files in folder","status":"done"},
-                    {"title":"Count lines in .txt files","status":"in_progress"},
-                    {"title":"Create summary.txt with counts","status":"pending"}]}}
-  ```
-  - Step `status` values seen: `pending`, `in_progress`, `done`. The same list is also in `rawInput.steps`. Read `args.steps`, falling back to `rawInput.steps`.
-  - Today these show up as plain `Run update_steps` tool lines. Once the checklist exists, hide those lines from the transcript.
-  - Also handle the standard ACP `plan` update (`entries: [{ content, priority, status }]`, `completed` = `done`) in case a later agy version switches to it.
-  - Unknown status values render as pending. A malformed payload falls back to today's plain tool line, never a crash.
-- **Rendering rules:**
-  - Keep one checklist per session in `session-store.ts`, replaced on every `update_steps` and never appended. Show it pinned above the prompt while the turn runs (sharing the slot with the subagent strip below), and freeze it into the transcript when the turn ends. Resumed history replays the last checklist of each turn the same way.
-  - Height-aware: window the list on short terminals and never overflow.
-  - The Agents view (6.2) may show `n/m` progress per session.
-  - Display only; never send anything back to agy (zero prompt overhead, `clientCapabilities: {}` unchanged).
-
-#### Live subagent visibility *(was 8.4)*
-- **Verify-first on `agy 1.5.25`:** probe a live turn that invokes a subagent (`invoke_subagent`, `run_workflow`, or `swarm`) over `agy acp` and record the exact `tool_call` / `tool_call_update` payloads (`name`, `title`, `status`, `rawInput` fields like `Role`/`TypeName`, and any `_meta` fields).
-- **UI:** while one or more subagent tool calls are `in_progress` or `pending` in the active session, render a compact live strip (e.g. directly above the prompt box or pinned at the bottom of the chat viewport) listing currently working subagents (role/name + live indicator), disappearing cleanly when none are running.
-- In Detailed view (`/focus`), subagent tool calls also show their role and status clearly in the transcript. Uses ACP `tool_call` / `tool_call_update` events only — never reads agy's internal files.
-
-#### File-type icons & `/focus` *(was 8.3)*
-- **File-type icons on edited/touched files:** in `ChatStream.tsx`, tool calls that edit, create, or reference files (and `file://` links where appropriate) render an extension-specific icon before the filename (e.g., `.py` Python, `.md` Markdown, `.ts`/`.tsx` TypeScript, `.js`/`.jsx` JavaScript, `.json`, `.sh`, `.rs`, `.go`, `.css`, `.html`, `.yml`/`.yaml`, plus a generic file/folder icon fallback).
-  - Default to plain Unicode glyphs (decided 2026-12-06), with Nerd Font glyphs as an opt-in mode (e.g. configurable `fileIcons: "nerd" | "unicode" | "off"` in `config.json` / `/config` so terminals without Nerd Fonts never show tofu boxes).
-- **`/focus` (chat detail toggle):** toggles the chat transcript between two verbosity modes (persisted in `config.json` and also toggleable via `/focus`):
-  - **Focused (less detailed):** collapses `ThoughtBlock` reasoning lines into a single dimmed summary (or hides them once the turn finishes), renders routine tool calls as compact single-line pills with file-type icons and status, and keeps user prompts and final assistant answers prominent.
-  - **Detailed (more detailed):** shows full `ThoughtBlock` reasoning, expanded tool-call details (file paths with icons, command/input summary, diff/output summary), and expanded subagent activity.
-
----
+- Batch 7 gets its own plan when it starts.
 
 ## Batch 7 — Prompt, Commands & Visual Identity
 
@@ -307,7 +187,12 @@ Re-check on every agy update with the ACP probe (`initialize` → `session/new` 
 - **New finding (SDK 2.12.1, 2026-12-06):** the unstable ACP draft adds `session/fork { cursorId }` to fork *before* a cursor, which is exactly a rewind point. But cursors arrive only through `cursor_update`, which agents send **only when the client advertises the `session.cursors` capability**. Supergravity keeps `clientCapabilities: {}` (invariant), so this path stays closed unless that invariant is deliberately changed.
 - **Until then:** re-check on every agy update with the ACP probe (`initialize` → `session/new` → read `available_commands_update` and `sessionCapabilities`). Keep this item out of any batch plan until the probe shows support.
 
+#### External-turn sync (new, from Batch 6 probe)
+- **Goal:** pick up turns made in another agy window without restarting Supergravity.
+- **Blocked by agy 1.5.25:** a running `agy acp` process caches each conversation in memory, so `session/load`, `session/close` then `session/load` and `session/resume` do not see turns written by another process; only a fresh agy process does.
+- **Possible path:** a fresh agy process per session, e.g. restart that session's process in `--isolated` mode. Restarting the shared process would disturb every session. Re-check on each agy update.
+
 #### Other signals to watch
 - **Auto-compact notice:** agy sends no ACP signal when it auto-compacts. If one appears, reuse the `/compact` feedback line.
-- **Standard ACP `plan` update:** agy 1.5.25 sends `update_steps` tool calls instead. The checklist in 6.3 already accepts both.
+- **Standard ACP `plan` update:** agy 1.5.25 sends `update_steps` tool calls instead. The Batch 6 checklist already accepts both.
 - **Never build on:** `_meta.antigravity.systemPrompt.append` (prompt overhead) or the undocumented `_meta.antigravity.autoReview`.

@@ -120,7 +120,16 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 | R6 | Stats append after a crash-truncated last line glued the new record onto it, so the new turn was lost on load. Append now starts on a fresh line when the file does not end in a newline | `a507276` |
 | R7 | Legacy `stats.json` import ran on any `stats.jsonl` read error. It now runs only on ENOENT; other errors return `[]` without writing | `a507276` |
 
-## Batch 6
+## Batch 6 — Sessions, Account Info & Live Activity (`b058490`..`d6a44e7`)
 | # | Bug / change | Commit |
 |---|---|---|
 | T1 / old #1 | Throwing in `sendPrompt` lost the prompt draft and its images. `PromptInputHandle.restore()` now puts the text and `[Image #N]` chips back when the send rejects (only if the input is still empty, never merging into a new draft) and the banner shows `Failed to send prompt: ...` | `b058490` |
+| T2 review | Colored session pills: added the missing 40-column compact header test and tightened SessionLabel assertions | `21a3743` |
+| T4 review | Agents view initial selection was null until the first keypress and two tests were vacuous; selection is now pinned by item key, with keyed and clamped selection tests | `4783683` |
+| T6 review | SGR mouse reports (wheel/click escape sequences) leaked into the Agents-view draft as text; they are now ignored in the prompt row | `d449fa5` |
+| T7 | `/reload` promised to sync turns from another agy window, which agy 1.5.25 cannot do over a running process; wording now says it rebuilds the transcript from agy's history and that external turns appear after restarting Supergravity; failed reload hints to retry | `b1587d1` |
+| T8 review | `/fork` re-opened a closed source session (breaking "never reload closed sessions") and `/fork` / `/add-dir` could run mid-turn; closed sources stay closed, both commands are guarded during a turn, and `/add-dir` rejection has a banner test | `940f7fb` |
+| T12 review | Task checklist exceeded its row budget when the in-progress step was early in a long list; trailing steps collapse into a marker, and the `update_steps` pill is hidden only when its steps parsed | `fe80fc3` |
+| T13 review | Permission modal was squished at 12 rows by the activity dock; the modal root no longer shrinks and the dock gets only leftover rows (summary line at most 2 rows) | `31f1f43` |
+| Final review | Agents-view prompt path wiped the defaults warning banner; `/reload` kept no snapshot (a failed reload blanked the chat) and concurrent reloads duplicated entries; `permissionModalRows` assumed an unwrapped title row; `session/load` and crash recovery sent `additionalDirectories` even when agy did not advertise it | `d6a44e7` |
+| T2-T14 features | Features of the batch: `/resume` picker `ab8773f`, Agents view `c591a25`, new-session defaults `6e77158`, start from prompt `21ec15e`, `/reload` `452b069`, `/fork` + `/add-dir` `6751350`, tier/version/login + `/logout` `5d524b9`, `/remote-control` `d820cc4`, tool-call model `ee30f87`, task checklist dock `347d295`, subagent strip `31f1f43`, file icons + `/focus` `c57ca0d` | `ab8773f`..`c57ca0d` |

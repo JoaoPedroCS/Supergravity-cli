@@ -15,7 +15,7 @@ Persistence goes through one atomic-file module. Stats become an append-only `st
 
 **Spec:** The two reviews in this session's history, summarized task by task below, plus `docs/superpowers/plans/PROJECT_SCOPE.md` (current behavior to preserve) and `AGENTS.md` (invariants).
 
-**Prerequisite:** Batch 5B is fully committed on `master` (see `BUGS_FIXED.md`). Run this plan **before** Batch 6 and Batch 7; it is its own step, not part of either batch. `BATCH_6_PLAN.md` already targets the layout this plan produces; Task R13 only checks the names.
+**Prerequisite:** Batch 5B is fully committed on `master` (see `BUGS_FIXED.md`). Run this plan **before** Batch 6 and Batch 7; it is its own step, not part of either batch. Batch 6 was written against the layout this plan produces.
 
 ## Global Constraints
 
@@ -483,7 +483,7 @@ Persistence goes through one atomic-file module. Stats become an append-only `st
 ### Task R13: Sync docs and amend the Batch 6 plan
 
 **Files:**
-- Modify: `AGENTS.md`, `docs/superpowers/plans/PROJECT_SCOPE.md`, `docs/superpowers/plans/ROADMAP.md`, `docs/superpowers/plans/BUGS_FIXED.md`, `docs/superpowers/plans/BATCH_6_PLAN.md`
+- Modify: `AGENTS.md`, `docs/superpowers/plans/PROJECT_SCOPE.md`, `docs/superpowers/plans/ROADMAP.md`, `docs/superpowers/plans/BUGS_FIXED.md`
 
 - [ ] **Step 1: Update docs**
   - **`AGENTS.md` Map:**
@@ -495,6 +495,5 @@ Persistence goes through one atomic-file module. Stats become an append-only `st
   - **`PROJECT_SCOPE.md`:** `stats.jsonl` (append-only, one-time legacy import), and auto-compact percentages using the launch-time value with `Applies on next launch`.
   - **`ROADMAP.md`:** add a "Refactor R" entry under Already Done (between 5B and 6), and change the `stats.json` mentions in the guardrails and in §5.4 to `stats.jsonl`.
   - **`BUGS_FIXED.md`:** record the stats lost-update race (R5) and the auto-compact display mismatch (R4) with their commits.
-  - **`BATCH_6_PLAN.md`:** it is already written against this plan's layout (`Overlay` kind `"sessions"`, `src/ui/app/*`, `slash-dispatch.ts`, `HeaderTitleRow`, `SESSION_UPDATE_HANDLERS`, `runAgyCommand`, `src/ui/settings/*`, the `local-config` field table). Only check that every module and function name it uses matches what R1–R12 actually produced, and fix any name that drifted.
 - [ ] **Step 2: Run** `npm test && npx tsc --noEmit` — Expected: all pass.
 - [ ] **Step 3: Commit** `docs: record Refactor R and align Batch 6 plan with new module layout`
