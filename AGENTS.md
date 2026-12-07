@@ -43,7 +43,7 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
   - `auto-compact.ts`: parsing and window resolution for `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - `local-stats.ts`: policy-safe append-only `stats.jsonl` store and measured effort multiplier.
 - **`src/ui/`:**
-  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, layout/Ctrl+C/quota hooks, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`) and `PromptInput.tsx` (editing, slash menu, image chips).
+  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, `use-ctrl-c-exit.ts`, `use-layout-budget.ts`, `use-quota-after-turn.ts`, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`) and `PromptInput.tsx` (editing, slash menu, image chips).
   - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx` (tab shell) with `settings/` (`StatusTab.tsx`, `ConfigTab.tsx`, `UsageTab.tsx`, `StatsTab.tsx`, `heatmap.ts`, `outer-layout.ts`, `use-config-tab.ts`).
   - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
   - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.

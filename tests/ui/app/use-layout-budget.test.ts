@@ -30,7 +30,6 @@ describe("useLayoutBudget", () => {
     expect(useLayoutBudget(input({ rows: 24 }))).toEqual({
       compactHeader: true,
       showHeaderMascot: false,
-      headerRows: 4,
       overlayBudgetRows: 15,
       permissionDetailRows: 6,
     });
@@ -40,7 +39,6 @@ describe("useLayoutBudget", () => {
     expect(useLayoutBudget(input({ rows: 40 }))).toEqual({
       compactHeader: false,
       showHeaderMascot: true,
-      headerRows: 15,
       overlayBudgetRows: 20,
       permissionDetailRows: 11,
     });
@@ -49,7 +47,6 @@ describe("useLayoutBudget", () => {
   it("drops one bottom row and stays compact with an overlay at 24 rows", () => {
     expect(useLayoutBudget(input({ rows: 24, hasOverlay: true }))).toMatchObject({
       compactHeader: true,
-      headerRows: 4,
       overlayBudgetRows: 16,
     });
   });
@@ -60,7 +57,6 @@ describe("useLayoutBudget", () => {
     ).toMatchObject({
       compactHeader: false,
       showHeaderMascot: false,
-      headerRows: 7,
       overlayBudgetRows: 1,
     });
   });
@@ -68,12 +64,12 @@ describe("useLayoutBudget", () => {
   it("goes compact on the welcome screen at 12 and 16 rows with an overlay", () => {
     expect(
       useLayoutBudget(input({ rows: 12, hasMessages: false, hasOverlay: true })),
-    ).toMatchObject({ compactHeader: true, headerRows: 4, overlayBudgetRows: 4 });
+    ).toMatchObject({ compactHeader: true, overlayBudgetRows: 4 });
     expect(
       useLayoutBudget(
         input({ rows: 16, hasMessages: false, hasOverlay: true, mascotFitsWidth: false }),
       ),
-    ).toMatchObject({ compactHeader: true, headerRows: 4, overlayBudgetRows: 8 });
+    ).toMatchObject({ compactHeader: true, overlayBudgetRows: 8 });
   });
 
   it("hides the header mascot and floors permission details at 3 rows while a permission is pending", () => {
@@ -84,7 +80,6 @@ describe("useLayoutBudget", () => {
     ).toEqual({
       compactHeader: false,
       showHeaderMascot: false,
-      headerRows: 7,
       overlayBudgetRows: 13,
       permissionDetailRows: 3,
     });
@@ -96,7 +91,6 @@ describe("useLayoutBudget", () => {
     ).toMatchObject({
       compactHeader: false,
       showHeaderMascot: true,
-      headerRows: 0,
       overlayBudgetRows: 19,
     });
   });

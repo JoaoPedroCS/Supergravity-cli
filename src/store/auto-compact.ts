@@ -59,7 +59,7 @@ export function parseAutoCompactOverride(raw: unknown): ParsedAutoCompactOverrid
 
 /**
  * Resolve the effective auto-compact window tokens and display label for a model
- * context window, applying `override` when valid and clamping to `modelWindowSize`.
+ * context window, applying `override` when set and clamping to `modelWindowSize`.
  */
 export function resolveAutoCompactWindow(
   modelWindowSize: number,
@@ -67,15 +67,14 @@ export function resolveAutoCompactWindow(
 ): { windowTokens: number; label: string; isOverride: boolean } {
   const safeModelWindow =
     Number.isFinite(modelWindowSize) && modelWindowSize > 0 ? modelWindowSize : 0;
-  const parsed = override;
-  if (parsed) {
+  if (override) {
     const rawWindow =
-      parsed.kind === "percent"
-        ? Math.round(safeModelWindow * (parsed.percent / 100))
-        : parsed.tokens;
+      override.kind === "percent"
+        ? Math.round(safeModelWindow * (override.percent / 100))
+        : override.tokens;
     const windowTokens =
       safeModelWindow > 0 ? Math.min(safeModelWindow, rawWindow) : rawWindow;
-    return { windowTokens, label: parsed.normalized, isOverride: true };
+    return { windowTokens, label: override.normalized, isOverride: true };
   }
   const windowTokens = Math.min(safeModelWindow, DEFAULT_AUTO_COMPACT_TOKENS);
   return {

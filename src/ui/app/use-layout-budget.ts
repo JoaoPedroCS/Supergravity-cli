@@ -29,7 +29,6 @@ export interface LayoutBudgetInput {
 export interface LayoutBudget {
   compactHeader: boolean;
   showHeaderMascot: boolean;
-  headerRows: number;
   overlayBudgetRows: number;
   permissionDetailRows: number;
 }
@@ -86,7 +85,6 @@ export function useLayoutBudget({
   return {
     compactHeader,
     showHeaderMascot,
-    headerRows,
     overlayBudgetRows,
     permissionDetailRows,
   };
