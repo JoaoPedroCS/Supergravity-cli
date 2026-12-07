@@ -6,6 +6,7 @@ A Claude Code-style React 19 / Ink 8 / TypeScript 7 (ESM) TUI (`supergravity-cli
 - `docs/superpowers/plans/PROJECT_SCOPE.md` is the source of truth for scope, the verified agy baseline, current behavior, and decisions.
 - `docs/superpowers/plans/ROADMAP.md` is the consolidated roadmap: the two remaining batches (6 and 7) and the agy watch list.
 - `docs/superpowers/plans/BUGS_OPEN.md` lists known bugs to fix next.
+- `docs/superpowers/plans/FUTURE_IDEAS.md` collects unscheduled ideas; move one into `ROADMAP.md` when it is picked up.
 - `docs/superpowers/plans/BUGS_FIXED.md` is the history of fixes, with commits.
 - `docs/superpowers/plans/UNSUPPORTED_COMMANDS.md` lists commands intentionally unsupported due to ACP/policy boundaries.
 
@@ -48,16 +49,18 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
   - `task-steps.ts`: `update_steps` checklist parsing.
   - `local-stats.ts`: policy-safe append-only `stats.jsonl` store and measured effort multiplier.
 - **`src/ui/`:**
-  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, `use-ctrl-c-exit.ts`, `use-layout-budget.ts`, `use-quota-after-turn.ts`, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`, `use-agents-draft.ts` for the Agents-view prompt draft, `use-new-session-defaults.ts` for in-memory model/effort defaults) and `PromptInput.tsx` (editing, slash menu, image chips).
-  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx` (tab shell) with `settings/` (`StatusTab.tsx`, `ConfigTab.tsx`, `UsageTab.tsx`, `StatsTab.tsx`, `heatmap.ts`, `outer-layout.ts`, `use-config-tab.ts`).
-  - `ResumePicker.tsx` (`/resume`), `SessionLabel.tsx` (colored session pill), `new-session.ts` (new session plus defaults), `LogoutConfirm.tsx` (`/logout` y/N), `ActivityDock.tsx` (pinned dock above the prompt) with `TaskChecklist.tsx` and `SubagentStrip.tsx`, `file-icons.ts`.
+  - `App.tsx` (root wiring) with `app/` (`overlay.ts` single `Overlay` value, `OverlayHost.tsx`, `slash-dispatch.ts` handler table, `SessionsOverlay.tsx`, `use-ctrl-c-exit.ts`, `use-layout-budget.ts`, `use-quota-after-turn.ts`, plus `use-local-config.ts`, `use-session-actions.ts`, `use-store-snapshots.ts`, `use-agents-draft.ts` for the Agents-view prompt draft, `use-new-session-defaults.ts` for in-memory model/effort defaults), `PromptInput.tsx` (editing, grouped slash menu, `@` mentions, image chips), and `PromptDropdown.tsx` (shared height-aware windowed fuzzy dropdown).
+  - `ChatStream.tsx`, `ThinkingIndicator.tsx` (themed animated thinking indicator), `Header.tsx`, `StatusLine.tsx`, `SessionSwitcher.tsx` (Home), `PermissionModal.tsx`, `AskQuestionPicker.tsx`, `ConfigPicker.tsx`, `EffortPicker.tsx`, `EffortShimmer.tsx`, `ModelPicker.tsx`, `ContextPanel.tsx`, `SettingsModal.tsx` (tab shell) with `settings/` (`StatusTab.tsx`, `ConfigTab.tsx`, `UsageTab.tsx`, `StatsTab.tsx`, `heatmap.ts`, `outer-layout.ts`, `use-config-tab.ts`).
+  - `ResumePicker.tsx` (`/resume`), `CopyPicker.tsx` + `copy-targets.ts` (`/copy`), `InitConfirm.tsx` (`/init` `AGENTS.md` overwrite confirmation), `SessionLabel.tsx` (colored session pill), `new-session.ts` (new session plus defaults), `LogoutConfirm.tsx` (`/logout` y/N), `ActivityDock.tsx` (pinned dock above the prompt) with `TaskChecklist.tsx` and `SubagentStrip.tsx`, `file-icons.ts`.
+  - `theme.ts`: per-model dynamic theme engine with effort-intensity scaling, `NO_COLOR`/fallback modes, `<ThemeProvider />` and `useTheme()`.
+  - `animation-clock.ts`: single shared auto-stopping `AnimationClock` and `useAnimationTick()`.
   - `ModeBar.tsx`: permissions mode bar under the prompt (Shift+Tab cycling).
   - `quota-format.ts`: `% used` formatting and severity for `/quota`, `/usage` and StatusLine.
   - `fit-layout.ts` (shared `fitLayout`), `token-format.ts`, `effort-catalog.ts`, `slash-commands.ts`, `slash-menu-layout.ts`, `terminal.ts`.
 - **`src/domain/models.ts`:** model and effort domain rules.
-- **`src/util/`:** `guards.ts`, `semver.ts` shared helpers.
-- **`src/input/`:** `clipboard.ts` (wl-paste/xclip), `image-path.ts` (pasted paths).
-- **`src/mascot/`:** `Mascot.tsx` and the generated sprites.
+- **`src/util/`:** `guards.ts`, `semver.ts`, `fuzzy.ts` (case-insensitive fuzzy subsequence matcher/scorer) shared helpers.
+- **`src/input/`:** `clipboard.ts` (`wl-paste`/`wl-copy`, `xclip`), `image-path.ts` (pasted paths), `workspace-files.ts` (`.gitignore`-aware file/folder indexer and `@` mention helpers).
+- **`src/mascot/`:** `Mascot.tsx` (flowing-gas animation while working and on click) and the generated sprites.
 
 ## Layering
 - `ui → store/acp → domain/util`: lower layers never import from `ui`, and `domain/util` import nothing above them.

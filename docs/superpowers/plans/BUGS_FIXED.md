@@ -133,3 +133,22 @@ Deferred from Batch 3: **#57** (scanning agy's local `conversations/` files; see
 | T13 review | Permission modal was squished at 12 rows by the activity dock; the modal root no longer shrinks and the dock gets only leftover rows (summary line at most 2 rows) | `31f1f43` |
 | Final review | Agents-view prompt path wiped the defaults warning banner; `/reload` kept no snapshot (a failed reload blanked the chat) and concurrent reloads duplicated entries; `permissionModalRows` assumed an unwrapped title row; `session/load` and crash recovery sent `additionalDirectories` even when agy did not advertise it | `d6a44e7` |
 | T2-T14 features | Features of the batch: `/resume` picker `ab8773f`, Agents view `c591a25`, new-session defaults `6e77158`, start from prompt `21ec15e`, `/reload` `452b069`, `/fork` + `/add-dir` `6751350`, tier/version/login + `/logout` `5d524b9`, `/remote-control` `d820cc4`, tool-call model `ee30f87`, task checklist dock `347d295`, subagent strip `31f1f43`, file icons + `/focus` `c57ca0d` | `ab8773f`..`c57ca0d` |
+
+## Batch 7 — Prompt, Commands & Visual Identity (`a6d6654`..`252baed`)
+| # | Task / fix | Commit |
+|---|---|---|
+| T1 | Added `src/util/fuzzy.ts` and shared height-aware windowed `<PromptDropdown />` (`src/ui/PromptDropdown.tsx`), plus grouped slash menu (**Supergravity** / **agy** / **Skills** per Decision B7-D2) | `a6d6654` |
+| T2 | Added `.gitignore`-aware `src/input/workspace-files.ts` and inline `@` file/folder mentions via `<PromptDropdown />` (plain `@path` text per Decision B7-D1) | `a59bfe3` |
+| T3 | Added `/permissions` (alias for `/mode`) and hybrid `/plan` (no args: switches to ACP `plan` mode; with args: forwards `/plan <task>` to `agy`) | `79b0d12` |
+| T4 | Added `/copy` command with `wl-copy`/`xclip` clipboard writer (`src/input/clipboard.ts`), `src/ui/copy-targets.ts`, and `<CopyPicker />` | `2d472e0` |
+| T5 | Added `/init` command with `<InitConfirm />` `y/N` overwrite confirmation when `AGENTS.md` already exists | `a20e0dd` |
+| T6 | Added per-model theme engine (`src/ui/theme.ts`) with effort-intensity scaling and `NO_COLOR` / `TERM=dumb` / non-truecolor fallback | `d2222c0` |
+| T7 | Applied dynamic model theme (`<ThemeProvider />` / `useTheme()`) across all UI views | `eaa7fd1` |
+| T8 | Replaced segmented effort track with continuous `<EffortBar />` slider and lowercase `xhigh` labels across `/effort`, `/model`, Orchestrator sub-view, and `effort-catalog.ts` | `3bd0d48` |
+| T9 | Highlighted user messages in `<ChatStream />` with a themed `▌` left accent bar and readable background tint (omitted under `NO_COLOR` / unsupported color) | `69cc5f3` |
+| T10 | Added single shared auto-stopping `AnimationClock` and `useAnimationTick()` (`src/ui/animation-clock.ts`) | `d4bf2a5` |
+| T11 | Added `<EffortShimmer />` animating `high` and `xhigh` effort across `<EffortBar />` and `<ModeBar />` | `f5c69f5` |
+| T12 | Added themed `<ThinkingIndicator />` in `<ChatStream />` | `3091f37` |
+| T13 | Animated flowing genie gas in `<Mascot />` while working and on SGR mouse click | `5ee3168` |
+| T14 | Resolved parked Batch 6 ACP/lifecycle fixes: `reloadingSessions` `try/finally` guard, `additionalDirectories` capability-absent test, failed `/fork` copy cleanup, `/logout` re-send guard, and stale `⇄ remote` status refresh | `85b6018` |
+| T15 | Resolved parked Batch 6 UI/layout fixes: wrapped title rows in `permissionModalRows`, `warning` closure narrowing in `use-agents-draft.ts`, Agents view `selectedKey` pinning when sessions arrive and after defaults picker closes, windowed `ActivityDock` with subagents, and `TaskChecklist` `maxRows` 2–3 collapse marker | `252baed` |
