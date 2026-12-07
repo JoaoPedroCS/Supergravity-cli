@@ -22,10 +22,11 @@ import {
 import type { DebugLogger } from "./debug-log.js";
 import { IMAGES_UNSUPPORTED_MESSAGE } from "../input/clipboard.js";
 import { runAgyCommand } from "./agy-command.js";
-import { parseInitializeResponse, type AgentInfo } from "./agent-info.js";
+import { parseAccountTier, parseInitializeResponse, type AccountTier, type AgentInfo } from "./agent-info.js";
 import {
   addDirectoryLifecycle,
   forkSessionLifecycle,
+  logoutLifecycle,
   listAllSessions,
   storedDirectories,
   type ListedSession,
@@ -222,6 +223,7 @@ export class AcpClient {
   /** Whether the running `agy acp` advertised `promptCapabilities.image`. */
   private imagePromptsSupported = false;
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
+  private loggedOutMessage: string | null = null;
 
   constructor(options: AcpClientOptions) {
     this.store = options.store;
@@ -329,6 +331,7 @@ export class AcpClient {
     this.store.upsertSession(
       createSessionState(response.sessionId, cwd, extractSessionMetadata(response)),
     );
+    this.noteAccountTier(response);
     return response.sessionId;
   }
 
@@ -384,7 +387,29 @@ export class AcpClient {
       sourceId: sessionId,
       turnActive: this.activeTurns.has(sessionId),
       loadApply: (newId, cwd) => this.loadSessionInternal(newId, cwd, { replay: "apply" }),
+      onResponse: (response) => this.noteAccountTier(response),
     });
+  }
+
+  /** `/logout`: ACP `logout`, then block further prompts. Resolves with the banner text. */
+  async logout(): Promise<string> {
+    await this.waitForRecovery();
+    const message = await logoutLifecycle({
+      conn: this.requireConnection(),
+      store: this.store,
+      info: this.agentInfo,
+    });
+    this.loggedOutMessage = message;
+    return message;
+  }
+
+  /** Plan tier from the latest `session/new`, `session/load` or `session/fork` response. */
+  getAccountTier(): AccountTier | null {
+    return this.store.getAccountTier();
+  }
+
+  private noteAccountTier(response: unknown): void {
+    this.store.setAccountTier(parseAccountTier((response as { _meta?: unknown } | null)?._meta));
   }
 
   /** `/add-dir`: attach another folder to an open session via `session/resume`. */
@@ -416,6 +441,9 @@ export class AcpClient {
     attachments: PromptAttachments = {},
   ): Promise<void> {
     const images = attachments.images ?? [];
+    if (this.loggedOutMessage) {
+      throw new Error(this.loggedOutMessage);
+    }
     await this.waitForRecovery();
     if (images.length > 0 && !this.imagePromptsSupported) {
       throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
@@ -686,6 +714,7 @@ export class AcpClient {
         initRequest,
       );
       this.agentInfo = parseInitializeResponse(initResponse);
+      this.store.setAgentInfo(this.agentInfo);
       this.imagePromptsSupported =
         initResponse?.agentCapabilities?.promptCapabilities?.image === true;
       initialized = true;
@@ -805,6 +834,7 @@ export class AcpClient {
         return;
       }
 
+      this.noteAccountTier(response);
       const metadata = extractSessionMetadata(response, current);
       this.store.finishLoad(sessionId, metadata, { replayed: suppressReplay });
     } catch (error) {

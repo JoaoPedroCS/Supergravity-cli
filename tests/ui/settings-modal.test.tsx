@@ -187,6 +187,47 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
 
 const flushEsc = () => new Promise((resolve) => setTimeout(resolve, 35));
 
+describe("<SettingsModal /> plan and login", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("shows the plan tier, agent version and available login methods on the Status tab", async () => {
+    const props = makeProps({
+      initialTab: "status",
+      accountTier: { name: "Google AI Pro", id: "g1-pro-tier" },
+      agentInfo: {
+        version: "1.5.26",
+        authMethods: [
+          { id: "oauth-personal", name: "Log in with Google" },
+          { id: "gemini-api-key", name: "Use Gemini API key" },
+        ],
+        canLogout: true,
+        sessionCapabilities: { fork: true, resume: true, additionalDirectories: true },
+      },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Plan: Google AI Pro");
+    expect(frame).toContain("agy: 1.5.26");
+    expect(frame).toContain("Login: available methods: Log in with Google, Use Gemini API key");
+  });
+
+  it("shows Plan in the Usage tab header when known", async () => {
+    const props = makeProps({ initialTab: "usage", accountTier: { name: "Google AI Pro" } });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    expect(instance.lastFrame() ?? "").toContain("Plan: Google AI Pro");
+  });
+});
+
 describe("<SettingsModal />", () => {
   afterEach(async () => {
     await act(async () => {
@@ -541,7 +582,7 @@ describe("<SettingsModal />", () => {
     expect(frame).toContain("not started");
     expect(frame).toContain("2.5k in");
     expect(frame).toContain("500 out");
-    expect(frame).toContain("Auto-compact (600K): 50%");
+    expect(frame).toContain("50% of auto-compact (600K)");
 
     await act(async () => {
       instance.stdin.write("r");

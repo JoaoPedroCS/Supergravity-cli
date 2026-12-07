@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import type { AccountTier, AgentInfo } from "../../acp/agent-info.js";
 import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
@@ -24,6 +25,8 @@ export function StatusTabView({
   workspaceRoot,
   appVersion,
   agyVersion,
+  agentInfo,
+  accountTier,
   contentBudget,
 }: {
   session: SessionState;
@@ -31,6 +34,8 @@ export function StatusTabView({
   workspaceRoot: string;
   appVersion?: string;
   agyVersion?: string;
+  agentInfo?: AgentInfo | null;
+  accountTier?: AccountTier | null;
   contentBudget: number | null;
 }): React.JSX.Element {
   const displayTitle = resolveSessionDisplayTitle({
@@ -60,7 +65,7 @@ export function StatusTabView({
       ? appVersion
       : `v${appVersion}`
     : "unknown";
-  const agyVerText = agyVersion ?? "unknown";
+  const agyVerText = agentInfo?.version ?? agyVersion ?? "unknown";
   const statusLabel = STATUS_LABELS[session.status];
   const agyStatusText =
     session.status === "error"
@@ -91,16 +96,35 @@ export function StatusTabView({
       `Mode: ${modeName}`,
     ];
   } else {
+    // Optional rows in priority order; each shows only when a row is free.
+    const spare = contentBudget === null ? Infinity : contentBudget - 6;
+    const optional: Array<{ key: "extra" | "plan" | "login"; text: string }> = [];
+    if (extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)) {
+      optional.push({ key: "extra", text: `Extra folders: ${extraDirs.join(", ")}` });
+    }
+    if (accountTier) {
+      optional.push({ key: "plan", text: `Plan: ${collapseWhitespace(accountTier.name)}` });
+    }
+    const methods = agentInfo?.authMethods ?? [];
+    if (methods.length > 0) {
+      optional.push({
+        key: "login",
+        text: `Login: available methods: ${methods.map((m) => collapseWhitespace(m.name)).join(", ")}`,
+      });
+    }
+    const shown = optional.slice(0, Math.max(0, spare));
+    const pick = (key: "extra" | "plan" | "login"): string[] =>
+      shown.filter((o) => o.key === key).map((o) => o.text);
     lines = [
       `App: Supergravity ${appVerText}`,
       `agy: ${agyVerText} (${agyStatusText})`,
+      ...pick("plan"),
       `Session: ${displayTitle.text} (${session.sessionId})`,
       `CWD: ${cwdText}`,
       `Model: ${modelName} · Effort: ${effortName}`,
       `Mode: ${modeName}`,
-      ...(extraDirs.length > 0 && (contentBudget === null || contentBudget >= 7)
-        ? [`Extra folders: ${extraDirs.join(", ")}`]
-        : []),
+      ...pick("extra"),
+      ...pick("login"),
     ];
   }
 

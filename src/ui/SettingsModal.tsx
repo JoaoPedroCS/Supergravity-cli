@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
+import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { EffortLevel } from "../domain/models.js";
@@ -26,6 +27,8 @@ export interface SettingsModalProps {
   workspaceRoot: string;
   appVersion?: string;
   agyVersion?: string;
+  agentInfo?: AgentInfo | null;
+  accountTier?: AccountTier | null;
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
@@ -67,6 +70,8 @@ export function SettingsModal({
   workspaceRoot,
   appVersion,
   agyVersion,
+  agentInfo,
+  accountTier,
   localConfig,
   launchAutoCompact,
   quotaState,
@@ -230,6 +235,8 @@ export function SettingsModal({
               workspaceRoot={workspaceRoot}
               appVersion={appVersion}
               agyVersion={agyVersion}
+              agentInfo={agentInfo}
+              accountTier={accountTier}
               contentBudget={layout.contentBudget}
             />
           ) : activeTab === "config" ? (
@@ -248,6 +255,7 @@ export function SettingsModal({
           ) : activeTab === "usage" ? (
             <UsageTabView
               session={session}
+              accountTier={accountTier}
               quotaState={quotaState}
               launchAutoCompact={launchAutoCompact}
               contentBudget={layout.contentBudget}

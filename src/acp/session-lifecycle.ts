@@ -2,7 +2,7 @@ import type { ClientConnection, ListSessionsResponse } from "@agentclientprotoco
 import { methods } from "@agentclientprotocol/sdk/unstable";
 import type { SessionStore } from "../store/session-store.js";
 import { errorMessage } from "../util/guards.js";
-import type { AgentInfo } from "./agent-info.js";
+import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE, type AgentInfo } from "./agent-info.js";
 import type { RawNewSessionResponse } from "./session-config.js";
 
 export const FORK_UNSUPPORTED_MESSAGE = "This agy version can't fork sessions";
@@ -29,8 +29,9 @@ export async function forkSessionLifecycle(args: {
   sourceId: string;
   turnActive: boolean;
   loadApply: (newId: string, cwd: string) => Promise<void>;
+  onResponse?: (response: RawNewSessionResponse) => void;
 }): Promise<string> {
-  const { conn, store, info, sourceId, turnActive, loadApply } = args;
+  const { conn, store, info, sourceId, turnActive, loadApply, onResponse } = args;
   if (!info.sessionCapabilities.fork) {
     throw new Error(FORK_UNSUPPORTED_MESSAGE);
   }
@@ -48,6 +49,7 @@ export async function forkSessionLifecycle(args: {
     mcpServers: [],
     additionalDirectories: dirs,
   });
+  onResponse?.(response);
   const newId = response.sessionId;
   if (dirs.length > 0) {
     store.setSessionAdditionalDirectories(newId, dirs);
@@ -98,6 +100,24 @@ export async function addDirectoryLifecycle(args: {
     additionalDirectories: next,
   });
   store.setSessionAdditionalDirectories(sessionId, next);
+}
+
+/**
+ * ACP `logout` (only when agy advertised `auth.logout`), then every session is marked
+ * `error` with the re-login instructions. Sends no prompt and touches no agy state files.
+ */
+export async function logoutLifecycle(args: {
+  conn: ClientConnection;
+  store: SessionStore;
+  info: AgentInfo;
+}): Promise<string> {
+  const { conn, store, info } = args;
+  if (!info.canLogout) {
+    throw new Error(LOGOUT_UNSUPPORTED_MESSAGE);
+  }
+  await conn.agent.request(methods.agent.logout, {});
+  store.markAllLoggedOut(LOGGED_OUT_MESSAGE);
+  return LOGGED_OUT_MESSAGE;
 }
 
 export interface ListedSession {

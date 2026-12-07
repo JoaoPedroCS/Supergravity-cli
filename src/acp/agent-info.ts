@@ -43,3 +43,27 @@ export function parseInitializeResponse(raw: unknown): AgentInfo {
     },
   };
 }
+
+export interface AccountTier {
+  name: string;
+  id?: string;
+}
+
+/**
+ * Read `_meta.antigravity.tier` from a session response. The `initialize` response only
+ * carries `tier: true`, so a tier counts only when it is an object with a string `name`.
+ * `upgradeUri` is deliberately ignored: it is never stored or opened.
+ */
+export function parseAccountTier(meta: unknown): AccountTier | null {
+  if (!isRecord(meta) || !isRecord(meta.antigravity)) {
+    return null;
+  }
+  const tier = meta.antigravity.tier;
+  if (!isRecord(tier) || typeof tier.name !== "string" || tier.name.trim() === "") {
+    return null;
+  }
+  return { name: tier.name, ...(typeof tier.id === "string" ? { id: tier.id } : {}) };
+}
+
+export const LOGOUT_UNSUPPORTED_MESSAGE = "This agy version doesn't support logout over ACP";
+export const LOGGED_OUT_MESSAGE = "Logged out of agy. Run agy to log in again, then restart sgy.";

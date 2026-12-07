@@ -332,7 +332,7 @@ describe("/usage (#20)", () => {
     expect(frame).toContain("1.2k cached");
     expect(frame).toContain("150 thought");
     expect(frame).toContain("25k / 100k (25%)");
-    expect(frame).toContain("Auto-compact (100K): 25%");
+    expect(frame).toContain("25% of auto-compact (100K)");
     expect(frame.toLowerCase()).toContain("quota");
   });
 });

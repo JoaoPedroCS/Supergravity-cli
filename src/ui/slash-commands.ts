@@ -50,6 +50,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description:
       "Rebuild this session's transcript from agy's history",
   },
+  { name: "logout", description: "Log out of agy (asks first)" },
 ];
 
 /**

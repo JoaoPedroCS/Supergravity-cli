@@ -8,6 +8,7 @@ import type { PickerKind } from "../slash-commands.js";
 export type Overlay =
   | { kind: "picker"; picker: PickerKind }
   | { kind: "context" }
+  | { kind: "logout" }
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string };
 

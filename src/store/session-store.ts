@@ -9,6 +9,7 @@ import type {
   TranscriptEntry,
   TurnUsage,
 } from "../types/acp.js";
+import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import { getFirstUserPrompt } from "./session-title.js";
 import type {
   LocalSessionMetaStore,
@@ -145,6 +146,8 @@ export class SessionStore {
   private readonly onTurnCompleted?: (event: TurnCompletedEvent) => void;
 
   private activeSessionId: string | null = null;
+  private agentInfo: AgentInfo | null = null;
+  private accountTier: AccountTier | null = null;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,6 +262,36 @@ export class SessionStore {
       this.emitActive();
     }
     this.scheduleBadgeEmit();
+  }
+
+  /** Facts from agy's last `initialize` response, or `null` before the first one. */
+  getAgentInfo(): AgentInfo | null {
+    return this.agentInfo;
+  }
+
+  setAgentInfo(info: AgentInfo): void {
+    this.agentInfo = info;
+    this.emitActive();
+  }
+
+  getAccountTier(): AccountTier | null {
+    return this.accountTier;
+  }
+
+  /** Keeps the last known tier when a response carries none (`null`). */
+  setAccountTier(tier: AccountTier | null): void {
+    if (tier === null || (this.accountTier?.name === tier.name && this.accountTier.id === tier.id)) {
+      return;
+    }
+    this.accountTier = tier;
+    this.emitActive();
+  }
+
+  /** After `logout`: every session becomes `error` with `message`. */
+  markAllLoggedOut(message: string): void {
+    for (const sessionId of [...this.sessions.keys()]) {
+      this.setSessionError(sessionId, message);
+    }
   }
 
   getActiveSession(): SessionState | null {

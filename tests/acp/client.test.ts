@@ -1737,9 +1737,11 @@ describe("AcpClient fork and addDirectory", () => {
         if (msg.id == null || !msg.method) return;
         requests.push({ method: msg.method, params: msg.params ?? {} });
         if (msg.method === "initialize") {
-          child.respond(msg.id, { protocolVersion: 1, agentCapabilities: caps });
+          child.respond(msg.id, { protocolVersion: 1, agentInfo: { name: "agy", version: "1.5.25" }, agentCapabilities: caps });
         } else if (msg.method === "session/new") {
-          child.respond(msg.id, { sessionId: "src" });
+          child.respond(msg.id, { sessionId: "src", _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } } });
+        } else if (msg.method === "logout") {
+          child.respond(msg.id, {});
         } else if (msg.method === "session/prompt") {
           if (!opts.holdPrompt) child.respond(msg.id, { stopReason: "end_turn" });
         } else if (msg.method === "session/fork") {
@@ -1773,6 +1775,38 @@ describe("AcpClient fork and addDirectory", () => {
     });
     return { store, client, children, requests, metaFile };
   }
+
+  it("records the plan tier from session/new and announces it through the store", async () => {
+    const { store, client } = setup();
+    await client.start();
+    expect(client.getAccountTier()).toBeNull();
+    expect(store.getAgentInfo()?.version).toBe("1.5.25");
+    const listener = vi.fn();
+    store.subscribeActive(listener);
+    await client.createSession("/ws");
+    expect(client.getAccountTier()).toEqual({ name: "Google AI Pro", id: "g1-pro-tier" });
+    expect(listener).toHaveBeenCalled();
+  });
+
+  it("logout sends the ACP logout request once, marks every session error and blocks prompts", async () => {
+    const { store, client, requests } = setup();
+    await client.start();
+    await client.createSession("/ws");
+    const message = await client.logout();
+    expect(message).toBe("Logged out of agy. Run agy to log in again, then restart sgy.");
+    expect(requests.filter((r) => r.method === "logout")).toEqual([{ method: "logout", params: {} }]);
+    expect(store.getSession("src")?.status).toBe("error");
+    expect(store.getSession("src")?.errorMessage).toBe(message);
+    await expect(client.sendPrompt("src", "hi")).rejects.toThrow(message);
+    expect(requests.some((r) => r.method === "session/prompt")).toBe(false);
+  });
+
+  it("refuses logout without sending a request when agy does not advertise auth.logout", async () => {
+    const { client, requests } = setup({ caps: { sessionCapabilities: {} } });
+    await client.start();
+    await expect(client.logout()).rejects.toThrow("This agy version doesn't support logout over ACP");
+    expect(requests.some((r) => r.method === "logout")).toBe(false);
+  });
 
   it("forks into a new titled session, applies the replay and leaves the source alone", async () => {
     const { store, client, requests } = setup();

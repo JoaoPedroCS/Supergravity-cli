@@ -3118,7 +3118,7 @@ describe("<ContextPanel /> integration", () => {
     expect(openFrame).toContain("Context Usage — Gemini 2.5 Pro");
     expect(openFrame).toContain("300,000 / 1,048,576 tokens (28.6%)");
     expect(openFrame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(openFrame).toContain("Auto-compact (400K): 75%");
+    expect(openFrame).toContain("75% of auto-compact (400K)");
     expect(openFrame).toContain("1,500 in");
     expect(openFrame).toContain("Session totals (2 turns):");
     // ModeBar hides while overlay is open
@@ -3257,7 +3257,7 @@ describe("<ContextPanel /> integration", () => {
         const lines = lastFrame.split("\n");
         expect(lines.length).toBeLessThanOrEqual(12);
         expect(lastFrame).toContain("Context Usage — Gemini 2.5 Pro");
-        expect(lastFrame).toContain("Auto-compact (400K): 75%");
+        expect(lastFrame).toContain("75% of auto-compact (400K)");
         expect(lastFrame).toContain("█");
         expect(lines[lines.length - 1]).toContain("Ctx:");
         expect(lines[lines.length - 2]).toMatch(/^╰─+╯$/);
@@ -3386,7 +3386,7 @@ describe("<SettingsModal /> & stickyHeader integration", () => {
       await run("/usage");
       const usageFrame = instance.lastFrame() ?? "";
       expect(usageFrame).toContain("1k in");
-      expect(usageFrame).toContain("Auto-compact (600K): 50%");
+      expect(usageFrame).toContain("50% of auto-compact (600K)");
       expect(store.getActiveSession()?.entries).toHaveLength(0);
       await closeModal();
 
@@ -4117,7 +4117,7 @@ describe("Overlay mutual exclusion and Ctrl+C (Review Focus 5)", () => {
       "│                                                                                                  │",
       "│ █████████████████░░░  Used: 300,000 / 1,048,576 tokens (28.6%)                                   │",
       "│ ░░░┆░░░░░░░░░░░░░░░░  Free: 748,576 tokens (71.4%)                                               │",
-      "│ ░░░░░░░░░░░░░░░░░░░░  Auto-compact (400K): 75%                                                   │",
+      "│ ░░░░░░░░░░░░░░░░░░░░  75% of auto-compact (400K) · model window 1M                               │",
       "│                                                                                                  │",
       "│ Last turn: No completed turns yet                                                                │",
       "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯",
@@ -4202,6 +4202,62 @@ describe("App /reload", () => {
     await typeSlash(instance, "/reload");
     expect(instance.lastFrame() ?? "").toContain("Wait for the turn to finish before /reload");
   });
+  describe("/logout", () => {
+    const info = (canLogout: boolean) => ({
+      authMethods: [],
+      canLogout,
+      sessionCapabilities: { fork: true, resume: true, additionalDirectories: true },
+    });
+    async function open(canLogout: boolean, logout = vi.fn(async () => "Logged out of agy. Run agy to log in again, then restart sgy.")) {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(makeSession());
+      store.setActiveSession("s-1");
+      store.setAgentInfo(info(canLogout));
+      const client = makeMockClient({ logout });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+      });
+      await typeSlash(instance, "/logout");
+      return { instance, client, logout };
+    }
+    const press = async (instance: ReturnType<typeof render>, key: string) => {
+      await act(async () => {
+        instance.stdin.write(key);
+        await new Promise((r) => setTimeout(r, 100));
+      });
+    };
+
+    it("n cancels without any request", async () => {
+      const { instance, logout } = await open(true);
+      expect(instance.lastFrame() ?? "").toContain("Log out of agy? y/N");
+      await press(instance, "n");
+      expect(logout).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").not.toContain("Log out of agy? y/N");
+    });
+
+    it("y logs out once and shows the banner", async () => {
+      const { instance, logout, client } = await open(true);
+      await press(instance, "y");
+      expect(logout).toHaveBeenCalledTimes(1);
+      expect(client.sendPrompt).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").toContain("Logged out of agy. Run agy to log in again, then restart sgy.");
+    });
+
+    it("shows the error banner when logout fails", async () => {
+      const { instance } = await open(true, vi.fn(async () => { throw new Error("boom"); }));
+      await press(instance, "y");
+      expect(instance.lastFrame() ?? "").toContain("boom");
+    });
+
+    it("explains when agy cannot log out over ACP", async () => {
+      const { instance, logout } = await open(false);
+      expect(instance.lastFrame() ?? "").toContain("This agy version doesn't support logout over ACP");
+      expect(instance.lastFrame() ?? "").not.toContain("y/N");
+      expect(logout).not.toHaveBeenCalled();
+    });
+  });
+
   it("/fork forks the active session, activates the copy and sends no prompt", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession());

@@ -65,7 +65,7 @@ export type AcpClientLike = Pick<
   | "setConfigOption"
   | "resolvePermission"
 > &
-  Partial<Pick<AcpClient, "supportsImagePrompts">>;
+  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout">>;
 
 export interface AppProps {
   store: SessionStore;
@@ -453,6 +453,7 @@ export function App({
     onChangeStickyHeader: config.changeStickyHeader,
     onChangeAutoCompactOverride: config.changeAutoCompactOverride,
     onError: setBannerError,
+    onLogoutResult: setBannerError,
     onRestorePrompt: restorePrompt,
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (

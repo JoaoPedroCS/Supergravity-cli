@@ -59,3 +59,21 @@ export function formatSessionTotalsLine(totals: SessionUsageTotals): string {
   const cachedTotal = totals.cachedReadTokens + totals.cachedWriteTokens;
   return `Session totals (${turnLabel}): ${formatExactTokens(totals.inputTokens)} in · ${formatExactTokens(totals.outputTokens)} out · ${formatExactTokens(totals.thoughtTokens)} thought · ${formatExactTokens(cachedTotal)} cached`;
 }
+
+/** Model window size for labels: `1048576` -> `"1M"`, `200000` -> `"200K"`. */
+export function formatModelWindow(size: number): string {
+  const n = Math.max(0, size);
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  return `${Math.round(n / 1000)}K`;
+}
+
+/** `75% of auto-compact (400K) · model window 1M`, with `(custom)` for an override. */
+export function formatAutoCompactLine(
+  percent: number,
+  autoCompact: { label: string; isOverride: boolean },
+  modelWindowSize: number,
+): string {
+  return `${percent}% of auto-compact (${autoCompact.label}) · model window ${formatModelWindow(modelWindowSize)}${autoCompact.isOverride ? " (custom)" : ""}`;
+}

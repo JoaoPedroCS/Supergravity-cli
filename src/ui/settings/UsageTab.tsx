@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaErrorKind, QuotaViewState } from "../../acp/quota.js";
 import {
   computeAutoCompactPercent,
@@ -13,6 +14,7 @@ import {
   formatUpdatedAgo,
 } from "../quota-format.js";
 import {
+  formatAutoCompactLine,
   formatContextPercent,
   formatTokenCount,
   severityColor,
@@ -61,11 +63,13 @@ function formatSessionTokensText(session: SessionState): string {
 
 export function UsageTabView({
   session,
+  accountTier,
   quotaState,
   launchAutoCompact,
   contentBudget,
 }: {
   session: SessionState;
+  accountTier?: AccountTier | null;
   quotaState: QuotaViewState | null;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
@@ -88,7 +92,7 @@ export function UsageTabView({
         session.contextUsage.used,
         autoCompact.windowTokens,
       );
-      autoCompactLine = `Auto-compact (${autoCompact.label}): ${autoPct}%${autoCompact.isOverride ? " (custom)" : ""}`;
+      autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
     }
   }
   const combinedContextLine = autoCompactLine
@@ -102,7 +106,7 @@ export function UsageTabView({
       )
     : 1;
   const estimatedFullRows =
-    estimatedFullQuotaRows + 1 + 2 + (autoCompactLine ? 1 : 0);
+    estimatedFullQuotaRows + 1 + 2 + (autoCompactLine ? 1 : 0) + (accountTier ? 1 : 0);
   const isCompact =
     contentBudget !== null && contentBudget < estimatedFullRows;
   const isUltraCompact = contentBudget !== null && contentBudget < 5;
@@ -202,6 +206,14 @@ export function UsageTabView({
     quotaNodes.push(
       <Text key="q-empty" dimColor wrap="truncate">
         Quota not loaded yet. Press r to refresh.
+      </Text>,
+    );
+  }
+
+  if (accountTier) {
+    quotaNodes.unshift(
+      <Text key="plan" wrap="truncate">
+        {`Plan: ${accountTier.name.replace(/\s+/g, " ")}`}
       </Text>,
     );
   }

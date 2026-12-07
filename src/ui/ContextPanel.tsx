@@ -7,6 +7,7 @@ import {
 } from "../store/auto-compact.js";
 import type { SessionState } from "../types/acp.js";
 import {
+  formatAutoCompactLine,
   formatContextPercent,
   formatExactTokens,
   formatLastTurnLine,
@@ -297,7 +298,7 @@ export function ContextPanel({
     );
     usedLine = `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${usedPct}%)`;
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
-    autoCompactLine = `Auto-compact (${autoCompact.label}): ${autoPct}%${autoCompact.isOverride ? " (custom)" : ""}`;
+    autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
     autoCompactColor = severityColor(autoPct);
     usedColor = autoCompactColor ?? "cyan";
     compactSummaryLine = layout.showAutoCompact

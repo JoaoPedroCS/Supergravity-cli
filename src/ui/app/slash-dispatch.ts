@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
@@ -204,6 +205,15 @@ const addDirHandler: SlashHandler = (ctx, args) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
+const logoutHandler: SlashHandler = (ctx) => {
+  if (!ctx.store.getAgentInfo()?.canLogout) {
+    ctx.setBannerError(LOGOUT_UNSUPPORTED_MESSAGE);
+    return;
+  }
+  ctx.setBannerError(null);
+  ctx.openOverlay({ kind: "logout" });
+};
+
 const pickerHandlers: Record<string, SlashHandler> = {};
 for (const cmd of LOCAL_SLASH_COMMANDS) {
   if (cmd.pickerKind) {
@@ -232,6 +242,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   reload: reloadHandler,
   fork: forkHandler,
   "add-dir": addDirHandler,
+  logout: logoutHandler,
 };
 
 const PICKER_COMMANDS_WITH_ARGS_FORWARDED = new Set(

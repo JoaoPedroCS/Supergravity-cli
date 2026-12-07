@@ -11,6 +11,7 @@ import type { AcpClientLike } from "../App.js";
 import { ConfigPicker } from "../ConfigPicker.js";
 import { ContextPanel } from "../ContextPanel.js";
 import { EffortPicker } from "../EffortPicker.js";
+import { LogoutConfirm } from "../LogoutConfirm.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import { SettingsModal } from "../SettingsModal.js";
@@ -32,6 +33,8 @@ export interface OverlayHandlers {
   onChangeStickyHeader: (sticky: boolean) => void;
   onChangeAutoCompactOverride: (override: string | undefined) => void;
   onError: (message: string) => void;
+  /** Close the logout confirm and show its outcome as the banner. */
+  onLogoutResult: (message: string) => void;
   onRestorePrompt: (text: string) => void;
 }
 
@@ -147,6 +150,20 @@ export function OverlayHost({
         />
       );
     }
+    case "logout":
+      return (
+        <LogoutConfirm
+          key="logout"
+          onConfirm={() => {
+            if (!client.logout) {
+              return Promise.reject(new Error("This agy version doesn't support logout over ACP"));
+            }
+            return client.logout();
+          }}
+          onClose={handlers.onClose}
+          onResult={handlers.onLogoutResult}
+        />
+      );
     case "context":
       if (!session) {
         return <></>;
@@ -174,6 +191,8 @@ export function OverlayHost({
           workspaceRoot={workspaceRoot}
           appVersion={appVersion}
           agyVersion={agyVersion}
+          agentInfo={store.getAgentInfo()}
+          accountTier={store.getAccountTier()}
           localConfig={localConfig}
           launchAutoCompact={launchAutoCompact}
           quotaState={quotaState}

@@ -536,7 +536,7 @@ describe("App quota commands", () => {
     };
 
     await run("/usage");
-    expect(instance.lastFrame() ?? "").toContain("Auto-compact (600K): 50%");
+    expect(instance.lastFrame() ?? "").toContain("50% of auto-compact (600K)");
     expect(
       (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system"),
     ).toHaveLength(0);
@@ -548,7 +548,7 @@ describe("App quota commands", () => {
 
     await run("/context");
     expect(instance.lastFrame() ?? "").toContain("Context Usage —");
-    expect(instance.lastFrame() ?? "").toContain("Auto-compact (600K): 50%");
+    expect(instance.lastFrame() ?? "").toContain("50% of auto-compact (600K)");
     expect(
       (store.getActiveSession()?.entries ?? []).filter((e) => e.role === "system"),
     ).toHaveLength(0);

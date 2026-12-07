@@ -126,7 +126,7 @@ describe("<ContextPanel />", () => {
     expect(frame).toContain("┆");
     expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
     expect(frame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(frame).toContain("Auto-compact (400K): 75%");
+    expect(frame).toContain("75% of auto-compact (400K) · model window 1M");
     expect(frame).toContain("No completed turns yet");
 
     // Must never invent unexposed category breakdowns
@@ -150,7 +150,7 @@ describe("<ContextPanel />", () => {
       );
     });
     const customFrame = customInst.lastFrame() ?? "";
-    expect(customFrame).toContain("Auto-compact (600K): 50%");
+    expect(customFrame).toContain("50% of auto-compact (600K)");
     expect(customFrame.toLowerCase()).toContain("custom");
     await act(async () => {
       customInst.unmount();
@@ -168,7 +168,7 @@ describe("<ContextPanel />", () => {
       );
     });
     const invalidFrame = invalidInst.lastFrame() ?? "";
-    expect(invalidFrame).toContain("Auto-compact (400K): 75%");
+    expect(invalidFrame).toContain("75% of auto-compact (400K)");
     expect(invalidFrame.toLowerCase()).not.toContain("custom");
     await act(async () => {
       invalidInst.unmount();
@@ -189,7 +189,7 @@ describe("<ContextPanel />", () => {
       );
     });
     const pctFrame = pctInst.lastFrame() ?? "";
-    expect(pctFrame).toContain("Auto-compact (80%): 50%");
+    expect(pctFrame).toContain("50% of auto-compact (80%)");
     expect(pctFrame.toLowerCase()).toContain("custom");
   });
 
@@ -357,7 +357,7 @@ describe("<ContextPanel />", () => {
           expect(frame).toContain("Context Usage — Gemini 2.5 Pro");
         }
         if (budget >= 2) {
-          expect(frame).toContain("Auto-compact (400K): 75%");
+          expect(frame).toContain("75% of auto-compact (400K)");
         }
         await act(async () => {
           inst.unmount();
@@ -402,7 +402,7 @@ describe("<ContextPanel />", () => {
     const frame4 = inst4.lastFrame() ?? "";
     expect(frame4.split("\n").length).toBeLessThanOrEqual(4);
     expect(frame4).toContain("Context Usage — Gemini 2.5 Pro");
-    expect(frame4).toContain("Auto-compact (400K): 75%");
+    expect(frame4).toContain("75% of auto-compact (400K)");
     expect(frame4).toContain("Last turn:");
   });
 
