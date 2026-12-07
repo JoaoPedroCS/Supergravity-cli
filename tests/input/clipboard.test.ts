@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  defaultWriteRunner,
   ClipboardImageError,
   ClipboardWriteError,
   readClipboardImage,
@@ -111,5 +112,19 @@ describe("writeClipboardText", () => {
     await expect(
       writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
     ).rejects.toThrow("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
+  });
+});
+
+describe("defaultWriteRunner (real child process)", () => {
+  it("resolves when the command exits even if a background child keeps stdio open (xclip)", async () => {
+    const started = Date.now();
+    // Like xclip: read stdin, then fork a long-lived child that inherits stdout/stderr.
+    await defaultWriteRunner("sh", ["-c", "cat >/dev/null; sleep 3 &"], "copied");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("rejects on a non-zero exit and survives EPIPE on a command that ignores stdin", async () => {
+    await expect(defaultWriteRunner("sh", ["-c", "exit 3"], "x")).rejects.toThrow(/code 3/);
+    await expect(defaultWriteRunner("true", [], "y".repeat(1 << 20))).resolves.toBeUndefined();
   });
 });

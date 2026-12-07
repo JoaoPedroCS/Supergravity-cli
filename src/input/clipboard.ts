@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { PromptImage } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 
@@ -45,14 +45,47 @@ const defaultRunner: CommandRunner = (cmd, args) =>
     );
   });
 
-const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
+export const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
   new Promise((resolve, reject) => {
-    const child = execFile(
-      cmd,
-      [...args],
-      { timeout: CLIPBOARD_TIMEOUT_MS },
-      (error) => (error ? reject(error) : resolve()),
-    );
+    const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"] });
+    let settled = false;
+    const finish = (error?: unknown): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (error !== undefined) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill error on timeout cleanup.
+      }
+      finish(new Error(`Command '${cmd}' timed out after ${CLIPBOARD_TIMEOUT_MS}ms`));
+    }, CLIPBOARD_TIMEOUT_MS);
+    timer.unref?.();
+
+    child.once("error", finish);
+    child.once("exit", (code, signal) => {
+      if (code === 0) {
+        finish();
+        return;
+      }
+      finish(
+        new Error(
+          signal
+            ? `Command '${cmd}' killed by ${signal}`
+            : `Command '${cmd}' exited with code ${code ?? "unknown"}`,
+        ),
+      );
+    });
+    child.stdin?.on("error", () => {});
     child.stdin?.end(input);
   });
 
