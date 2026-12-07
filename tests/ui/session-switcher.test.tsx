@@ -585,7 +585,7 @@ describe("SessionSwitcher", () => {
     expect(frame).not.toContain(AGENT_GROUP_LABELS.idle);
   });
 
-  it("keeps the cursor on a session when it moves to another group", async () => {
+  it("keeps the cursor on a session when another session is inserted above it", async () => {
     const onSelectSession = vi.fn();
     const props = {
       activeSessionId: "s-working",
@@ -598,30 +598,104 @@ describe("SessionSwitcher", () => {
       onClose: vi.fn(),
     };
     const base = makeBadges();
-    const initial = [base[0]!, base[3]!];
+    // order: s-working (working), s-idle (idle); cursor on s-working before any key
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
-        React.createElement(SessionSwitcher, { ...props, badges: initial }),
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: [base[0]!, base[3]!],
+        }),
       );
     });
-    // order: s-working, s-idle; cursor starts on s-working
+    // s-idle becomes Needs Input: it moves above s-working
     await act(async () => {
       instance.rerender(
         React.createElement(SessionSwitcher, {
           ...props,
           badges: [
-            { ...base[0]!, badge: "Needs Input", status: "waiting_input" },
-            base[3]!,
+            base[0]!,
+            { ...base[3]!, badge: "Needs Input", status: "waiting_input" },
           ],
         }),
       );
     });
-    expect(instance.lastFrame() ?? "").toContain("Needs input");
     await act(async () => {
       instance.stdin.write("\r");
     });
     expect(onSelectSession).toHaveBeenCalledWith("s-working");
+
+    // s-idle goes back to Idle: s-working (cursor) moves from index 1 to 0.
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: [{ ...base[0]!, badge: "Needs Input", status: "waiting_input" }, base[3]!],
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectSession).toHaveBeenCalledTimes(2);
+    expect(onSelectSession).toHaveBeenLastCalledWith("s-working");
+  });
+
+  it("selects the item now at the old index, clamped, when the selected session disappears", async () => {
+    const onSelectSession = vi.fn();
+    const onNewSession = vi.fn();
+    const props = {
+      activeSessionId: "s-0",
+      columns: 100,
+      rows: 40,
+      onSelectSession,
+      onNewSession,
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const mk = (i: number): BadgeSummary => ({
+      sessionId: `s-${i}`,
+      title: `Session ${i}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: [mk(0), mk(1), mk(2)],
+        }),
+      );
+    });
+    // Cursor on the middle session s-1, which disappears: s-2 is now at index 1.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, { ...props, badges: [mk(0), mk(2)] }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectSession).toHaveBeenLastCalledWith("s-2");
+
+    // Cursor on the last session s-2, which disappears: clamp to the new last item (New Session).
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, { ...props, badges: [mk(0)] }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("› + New Session");
   });
 
   it("selects + New Session after the only session is closed", async () => {

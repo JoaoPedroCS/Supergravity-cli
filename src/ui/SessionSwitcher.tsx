@@ -171,7 +171,9 @@ export function SessionSwitcher({
     [groups],
   );
 
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string>(
+    () => itemKeys[0] ?? NEW_KEY,
+  );
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
   >(null);
@@ -181,19 +183,19 @@ export function SessionSwitcher({
 
   // Selection is keyed by item; when the selected item disappears, the item now
   // at its old index (clamped) is selected.
-  const foundIndex = selectedKey === null ? 0 : itemKeys.indexOf(selectedKey);
+  const foundIndex = itemKeys.indexOf(selectedKey);
   const selectedIndex =
     foundIndex >= 0
       ? foundIndex
       : Math.min(lastIndexRef.current, itemKeys.length - 1);
   const resolvedKey = itemKeys[selectedIndex] ?? NEW_KEY;
-  lastIndexRef.current = selectedIndex;
 
   useEffect(() => {
-    if (selectedKey !== null && selectedKey !== resolvedKey) {
+    lastIndexRef.current = selectedIndex;
+    if (selectedKey !== resolvedKey) {
       setSelectedKey(resolvedKey);
     }
-  }, [selectedKey, resolvedKey]);
+  }, [selectedKey, resolvedKey, selectedIndex]);
 
   const clearConfirm = useCallback(() => {
     if (confirmTimerRef.current !== null) {
