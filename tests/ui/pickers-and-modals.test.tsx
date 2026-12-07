@@ -1,0 +1,1611 @@
+import { cleanup, render } from "ink-testing-library";
+import React from "react";
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
+import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import type { LocalConfig } from "../../src/store/local-config.js";
+import type { TurnStatRecord } from "../../src/store/local-stats.js";
+import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
+import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
+import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
+import { EffortPicker } from "../../src/ui/EffortPicker.js";
+import { ModelPicker } from "../../src/ui/ModelPicker.js";
+import { PermissionModal } from "../../src/ui/PermissionModal.js";
+import {
+  SettingsModal,
+  type SettingsModalProps,
+  type SettingsTab,
+} from "../../src/ui/SettingsModal.js";
+
+// ---- permission-modal ----
+function makePermission(
+  overrides: Partial<PendingPermission> = {},
+): PendingPermission {
+  return {
+    sessionId: "sess-1",
+    toolCallId: "tc-1",
+    title: "Run shell command",
+    name: "run_command",
+    rawInput: { command: "npm test" },
+    options: [
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+      { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+      { optionId: "reject_always", name: "Reject always", kind: "reject_always" },
+    ],
+    ...overrides,
+  };
+}
+
+describe("PermissionModal", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("shows the full long command, including its dangerous tail", async () => {
+    const longCommand = `${"echo step && ".repeat(40)}rm -rf /tmp/danger`;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ rawInput: { command: longCommand } }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+          maxDetailRows: 200,
+        }),
+      );
+    });
+    const compact = (instance.lastFrame() ?? "").replace(/[│\s]/g, "");
+    expect(compact).toContain(longCommand.replace(/\s/g, ""));
+    expect(compact).toContain("&&rm-rf/tmp/danger");
+  });
+
+  it("renders toolCall.content diffs and scrolls with PgDn/PgUp", async () => {
+    const oldText = Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n");
+    const newText = oldText.replace("line 5\n", "line FIVE\n").replace("line 110", "line LAST");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({
+            rawInput: undefined,
+            content: [{ kind: "diff", path: "src/app.ts", oldText, newText }],
+          }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+          maxDetailRows: 10,
+        }),
+      );
+    });
+
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Diff: src/app.ts");
+    expect(frame).toContain("- line 5");
+    expect(frame).toContain("+ line FIVE");
+    expect(frame).toMatch(/▼ \d+ more lines/);
+    expect(frame).not.toContain("+ line LAST");
+
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[6~");
+      });
+    }
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("- line 110");
+    expect(frame).toContain("+ line LAST");
+    expect(frame).toContain("— end —");
+    expect(frame).toMatch(/▲ \d+ lines above/);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/▼ \d+ more lines/);
+  });
+});
+
+describe("PermissionModal narrow width", () => {
+  it("renders exactly the rows the layout budget counts at 50 columns", async () => {
+    const { Box } = await import("ink");
+    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
+    const permission = makePermission({ rawInput: undefined });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 50, flexDirection: "column" },
+          React.createElement(PermissionModal, {
+            permission,
+            onSelect: vi.fn(),
+            onCancel: vi.fn(),
+          }),
+        ),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Run shell command");
+    expect(frame.split("\n").length).toBe(permissionModalRows(permission, 0, 3));
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("counts wrapped title rows at narrow columns without truncating", async () => {
+    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
+    const shortPerm = makePermission({ title: "Run command", rawInput: undefined });
+    const longTitle = "Run ".repeat(25).trim();
+    expect(longTitle.length).toBeGreaterThanOrEqual(99);
+    const longPerm = makePermission({ title: longTitle, rawInput: undefined });
+    const shortRows = permissionModalRows(shortPerm, 0, 3, 50);
+    const longRows = permissionModalRows(longPerm, 0, 3, 50);
+    expect(longRows).toBeGreaterThanOrEqual(shortRows + 1);
+  });
+});
+
+// ---- ask-question-picker ----
+describe("AskQuestionPicker", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("submits plain chosen option text on single-select with no wrapper text", async () => {
+    const questions: AskQuestionItem[] = [
+      {
+        question: "Pick a color",
+        options: ["Red", "Blue", "Green"],
+      },
+    ];
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Pick a color");
+    expect(frame).toContain("Red");
+    expect(frame).toContain("Blue");
+    expect(frame).toContain("Green");
+    expect(frame).toContain("Other");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("Blue");
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("supports multi-select with Space + Enter and joins multiple questions with newlines", async () => {
+    const questions: AskQuestionItem[] = [
+      {
+        question: "Select colors",
+        options: ["Red", "Green", "Blue"],
+        is_multi_select: true,
+      },
+      {
+        question: "Select speed",
+        options: ["Slow", "Fast"],
+      },
+    ];
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+    });
+
+    // Toggle "Red" (index 0)
+    await act(async () => {
+      instance.stdin.write(" ");
+    });
+    // Move down to "Green" (index 1) and toggle it
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write(" ");
+    });
+    // Confirm first question
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Select speed");
+
+    // Move down to "Fast" (index 1) and submit
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("Red, Green\nFast");
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("accepts typed input for Other free-text fallback and submits verbatim", async () => {
+    const questions: AskQuestionItem[] = [
+      {
+        question: "Pick a color",
+        options: ["Red", "Blue"],
+      },
+    ];
+    const onSubmit = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+
+    // Move down twice to "Other"
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    // Enter free-text mode
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    // Type custom answer
+    await act(async () => {
+      instance.stdin.write("Purple");
+    });
+    // Submit
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("Purple");
+  });
+
+  it("calls onDismiss when Esc is pressed", async () => {
+    const questions: AskQuestionItem[] = [
+      {
+        question: "Pick a color",
+        options: ["Red", "Blue"],
+      },
+    ];
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions,
+          onSubmit,
+          onDismiss,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("AskQuestionPicker clearOther (#10)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("clears typed Other text via the handle and reports whether it did", async () => {
+    const ref = React.createRef<AskQuestionPickerHandle>();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          ref,
+          questions: [{ question: "Pick", options: ["Red"] }],
+          onSubmit: vi.fn(),
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    expect(ref.current?.clearOther()).toBe(false);
+    await act(async () => {
+      instance.stdin.write("\u001b[B"); // focus Other
+    });
+    await act(async () => {
+      instance.stdin.write("hello");
+    });
+    expect(instance.lastFrame()).toContain("hello");
+    let cleared = false;
+    await act(async () => {
+      cleared = ref.current!.clearOther();
+    });
+    expect(cleared).toBe(true);
+    expect(instance.lastFrame()).not.toContain("hello");
+    expect(ref.current?.clearOther()).toBe(false);
+  });
+});
+
+// ---- model-picker ----
+function modelSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/workspace/supergravity",
+    title: "Test Session",
+    status: "idle",
+    modelId: "gemini-4-neon",
+    availableModels: [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      { modelId: "custom-model", name: "Custom Model", description: "Custom fallback desc" },
+      { modelId: "bare-model", name: "Bare Model" },
+    ],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "high",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+      { value: "xhigh", name: "XHigh" },
+    ],
+    modelThoughtLevels: {
+      "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+      "claude-opus-5-5": ["low", "medium", "high"],
+      "gemini-pro-orchestrator-neon": [],
+      "custom-model": ["low", "high"],
+    },
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("ModelPicker", () => {
+
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("immediately selects a different model on empty session (hasHistory: false) without confirmation", async () => {
+    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          onSelect,
+          onClose,
+        }),
+      );
+    });
+
+    // Move to Claude Opus 5.5 and select Right -> High, then press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("claude-opus-5-5", "high");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows mid-session confirmation when switching to a different model with history, supports n/Esc back and Enter/y confirm", async () => {
+    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: true,
+          onSelect,
+          onClose,
+        }),
+      );
+    });
+
+    // Move to Claude Opus 5.5, change effort to High, press Enter -> confirmation warning
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    const confirmFrame = instance.lastFrame() ?? "";
+    expect(confirmFrame.toLowerCase()).toContain("uncached");
+    expect(confirmFrame).toContain("Enter / y Confirm · Esc / n Back");
+
+    // Pressing 'n' returns to picker list without calling onSelect or onClose
+    await act(async () => {
+      instance.stdin.write("n");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+    expect(instance.lastFrame() ?? "").toContain("high");
+
+    // Press Enter again -> confirmation, then Esc -> returns to list
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Enter / y Confirm · Esc / n Back");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+
+    // Press Enter -> confirmation, then 'y' -> calls onSelect
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("y");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("claude-opus-5-5", "high");
+  });
+
+  it("immediately calls onSelect without confirmation when changing only effort on the current model even with history", async () => {
+    const session = modelSession({ modelId: "gemini-4-neon", thoughtLevel: "medium" });
+    const onSelect = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: true,
+          onSelect,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Change effort on current model from medium -> high and press Enter
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("gemini-4-neon", "high");
+  });
+
+  it("opens Orchestrator preset sub-view via Enter or →, updates read-only Planner/Executor breakdown with ↑/↓, and returns via ← or Esc", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+      ],
+    });
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          onSelect,
+          onClose,
+        }),
+      );
+    });
+
+    // Move to Orchestrator row and open sub-view with Right arrow
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Orchestrator Presets");
+    expect(frame).toContain("↑/↓ Preset · Enter Select · ← / Esc Back");
+    expect(frame).toContain("❯ Neon");
+    expect(frame).toContain("Carbon");
+    expect(frame).toContain("Argon");
+    expect(frame).toContain("Planner:");
+    expect(frame).toContain("Gemini 4 Neon");
+    expect(frame).toContain("Executor:");
+    expect(frame).toContain("Gemini 4 Hydrogen");
+    expect(frame).toContain("○ preset");
+    expect(frame).toContain("(read-only)");
+    expect(frame).not.toContain("Gemini 4 Carbon");
+
+    // Move down to Carbon -> breakdown updates to Gemini 4 Carbon (High) and Gemini 4 Hydrogen (High)
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("❯ Carbon");
+    expect(frame).toContain("Gemini 4 Carbon");
+    expect(frame).toContain("Gemini 4 Hydrogen");
+    expect(frame).toContain("● high");
+    expect(frame).toContain("(read-only)");
+    expect(frame).not.toContain("Gemini 4 Neon");
+
+    // Move down to Argon -> breakdown updates to Gemini 4 Argon (preset)
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("❯ Argon");
+    expect(frame).toContain("Gemini 4 Argon");
+    expect(frame).toContain("○ preset");
+
+    // Left arrow returns to top-level list preserving Orchestrator highlighted without calling onClose/onSelect
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Select Model");
+    expect(frame).toContain("❯ Orchestrator");
+
+    // Re-enter with Enter, then exit back to top-level list with Esc (without calling onClose)
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Select Model");
+    expect(instance.lastFrame() ?? "").toContain("❯ Orchestrator");
+  });
+
+  it("confirms mid-session switch in Orchestrator preset sub-view, returning to sub-view on Esc/n and selecting on Enter/y", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+      ],
+    });
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: true,
+          onSelect,
+          onClose,
+        }),
+      );
+    });
+
+    // Open Orchestrator preset sub-view and move to Carbon
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    const confirmFrame = instance.lastFrame() ?? "";
+    expect(confirmFrame).toContain("Switch Model?");
+    expect(confirmFrame).toContain("Orchestrator (Carbon)");
+    expect(confirmFrame.toLowerCase()).toContain("uncached");
+
+    // 'n' returns to preset sub-view with Carbon still selected (not top-level list)
+    await act(async () => {
+      instance.stdin.write("n");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
+    expect(instance.lastFrame() ?? "").toContain("❯ Carbon");
+
+    // Re-enter confirmation and press Esc -> returns to preset sub-view
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
+    expect(instance.lastFrame() ?? "").toContain("❯ Carbon");
+
+    // Re-enter confirmation and press 'y' -> calls onSelect("gemini-pro-orchestrator", undefined)
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("y");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("gemini-pro-orchestrator", undefined);
+  });
+
+});
+
+// ---- effort-picker ----
+function effortSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/workspace/supergravity",
+    title: "Test Session",
+    status: "idle",
+    modelId: "gemini-4-neon",
+    availableModels: [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
+    thoughtLevel: "medium",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+      { value: "xhigh", name: "XHigh" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("EffortPicker", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("calls onSelect(level, { saveAsDefault: false }) on Enter", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const session = effortSession({ thoughtLevel: "medium" });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, { session, onSelect, onClose }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: false });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("calls onSelect(level, { saveAsDefault: true }) on s and S", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const session = effortSession({ thoughtLevel: "medium" });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, { session, onSelect, onClose }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("s");
+    });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: true });
+
+    await act(async () => {
+      instance.stdin.write("S");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith("high", { saveAsDefault: true });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows fixed-effort notice when availableThoughtLevels is empty (Orchestrator) and closes on Enter or Esc", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const session = effortSession({
+      modelId: "gemini-pro-orchestrator-neon",
+      thoughtLevel: "",
+      availableThoughtLevels: [],
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, { session, onSelect, onClose }),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toContain(
+      "Effort can't be changed for Orchestrator (Neon). Use /model to switch models.",
+    );
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+      instance.stdin.write("s");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("shows measured effort multiplier when >= 5 turns exist for both target and default, and hides on default or < 5 turns", async () => {
+    const statsTurns: TurnStatRecord[] = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 1000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "medium",
+        inputTokens: 200,
+        outputTokens: 200,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 100,
+        totalTokens: 500,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ts: 2000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "high",
+        inputTokens: 400,
+        outputTokens: 400,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 200,
+        totalTokens: 1000,
+      })),
+      // Only 3 turns for xhigh -> < 5, should not show multiplier
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ts: 3000 + i,
+        sessionId: "s-1",
+        modelId: "gemini-4-neon",
+        effort: "xhigh",
+        inputTokens: 600,
+        outputTokens: 600,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 300,
+        totalTokens: 1500,
+      })),
+    ];
+
+    const session = effortSession({ modelId: "gemini-4-neon", thoughtLevel: "high" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, {
+          session,
+          statsTurns,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        } as React.ComponentProps<typeof EffortPicker>),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("≈2× vs medium · your last 5 turns");
+
+    // Move left to medium (the model's default level) -> multiplier hidden
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
+
+    // Move right twice to xhigh (< 5 turns) -> multiplier hidden
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
+  });
+
+});
+
+// ---- config-picker ----
+function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1",
+    cwd: "/workspace/supergravity",
+    title: "Test Session",
+    status: "idle",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      {
+        modelId: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        description: "Reasoning model",
+      },
+      {
+        modelId: "gemini-2.5-flash",
+        name: "Gemini 2.5 Flash",
+        description: "Fast model",
+      },
+    ],
+    modeId: "default",
+    availableModes: [
+      { id: "default", name: "Default", description: "Ask before edits" },
+      {
+        id: "accept-edits",
+        name: "Accept Edits",
+        description: "Auto-approve file edits",
+      },
+    ],
+    thoughtLevel: "low",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+    ...overrides,
+  };
+}
+
+describe("ConfigPicker", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("navigates modes with Down + Enter and calls onSelectConfig('mode', value)", async () => {
+    const session = pickerSession({ modeId: "default" });
+    const onSelectConfig = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session,
+          onSelectConfig,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("Select Mode");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
+  });
+
+  it("renders ConfigPicker for kind='color' with default and palette options and calls onSelectColor (#38)", async () => {
+    const session = pickerSession();
+    const onSelectColor = vi.fn();
+    const onSelectConfig = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "color",
+          session,
+          currentColor: "cyan",
+          onSelectConfig,
+          onSelectColor,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Select session color");
+    expect(frame).toContain("default");
+    expect(frame).toContain("cyan");
+    expect(frame).toContain("magenta");
+    expect(frame).toContain("(current)");
+
+    // Current is cyan (index 1); press Down twice -> green -> yellow, press Enter.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSelectColor).toHaveBeenCalledWith("yellow");
+    expect(onSelectConfig).not.toHaveBeenCalled();
+  });
+
+});
+
+// ---- settings-modal ----
+function settingsSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    sessionId: "sess-1234",
+    cwd: "/workspace/supergravity",
+    title: "Refactor Settings",
+    status: "idle",
+    modelId: "gemini-2.5-pro",
+    availableModels: [
+      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    ],
+    modeId: "accept-edits",
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "accept-edits", name: "Accept Edits" },
+    ],
+    thoughtLevel: "high",
+    availableThoughtLevels: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    pendingPermission: null,
+    turnUsage: null,
+    sessionUsage: {
+      turns: 2,
+      inputTokens: 2500,
+      outputTokens: 500,
+      cachedReadTokens: 1200,
+      cachedWriteTokens: 100,
+      thoughtTokens: 150,
+      totalTokens: 3150,
+    },
+    contextUsage: { used: 300_000, size: 1_048_576 },
+    ...overrides,
+  };
+}
+
+function makeQuotaBucket(
+  window: "5h" | "weekly",
+  usedPercent: number,
+  resetTime: string | null,
+): QuotaBucket {
+  return {
+    id: `bucket-${window}`,
+    window,
+    remainingFraction: 1 - usedPercent / 100,
+    usedFraction: usedPercent / 100,
+    usedPercent,
+    resetTime,
+  };
+}
+
+function makeQuotaState(over: Partial<QuotaViewState> = {}): QuotaViewState {
+  const now = Date.now();
+  return {
+    enabled: true,
+    loading: false,
+    error: null,
+    snapshot: {
+      fetchedAt: now - 2 * 60_000,
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            makeQuotaBucket("5h", 12, new Date(now + 2 * 60 * 60_000).toISOString()),
+            makeQuotaBucket("weekly", 4, new Date(now + 3 * 24 * 60 * 60_000).toISOString()),
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [
+            makeQuotaBucket("5h", 35, null),
+            makeQuotaBucket("weekly", 8, new Date(now + 5 * 24 * 60 * 60_000).toISOString()),
+          ],
+        },
+      ],
+    },
+    ...over,
+  };
+}
+
+function makeStatsTurns(): TurnStatRecord[] {
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  return [
+    {
+      ts: now - 20 * dayMs,
+      sessionId: "s-old",
+      modelId: "claude-opus-5-5",
+      effort: "high",
+      inputTokens: 4000,
+      outputTokens: 1000,
+      cachedReadTokens: 1500,
+      cachedWriteTokens: 0,
+      thoughtTokens: 500,
+      totalTokens: 5500,
+    },
+    {
+      ts: now - 2 * dayMs,
+      sessionId: "s-1",
+      modelId: "gemini-2.5-pro",
+      effort: "medium",
+      inputTokens: 1200,
+      outputTokens: 400,
+      cachedReadTokens: 600,
+      cachedWriteTokens: 100,
+      thoughtTokens: 200,
+      totalTokens: 1800,
+    },
+    {
+      ts: now - 1 * dayMs,
+      sessionId: "s-1",
+      modelId: "gemini-2.5-pro",
+      effort: "high",
+      inputTokens: 2000,
+      outputTokens: 800,
+      cachedReadTokens: 900,
+      cachedWriteTokens: 0,
+      thoughtTokens: 300,
+      totalTokens: 3100,
+    },
+    {
+      ts: now,
+      sessionId: "s-2",
+      modelId: "gemini-2.5-pro",
+      effort: "high",
+      inputTokens: 1000,
+      outputTokens: 500,
+      cachedReadTokens: 400,
+      cachedWriteTokens: 0,
+      thoughtTokens: 100,
+      totalTokens: 1600,
+    },
+  ];
+}
+
+function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalProps {
+  const defaultConfig: LocalConfig = {
+    quotaEnabled: true,
+    stickyHeader: true,
+  };
+  return {
+    initialTab: "status",
+    session: settingsSession(),
+    workspaceRoot: "/workspace/supergravity",
+    appVersion: "0.1.0",
+    agyVersion: "1.5.25",
+    localConfig: defaultConfig,
+    launchAutoCompact: null,
+    quotaState: makeQuotaState(),
+    statsTurns: makeStatsTurns(),
+    columns: 100,
+    onToggleQuota: vi.fn(),
+    onRefreshQuota: vi.fn(),
+    onChangeDefaultEffort: vi.fn(),
+    onChangeStickyHeader: vi.fn(),
+    onChangeAutoCompactOverride: vi.fn(),
+    onClose: vi.fn(),
+    ...overrides,
+  };
+}
+
+const flushEsc = () => new Promise((resolve) => setTimeout(resolve, 35));
+
+describe("<SettingsModal />", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders tab bar and switches across all 4 tabs with ←/→ and closes on Esc", async () => {
+    const props = makeProps({ initialTab: "status" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const initialFrame = instance.lastFrame() ?? "";
+    expect(initialFrame).toContain("Status");
+    expect(initialFrame).toContain("Config");
+    expect(initialFrame).toContain("Usage");
+    expect(initialFrame).toContain("Stats");
+    expect(initialFrame).toContain("sess-1234");
+
+    // Status -> Config
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Quota polling");
+
+    // Config -> Usage
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Gemini Models");
+
+    // Usage -> Stats
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Favorite");
+
+    // Stats -> Usage -> Config -> Status with Left arrow
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Gemini Models");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Quota polling");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[D");
+    });
+    expect(instance.lastFrame() ?? "").toContain("sess-1234");
+
+    // Esc closes modal
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: { quotaEnabled: true, stickyHeader: true, autoCompactOverride: "600K" },
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const allFrame = instance.lastFrame() ?? "";
+    expect(allFrame).toContain("Quota polling");
+    expect(allFrame).toContain("Default effort");
+    expect(allFrame).toContain("Session header");
+    expect(allFrame).toContain("Auto-compact threshold");
+    expect(allFrame).toContain("Applies on next launch");
+
+    // Once the launch-time value equals the saved one, the note disappears.
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SettingsModal, {
+          ...props,
+          launchAutoCompact: parseAutoCompactOverride("600K"),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("Applies on next launch");
+
+    // Typing narrows list
+    await act(async () => {
+      instance.stdin.write("header");
+    });
+    const filteredFrame = instance.lastFrame() ?? "";
+    expect(filteredFrame).toContain("Session header");
+    expect(filteredFrame).not.toContain("Quota polling");
+    expect(filteredFrame).not.toContain("Default effort");
+    expect(filteredFrame).not.toContain("Auto-compact threshold");
+
+    // First Esc clears non-empty search without closing modal
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(props.onClose).not.toHaveBeenCalled();
+    const clearedFrame = instance.lastFrame() ?? "";
+    expect(clearedFrame).toContain("Quota polling");
+    expect(clearedFrame).toContain("Session header");
+
+    // '/' focuses search and typing filters too; Backspace trims search
+    await act(async () => {
+      instance.stdin.write("/compact");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
+    expect(instance.lastFrame() ?? "").not.toContain("Quota polling");
+
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // Second Esc with empty search closes modal
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles Quota polling, cycles Default effort, and toggles Session header on Config tab", async () => {
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: {
+        quotaEnabled: true,
+        stickyHeader: true,
+        defaultEffort: "low",
+      },
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("pinned");
+
+    // 1. Toggle Quota polling (index 0)
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onToggleQuota).toHaveBeenCalledWith(false);
+
+    // 2. Move down to Default effort (index 1) and press Enter -> cycles low -> medium
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onChangeDefaultEffort).toHaveBeenCalledWith("medium");
+
+    // 3. Move down to Session header (index 2) and toggle -> stickyHeader false
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write(" ");
+    });
+    expect(props.onChangeStickyHeader).toHaveBeenCalledWith(false);
+
+    // Rerender with stickyHeader: false shows "scroll with chat"
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SettingsModal, {
+          ...props,
+          localConfig: { quotaEnabled: false, stickyHeader: false },
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("scroll with chat");
+  });
+
+  it("edits Auto-compact threshold inline, validates input, rejects invalid values, and clears on empty or 'default'", async () => {
+    const onChangeAutoCompactOverride = vi.fn();
+    const onClose = vi.fn();
+    const props = makeProps({
+      initialTab: "config",
+      localConfig: { quotaEnabled: true, stickyHeader: true },
+      onChangeAutoCompactOverride,
+      onClose,
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    // Move down 3 times to Auto-compact threshold
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    // Open inline editor
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
+
+    // Invalid value "off" shows inline validation error and does NOT call callback
+    await act(async () => {
+      instance.stdin.write("off");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeAutoCompactOverride).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
+
+    // Clear "off" with 3 backspaces, try "150%" -> still invalid
+    await act(async () => {
+      instance.stdin.write("\x7f\x7f\x7f");
+    });
+    await act(async () => {
+      instance.stdin.write("150%");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeAutoCompactOverride).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
+
+    // Backspace "150%" (4 chars), enter valid "600K" -> saves "600K" and closes editor
+    await act(async () => {
+      instance.stdin.write("\x7f\x7f\x7f\x7f");
+    });
+    await act(async () => {
+      instance.stdin.write("600K");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith("600K");
+
+    // Rerender with empty override, open editor and submit "" -> undefined
+    onChangeAutoCompactOverride.mockClear();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith(undefined);
+
+    // Open editor again and type "default" -> undefined
+    onChangeAutoCompactOverride.mockClear();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("default");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith(undefined);
+
+    // Open editor and press Esc -> cancels editor without closing modal
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("500K");
+    });
+    // Left/Right arrows do NOT switch tabs while editing Auto-compact threshold
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold:");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChangeAutoCompactOverride).toHaveBeenCalledTimes(1); // still from "default" above
+  });
+
+  it("renders Usage tab with Gemini & Claude/GPT % used, session tokens, auto-compact %, and refreshes on r", async () => {
+    const props = makeProps({
+      initialTab: "usage",
+      localConfig: {
+        quotaEnabled: true,
+        stickyHeader: true,
+        autoCompactOverride: "600K",
+      },
+      launchAutoCompact: parseAutoCompactOverride("600K"),
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Gemini Models");
+    expect(frame).toMatch(/█+░+\s+12% used/);
+    expect(frame).toMatch(/█+░+\s+35% used · not started/);
+    expect(frame).toContain("12% used");
+    expect(frame).toContain("4% used");
+    expect(frame).toContain("Claude and GPT models");
+    expect(frame).toContain("35% used");
+    expect(frame).toContain("not started");
+    expect(frame).toContain("2.5k in");
+    expect(frame).toContain("500 out");
+    expect(frame).toContain("50% of auto-compact (600K)");
+
+    await act(async () => {
+      instance.stdin.write("r");
+    });
+    expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders Stats tab with heatmap, favorite model, totals, streaks, breakdown, per-model tokens/day, and cycles ranges on t", async () => {
+    const props = makeProps({ initialTab: "stats" });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const allFrame = instance.lastFrame() ?? "";
+    expect(allFrame).toContain("All time");
+    expect(allFrame).toMatch(/[·░▒▓█]/);
+    expect(allFrame).toContain("gemini-2.5-pro");
+    expect(allFrame).toContain("claude-opus-5-5");
+    expect(allFrame).toContain("12k"); // total tokens: 5500 + 1800 + 3100 + 1600 = 12,000
+    expect(allFrame).toContain("Sessions: 3");
+    expect(allFrame).toContain("Active days: 4");
+    expect(allFrame).toContain("3d"); // streak 3d
+    expect(allFrame).toContain("8.2k in");
+    expect(allFrame).toContain("2.7k out");
+    expect(allFrame).toContain("3.5k cached");
+    expect(allFrame).toContain("1.1k thought");
+    expect(allFrame).toMatch(/\/day|\/d/);
+
+    // Press 't' -> 7d (excludes 20-day-old claude turn)
+    await act(async () => {
+      instance.stdin.write("t");
+    });
+    const frame7d = instance.lastFrame() ?? "";
+    expect(frame7d).toContain("7d");
+    expect(frame7d).toContain("6.5k");
+    expect(frame7d).not.toContain("claude-opus-5-5");
+
+    // Press 't' -> 30d (includes 20-day-old claude turn again)
+    await act(async () => {
+      instance.stdin.write("t");
+    });
+    const frame30d = instance.lastFrame() ?? "";
+    expect(frame30d).toContain("30d");
+    expect(frame30d).toContain("claude-opus-5-5");
+
+    // Press 't' -> All time
+    await act(async () => {
+      instance.stdin.write("t");
+    });
+    expect(instance.lastFrame() ?? "").toContain("All time");
+  });
+
+  it("fits cleanly within tight maxHeightRows (16, 10, 6, 4, 2, 1) across all 4 tabs", async () => {
+    const tabs: SettingsTab[] = ["status", "config", "usage", "stats"];
+    for (const tab of tabs) {
+      for (const budget of [16, 10, 6, 4, 2, 1]) {
+        const props = makeProps({
+          initialTab: tab,
+          maxHeightRows: budget,
+          columns: 80,
+        });
+        let inst!: ReturnType<typeof render>;
+        await act(async () => {
+          inst = render(React.createElement(SettingsModal, props), { columns: 80 });
+        });
+        const frame = inst.lastFrame() ?? "";
+        const lines = frame.split("\n");
+        expect(lines.length).toBeLessThanOrEqual(budget);
+        await act(async () => {
+          inst.unmount();
+        });
+      }
+    }
+  });
+
+});
