@@ -146,8 +146,8 @@ export function SessionsOverlay({
       newSessionDefaults,
       onError,
     ).catch((error) => {
-        onError(`Failed to create session: ${errorMessage(error)}`);
-      });
+      onError(`Failed to create session: ${errorMessage(error)}`);
+    });
   }, [client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
 
   const agentsDraft = useAgentsDraft({

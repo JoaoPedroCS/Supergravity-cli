@@ -1067,6 +1067,31 @@ describe("SessionSwitcher", () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it("ignores SGR mouse reports instead of typing them into the draft", async () => {
+      const onSubmitPrompt = vi.fn();
+      const onSelectSession = vi.fn();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, { onSubmitPrompt, onSelectSession }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("[<64;10;5M");
+      });
+      await act(async () => {
+        instance.stdin.write("[<64;10;5M\u001b[<65;10;5M");
+      });
+      expect(instance.lastFrame() ?? "").toContain(
+        "Type a prompt and press Enter",
+      );
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSubmitPrompt).not.toHaveBeenCalled();
+      expect(onSelectSession).toHaveBeenCalledTimes(1);
+    });
+
     it("shows the hint below the row", async () => {
       let instance!: ReturnType<typeof render>;
       await act(async () => {

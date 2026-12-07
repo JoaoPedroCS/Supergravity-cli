@@ -16,6 +16,7 @@ import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { formatQuotaSummaryLine } from "./quota-format.js";
 import { SessionLabel } from "./SessionLabel.js";
+import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
 
 export interface SessionSwitcherProps {
@@ -312,7 +313,16 @@ export function SessionSwitcher({
       return;
     }
 
-    if (!key.ctrl && !key.meta && !key.tab && !key.escape) {
+    // Ink strips the leading ESC from unresolved sequences, so mouse reports
+    // (one or several per chunk) must be dropped here, not typed into the draft.
+    if (
+      !key.ctrl &&
+      !key.meta &&
+      !key.tab &&
+      !key.escape &&
+      !input.includes("\u001b") &&
+      !isSgrMouseSequence(input)
+    ) {
       const text = input.replace(CONTROL_CHARS, "");
       if (text.length > 0) {
         clearConfirm();
