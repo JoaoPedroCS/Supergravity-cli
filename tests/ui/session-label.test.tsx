@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 process.env.FORCE_COLOR = "1";
 const { cleanup, render } = await import("ink-testing-library");
-const { Text } = await import("ink");
+const { Box, Text } = await import("ink");
 const { SessionLabel } = await import("../../src/ui/SessionLabel.js");
 const { Header } = await import("../../src/ui/Header.js");
 
@@ -44,12 +44,14 @@ describe("SessionLabel", () => {
   });
 
   it("renders plain text for invalid or missing color", async () => {
-    expect(
-      (await frameOf(<SessionLabel text="Fix auth" color="nope" />)).trim(),
-    ).toBe("Fix auth");
-    expect(
-      (await frameOf(<SessionLabel text="Fix auth" />)).trim(),
-    ).toBe("Fix auth");
+    for (const el of [
+      <SessionLabel text="Fix auth" color="nope" />,
+      <SessionLabel text="Fix auth" />,
+    ]) {
+      const frame = await frameOf(el);
+      expect(frame).toBe("Fix auth");
+      expect(frame).not.toContain("\u001b[4");
+    }
   });
 
   it("Header compact stays on one title line with a magenta pill and no dot", async () => {
@@ -72,10 +74,17 @@ describe("SessionLabel", () => {
       contextUsage: null,
     } as never;
     const inst = await frameOf(
-      <Header session={session} accentColor="magenta" showMascot={false} compact />,
+      <Box width={40}>
+        <Header session={session} accentColor="magenta" showMascot={false} compact />
+      </Box>,
     );
     expect(inst).toContain("\u001b[45m");
     expect(inst).not.toContain("●");
-    expect(inst.split("\n").filter((l) => l.includes("Supergravity")).length).toBe(1);
+    const lines = inst.split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toContain("Supergravity");
+    expect(lines[1]).toContain("Pill Title");
+    expect(lines[1]).toContain("Idle");
+    expect(lines[2]).toContain("Model:");
   });
 });
