@@ -74,8 +74,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   3. `session/load` runs for every session that is open and not closed, with its `additionalDirectories` when advertised.
   - A load failure marks only that session `error`.
 - **Terminal:**
-  - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse on unless `--no-mouse` is given.
-  - Every exit path restores the terminal: normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
+  - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse (clicks, wheel, and button-event drag `?1002h`) on unless `--no-mouse` is given.
+  - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
 - **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s.
 - **Ctrl+C:**
   - The 1st press clears a non-empty input, images included. Clearing doesn't count toward exiting.
@@ -104,13 +104,14 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Resize is debounced 50 ms, then the screen is cleared and redrawn.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript.
-  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header is 7 rows (8 with an error line) with the `normal` model tile; `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
+  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
-  - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />`.
-  - User messages get a `▌` accent bar in the model color and a subtle background tint (no tint under `NO_COLOR`).
+  - Dragging across the chat viewport highlights text and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
+  - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />` with a braille spinner (`⠋`–`⠏`), falling back to `· Thinking…` when inactive or static.
+  - User messages are right-aligned inside a bounded rounded bubble (up to 80% of the viewport width, clamped on narrow terminals) using the model or session accent border color.
 - **Chat detail:** `chatDetail` is toggled by `/focus` or `/config`.
-  - `focused`: collapses thoughts to one `✻ Thinking…` line and draws one-line tool pills.
+  - `focused`: hides completed thoughts, shows `<ThinkingIndicator />` while streaming, and draws one-line tool pills.
   - `detailed` (default): also shows the raw command and the first 3 output lines.
 - **Links:** Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. Control characters are stripped from URLs, and `file://` paths are shown relative to the workspace.
 - **Theme (`theme.ts`):**
@@ -133,14 +134,14 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Animation:** one shared, auto-stopping `AnimationClock` drives every animation. Animations are static under `NO_COLOR` and without a TTY.
 
 ### Status line and mode bar
-- **Left:** a rotating hint (including `/compact`) or a transient notice.
-- **Right:** `Ctx: N%`, `⇄ remote` while remote control is active, and the quota ring.
-  - Narrow terminals drop `⇄ remote` before the quota.
+- **Left:** a transient notice, or `Esc to interrupt` while a turn is running.
+- **Right:** `⇄ remote` while remote control is active, the quota ring, `Ctx: <used> / <window>` in compact token units (or `Ctx: —` when null), and `? for shortcuts`.
+  - Narrow terminals shorten `? for shortcuts` to `?`, then drop `⇄ remote` before the quota.
 - **`Ctx:` measures against `min(model window, auto-compact window)`:**
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
-  - The status line, `/context`, `/usage` and `/compact` feedback all share this calculation. It can read above 100%.
-- **Mode bar:** `<ModeBar />` sits under the prompt.
+  - The status line, `/context`, `/usage` and `/compact` feedback all share this calculation, and severity colors still trigger at ≥80% / ≥95% of the auto-compact window.
+- **Mode bar:** `<ModeBar />` sits under the prompt with agy-aligned labels and colors (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)` when width permits, and `· effort: <level>` shimmer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
   - It is hidden while an overlay is open, so bottom chrome is 5 rows, or 4 with an overlay.
 
@@ -158,20 +159,24 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Input
 - **Editing:**
-  - The prompt takes text, `/` commands, `@` mentions and images.
+  - The prompt defaults to the placeholder `"/commands to see available commands"` and takes text, `/` commands, `@` mentions and images.
+  - Pressing `?` on an empty input (with no images) opens `/help` without inserting `?`.
   - `\`+Enter or Alt+Enter adds a line break.
+  - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt.
+  - Readline & selection shortcuts: `Ctrl+A`/`Ctrl+E` (line start/end), `Ctrl+U`/`Ctrl+K` (kill to line start/end), `Ctrl+W`/`Alt+Backspace`/`Ctrl+Backspace` (delete previous word), `Ctrl+Left`/`Ctrl+Right` and `Alt+B`/`Alt+F` (word jump), `Shift+Arrow` selection (`Ctrl+Shift+Left/Right` by word, replace on typing/Backspace/Delete, `Ctrl+Shift+C` copy, `Esc` clear).
   - Pastes use bracketed paste, with newlines normalized.
   - Forward Delete deletes at the cursor.
-  - ← on an empty input opens the Agents view.
+  - ← on an empty input (with no selection) opens the Agents view.
 - **`@` mentions:**
   - `@` opens the fuzzy `<PromptDropdown />` over workspace files and folders. It respects `.gitignore` and skips `.git/` and `node_modules/`.
   - `Tab` or `Enter` inserts `@rel/path ` (folders get `@rel/dir/` so you can drill in). Paths with spaces are quoted.
   - `Esc` dismisses it.
 - **Running turns:**
-  - Esc cancels the running turn.
+  - `Esc` (after dismissing any open dropdown) or `Ctrl+X` interrupts the running turn via `session/cancel`, preserves the draft, shows `"Interrupting…"`, and cancels any pending force-send.
+  - `Ctrl+Enter` cancels the running turn and force-sends the current draft (or queued head on empty input) as soon as cancellation settles, without overlapping turns.
   - Enter during a turn queues the prompt for that session. Local slash commands still run at once.
 - **Prompt queue:** in memory only.
-  - Queued prompts are pinned above the prompt (`⏳ N queued`, up to 3 shown).
+  - Queued prompts are pinned above the prompt (`⏳ N queued · ↑ edit · Ctrl+Enter send now · Esc interrupt`, up to 3 shown).
   - They are sent verbatim, one per turn, when that session's turn ends `done`/`idle`. Each session drains on its own, in the background too.
   - An interrupted or errored turn, or a failed send, pauses the queue (`⏸ … paused`). A failed prompt goes back to the front.
   - Enter on an empty prompt resumes the queue. `↑` on an empty prompt pulls the newest queued prompt back into the input.
@@ -181,18 +186,19 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Slash commands
 - **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x".
-  - `/usage`, `/quota`, `/config`, `/help`, `/resume`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
+  - `/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
 - **Slash menu:**
-  - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**. Every advertised command is shown.
+  - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**. Every advertised command is shown (except hidden local aliases like `/mode`).
   - At most 8 rows, with fixed columns.
-  - Enter runs a no-argument command and inserts `/cmd ` for one with arguments. Tab completes.
+  - Highlighted suggestion selection takes precedence on `Enter` and `Tab`: `Enter` opens a picker, runs a no-argument command, or inserts `/cmd ` for one with arguments; `Tab` completes the highlighted item.
 - **Local commands:**
-  - `/clear`, `/new`: a new session with the current new-session defaults.
-  - `/model`, `/effort` (`/thought`), `/mode` (`/permissions`), `/color [name]`: pickers (see below).
+  - `/clear`: resets the current session in place with a fresh underlying session (carrying over `cwd`, model, effort, permission mode, and local title/color/extra directories), then closes and removes the old session without deleting disk history (or starts a fresh session when sessionless).
+  - `/new`: starts a new session alongside current ones with the current new-session defaults.
+  - `/model`, `/effort` (`/thought`), `/permissions-mode` (aliases `/permissions`, hidden `/mode`), `/color [name]`: pickers (see below).
   - `/plan`: with no args, it switches to ACP `plan` mode. With args, it forwards `/plan <task>` to agy.
   - `/usage`, `/quota [refresh|on|off]`, `/config`: the settings modal.
   - `/context`: the context panel.
-  - `/help`.
+  - `/help`, `/commands`: lists commands and keyboard shortcuts.
   - `/focus`: toggles chat detail.
   - `/rename <name>`: a local title.
   - `/resume [text]`: the resume picker.
@@ -224,7 +230,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `Enter` applies to this session. `s` also saves `defaultEffort`, which is applied at startup when the model supports it.
   - With 5 or more recorded turns on the same base model at both the selected level and the default level, it shows `≈N× vs <default> · your last K turns`.
   - For fixed-effort models (Orchestrator), it points to `/model`.
-- **`/mode`, `/color`:** `<ConfigPicker />`.
+- **`/permissions-mode` (aliases `/permissions`, `/mode`), `/color`:** `<ConfigPicker />`.
 - **Permission modal:**
   - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
   - Esc, or closing the session, answers `cancelled`.
@@ -257,17 +263,17 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   | `interrupted` | Interrupted |
   | `error` | Error |
 - **Names:**
-  - The title comes from agy, else the first ~40 characters of the first prompt, else a dim "New session". UUIDs are never shown.
+  - The title comes from agy, else the first ~40 characters of the first prompt, else a dim "Current chat". UUIDs are never shown.
   - `/rename` and `/color` are stored only in `sessions.json`.
 - **Agents view (`←`):**
-  - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) showing the `normal` model tile, workspace, agy version and plan tier, session counts, and the existing `% used` quota line (never starts a probe).
-  - Open sessions are grouped as Needs input, Working and Idle, under group headings. The cursor starts on the first item.
-  - It has a "+ New Session" row. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
+  - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (falling back to the default new-session preview when `+ New session` is focused or no sessions are open).
+  - Open sessions are grouped as Needs input, Working and Idle, under group headings. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
+  - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
+  - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · <ring> Session X% · <ring> Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**
-  - The `New sessions use: <label>` row opens a model and effort picker. Its defaults live in memory only.
-  - New sessions apply them via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
+  - New sessions apply the configured defaults via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
 - **Closing sessions:**
   - The 1st Ctrl+X sends `session/cancel`.
   - A 2nd press within 2 s sends `session/close` and removes the session. It stays findable via `/resume`.
@@ -281,7 +287,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Pills show agy's summary, workspace-relative paths and `exit N` on failure. A tool with no known kind gets no glyph.
 - **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
 - **Activity dock:** pinned above the prompt.
-  - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) and a subagent strip.
+  - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) styled with a left accent bar, progress header (`n/m steps`), and an animated braille spinner (`THINKING_GLYPHS`) on `in_progress` steps, plus a subagent strip.
   - Non-swarm subagents show while running (`◇ <role> · working`). `/swarm` calls render as a checklist section (`swarm <done>/<total> done`) that keeps finished (`✓ <role> · done`) and failed (`✗ <role> · failed`) agents visible alongside working ones.
   - When the turn ends, the checklist is frozen into the transcript. The `update_steps` pill is hidden when its steps parse.
   - Long lists and narrow terminals truncate lines and collapse into bounded overflow markers.
@@ -291,7 +297,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Images
 - **Attaching:**
-  - Ctrl+V reads a PNG via `wl-paste`, or `xclip` on X11. An empty bracketed paste counts as Ctrl+V.
+  - `Ctrl+V` reads clipboard content (`readClipboardContent`): attaches a PNG via `wl-paste` or `xclip` when present, falling back to UTF-8 text paste. An empty bracketed paste reads a clipboard image.
   - A paste that is a single path to a `.png`, `.jpg`, `.jpeg` or `.webp` file is attached.
     - The path can be absolute, or start with `~/`, `./`, `../` or `file://`. It can be quoted or escaped.
     - A bare `a.png` stays text, and multi-file drops are not split.
