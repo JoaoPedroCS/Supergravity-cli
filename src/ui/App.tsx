@@ -39,6 +39,7 @@ import { ModeBar } from "./ModeBar.js";
 import { PermissionModal } from "./PermissionModal.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import type { SessionPreviewInfo } from "./SessionSwitcher.js";
 import {
   formatCompactFeedback,
   isAdvertisedCommand,
@@ -203,6 +204,30 @@ export function App({
   const { columns, rows } = useWindowSize();
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const [agentsPreviewTheme, setAgentsPreviewTheme] = useState<{
+    modelId: string;
+    effort?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (overlay?.kind !== "sessions") {
+      setAgentsPreviewTheme(null);
+    }
+  }, [overlay?.kind]);
+  const handleHoveredPreviewChange = useCallback(
+    (preview: SessionPreviewInfo) => {
+      setAgentsPreviewTheme((prev) =>
+        prev &&
+        prev.modelId === preview.modelId &&
+        prev.effort === preview.effort
+          ? prev
+          : {
+              modelId: preview.modelId,
+              ...(preview.effort !== undefined ? { effort: preview.effort } : {}),
+            },
+      );
+    },
+    [],
+  );
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -681,6 +706,7 @@ export function App({
     onConfirmInit: sendInitPrompt,
     onSessionlessSlash: (slash: ParsedSlashCommand) =>
       dispatchSessionlessSlash(buildSlashContext(null), slash),
+    onHoveredPreviewChange: handleHoveredPreviewChange,
   };
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
@@ -711,11 +737,16 @@ export function App({
   );
 
   if (overlay?.kind === "sessions") {
+    const previewModelId =
+      agentsPreviewTheme?.modelId ??
+      activeSession?.modelId ??
+      newSessionDefaults.defaults?.modelId ??
+      "";
+    const previewEffort = agentsPreviewTheme
+      ? agentsPreviewTheme.effort
+      : (activeSession?.thoughtLevel ?? newSessionDefaults.defaults?.effort);
     return (
-      <ThemeProvider
-        modelId={activeSession?.modelId ?? ""}
-        effort={activeSession?.thoughtLevel}
-      >
+      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
         <Box flexDirection="column" width={columns} height={rows}>
           {bannerError ? <ErrorBanner message={bannerError} /> : null}
           {renderOverlay(overlay)}

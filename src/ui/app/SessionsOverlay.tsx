@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -14,7 +15,11 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
-import { SessionSwitcher } from "../SessionSwitcher.js";
+import { resolveValidSessionColor } from "../session-colors.js";
+import {
+  SessionSwitcher,
+  type SessionPreviewInfo,
+} from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
@@ -49,6 +54,8 @@ export interface SessionsOverlayProps {
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string) => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  /** Called when the hovered session preview changes in the Agents view. */
+  onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
 }
 
 /**
@@ -77,6 +84,7 @@ export function SessionsOverlay({
   onError,
   onRestorePrompt,
   onSessionlessSlash,
+  onHoveredPreviewChange,
 }: SessionsOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -195,6 +203,70 @@ export function SessionsOverlay({
     ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
     : null;
 
+  const sessionPreviews = useMemo<
+    Readonly<Record<string, SessionPreviewInfo>>
+  >(() => {
+    const map: Record<string, SessionPreviewInfo> = {};
+    for (const badge of badges) {
+      const sess = store.getSession(badge.sessionId);
+      if (!sess) continue;
+      const modelName = sess.availableModels.find(
+        (m) => m.modelId === sess.modelId,
+      )?.name;
+      const modeName = sess.availableModes.find(
+        (m) => m.id === sess.modeId,
+      )?.name;
+      const accentColor = resolveValidSessionColor(
+        localMeta[sess.sessionId]?.color,
+      );
+      map[sess.sessionId] = {
+        modelId: sess.modelId,
+        ...(modelName ? { modelName } : {}),
+        ...(sess.thoughtLevel ? { effort: sess.thoughtLevel } : {}),
+        modeId: sess.modeId,
+        ...(modeName ? { modeName } : {}),
+        cwd: sess.cwd,
+        ...(accentColor ? { accentColor } : {}),
+      };
+    }
+    return map;
+  }, [badges, store, localMeta]);
+
+  const fallbackSession = templateSource ?? store.listSessions()[0] ?? null;
+  const defaultModelId =
+    newSessionDefaults?.modelId ??
+    modelId ??
+    fallbackSession?.modelId ??
+    "";
+  const defaultModelName = (template ?? fallbackSession)?.availableModels.find(
+    (m) => m.modelId === defaultModelId,
+  )?.name;
+  const defaultEffort =
+    newSessionDefaults?.effort ?? effort ?? fallbackSession?.thoughtLevel;
+  const defaultModeId = fallbackSession?.modeId ?? "default";
+  const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
+    (m) => m.id === defaultModeId,
+  )?.name;
+
+  const defaultSessionPreview = useMemo<SessionPreviewInfo>(
+    () => ({
+      modelId: defaultModelId,
+      ...(defaultModelName ? { modelName: defaultModelName } : {}),
+      ...(defaultEffort ? { effort: defaultEffort } : {}),
+      modeId: defaultModeId,
+      ...(defaultModeName ? { modeName: defaultModeName } : {}),
+      cwd: workspaceRoot,
+    }),
+    [
+      defaultModelId,
+      defaultModelName,
+      defaultEffort,
+      defaultModeId,
+      defaultModeName,
+      workspaceRoot,
+    ],
+  );
+
   const handleResumeSession = useCallback(
     (sessionId: string, cwd: string) => {
       onClose();
@@ -296,6 +368,9 @@ export function SessionsOverlay({
       onCloseSession={handleCloseSession}
       initialSelectedKey={lastSelectedKeyRef.current}
       onSelectedKeyChange={handleSelectedKeyChange}
+      sessionPreviews={sessionPreviews}
+      defaultSessionPreview={defaultSessionPreview}
+      {...(onHoveredPreviewChange ? { onHoveredPreviewChange } : {})}
       onClose={onClose}
     />
   );

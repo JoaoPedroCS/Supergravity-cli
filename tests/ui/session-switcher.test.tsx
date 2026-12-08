@@ -8,6 +8,7 @@ import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-dr
 import {
   AGENTS_HEADER_ROWS,
   SessionSwitcher,
+  type SessionPreviewInfo,
   formatAgentsSessionCounts,
   groupAgentBadges,
 } from "../../src/ui/SessionSwitcher.js";
@@ -446,7 +447,7 @@ describe("SessionSwitcher", () => {
     expect(instance.lastFrame() ?? "").toContain("› + New Session");
   });
 
-  it("windows 10 sessions at 12 rows keeping selection, footer and height in bounds", async () => {
+  it("windows 10 sessions at 14 rows keeping selection, footer and height in bounds", async () => {
     const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
       sessionId: `s-${i}`,
       title: `Session number ${i}`,
@@ -465,7 +466,7 @@ describe("SessionSwitcher", () => {
           badges: many,
           activeSessionId: "s-0",
           columns: 100,
-          rows: 12,
+          rows: 14,
           onSelectSession: vi.fn(),
           onNewSession: vi.fn(),
           onCancelSession: vi.fn(),
@@ -482,7 +483,7 @@ describe("SessionSwitcher", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("› Session number 9");
     expect(frame).toContain("↑/↓ navigate");
-    expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+    expect(frame.split("\n").length).toBeLessThanOrEqual(14);
   });
 
   describe("prompt row", () => {
@@ -577,7 +578,7 @@ describe("SessionSwitcher", () => {
         instance.stdin.write("[<64;10;5M\u001b[<65;10;5M");
       });
       expect(instance.lastFrame() ?? "").toContain(
-        "Type a prompt and press Enter",
+        "New chat with agy default… · /commands to see available commands",
       );
       await act(async () => {
         instance.stdin.write("\r");
@@ -586,13 +587,13 @@ describe("SessionSwitcher", () => {
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
 
-    it("keeps the prompt row and footer visible at 12 rows with 6 sessions", async () => {
+    it("keeps the prompt row and footer visible at 15 rows with 6 sessions", async () => {
       let instance!: ReturnType<typeof render>;
       await act(async () => {
         instance = render(
           React.createElement(Harness, {
             onSubmitPrompt: vi.fn(),
-            rows: 12,
+            rows: 15,
             badges: makeBadges(),
             hint: "Slash commands run inside a session",
             initial: "/m",
@@ -600,7 +601,7 @@ describe("SessionSwitcher", () => {
         );
       });
       const lines = (instance.lastFrame() ?? "").split("\n");
-      expect(lines.length).toBeLessThanOrEqual(12);
+      expect(lines.length).toBeLessThanOrEqual(15);
       const frame = lines.join("\n");
       expect(frame).toContain("› /m");
       expect(frame).toContain("Slash commands run inside a session");
@@ -765,7 +766,8 @@ describe("SessionSwitcher", () => {
       expect(frame).toContain("Ne");
       expect(frame).toContain("Supergravity");
       expect(frame).toContain("Agents");
-      expect(frame).toContain("/home/dev/project");
+      expect(frame).toContain("Supergravity · Agents · project");
+      expect(frame).not.toContain("/home/dev/");
       expect(frame).toContain("1.5.22");
       expect(frame).toContain("Google AI Pro");
       expect(frame).toContain("3 sessions · 1 working · 1 needs input");
@@ -805,7 +807,7 @@ describe("SessionSwitcher", () => {
       expect(frame).not.toContain("Neon");
       const lines = frame.split("\n");
       expect(lines.length).toBeLessThanOrEqual(20);
-      expect(frame).toContain("Type a prompt");
+      expect(frame).toContain("New chat with");
       expect(frame).toContain("Esc back");
     });
 
@@ -940,6 +942,224 @@ describe("SessionSwitcher", () => {
     });
     expect(onSelectSession).toHaveBeenCalledTimes(1);
     expect(onNewSession).toHaveBeenCalledTimes(1);
+  });
+
+  describe("hover preview header and default-model draft bar", () => {
+    const defaultPreview: SessionPreviewInfo = {
+      modelId: "gemini-4-neon",
+      modelName: "Gemini 4 Neon",
+      effort: "medium",
+      modeId: "accept-edits",
+      modeName: "accept-edits",
+      cwd: "/work/alpha",
+    };
+
+    const sessionPreviews: Record<string, SessionPreviewInfo> = {
+      "s-alpha": {
+        modelId: "gemini-4-neon",
+        modelName: "Gemini 4 Neon",
+        effort: "medium",
+        modeId: "default",
+        modeName: "Default",
+        cwd: "/work/alpha",
+        accentColor: "cyan",
+      },
+      "s-beta": {
+        modelId: "claude-opus-5-5",
+        modelName: "Claude Opus 5.5",
+        effort: "high",
+        modeId: "plan",
+        modeName: "Plan",
+        cwd: "/work/beta",
+        accentColor: "magenta",
+      },
+    };
+
+    const twoBadges: BadgeSummary[] = [
+      {
+        sessionId: "s-alpha",
+        title: "Alpha chat",
+        cwd: "/work/alpha",
+        status: "idle",
+        badge: "Idle",
+        isActive: true,
+      },
+      {
+        sessionId: "s-beta",
+        title: "Beta chat",
+        cwd: "/work/beta",
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+      },
+    ];
+
+    it("Moving selection between sessions dynamically updates the Agents View header (model, effort, mode, folder) and calls onHoveredPreviewChange without mutating activeSessionId", async () => {
+      const onHoveredPreviewChange = vi.fn();
+      const onSelectSession = vi.fn();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: twoBadges,
+            activeSessionId: "s-alpha",
+            sessionPreviews,
+            defaultSessionPreview: defaultPreview,
+            onHoveredPreviewChange,
+            columns: 110,
+            rows: 24,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession,
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const initialFrame = instance.lastFrame() ?? "";
+      expect(initialFrame).toContain("Supergravity · Agents · alpha");
+      expect(initialFrame).toContain("Model: Gemini 4 Neon · Mode: Default · Effort: medium");
+      expect(initialFrame).toContain("Neon");
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-alpha"]);
+
+      // Arrow down to s-beta
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+
+      const nextFrame = instance.lastFrame() ?? "";
+      expect(nextFrame).toContain("Supergravity · Agents · beta");
+      expect(nextFrame).toContain("Model: Claude Opus 5.5 · Mode: Plan · Effort: high");
+      expect(nextFrame).toContain("Opus");
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
+      expect(onSelectSession).not.toHaveBeenCalled();
+    });
+
+    it("Highlighting + New session or rendering with 0 open sessions previews defaultSessionPreview cleanly without throwing", async () => {
+      const onHoveredPreviewChange = vi.fn();
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: twoBadges.slice(0, 1),
+            activeSessionId: "s-alpha",
+            sessionPreviews,
+            defaultSessionPreview: defaultPreview,
+            newSessionDefaults: { label: "agy default", enabled: true },
+            onHoveredPreviewChange,
+            columns: 110,
+            rows: 24,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      // Move down to + New Session
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+
+      const newFrame = instance.lastFrame() ?? "";
+      expect(newFrame).toContain("› + New Session");
+      expect(newFrame).toContain("Model: Gemini 4 Neon · Mode: accept-edits · Effort: medium");
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
+
+      // Move down to New sessions use: (DEFAULTS_KEY)
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
+
+      await act(async () => {
+        instance.unmount();
+      });
+
+      // Render with 0 open sessions
+      onHoveredPreviewChange.mockClear();
+      let emptyInstance!: ReturnType<typeof render>;
+      await act(async () => {
+        emptyInstance = render(
+          React.createElement(SessionSwitcher, {
+            badges: [],
+            activeSessionId: null,
+            defaultSessionPreview: defaultPreview,
+            onHoveredPreviewChange,
+            columns: 110,
+            rows: 24,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const emptyFrame = emptyInstance.lastFrame() ?? "";
+      expect(emptyFrame).toContain("Supergravity · Agents · alpha");
+      expect(emptyFrame).toContain("Model: Gemini 4 Neon · Mode: accept-edits · Effort: medium");
+      expect(emptyFrame).toContain("0 sessions");
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
+    });
+
+    it("Bottom draft bar renders inside a bordered box with default-model placeholder and displays default permission mode + effort below it", async () => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: twoBadges,
+            activeSessionId: "s-alpha",
+            sessionPreviews,
+            defaultSessionPreview: defaultPreview,
+            columns: 110,
+            rows: 24,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      // Arrow down to s-beta (Claude Opus / Plan / high) — draft bar must still show defaultPreview
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+
+      const frame = instance.lastFrame() ?? "";
+      const lines = frame.split("\n");
+      const draftIdx = lines.findIndex((l) =>
+        l.includes("New chat with Gemini 4 Neon… · /commands to see available commands"),
+      );
+      expect(draftIdx).toBeGreaterThan(0);
+      // Rounded border immediately above and below the draft row
+      expect(lines[draftIdx - 1]).toContain("╭");
+      expect(lines[draftIdx + 1]).toContain("╰");
+      // 1-line defaults strip directly below the bordered draft bar
+      const defaultsLine = lines[draftIdx + 2] ?? "";
+      expect(defaultsLine).toContain("▸▸ accept-edits");
+      expect(defaultsLine).toContain("effort: medium");
+    });
   });
 
 });

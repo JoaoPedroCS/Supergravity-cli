@@ -27,6 +27,7 @@ import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { SettingsModal } from "../SettingsModal.js";
 import type { NewSessionDefaults } from "../new-session.js";
+import type { SessionPreviewInfo } from "../SessionSwitcher.js";
 import type { Overlay } from "./overlay.js";
 import { SessionsOverlay } from "./SessionsOverlay.js";
 
@@ -53,6 +54,7 @@ export interface OverlayHandlers {
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
 }
 
 export interface OverlayHostProps {
@@ -136,6 +138,9 @@ export function OverlayHost({
           onRestorePrompt={handlers.onRestorePrompt}
           {...(handlers.onSessionlessSlash
             ? { onSessionlessSlash: handlers.onSessionlessSlash }
+            : {})}
+          {...(handlers.onHoveredPreviewChange
+            ? { onHoveredPreviewChange: handlers.onHoveredPreviewChange }
             : {})}
         />
       );

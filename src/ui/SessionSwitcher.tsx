@@ -6,12 +6,24 @@ import { ModelArt } from "../mascot/ModelArt.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
+import { formatWorkspaceFolderName } from "./Header.js";
+import { formatModeDisplay } from "./ModeBar.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { formatQuotaSummaryLine } from "./quota-format.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
-import { useTheme } from "./theme.js";
+import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
+
+export interface SessionPreviewInfo {
+  modelId: string;
+  modelName?: string;
+  effort?: string;
+  modeId: string;
+  modeName?: string;
+  cwd: string;
+  accentColor?: string;
+}
 
 export interface SessionSwitcherProps {
   badges: BadgeSummary[];
@@ -63,6 +75,12 @@ export interface SessionSwitcherProps {
   initialSelectedKey?: string;
   /** Called whenever the resolved selected key changes. */
   onSelectedKeyChange?: (key: string) => void;
+  /** Per-session metadata for dynamic hover preview in the Agents header. */
+  sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
+  /** Fallback metadata previewed when `+ New Session` or defaults is highlighted or no sessions are open. */
+  defaultSessionPreview?: SessionPreviewInfo;
+  /** Called whenever the hovered session preview changes. */
+  onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
   onClose: () => void;
 }
 
@@ -149,8 +167,8 @@ const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
 
 const REMOVE_CONFIRM_MS = 2000;
 const FOOTER_BLOCK_ROWS = 2;
-const PROMPT_ROW_PLACEHOLDER =
-  "Type a prompt and press Enter to start a new session";
+const DRAFT_BOX_ROWS = 3;
+const DEFAULTS_STRIP_ROWS = 1;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 
 /**
@@ -187,9 +205,12 @@ export function SessionSwitcher({
   onCloseSession,
   initialSelectedKey,
   onSelectedKeyChange,
+  sessionPreviews,
+  defaultSessionPreview,
+  onHoveredPreviewChange,
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
-  const { accent } = useTheme();
+  const currentTheme = useTheme();
   const windowSize = useWindowSize();
   const effectiveColumns = columns ?? windowSize.columns;
   const effectiveRows = rows ?? windowSize.rows;
@@ -243,6 +264,62 @@ export function SessionSwitcher({
   useEffect(() => {
     onSelectedKeyChange?.(resolvedKey);
   }, [resolvedKey, onSelectedKeyChange]);
+
+  const fallbackDefaultPreview = useMemo<SessionPreviewInfo>(
+    () =>
+      defaultSessionPreview ?? {
+        modelId: modelId ?? "",
+        ...(effort !== undefined ? { effort } : {}),
+        modeId: "default",
+        cwd: workspaceRoot ?? "",
+      },
+    [defaultSessionPreview, modelId, effort, workspaceRoot],
+  );
+
+  const hoveredPreview = useMemo<SessionPreviewInfo>(
+    () =>
+      resolvedKey === NEW_KEY || resolvedKey === DEFAULTS_KEY
+        ? fallbackDefaultPreview
+        : (sessionPreviews?.[resolvedKey] ?? fallbackDefaultPreview),
+    [resolvedKey, sessionPreviews, fallbackDefaultPreview],
+  );
+
+  useEffect(() => {
+    onHoveredPreviewChange?.(hoveredPreview);
+  }, [
+    hoveredPreview.modelId,
+    hoveredPreview.modelName,
+    hoveredPreview.effort,
+    hoveredPreview.modeId,
+    hoveredPreview.modeName,
+    hoveredPreview.cwd,
+    hoveredPreview.accentColor,
+    onHoveredPreviewChange,
+  ]);
+
+  const hoveredTheme = useMemo(
+    () =>
+      resolveModelTheme(hoveredPreview.modelId, hoveredPreview.effort, {
+        colorMode: currentTheme.colorMode,
+      }),
+    [hoveredPreview.modelId, hoveredPreview.effort, currentTheme.colorMode],
+  );
+  const defaultTheme = useMemo(
+    () =>
+      resolveModelTheme(
+        fallbackDefaultPreview.modelId,
+        fallbackDefaultPreview.effort,
+        { colorMode: currentTheme.colorMode },
+      ),
+    [
+      fallbackDefaultPreview.modelId,
+      fallbackDefaultPreview.effort,
+      currentTheme.colorMode,
+    ],
+  );
+  const accent = hoveredTheme.accent;
+  const headerTint =
+    resolveValidSessionColor(hoveredPreview.accentColor) ?? accent;
 
   const clearConfirm = useCallback(() => {
     if (confirmTimerRef.current !== null) {
@@ -380,7 +457,8 @@ export function SessionSwitcher({
   }, [groups, pendingRemoveSessionId, hasDefaultsRow]);
 
   const quotaLine = formatQuotaSummaryLine(quotaState);
-  const promptRows = 1 + (draftHint ? 1 : 0);
+  const promptRows =
+    DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
   const listBudget = Math.max(
     1,
     effectiveRows -
@@ -415,6 +493,27 @@ export function SessionSwitcher({
   windowStartRef.current = start;
   const visible = lines.slice(start, start + listBudget);
 
+  const hoveredFolderName = formatWorkspaceFolderName(hoveredPreview.cwd);
+  const hoveredModelLabel =
+    hoveredPreview.modelName ?? (hoveredPreview.modelId || "default");
+  const hoveredModeLabel =
+    hoveredPreview.modeName ?? (hoveredPreview.modeId || "default");
+  const hoveredEffortLabel = hoveredPreview.effort || "default";
+
+  const defaultModelLabel =
+    fallbackDefaultPreview.modelName ??
+    (fallbackDefaultPreview.modelId || "agy default");
+  const defaultDraftPlaceholder = `New chat with ${defaultModelLabel}… · /commands to see available commands`;
+  const defaultModeDisplay = formatModeDisplay(
+    fallbackDefaultPreview.modeId,
+    fallbackDefaultPreview.modeName
+      ? [{ id: fallbackDefaultPreview.modeId, name: fallbackDefaultPreview.modeName }]
+      : [],
+    { customColor: defaultTheme.accent, colorMode: defaultTheme.colorMode },
+  );
+  const defaultEffortLabel =
+    fallbackDefaultPreview.effort?.trim().toLowerCase() || "default";
+
   return (
     <Box
       flexDirection="column"
@@ -430,18 +529,24 @@ export function SessionSwitcher({
         flexShrink={0}
         height={AGENTS_HEADER_ROWS}
         borderStyle="round"
-        borderColor="gray"
+        borderColor={headerTint ?? "gray"}
         paddingX={1}
         gap={2}
       >
         {showTile ? (
-          <ModelArt
-            modelId={modelId}
-            effort={effort}
-            state={mascotState}
-            size="normal"
-            mouseEnabled={mouseEnabled}
-          />
+          <ThemeProvider
+            modelId={hoveredPreview.modelId}
+            effort={hoveredPreview.effort}
+            colorMode={currentTheme.colorMode}
+          >
+            <ModelArt
+              modelId={hoveredPreview.modelId}
+              effort={hoveredPreview.effort}
+              state={mascotState}
+              size="normal"
+              mouseEnabled={mouseEnabled}
+            />
+          </ThemeProvider>
         ) : null}
         <Box flexDirection="column" flexGrow={1} flexShrink={1}>
           <Box
@@ -452,12 +557,12 @@ export function SessionSwitcher({
           >
             <Box flexShrink={1}>
               <Text wrap="truncate">
-                <Text bold color={accent}>
+                <Text bold color={headerTint}>
                   Supergravity
                 </Text>
                 <Text dimColor> · Agents</Text>
-                {workspaceRoot ? (
-                  <Text dimColor>{` · ${workspaceRoot}`}</Text>
+                {hoveredFolderName ? (
+                  <Text dimColor>{` · ${hoveredFolderName}`}</Text>
                 ) : null}
               </Text>
             </Box>
@@ -469,16 +574,31 @@ export function SessionSwitcher({
               </Box>
             ) : null}
           </Box>
-          <Text wrap="truncate">{sessionCountsText}</Text>
-          {quotaLine ? (
-            <Text
-              wrap="truncate"
-              color={quotaLine.color}
-              dimColor={quotaLine.dim}
-            >
-              {quotaLine.text}
-            </Text>
-          ) : null}
+          <Text wrap="truncate">
+            <Text dimColor>Model: </Text>
+            <Text>{hoveredModelLabel}</Text>
+            <Text dimColor> · Mode: </Text>
+            <Text>{hoveredModeLabel}</Text>
+            <Text dimColor> · Effort: </Text>
+            <Text>{hoveredEffortLabel}</Text>
+          </Text>
+          <Box
+            flexDirection="row"
+            justifyContent="space-between"
+            gap={1}
+            flexShrink={0}
+          >
+            <Text wrap="truncate">{sessionCountsText}</Text>
+            {quotaLine ? (
+              <Text
+                wrap="truncate"
+                color={quotaLine.color}
+                dimColor={quotaLine.dim}
+              >
+                {quotaLine.text}
+              </Text>
+            ) : null}
+          </Box>
         </Box>
       </Box>
 
@@ -593,13 +713,19 @@ export function SessionSwitcher({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
-        <Box flexDirection="row" gap={1}>
-          <Text color={accent}>›</Text>
+        <Box
+          flexDirection="row"
+          gap={1}
+          borderStyle="round"
+          borderColor={defaultTheme.accent}
+          paddingX={1}
+        >
+          <Text color={defaultTheme.accent}>›</Text>
           {draft.length > 0 ? (
             <Text wrap="truncate-start">{draft}</Text>
           ) : (
             <Text dimColor wrap="truncate">
-              {PROMPT_ROW_PLACEHOLDER}
+              {defaultDraftPlaceholder}
             </Text>
           )}
         </Box>
@@ -608,6 +734,19 @@ export function SessionSwitcher({
             {draftHint}
           </Text>
         ) : null}
+        <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+          <Text
+            color={defaultModeDisplay.color}
+            dimColor={defaultModeDisplay.dim}
+            bold={!defaultModeDisplay.dim}
+            wrap="truncate"
+          >
+            {`${defaultModeDisplay.prefix} ${defaultModeDisplay.label}`}
+          </Text>
+          <Text dimColor wrap="truncate">
+            {` · effort: ${defaultEffortLabel}`}
+          </Text>
+        </Box>
       </Box>
 
       <Box flexShrink={0} marginTop={1}>

@@ -792,4 +792,94 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(store.getActiveSession()?.sessionId).toBe(sessionId);
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("updates Agents View header to hovered session model/mode/effort while keeping default model in draft bar", async () => {
+    let seq = 0;
+    const { server, store, client, sessionId, instance } = await mountRealApp({
+      onSessionNew: (msg, child) => {
+        seq += 1;
+        const sid = `s-${seq}`;
+        const isSecond = seq === 2;
+        child.respond(msg.id!, {
+          sessionId: sid,
+          modes: {
+            currentModeId: isSecond ? "plan" : "default",
+            availableModes: [
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          models: {
+            currentModelId: isSecond ? "claude-opus-5-5" : "gemini-4-neon",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              name: "Model",
+              type: "select",
+              currentValue: isSecond ? "claude-opus-5-5" : "gemini-4-neon",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+              ],
+            },
+            {
+              id: "thought_level",
+              category: "thought_level",
+              name: "Thought Level",
+              type: "select",
+              currentValue: isSecond ? "high" : "medium",
+              options: [
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+            {
+              id: "mode",
+              category: "mode",
+              name: "Mode",
+              type: "select",
+              currentValue: isSecond ? "plan" : "default",
+              options: [
+                { value: "default", name: "Default" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        });
+      },
+    });
+
+    await client.createSession("/workspace/app");
+    await vi.waitFor(() => {
+      expect(store.listSessions()).toHaveLength(2);
+    });
+    expect(store.getActiveSession()?.sessionId).toBe(sessionId);
+
+    // Open Agents View (s-1 is highlighted first)
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity · Agents");
+      expect(frame).toContain("Model: Gemini 4 Neon · Mode: Default · Effort: medium");
+    });
+
+    // Arrow down to s-2 -> header updates to Claude Opus 5.5 / Plan / high while draft bar keeps default Gemini 4 Neon
+    await writeKeys(instance, ["\u001b[B"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Model: Claude Opus 5.5 · Mode: Plan · Effort: high");
+      expect(frame).toContain("New chat with Gemini 4 Neon");
+      expect(frame).toContain("▸ default");
+      expect(frame).toContain("effort: medium");
+    });
+
+    expect(store.getActiveSession()?.sessionId).toBe(sessionId);
+    expect(server.invariantErrors).toEqual([]);
+  });
 });
