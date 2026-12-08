@@ -8,7 +8,7 @@ import {
 import { shimmerColorAt } from "./EffortShimmer.js";
 import { useTheme } from "./theme.js";
 
-export const THINKING_GLYPHS: readonly string[] = ["✦", "✧", "✶", "✴", "✶", "✧"];
+export const THINKING_GLYPHS: readonly string[] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export interface ThinkingIndicatorProps {
   active: boolean;
@@ -18,7 +18,7 @@ export interface ThinkingIndicatorProps {
 
 /**
  * Render an animated, model-themed thinking indicator while `active` and animations are enabled,
- * or a static dimmed `✻ Thinking…` with zero clock subscriptions otherwise.
+ * or a static dimmed `· Thinking…` with zero clock subscriptions otherwise.
  */
 export function ThinkingIndicator({
   active,
@@ -32,7 +32,7 @@ export function ThinkingIndicator({
   if (!shouldAnimate) {
     return (
       <Text dimColor italic>
-        {`✻ ${label}`}
+        {`· ${label}`}
       </Text>
     );
   }

@@ -6,6 +6,9 @@ import { cleanup, render } from "ink-testing-library";
 import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
 import { ChatStream, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
+import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
+import { AnimationClock } from "../../src/ui/animation-clock.js";
+import { ThemeProvider } from "../../src/ui/theme.js";
 import { SessionStore } from "../../src/store/session-store.js";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -766,7 +769,7 @@ describe("focused / detailed chat view and file icons", () => {
       activeTurn: { ...thoughtEntry, text: "" },
       chatDetail: "focused",
     });
-    expect(out).toContain("✻ Thinking…");
+    expect(out).toContain("· Thinking…");
     expect(out).not.toContain("secret reasoning");
   });
 
@@ -863,5 +866,62 @@ describe("ChatStream user message accent bar", () => {
     expect(joined).toContain("[Image #1]");
     expect(joined).toContain("thirty");
     expect(joined).toContain("columns");
+  });
+});
+
+describe("ThinkingIndicator", () => {
+  const stripAnsi = (s: string): string =>
+    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("uses crisp non-emoji braille spinner glyphs and no emoji characters", () => {
+    expect(THINKING_GLYPHS).toEqual([
+      "⠋",
+      "⠙",
+      "⠹",
+      "⠸",
+      "⠼",
+      "⠴",
+      "⠦",
+      "⠧",
+      "⠇",
+      "⠏",
+    ]);
+    for (const forbidden of ["✴", "✳", "✴️", "✻"]) {
+      expect(THINKING_GLYPHS).not.toContain(forbidden);
+    }
+  });
+
+  it("renders a braille spinner glyph when active and a non-emoji dot fallback when inactive", async () => {
+    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+
+    let activeInst!: ReturnType<typeof render>;
+    await act(async () => {
+      activeInst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ThinkingIndicator active={true} clock={clock} />
+        </ThemeProvider>,
+      );
+    });
+    const activeFrame = stripAnsi(activeInst.lastFrame() ?? "");
+    expect(activeFrame).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
+    expect(activeFrame).not.toMatch(/[✴✳✻]/);
+
+    let inactiveInst!: ReturnType<typeof render>;
+    await act(async () => {
+      inactiveInst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ThinkingIndicator active={false} clock={clock} />
+        </ThemeProvider>,
+      );
+    });
+    const inactiveFrame = stripAnsi(inactiveInst.lastFrame() ?? "");
+    expect(inactiveFrame).toBe("· Thinking…");
+    expect(inactiveFrame).not.toMatch(/[✴✳✻]/);
   });
 });
