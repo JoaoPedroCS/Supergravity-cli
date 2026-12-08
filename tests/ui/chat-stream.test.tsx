@@ -5,7 +5,7 @@ import { assistantEntry } from "../helpers/entries.js";
 import { cleanup, render } from "ink-testing-library";
 import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
-import { ChatStream, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
+import { ChatStream, computeUserBubbleMaxWidth, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
@@ -818,7 +818,116 @@ describe("ChatStream user message accent bar", () => {
     });
   });
 
-  it("shows ▌ on every rendered line of a multi-line paste and wrapped long message at 30 columns without overflow", async () => {
+  it("User messages are right-aligned with a bounded bubble and right-side accent bar", async () => {
+    const userEntry: TranscriptEntry = {
+      id: "u1",
+      role: "user",
+      text: "hello",
+      toolCalls: [],
+      blocks: [],
+    };
+    const replyEntry = assistantEntry({
+      id: "a1",
+      role: "assistant",
+      text: "world",
+      toolCalls: [],
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 60, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries: [userEntry, replyEntry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+          }),
+        ),
+      );
+    });
+
+    const plainLines = stripAnsi(instance.lastFrame() ?? "")
+      .split("\n")
+      .filter((l) => l.trim().length > 0);
+
+    const userLine = plainLines.find((l) => l.includes("hello"));
+    const assistantLine = plainLines.find((l) => l.includes("world"));
+    expect(userLine).toBeDefined();
+    expect(assistantLine).toBeDefined();
+
+    // User message is right-aligned inside a bounded rounded bubble.
+    expect(userLine!.search(/\S/)).toBeGreaterThan(0);
+    expect(userLine!.trimStart().startsWith("│")).toBe(true);
+    expect(userLine!.trimEnd().endsWith("│")).toBe(true);
+    expect(Array.from(userLine!).length).toBeLessThanOrEqual(60);
+    expect(plainLines.some((l) => /^\s+╭─+╮$/.test(l))).toBe(true);
+    expect(plainLines.some((l) => /^\s+╰─+╯$/.test(l))).toBe(true);
+
+    // Assistant message remains left-aligned at column 0.
+    expect(assistantLine!.startsWith("◆ world")).toBe(true);
+  });
+
+  it("Multi-line user prompts wrap cleanly within the bounded right-aligned width (<= 80% of viewport)", async () => {
+    expect(computeUserBubbleMaxWidth(60)).toBe(48);
+    expect(computeUserBubbleMaxWidth(24)).toBe(19);
+    expect(computeUserBubbleMaxWidth(12)).toBe(12);
+    expect(computeUserBubbleMaxWidth(10)).toBe(10);
+
+    const ninetyCharPrompt =
+      "This is a long user prompt that contains ninety characters so it wraps cleanly inside it";
+    expect(ninetyCharPrompt.length).toBe(88);
+    const prompt90 = `${ninetyCharPrompt}!!`;
+    expect(prompt90.length).toBe(90);
+
+    const longEntry: TranscriptEntry = {
+      id: "u-90",
+      role: "user",
+      text: prompt90,
+      toolCalls: [],
+      blocks: [],
+    };
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 60, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries: [longEntry],
+            activeTurn: null,
+            hideTrailingChoices: false,
+            workspaceRoot: "/ws",
+            hyperlinksEnabled: false,
+          }),
+        ),
+      );
+    });
+
+    const plainLines = stripAnsi(instance.lastFrame() ?? "")
+      .split("\n")
+      .filter((l) => l.trim().length > 0);
+
+    // Top border + >=2 wrapped content lines + bottom border.
+    expect(plainLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of plainLines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(60);
+      expect(line.search(/\S/)).toBeGreaterThan(0);
+      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(
+        computeUserBubbleMaxWidth(60),
+      );
+    }
+    const joined = plainLines.join("\n");
+    expect(joined).toContain("This is a long user prompt");
+    expect(joined).toContain("inside");
+    expect(joined).toContain("it!!");
+  });
+
+  it("Narrow terminal (width 24) clamps user bubble cleanly without overflow", async () => {
     const pasteEntry: TranscriptEntry = {
       id: "u-paste",
       role: "user",
@@ -829,7 +938,7 @@ describe("ChatStream user message accent bar", () => {
     const longEntry: TranscriptEntry = {
       id: "u-long",
       role: "user",
-      text: "This is a much longer user prompt that must wrap cleanly inside thirty columns",
+      text: "This is a much longer user prompt that must wrap cleanly inside narrow columns",
       toolCalls: [],
       blocks: [],
     };
@@ -839,7 +948,7 @@ describe("ChatStream user message accent bar", () => {
       instance = render(
         React.createElement(
           Box,
-          { width: 30, flexDirection: "column" },
+          { width: 24, flexDirection: "column" },
           React.createElement(ChatStream, {
             entries: [pasteEntry, longEntry],
             activeTurn: null,
@@ -855,16 +964,19 @@ describe("ChatStream user message accent bar", () => {
       .split("\n")
       .filter((l) => l.trim().length > 0);
 
-    expect(plainLines.length).toBeGreaterThanOrEqual(6);
+    expect(plainLines.length).toBeGreaterThanOrEqual(7);
     for (const line of plainLines) {
-      expect(line.startsWith("▌ ")).toBe(true);
-      expect(Array.from(line).length).toBeLessThanOrEqual(30);
+      expect(Array.from(line).length).toBeLessThanOrEqual(24);
+      expect(line.search(/\S/)).toBeGreaterThan(0);
+      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(
+        computeUserBubbleMaxWidth(24),
+      );
     }
     const joined = plainLines.join("\n");
     expect(joined).toContain("line 1");
     expect(joined).toContain("line 2");
     expect(joined).toContain("[Image #1]");
-    expect(joined).toContain("thirty");
+    expect(joined).toContain("narrow");
     expect(joined).toContain("columns");
   });
 });

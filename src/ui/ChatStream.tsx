@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
+import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import { iconForPath } from "./file-icons.js";
@@ -19,16 +19,16 @@ import type {
 /** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;
 
-const USER_BAR_BORDER = {
-  topLeft: "",
-  top: "",
-  topRight: "",
-  right: "",
-  bottomRight: "",
-  bottom: "",
-  bottomLeft: "",
-  left: "▌",
-};
+/**
+ * Maximum column width for a right-aligned user message bubble: 80% of the
+ * viewport, with a 12-column floor clamped to the viewport when narrower.
+ */
+export function computeUserBubbleMaxWidth(viewportWidth: number): number {
+  if (viewportWidth <= 0) {
+    return 0;
+  }
+  return Math.min(viewportWidth, Math.max(12, Math.floor(viewportWidth * 0.8)));
+}
 
 export interface ChatStreamProps {
   entries: TranscriptEntry[];
@@ -486,31 +486,31 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
   isStreaming = false,
   linkOptions,
   clock,
+  maxUserWidth,
 }: {
   entry: TranscriptEntry;
   stripChoices: boolean;
   isStreaming?: boolean;
   linkOptions: LinkRenderOptions;
   clock?: AnimationClock;
+  maxUserWidth?: number;
 }): React.JSX.Element {
-  const { userBar } = useTheme();
+  const { userBar, accent, dimAccent } = useTheme();
   const displayText = stripChoices
     ? stripTrailingNumberedChoices(entry.text)
     : entry.text;
 
   if (entry.role === "user") {
     return (
-      <Box
-        borderStyle={USER_BAR_BORDER}
-        borderLeft={true}
-        borderTop={false}
-        borderRight={false}
-        borderBottom={false}
-        borderLeftColor={userBar}
-        paddingLeft={1}
-        marginBottom={1}
-      >
-        <Text bold>{displayText}</Text>
+      <Box width="100%" justifyContent="flex-end" marginBottom={1}>
+        <Box
+          borderStyle="round"
+          borderColor={userBar ?? accent ?? dimAccent}
+          paddingX={1}
+          maxWidth={maxUserWidth}
+        >
+          <Text bold>{displayText}</Text>
+        </Box>
       </Box>
     );
   }
@@ -625,7 +625,6 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  const { accent } = useTheme();
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
       <Text bold color={accent}>
@@ -686,6 +685,11 @@ export const ChatStream = memo(function ChatStream({
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
 
   const { stdin } = useStdin();
+  const { stdout } = useStdout();
+  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const contentWidth =
+    viewport.hasMeasured && viewport.width > 0 ? viewport.width : stdoutColumns;
+  const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
   const maxScroll = Math.max(0, content.height - viewport.height);
   const maxScrollRef = useRef(maxScroll);
   maxScrollRef.current = maxScroll;
@@ -774,6 +778,7 @@ export const ChatStream = memo(function ChatStream({
               }
               linkOptions={linkOptions}
               clock={clock}
+              maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
             />
           ))}
           {activeTurn ? (
@@ -785,6 +790,7 @@ export const ChatStream = memo(function ChatStream({
               isStreaming={true}
               linkOptions={linkOptions}
               clock={clock}
+              maxUserWidth={activeTurn.role === "user" ? maxUserWidth : undefined}
             />
           ) : null}
         </Box>
