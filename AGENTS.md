@@ -91,3 +91,4 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - Work on `master`. Never create branches or worktrees.
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
+- Plans: save plan files directly in `docs/` (no subfolders inside `docs/`). Once a plan is finished, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan file.
