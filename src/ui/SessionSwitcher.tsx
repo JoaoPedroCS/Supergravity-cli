@@ -151,7 +151,6 @@ const NEW_KEY = "new";
 const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
   "Needs Approval": "yellow",
   "Needs Input": "magenta",
-  Idle: "green",
   Interrupted: "gray",
   Error: "red",
 };
@@ -621,10 +620,12 @@ export function SessionSwitcher({
               const progressText = progress
                 ? `${progress.done}/${progress.total}`
                 : "";
+              const showBadge =
+                badge.badge !== "Working" && badge.badge !== "Idle";
               const reserved =
                 2 +
-                (badge.badge.length + 3) +
-                (isActive ? 9 : 0) +
+                (showBadge ? badge.badge.length + 3 : 0) +
+                (isActive ? 10 : 0) +
                 (progressText ? progressText.length + 1 : 0) +
                 2;
               const titleText = truncateText(
@@ -642,9 +643,13 @@ export function SessionSwitcher({
                     isPlaceholder={displayTitle.isPlaceholder}
                     selected={isSelected}
                   />
-                  <Text color={BADGE_COLORS[badge.badge] ?? accent}>[{badge.badge}]</Text>
+                  {showBadge ? (
+                    <Text color={BADGE_COLORS[badge.badge] ?? accent}>
+                      [{badge.badge}]
+                    </Text>
+                  ) : null}
                   {progressText ? <Text dimColor>{progressText}</Text> : null}
-                  {isActive && <Text color="green">(active)</Text>}
+                  {isActive ? <Text dimColor>· current</Text> : null}
                 </Box>
               );
             }

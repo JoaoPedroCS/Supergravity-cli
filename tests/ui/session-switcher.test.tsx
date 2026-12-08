@@ -892,6 +892,54 @@ describe("SessionSwitcher", () => {
     expect(frame).toContain("+ New session");
   });
 
+  it("omits redundant [Working]/[Idle] and (active) labels while keeping current indicator, step progress, and non-redundant badges", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: makeBadges(),
+          activeSessionId: "s-working",
+          stepProgress: { "s-working": { done: 3, total: 7 } },
+          columns: 100,
+          rows: 30,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Needs input");
+    expect(frame).toContain("Working");
+    expect(frame).toContain("Idle");
+
+    // Redundant group badges and cryptic (active) tag must not appear
+    expect(frame).not.toContain("[Working]");
+    expect(frame).not.toContain("[Idle]");
+    expect(frame).not.toContain("(active)");
+
+    // Clear minimal indicator for the current session (only once)
+    expect(frame.match(/· current/g)).toHaveLength(1);
+    const workingLine = frame
+      .split("\n")
+      .find((line) => line.includes("Fix auth"));
+    expect(workingLine).toBeDefined();
+    expect(workingLine).toContain("3/7");
+    expect(workingLine).toContain("· current");
+
+    // Non-redundant actionable/status badges remain visible
+    expect(frame).toContain("[Needs Approval]");
+    expect(frame).toContain("[Needs Input]");
+    expect(frame).toContain("[Error]");
+    expect(frame).toContain("[Interrupted]");
+  });
+
   it("opens highlighted session or New Session on Right Arrow when draft is empty, and ignores Right Arrow when draft is non-empty", async () => {
     const onSelectSession = vi.fn();
     const onNewSession = vi.fn();
