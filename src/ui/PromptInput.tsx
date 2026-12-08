@@ -4,6 +4,7 @@ import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
   readClipboardContent as readSystemClipboardContent,
+  writeClipboardText as defaultWriteClipboardText,
   type ClipboardContent,
 } from "../input/clipboard.js";
 import { imageFromPastedText } from "../input/image-path.js";
@@ -31,9 +32,27 @@ import {
 import type { FileIconMode } from "../store/local-config.js";
 import { iconForPath } from "./file-icons.js";
 import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
+import {
+  EMPTY_STATE,
+  attachImage,
+  chipId,
+  collectAttachments,
+  draftToState,
+  expandChips,
+  getSelectionRange,
+  handleEditingKey,
+  insertAt,
+  isCtrlShiftC,
+  moveCursor,
+  normalizeNewlines,
+  sanitizeInput,
+  type InputState,
+} from "./prompt-editing.js";
 import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { useTheme } from "./theme.js";
+
+export { normalizeNewlines } from "./prompt-editing.js";
 
 const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;5u|\[27;5;13~)$/;
 
@@ -92,26 +111,16 @@ export interface PromptInputProps {
   readClipboardContent?: () => Promise<ClipboardContent>;
   /** Legacy clipboard image reader (injectable for tests; wrapped when readClipboardContent is omitted). */
   readClipboardImage?: () => Promise<PromptImage>;
+  /** Called when the user copies selected prompt text with Ctrl+Shift+C. */
+  onCopySelection?: (text: string) => void;
+  /** Clipboard text writer (injectable for tests when `onCopySelection` is not provided). */
+  writeClipboardText?: (text: string) => Promise<void>;
   /** Workspace root used for inline `@` file/folder mention autocomplete. */
   workspaceRoot?: string;
   /** File icon mode for inline `@` mention suggestions. */
   fileIcons?: FileIconMode;
   /** Workspace file lister (injectable for tests). */
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceEntry[]>;
-}
-
-interface ImageAttachment {
-  id: number;
-  image: PromptImage;
-}
-
-interface InputState {
-  value: string;
-  cursor: number;
-  suggestionIndex: number;
-  windowStart: number;
-  /** Images whose `[Image #N]` chips live in `value`. */
-  images: readonly ImageAttachment[];
 }
 
 const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
@@ -171,130 +180,6 @@ function wrapIndex(index: number, length: number): number {
   return ((index % length) + length) % length;
 }
 
-/** Normalize pasted or raw multi-char input so line breaks are always `\n`. */
-export function normalizeNewlines(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
-}
-
-const EMPTY_STATE: InputState = {
-  value: "",
-  cursor: 0,
-  suggestionIndex: 0,
-  windowStart: 0,
-  images: [],
-};
-
-function insertAt(state: InputState, text: string): InputState {
-  return {
-    ...state,
-    value: state.value.slice(0, state.cursor) + text + state.value.slice(state.cursor),
-    cursor: state.cursor + text.length,
-    suggestionIndex: 0,
-    windowStart: 0,
-  };
-}
-
-/*
- * An image chip is stored in `value` as ONE private-use character (U+E000 + id), so the
- * cursor, Backspace and edits treat it as a unit and typed "[Image #1]" text can never be
- * mistaken for it. It is only expanded to `[Image #N]` for display and the transcript.
- */
-const CHIP_BASE = 0xe000;
-const PRIVATE_USE_REGEX = /[\ue000-\uf8ff]/g;
-
-function chipChar(id: number): string {
-  return String.fromCharCode(CHIP_BASE + id);
-}
-
-function chipId(char: string | undefined): number | null {
-  if (char === undefined || char.length !== 1) {
-    return null;
-  }
-  const code = char.charCodeAt(0);
-  return code > CHIP_BASE && code <= 0xf8ff ? code - CHIP_BASE : null;
-}
-
-/** Drop private-use characters from typed or pasted text so they can't pose as chips. */
-function sanitizeInput(text: string): string {
-  return text.replace(PRIVATE_USE_REGEX, "");
-}
-
-/** Expand chip characters to the `[Image #N]` text the user sees. */
-function expandChips(text: string): string {
-  return text.replace(PRIVATE_USE_REGEX, (char) => `[Image #${chipId(char) ?? "?"}]`);
-}
-
-/** Insert an `[Image #N] ` chip at the cursor, numbering from 1 per prompt. */
-function attachImage(state: InputState, image: PromptImage): InputState {
-  const id = state.images.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  return {
-    ...insertAt(state, `${chipChar(id)} `),
-    images: [...state.images, { id, image }],
-  };
-}
-
-/** Rebuild an input state from displayed text, turning `[Image #N]` placeholders back into chips. */
-function draftToState(text: string, images: readonly PromptImage[]): InputState {
-  const attached: ImageAttachment[] = [];
-  let value = sanitizeInput(text).replace(/\[Image #\d+\]/g, (match) => {
-    const image = images[attached.length];
-    if (!image) {
-      return match;
-    }
-    const id = attached.length + 1;
-    attached.push({ id, image });
-    return chipChar(id);
-  });
-  for (const image of images.slice(attached.length)) {
-    const id = attached.length + 1;
-    attached.push({ id, image });
-    value += `${chipChar(id)} `;
-  }
-  return { ...EMPTY_STATE, value, cursor: value.length, images: attached };
-}
-
-/** Remove one character; removing a chip also drops its image. */
-function deleteCharAt(state: InputState, index: number): InputState {
-  const removedId = chipId(state.value[index]);
-  return {
-    ...state,
-    value: state.value.slice(0, index) + state.value.slice(index + 1),
-    cursor: index,
-    suggestionIndex: 0,
-    windowStart: 0,
-    images:
-      removedId === null ? state.images : state.images.filter((item) => item.id !== removedId),
-  };
-}
-
-/** Split the input into the text sent to agy (chips removed) and the attached images. */
-function collectAttachments(state: InputState): {
-  text: string;
-  images: PromptImage[];
-  displayText: string;
-  /** True when a chip leads the input and text follows, so the image should lead the prompt. */
-  imagesFirst: boolean;
-} {
-  const byId = new Map(state.images.map((item) => [item.id, item.image]));
-  const images: PromptImage[] = [];
-  const stripped = state.value.replace(/[\ue000-\uf8ff] ?/g, (match) => {
-    const image = byId.get(chipId(match[0]) ?? -1);
-    if (image) {
-      images.push(image);
-    }
-    return "";
-  });
-  const text = images.length > 0 ? stripped.trim() : stripped;
-  const first = state.value.trimStart()[0];
-  const leadingChip = first !== undefined && byId.has(chipId(first) ?? -1);
-  return {
-    text,
-    images,
-    displayText: expandChips(state.value),
-    imagesFirst: leadingChip && text.length > 0,
-  };
-}
-
 /**
  * Render the bottom prompt input bar with multi-line cursor editing (`\` + Enter or
  * Alt+Enter insert a line break; pastes use bracketed paste), `/` slash-command autocomplete,
@@ -320,6 +205,8 @@ export function PromptInput({
   onAttachError,
   readClipboardContent,
   readClipboardImage,
+  onCopySelection,
+  writeClipboardText,
   workspaceRoot,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
@@ -522,6 +409,7 @@ export function PromptInput({
       ...current,
       value: nextValue,
       cursor: mention.start + insertion.length,
+      selectionAnchor: null,
       suggestionIndex: 0,
       windowStart: 0,
     });
@@ -553,16 +441,39 @@ export function PromptInput({
     }
   };
 
-  // Ink drops unrecognized CSI sequences (xterm modifyOtherKeys Ctrl+Enter `\u001b[27;5;13~`)
-  // before `useInput`, so observe it on `stdin` data events directly.
+  const copySelectedTextRef = useRef<() => void>(() => {});
+  copySelectedTextRef.current = () => {
+    const sel = getSelectionRange(stateRef.current);
+    if (!sel) {
+      return;
+    }
+    const selected = expandChips(stateRef.current.value.slice(sel.start, sel.end));
+    if (onCopySelection) {
+      onCopySelection(selected);
+      return;
+    }
+    const write = writeClipboardText ?? defaultWriteClipboardText;
+    void write(selected).catch((error: unknown) => {
+      onAttachError?.(error instanceof Error ? error.message : String(error));
+    });
+  };
+
+  // Ink drops unrecognized CSI sequences (xterm modifyOtherKeys Ctrl+Enter `\u001b[27;5;13~`
+  // and Ctrl+Shift+C `\u001b[27;6;67~`) before `useInput`, so observe them on `stdin` data events.
   useEffect(() => {
     if (disabled || !stdin) {
       return undefined;
     }
     const onData = (raw: Buffer | string) => {
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
-      if (!chunk.includes("\u001b[200~") && chunk.includes("\u001b[27;5;13~")) {
-        triggerForceSendRef.current();
+      if (!chunk.includes("\u001b[200~")) {
+        if (chunk.includes("\u001b[27;5;13~")) {
+          triggerForceSendRef.current();
+          return;
+        }
+        if (chunk.includes("\u001b[27;6;67~") || chunk.includes("\u001b[27;6;99~")) {
+          copySelectedTextRef.current();
+        }
       }
     };
     stdin.on("data", onData);
@@ -594,6 +505,10 @@ export function PromptInput({
           setDropdownDismissed(true);
           return;
         }
+        if (!isTurnRunning && getSelectionRange(current) !== null) {
+          commitState({ ...current, selectionAnchor: null });
+          return;
+        }
         if (isTurnRunning) {
           onCancel();
         }
@@ -617,7 +532,12 @@ export function PromptInput({
         return;
       }
 
-      if (key.return && current.cursor > 0 && current.value[current.cursor - 1] === "\\") {
+      if (
+        key.return &&
+        getSelectionRange(current) === null &&
+        current.cursor > 0 &&
+        current.value[current.cursor - 1] === "\\"
+      ) {
         // "\" + Enter: replace the backslash with a line break.
         commitState({
           value:
@@ -625,6 +545,7 @@ export function PromptInput({
             "\n" +
             current.value.slice(current.cursor),
           cursor: current.cursor,
+          selectionAnchor: null,
           suggestionIndex: 0,
           windowStart: 0,
           images: current.images,
@@ -668,6 +589,7 @@ export function PromptInput({
           resetInput({
             value: completed,
             cursor: completed.length,
+            selectionAnchor: null,
             suggestionIndex: 0,
             windowStart: 0,
             images: [],
@@ -721,6 +643,7 @@ export function PromptInput({
             resetInput({
               value: completed,
               cursor: completed.length,
+              selectionAnchor: null,
               suggestionIndex: 0,
               windowStart: 0,
               images: [],
@@ -744,7 +667,7 @@ export function PromptInput({
           currentSuggestions.length > 0
             ? currentSuggestions.length
             : currentMentionMatches.length;
-        if (activeCount > 0) {
+        if (!key.shift && activeCount > 0) {
           suggestionNavigatedRef.current = true;
           const nextIndex = wrapIndex(current.suggestionIndex + direction, activeCount);
           const nextWindowStart = adjustScrollWindow(
@@ -761,6 +684,7 @@ export function PromptInput({
           return;
         }
         if (
+          !key.shift &&
           key.upArrow &&
           current.value.length === 0 &&
           current.images.length === 0 &&
@@ -783,59 +707,38 @@ export function PromptInput({
         );
         if (moved !== null) {
           desiredColRef.current = moved.desiredCol;
-          commitState({ ...current, cursor: moved.cursor }, true);
+          commitState(moveCursor(current, moved.cursor, key.shift), true);
+        } else if (!key.shift && getSelectionRange(current) !== null) {
+          commitState({ ...current, selectionAnchor: null });
         }
         return;
       }
 
-      if (key.leftArrow) {
-        if (current.value.length === 0) {
-          onOpenSwitcher();
-        } else {
-          commitState({
-            ...current,
-            cursor: Math.max(0, current.cursor - 1),
-          });
-        }
+      if (isCtrlShiftC(input, key)) {
+        copySelectedTextRef.current();
         return;
       }
 
-      if (key.rightArrow) {
-        commitState({
-          ...current,
-          cursor: Math.min(current.value.length, current.cursor + 1),
-        });
-        return;
-      }
-
-      if (key.backspace) {
-        if (current.cursor > 0) {
-          // A chip is one character: Backspace removes the whole chip and its image.
-          commitState(deleteCharAt(current, current.cursor - 1));
-        }
-        return;
-      }
-
-      if (key.delete) {
-        if (current.cursor < current.value.length) {
-          // Forward Delete removes the character (or chip + image) under the cursor.
-          commitState(deleteCharAt(current, current.cursor));
-        }
-        return;
-      }
-
-      if (key.ctrl && input === "v") {
+      if (key.ctrl && !key.shift && !key.meta && input === "v") {
         triggerClipboardPaste();
         return;
       }
 
-      if (key.ctrl && input === "a") {
-        commitState({ ...current, cursor: 0 });
+      if (
+        key.leftArrow &&
+        !key.ctrl &&
+        !key.shift &&
+        !key.meta &&
+        getSelectionRange(current) === null &&
+        current.value.length === 0
+      ) {
+        onOpenSwitcher();
         return;
       }
 
-      if (key.ctrl && input === "e") {
-        commitState({ ...current, cursor: current.value.length });
+      const edited = handleEditingKey(current, input, key);
+      if (edited !== null) {
+        commitState(edited);
         return;
       }
 
@@ -916,6 +819,7 @@ export function PromptInput({
     });
   }, [activeSuggestions, activeMentions, fileIcons]);
 
+  const selection = getSelectionRange(state);
   const beforeCursor = expandChips(state.value.slice(0, state.cursor));
   const charAtCursor = state.value[state.cursor];
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
@@ -950,9 +854,21 @@ export function PromptInput({
           </Text>
         </Box>
         <Text>
-          {beforeCursor}
-          <Text inverse={!disabled}>{cursorChar}</Text>
-          {afterCursor}
+          {selection ? (
+            <>
+              {expandChips(state.value.slice(0, selection.start))}
+              <Text inverse={!disabled}>
+                {expandChips(state.value.slice(selection.start, selection.end))}
+              </Text>
+              {expandChips(state.value.slice(selection.end))}
+            </>
+          ) : (
+            <>
+              {beforeCursor}
+              <Text inverse={!disabled}>{cursorChar}</Text>
+              {afterCursor}
+            </>
+          )}
         </Text>
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor>{placeholder}</Text>

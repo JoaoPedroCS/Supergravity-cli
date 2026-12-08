@@ -20,6 +20,19 @@ import {
   computeVisualRows,
   moveCursorVerticallyVisual,
 } from "../../src/ui/prompt-wrap.js";
+import {
+  EMPTY_STATE,
+  deleteWordBackward,
+  getSelectionRange,
+  insertAt,
+  killToLineEnd,
+  killToLineStart,
+  lineEnd,
+  lineStart,
+  moveCursor,
+  nextWordBoundary,
+  prevWordBoundary,
+} from "../../src/ui/prompt-editing.js";
 
 // ---- slash menu, editing and submit ----
 function promptSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -1610,5 +1623,260 @@ describe("PromptInput soft-wrapped vertical navigation", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledTimes(1);
     expect(props.onSubmit).toHaveBeenCalledWith("hi");
+  });
+});
+
+describe("PromptInput readline shortcuts and Shift+Arrow selection", () => {
+  const LEFT = "\u001b[D";
+  const RIGHT = "\u001b[C";
+  const CTRL_LEFT = "\u001b[1;5D";
+  const CTRL_RIGHT = "\u001b[1;5C";
+  const SHIFT_LEFT = "\u001b[1;2D";
+  const SHIFT_RIGHT = "\u001b[1;2C";
+  const SHIFT_UP = "\u001b[1;2A";
+  const SHIFT_DOWN = "\u001b[1;2B";
+  const ALT_B = "\u001bb";
+  const ALT_F = "\u001bf";
+  const ALT_BACKSPACE = "\u001b\u007f";
+  const CTRL_A = "\u0001";
+  const CTRL_E = "\u0005";
+  const CTRL_U = "\u0015";
+  const CTRL_K = "\u000b";
+  const CTRL_W = "\u0017";
+  const CTRL_SHIFT_C_KITTY = "\u001b[99;6u";
+  const CTRL_SHIFT_C_XTERM = "\u001b[27;6;67~";
+
+  it("Ctrl+A and Ctrl+E move cursor to start and end of the current line", async () => {
+    const { props, type } = await renderInput();
+    await type("first line");
+    await type("\u001b\r"); // Alt+Enter -> \n
+    await type("second line");
+    await type(LEFT);
+    await type(LEFT);
+    await type(CTRL_A);
+    await type(">>");
+    await type(CTRL_E);
+    await type("<<");
+    await type("\r");
+
+    expect(props.onSubmit).toHaveBeenCalledWith("first line\n>>second line<<");
+  });
+
+  it("Ctrl+U kills from cursor to start of current line and drops killed image chips", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("keep line");
+    await type("\u001b\r");
+    await type("drop ");
+    await type(CTRL_V);
+    await type("rest");
+    // Move before "rest" so Ctrl+U kills "drop [Image #1] " only on line 2.
+    for (let i = 0; i < 4; i += 1) {
+      await type(LEFT);
+    }
+    await type(CTRL_U);
+    expect(instance.lastFrame() ?? "").not.toContain("[Image #1]");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("keep line\nrest");
+  });
+
+  it("Ctrl+K kills from cursor to end of current line without deleting newline or next line", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("head ");
+    await type(CTRL_V);
+    await type("tail");
+    await type("\u001b\r");
+    await type("next line");
+
+    // Move to line 1 end, then Ctrl+A, then right 5 ("head ") so Ctrl+K kills chip + "tail".
+    await type("\u001b[A");
+    await type(CTRL_A);
+    for (let i = 0; i < 5; i += 1) {
+      await type(RIGHT);
+    }
+    await type(CTRL_K);
+    expect(instance.lastFrame() ?? "").not.toContain("[Image #1]");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("head \nnext line");
+  });
+
+  it("Ctrl+W and Alt+Backspace delete the previous word (and image chip as one unit)", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({ readClipboardImage });
+
+    await type("alpha beta ");
+    await type(CTRL_V); // inserts chip + trailing space
+    await type("gamma");
+    await type(CTRL_W); // deletes "gamma"
+    await type(ALT_BACKSPACE); // deletes chip + trailing space
+    expect(instance.lastFrame() ?? "").not.toContain("[Image #1]");
+    await type(CTRL_W); // deletes "beta "
+    await type("\r");
+
+    expect(props.onSubmit).toHaveBeenCalledWith("alpha ");
+  });
+
+  it("Ctrl+Left / Ctrl+Right and Alt+B / Alt+F jump by word without triggering Agents view on empty input", async () => {
+    const empty = await renderInput();
+    await empty.type(CTRL_LEFT);
+    expect(empty.props.onOpenSwitcher).not.toHaveBeenCalled();
+    await empty.type(LEFT);
+    expect(empty.props.onOpenSwitcher).toHaveBeenCalledTimes(1);
+
+    const { props, type } = await renderInput();
+    await type("one two three");
+    await type(CTRL_LEFT); // before "three"
+    await type(ALT_B); // before "two"
+    await type("X");
+    await type(CTRL_RIGHT); // after "two"
+    await type("Y");
+    await type(ALT_F); // after "three"
+    await type("Z");
+    await type("\r");
+
+    expect(props.onSubmit).toHaveBeenCalledWith("one XtwoY threeZ");
+  });
+
+  it("Shift+Left / Shift+Right selects text, copies with Ctrl+Shift+C, replaces on typing or Backspace, and collapses on plain arrows", async () => {
+    const writeClipboardText = vi.fn(async () => {});
+    const { instance, props, type } = await renderInput({ writeClipboardText });
+    await type("hello world");
+
+    // Select "world" backward with Shift+Left x5 and verify via Ctrl+Shift+C.
+    for (let i = 0; i < 5; i += 1) {
+      await type(SHIFT_LEFT);
+    }
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).toHaveBeenCalledWith("world");
+
+    // Plain Left collapses selection to start of "world" without moving another char, then typing inserts there.
+    await type(LEFT);
+    await type("!");
+    expect(instance.lastFrame() ?? "").toContain("hello !world");
+
+    // Select "world" forward from before "w": Shift+Right x5, then replace by typing "there".
+    for (let i = 0; i < 5; i += 1) {
+      await type(SHIFT_RIGHT);
+    }
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).toHaveBeenLastCalledWith("world");
+    await type("there");
+    expect(instance.lastFrame() ?? "").toContain("hello !there");
+
+    // Select "there" backward and delete with Backspace.
+    for (let i = 0; i < 5; i += 1) {
+      await type(SHIFT_LEFT);
+    }
+    await type("\u007f");
+    await type("\r");
+
+    expect(props.onSubmit).toHaveBeenCalledWith("hello !");
+  });
+
+  it("Shift+Up / Shift+Down selects across lines and Ctrl+Shift+C copies selection without altering draft", async () => {
+    const writeClipboardText = vi.fn(async () => {});
+    const { instance, props, type } = await renderInput({
+      columns: 40,
+      writeClipboardText,
+    });
+
+    await type("line one");
+    await type("\u001b\r");
+    await type("line two");
+
+    // Ctrl+Shift+C with no selection does nothing.
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).not.toHaveBeenCalled();
+
+    // Move left 3 (before "two"), Shift+Up to line 1 col 5 -> selects "one\nline "
+    for (let i = 0; i < 3; i += 1) {
+      await type(LEFT);
+    }
+    await type(SHIFT_UP);
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).toHaveBeenCalledTimes(1);
+    expect(writeClipboardText).toHaveBeenLastCalledWith("one\nline ");
+
+    // Shift+Down returns selection end back to original cursor (empty selection), then Shift+Right x3 selects "two"
+    await type(SHIFT_DOWN);
+    for (let i = 0; i < 3; i += 1) {
+      await type(SHIFT_RIGHT);
+    }
+    await type(CTRL_SHIFT_C_XTERM);
+    expect(writeClipboardText).toHaveBeenCalledTimes(2);
+    expect(writeClipboardText).toHaveBeenLastCalledWith("two");
+
+    // Selection still intact and draft unchanged on submit.
+    expect(instance.lastFrame() ?? "").toContain("line two");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("line one\nline two");
+  });
+
+  it("replaces or deletes selected image chips cleanly and clears selection on Esc when idle", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const writeClipboardText = vi.fn(async () => {});
+    const { instance, props, type } = await renderInput({
+      readClipboardImage,
+      writeClipboardText,
+    });
+
+    await type("see ");
+    await type(CTRL_V); // "see [Image #1] "
+    // Select chip + trailing space with Shift+Left x2
+    await type(SHIFT_LEFT);
+    await type(SHIFT_LEFT);
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).toHaveBeenCalledWith("[Image #1] ");
+
+    // Esc clears selection without dropping text or chip
+    await type("\u001b");
+    await flushAsync();
+    await type(CTRL_SHIFT_C_KITTY);
+    expect(writeClipboardText).toHaveBeenCalledTimes(1);
+
+    // Re-select and replace with "it" -> chip and image are dropped
+    await type(SHIFT_RIGHT);
+    await type(SHIFT_RIGHT);
+    await type("it");
+    expect(instance.lastFrame() ?? "").not.toContain("[Image #1]");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("see it");
+  });
+
+  it("handles line/word boundaries, selection ranges, and surrogate pairs in prompt-editing helpers", () => {
+    expect(lineStart("a\nb\nc", 0)).toBe(0);
+    expect(lineStart("a\nb\nc", 3)).toBe(2);
+    expect(lineEnd("a\nb\nc", 2)).toBe(3);
+    expect(lineEnd("a\nb\nc", 4)).toBe(5);
+
+    expect(prevWordBoundary("foo-bar  baz!", 13)).toBe(9);
+    expect(prevWordBoundary("foo-bar  baz!", 9)).toBe(4);
+    expect(nextWordBoundary("foo-bar  baz!", 0)).toBe(3);
+    expect(nextWordBoundary("foo-bar  baz!", 3)).toBe(7);
+
+    // Surrogate pairs (4-byte emoji) are never split by word boundaries.
+    const emojiText = "hi 🚀 world";
+    const worldStart = prevWordBoundary(emojiText, emojiText.length);
+    expect(emojiText.slice(worldStart)).toBe("world");
+    expect(prevWordBoundary(emojiText, worldStart)).toBe(0);
+
+    let s = insertAt(EMPTY_STATE, "hello world");
+    s = moveCursor(s, 6, true);
+    expect(getSelectionRange(s)).toEqual({ start: 6, end: 11 });
+    // Moving back to anchor clears selection
+    s = moveCursor(s, 11, true);
+    expect(getSelectionRange(s)).toBeNull();
+
+    // Ctrl+U / Ctrl+K / Ctrl+W at line boundaries
+    s = insertAt(EMPTY_STATE, "one\ntwo three");
+    s = moveCursor(s, 8, false); // "one\ntwo |three"
+    expect(killToLineStart(s).value).toBe("one\nthree");
+    expect(killToLineEnd(s).value).toBe("one\ntwo ");
+    expect(deleteWordBackward(s).value).toBe("one\nthree");
   });
 });

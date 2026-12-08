@@ -789,6 +789,7 @@ export function App({
             onOpenHelp={handleOpenHelp}
             imagesSupported={client.supportsImagePrompts?.() ?? false}
             onAttachError={setBannerError}
+            onCopySelection={handleCopySelection}
             {...(readClipboardContent ? { readClipboardContent } : {})}
             {...(readClipboardImage ? { readClipboardImage } : {})}
           />
@@ -895,6 +896,7 @@ export function App({
         onCycleMode={actions.cycleMode}
         imagesSupported={client.supportsImagePrompts?.() ?? false}
         onAttachError={setBannerError}
+        onCopySelection={handleCopySelection}
         {...(readClipboardContent ? { readClipboardContent } : {})}
         {...(readClipboardImage ? { readClipboardImage } : {})}
       />

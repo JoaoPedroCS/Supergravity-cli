@@ -44,7 +44,7 @@ export function useCtrlCExit({
   }, []);
   useEffect(() => disarm, [disarm]);
   useInput((input, key) => {
-    if (!(key.ctrl && input === "c")) {
+    if (!(key.ctrl && !key.shift && !key.meta && input === "c")) {
       return;
     }
     const { overlayOpen: overlay, askOpen: ask } = contextRef.current;

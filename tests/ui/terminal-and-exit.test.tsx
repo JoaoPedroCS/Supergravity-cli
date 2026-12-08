@@ -403,4 +403,19 @@ describe("useCtrlCExit draft guard", () => {
     expect(clear).toHaveBeenCalledTimes(1);
     expect(instance.lastFrame()).toContain("no notice");
   });
+
+  it("ignores Ctrl+Shift+C so clipboard copy does not clear the prompt or arm exit", async () => {
+    const { clear, promptRef, askRef } = refs();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Harness overlayOpen={false} promptRef={promptRef} askRef={askRef} />,
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[99;6u");
+    });
+    expect(clear).not.toHaveBeenCalled();
+    expect(instance.lastFrame()).toContain("no notice");
+  });
 });
