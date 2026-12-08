@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
+import { Box, Text, useInput, usePaste, useStdin, useWindowSize } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
@@ -33,6 +33,13 @@ import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { useTheme } from "./theme.js";
 
+const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;5u|\[27;5;13~)$/;
+
+/** Match Ctrl+Enter CSI-u (`\u001b[13;5u`) and xterm modifyOtherKeys (`\u001b[27;5;13~`), with or without Ink-stripped ESC. */
+export function isCtrlEnterSequence(input: string): boolean {
+  return CTRL_ENTER_SEQ_RE.test(input);
+}
+
 /** Imperative handle the App uses for Ctrl+C. */
 export interface PromptInputHandle {
   /** Clear the typed text and attached images; returns false if there was nothing to clear. */
@@ -60,6 +67,8 @@ export interface PromptInputProps {
    */
   /** Called on Enter, also while a turn runs (the App queues the prompt then). */
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
+  /** Called on Ctrl+Enter to interrupt any running turn and send immediately. */
+  onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   /** Enter on an empty prompt (resumes a paused queue). */
   onSubmitEmpty?: () => void;
   /** ↑ on an empty prompt; true when a queued prompt was moved back into the input. */
@@ -310,6 +319,7 @@ export function PromptInput({
   accentColor,
   columns,
   onSubmit,
+  onForceSend,
   onSubmitEmpty,
   onRecallQueued,
   onCancel,
@@ -330,6 +340,7 @@ export function PromptInput({
     : (resolveValidSessionColor(accentColor) ?? accent);
   const { columns: windowColumns } = useWindowSize();
   const terminalColumns = columns ?? windowColumns;
+  const { stdin } = useStdin();
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
@@ -504,6 +515,50 @@ export function PromptInput({
     });
   };
 
+  const dispatchWithAttachments = (
+    current: InputState,
+    handler: (text: string, attachments?: PromptAttachments) => void,
+  ): void => {
+    const { text, images, displayText, imagesFirst } = collectAttachments(current);
+    resetInput(EMPTY_STATE);
+    if (images.length > 0) {
+      handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
+    } else {
+      handler(text);
+    }
+  };
+
+  const triggerForceSendRef = useRef<() => void>(() => {});
+  triggerForceSendRef.current = () => {
+    if (!onForceSend) {
+      return;
+    }
+    const current = stateRef.current;
+    if (current.value.trim().length > 0 || current.images.length > 0) {
+      dispatchWithAttachments(current, onForceSend);
+    } else if (isTurnRunning) {
+      onForceSend("");
+    }
+  };
+
+  // Ink drops unrecognized CSI sequences (xterm modifyOtherKeys Ctrl+Enter `\u001b[27;5;13~`)
+  // before `useInput`, so observe it on `stdin` data events directly.
+  useEffect(() => {
+    if (disabled || !stdin) {
+      return undefined;
+    }
+    const onData = (raw: Buffer | string) => {
+      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+      if (!chunk.includes("\u001b[200~") && chunk.includes("\u001b[27;5;13~")) {
+        triggerForceSendRef.current();
+      }
+    };
+    stdin.on("data", onData);
+    return () => {
+      stdin.off("data", onData);
+    };
+  }, [disabled, stdin]);
+
   useInput(
     (input, key) => {
       const current = stateRef.current;
@@ -530,6 +585,18 @@ export function PromptInput({
         if (isTurnRunning) {
           onCancel();
         }
+        return;
+      }
+
+      if (key.ctrl && input === "x") {
+        if (isTurnRunning) {
+          onCancel();
+        }
+        return;
+      }
+
+      if ((key.return && key.ctrl) || isCtrlEnterSequence(input)) {
+        triggerForceSendRef.current();
         return;
       }
 
@@ -621,13 +688,7 @@ export function PromptInput({
         }
 
         if (current.value.trim().length > 0) {
-          const { text, images, displayText, imagesFirst } = collectAttachments(current);
-          resetInput(EMPTY_STATE);
-          if (images.length > 0) {
-            onSubmit(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
-          } else {
-            onSubmit(text);
-          }
+          dispatchWithAttachments(current, onSubmit);
         }
         return;
       }

@@ -95,7 +95,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("second");
     await q.submit("third");
     expect(q.sent()).toHaveLength(1);
-    expect(q.frame()).toContain("2 queued");
+    expect(q.frame()).toContain("2 queued · ↑ edit · Ctrl+Enter send now · Esc interrupt");
     expect(q.frame()).toContain("› second");
 
     await q.finish(q.ids[0]!);
@@ -164,5 +164,123 @@ describe("prompt queue (real App over JSON-RPC)", () => {
 
   it("queuedPromptRows counts the title, up to three prompts and an overflow row", () => {
     expect([0, 1, 3, 7].map(queuedPromptRows)).toEqual([0, 2, 4, 5]);
+  });
+
+  it("Esc while a turn is running interrupts the model, preserves draft, shows \"Interrupting…\", and pauses queued prompts", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await q.submit("queued later");
+    await act(async () => {
+      q.instance.stdin.write("keep this draft");
+    });
+    await q.settle();
+    await act(async () => {
+      q.instance.stdin.write("\u001b");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
+    expect(q.frame()).toContain("Interrupting…");
+    expect(q.frame()).toContain("keep this draft");
+
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(1);
+    expect(q.frame()).toContain("paused");
+    expect(q.frame()).toContain("keep this draft");
+  });
+
+  it("Ctrl+X while a turn is running interrupts the model immediately even when a slash dropdown is open", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await act(async () => {
+      q.instance.stdin.write("/mod");
+    });
+    await q.settle();
+    await act(async () => {
+      q.instance.stdin.write("\u0018");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
+    expect(q.frame()).toContain("Interrupting…");
+    expect(q.frame()).toContain("/mod");
+  });
+
+  it("Ctrl+Enter with a draft while a turn is running cancels the active turn and sends the draft immediately", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await act(async () => {
+      q.instance.stdin.write("urgent fix");
+    });
+    await q.settle();
+    await act(async () => {
+      q.instance.stdin.write("\u001b[13;5u");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
+    expect(q.sent()).toHaveLength(1);
+
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(2);
+    expect(q.sent()[1]).toEqual([{ type: "text", text: "urgent fix" }]);
+    expect(q.frame()).not.toContain("paused");
+  });
+
+  it("Ctrl+Enter with empty input while a turn is running and a prompt is queued cancels the active turn and dispatches the queued head immediately", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await q.submit("queued first");
+    await act(async () => {
+      q.instance.stdin.write("\u001b[13;5u");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
+    expect(q.sent()).toHaveLength(1);
+
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(2);
+    expect(q.sent()[1]).toEqual([{ type: "text", text: "queued first" }]);
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+  });
+
+  it("Ctrl+Enter does not overlap turns before cancellation settles, and manual Esc/Ctrl+X cancels any pending force-send", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await act(async () => {
+      q.instance.stdin.write("urgent draft");
+    });
+    await q.settle();
+    await act(async () => {
+      q.instance.stdin.write("\u001b[13;5u");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
+    expect(q.sent()).toHaveLength(1);
+
+    await act(async () => {
+      q.instance.stdin.write("\u001b");
+    });
+    await q.settle();
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(1);
+
+    await q.submit("second");
+    await q.submit("queued target");
+    await act(async () => {
+      q.instance.stdin.write("\u001b[13;5u");
+    });
+    await q.settle();
+    expect(q.sent()).toHaveLength(2);
+
+    await act(async () => {
+      q.instance.stdin.write("\u0018");
+    });
+    await q.settle();
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(2);
+    expect(q.server.invariantErrors).toEqual([]);
   });
 });

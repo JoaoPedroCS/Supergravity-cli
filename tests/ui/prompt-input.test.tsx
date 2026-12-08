@@ -10,6 +10,7 @@ import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
 import {
+  isCtrlEnterSequence,
   PromptInput,
   type PromptInputHandle,
   type PromptInputProps,
@@ -1274,5 +1275,54 @@ describe("PromptInput restore()", () => {
     expect(restored).toBe(false);
     expect(instance.lastFrame() ?? "").toContain("typed");
     expect(instance.lastFrame() ?? "").not.toContain("old");
+  });
+});
+
+describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () => {
+  it("Ctrl+X calls onCancel when isTurnRunning is true even with slash dropdown open, and is a no-op when idle", async () => {
+    const running = await renderInput({
+      isTurnRunning: true,
+      availableCommands: [{ name: "model", description: "Select model" }],
+    });
+    await running.type("/mod");
+    await running.type("\u0018");
+    expect(running.props.onCancel).toHaveBeenCalledTimes(1);
+    expect(running.instance.lastFrame() ?? "").toContain("/mod");
+
+    const idle = await renderInput({ isTurnRunning: false });
+    await idle.type("draft");
+    await idle.type("\u0018");
+    expect(idle.props.onCancel).not.toHaveBeenCalled();
+    expect(idle.instance.lastFrame() ?? "").toContain("draft");
+  });
+
+  it("Ctrl+Enter invokes onForceSend with draft/attachments and resets input, or sends empty string while running", async () => {
+    const onForceSend = vi.fn();
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, type } = await renderInput({
+      isTurnRunning: true,
+      onForceSend,
+      readClipboardImage,
+    });
+
+    await type("urgent ");
+    await type(CTRL_V);
+    await type("\u001b[13;5u");
+    expect(onForceSend).toHaveBeenCalledWith("urgent", {
+      images: [PNG_A],
+      displayText: "urgent [Image #1] ",
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("urgent");
+
+    await type("\u001b[13;5u");
+    expect(onForceSend).toHaveBeenCalledWith("");
+
+    await type("xterm force");
+    await type("\u001b[27;5;13~");
+    expect(onForceSend).toHaveBeenCalledWith("xterm force");
+
+    expect(isCtrlEnterSequence("\u001b[13;5u")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[27;5;13~")).toBe(true);
+    expect(isCtrlEnterSequence("\r")).toBe(false);
   });
 });

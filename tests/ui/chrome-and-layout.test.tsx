@@ -1476,6 +1476,33 @@ describe("StatusLine narrow width", () => {
     });
     expect(pct.lastFrame()).toContain("Ctx: 50%");
   });
+
+  it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
+    let running!: ReturnType<typeof render>;
+    act(() => {
+      running = render(
+        <StatusLine
+          contextUsage={null}
+          launchAutoCompact={null}
+          isTurnRunning={true}
+        />,
+      );
+    });
+    expect(running.lastFrame()).toContain("Esc to interrupt");
+
+    act(() => {
+      running.rerender(
+        <StatusLine
+          contextUsage={null}
+          launchAutoCompact={null}
+          isTurnRunning={true}
+          notice="Interrupting…"
+        />,
+      );
+    });
+    expect(running.lastFrame()).toContain("Interrupting…");
+    expect(running.lastFrame()).not.toContain("Esc to interrupt");
+  });
 });
 
 describe("model-art.generated", () => {

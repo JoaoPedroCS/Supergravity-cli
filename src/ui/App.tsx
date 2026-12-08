@@ -374,6 +374,10 @@ export function App({
     store,
     send: (sessionId, prompt) =>
       sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
+    cancelTurn: (sessionId) => {
+      pendingCompactRef.current.delete(sessionId);
+      return client.cancelTurn(sessionId).catch(() => {});
+    },
   });
 
   const buildSlashContext = useCallback(
@@ -415,8 +419,16 @@ export function App({
     ],
   );
 
-  const handleSubmitPrompt = useCallback(
-    (text: string, attachments?: PromptAttachments) => {
+  const dispatchUserPrompt = useCallback(
+    (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
+      if (force && !text && !(attachments?.images?.length)) {
+        if (activeSessionId && activeSession) {
+          setBannerError(null);
+          promptQueue.forceSend(activeSessionId);
+        }
+        return;
+      }
+
       const hasImages = (attachments?.images?.length ?? 0) > 0;
       // With images, classify by what the user saw (`[Image #1] /etc/hosts` is not a command).
       const slash = parseSlashCommand(hasImages ? (attachments?.displayText ?? text) : text);
@@ -462,17 +474,21 @@ export function App({
         }
       }
 
+      const prompt = {
+        text,
+        ...(attachments ? { attachments } : {}),
+      };
+      if (force) {
+        promptQueue.forceSend(activeSessionId, prompt);
+        return;
+      }
       if (isTurnRunning) {
-        promptQueue.enqueue(activeSessionId, {
-          text,
-          ...(attachments ? { attachments } : {}),
-        });
+        promptQueue.enqueue(activeSessionId, prompt);
         return;
       }
       void sendPromptNow(activeSessionId, text, attachments, true);
     },
     [
-      client,
       store,
       activeSession,
       activeSessionId,
@@ -480,7 +496,22 @@ export function App({
       buildSlashContext,
       sendPromptNow,
       promptQueue.enqueue,
+      promptQueue.forceSend,
     ],
+  );
+
+  const handleSubmitPrompt = useCallback(
+    (text: string, attachments?: PromptAttachments) => {
+      dispatchUserPrompt(text, attachments, false);
+    },
+    [dispatchUserPrompt],
+  );
+
+  const handleForceSend = useCallback(
+    (text: string, attachments?: PromptAttachments) => {
+      dispatchUserPrompt(text, attachments, true);
+    },
+    [dispatchUserPrompt],
   );
 
   const handleSubmitEmpty = useCallback(() => {
@@ -503,10 +534,12 @@ export function App({
     if (!activeSessionId) {
       return;
     }
+    promptQueue.clearPendingForceSend(activeSessionId);
     pendingCompactRef.current.delete(activeSessionId);
     setBannerError(null);
+    showStatusNotice("Interrupting…");
     void client.cancelTurn(activeSessionId).catch(() => {});
-  }, [client, activeSessionId]);
+  }, [client, activeSessionId, promptQueue.clearPendingForceSend, showStatusNotice]);
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
@@ -788,6 +821,7 @@ export function App({
         workspaceRoot={workspaceRoot}
         fileIcons={localConfig.fileIcons}
         onSubmit={handleSubmitPrompt}
+        onForceSend={handleForceSend}
         onSubmitEmpty={handleSubmitEmpty}
         onRecallQueued={handleRecallQueued}
         onCancel={handleCancelTurn}
@@ -811,6 +845,7 @@ export function App({
         contextUsage={activeSession.contextUsage}
         modelId={activeSession.modelId}
         notice={exitNotice ?? statusNotice}
+        isTurnRunning={isTurnRunning}
         quotaState={quotaState}
         remoteActive={remoteStatus?.state === "active"}
         launchAutoCompact={launchAutoCompact}

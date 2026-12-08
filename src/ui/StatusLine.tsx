@@ -26,6 +26,8 @@ export interface StatusLineProps {
   modelId?: string;
   /** Optional transient status notice (e.g. "Press Ctrl+C again to exit"). */
   notice?: string | null;
+  /** True while the active session has a turn in progress. */
+  isTurnRunning?: boolean;
   /** Account quota state; the compact segment is hidden when unavailable. */
   quotaState?: QuotaViewState | null;
   /** Show the `⇄ remote` segment while the remote-control daemon is active. */
@@ -41,6 +43,7 @@ export function StatusLine({
   contextUsage,
   modelId,
   notice = null,
+  isTurnRunning = false,
   quotaState = null,
   remoteActive = false,
   launchAutoCompact,
@@ -84,7 +87,11 @@ export function StatusLine({
   const quotaLen = quota ? quota.text.length + 3 : 0;
   const showRemote = remoteActive && ctxText.length + quotaLen + REMOTE_TEXT.length + 3 + 27 <= columns;
 
-  const leftText = notice ?? STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? "";
+  const leftText =
+    notice ??
+    (isTurnRunning
+      ? "Esc to interrupt"
+      : (STATUS_HINTS[hintIndex % STATUS_HINTS.length] ?? ""));
 
   return (
     <Box
