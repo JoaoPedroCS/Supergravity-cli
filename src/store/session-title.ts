@@ -1,7 +1,7 @@
 import type { TranscriptEntry } from "../types/acp.js";
 
 export const FIRST_PROMPT_TITLE_MAX_CHARS = 40;
-export const UNTITLED_SESSION_LABEL = "New session";
+export const UNTITLED_SESSION_LABEL = "Current chat";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

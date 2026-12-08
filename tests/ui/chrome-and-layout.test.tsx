@@ -1950,6 +1950,20 @@ describe("<Header /> ModelArt integration", () => {
     expect(updated).toContain("6");
     expect(updated).not.toContain("Neon");
   });
+
+  it('renders "Current chat" placeholder title when the session is unnamed', () => {
+    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
+    session.modelId = "gemini-4-neon";
+    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+
+    const { lastFrame } = render(
+      <ThemeProvider modelId="gemini-4-neon">
+        <Header session={session} />
+      </ThemeProvider>,
+    );
+    const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(plain).toContain("Current chat");
+  });
 });
 
 describe("<Welcome /> ModelArt width fallbacks", () => {

@@ -8,6 +8,7 @@ import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/as
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import {
   FIRST_PROMPT_TITLE_MAX_CHARS,
+  UNTITLED_SESSION_LABEL,
   resolveSessionDisplayTitle,
 } from "../../src/store/session-title.js";
 import type {
@@ -1040,7 +1041,11 @@ describe("session display title", () => {
         firstPrompt: "First",
       }).text,
     ).toBe("First");
-    expect(resolveSessionDisplayTitle({ sessionId: "s" }).isPlaceholder).toBe(true);
+    expect(UNTITLED_SESSION_LABEL).toBe("Current chat");
+    expect(resolveSessionDisplayTitle({ sessionId: "s" })).toEqual({
+      text: "Current chat",
+      isPlaceholder: true,
+    });
   });
 
   it("collapses whitespace and truncates by codepoint without splitting emoji", () => {

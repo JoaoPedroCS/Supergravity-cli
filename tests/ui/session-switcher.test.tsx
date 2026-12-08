@@ -854,4 +854,36 @@ describe("SessionSwitcher", () => {
     });
   });
 
+  it('renders "Current chat" for an unnamed session while keeping "+ New Session"', async () => {
+    const badges: BadgeSummary[] = [
+      {
+        sessionId: "s-untitled",
+        cwd: "/repo",
+        status: "idle",
+        badge: "Idle",
+        isActive: true,
+      },
+    ];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges,
+          activeSessionId: "s-untitled",
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Current chat");
+    expect(frame).toContain("+ New Session");
+  });
+
 });
