@@ -7,6 +7,11 @@ import { TaskChecklist } from "./TaskChecklist.js";
 import { iconForPath } from "./file-icons.js";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { extractSgrMouseWheelEvents, supportsHyperlinks } from "./terminal.js";
+import {
+  extractVisibleLinesFromViewport,
+  getSelectionOverlaySlices,
+  useChatMouseSelection,
+} from "./chat-selection.js";
 import { useTheme } from "./theme.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
@@ -50,6 +55,8 @@ export interface ChatStreamProps {
   chatDetail?: ChatDetail;
   /** Optional animation clock override (primarily for tests). */
   clock?: AnimationClock;
+  /** Called with extracted plain text when the user completes a mouse drag selection. */
+  onCopySelection?: (text: string) => void;
 }
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
@@ -673,6 +680,7 @@ export const ChatStream = memo(function ChatStream({
   fileIcons = "unicode",
   chatDetail = "detailed",
   clock,
+  onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
   const linkOptions = useMemo<LinkRenderOptions>(
     () => ({
@@ -732,6 +740,17 @@ export const ChatStream = memo(function ChatStream({
       stdin.off("data", onData);
     };
   }, [stdin, scrollKeysActive, mouseScrollActive]);
+
+  const selection = useChatMouseSelection({
+    enabled: scrollKeysActive && mouseScrollActive,
+    stdin,
+    viewportRef,
+    getVisibleLines: () => extractVisibleLinesFromViewport(viewportRef.current),
+    onSelectCopy: onCopySelection,
+  });
+  const selectionSlices = selection
+    ? getSelectionOverlaySlices(extractVisibleLinesFromViewport(viewportRef.current), selection)
+    : [];
 
   useInput(
     (_input, key) => {
@@ -802,6 +821,16 @@ export const ChatStream = memo(function ChatStream({
           ) : null}
         </Box>
       </Box>
+      {selectionSlices.map((slice) => (
+        <Box
+          key={`sel-${slice.row}`}
+          position="absolute"
+          top={slice.row}
+          left={slice.col}
+        >
+          <Text inverse>{slice.text}</Text>
+        </Box>
+      ))}
       {rowsBelow > 0 ? (
         <Text color="yellow" wrap="truncate">
           ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier

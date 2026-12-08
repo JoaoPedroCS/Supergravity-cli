@@ -629,15 +629,29 @@ export function App({
     };
     attempt(10);
   };
+  const copyTextWithNotice = useCallback(
+    (text: string, notice: string) => {
+      const write = writeClipboardText ?? defaultWriteClipboardText;
+      void write(text)
+        .then(() => showStatusNotice(notice))
+        .catch((error) => setBannerError(errorMessage(error)));
+    },
+    [showStatusNotice, writeClipboardText],
+  );
+
   const handleCopyTarget = useCallback(
     (target: CopyTarget) => {
       closeOverlay();
-      const write = writeClipboardText ?? defaultWriteClipboardText;
-      void write(target.text)
-        .then(() => showStatusNotice("Copied to clipboard"))
-        .catch((error) => setBannerError(errorMessage(error)));
+      copyTextWithNotice(target.text, "Copied to clipboard");
     },
-    [closeOverlay, showStatusNotice, writeClipboardText],
+    [closeOverlay, copyTextWithNotice],
+  );
+
+  const handleCopySelection = useCallback(
+    (text: string) => {
+      copyTextWithNotice(text, "Copied selection");
+    },
+    [copyTextWithNotice],
   );
   const overlayHandlers: OverlayHandlers = {
     onClose: closeOverlay,
@@ -780,6 +794,7 @@ export function App({
           workspaceRoot={workspaceRoot}
           fileIcons={localConfig.fileIcons}
           chatDetail={localConfig.chatDetail}
+          onCopySelection={handleCopySelection}
         />
       ) : (
         <Welcome

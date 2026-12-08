@@ -22,6 +22,7 @@ import {
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
   extractSgrMouseClicks,
+  extractSgrMousePointerEvents,
   installResizeClear,
   isSgrMouseSequence,
   parseSgrMouseWheel,
@@ -93,8 +94,10 @@ describe("installResizeClear", () => {
 
 describe("SGR mouse reporting helpers (#45)", () => {
   it("exports enable/disable sequences and parses wheel up/down while ignoring other mouse events", () => {
-    expect(ENABLE_SGR_MOUSE).toBe("\u001b[?1000h\u001b[?1006h");
-    expect(DISABLE_SGR_MOUSE).toBe("\u001b[?1000l\u001b[?1006l");
+    expect(ENABLE_SGR_MOUSE).toBe("\u001b[?1000h\u001b[?1002h\u001b[?1006h");
+    expect(DISABLE_SGR_MOUSE).toBe("\u001b[?1002l\u001b[?1000l\u001b[?1006l");
+    expect(ENABLE_SGR_MOUSE).toContain("?1002h");
+    expect(DISABLE_SGR_MOUSE).toContain("?1002l");
 
     expect(parseSgrMouseWheel("\u001b[<64;10;5M")).toBe("up");
     expect(parseSgrMouseWheel("[<64;10;5M")).toBe("up");
@@ -124,6 +127,30 @@ describe("SGR mouse reporting helpers (#45)", () => {
       { x: 3, y: 4 },
       { x: 8, y: 9 },
     ]);
+  });
+
+  it("extracts SGR pointer press/drag/release events and ignores wheel events", () => {
+    expect(extractSgrMousePointerEvents("\u001b[<0;5;3M")).toEqual([
+      { kind: "press", button: 0, x: 5, y: 3 },
+    ]);
+    expect(extractSgrMousePointerEvents("\u001b[<32;10;3M")).toEqual([
+      { kind: "drag", button: 32, x: 10, y: 3 },
+    ]);
+    expect(extractSgrMousePointerEvents("\u001b[<0;10;3m")).toEqual([
+      { kind: "release", button: 0, x: 10, y: 3 },
+    ]);
+    expect(extractSgrMousePointerEvents("\u001b[<64;5;3M\u001b[<65;5;3Mhello")).toEqual([]);
+    expect(
+      extractSgrMousePointerEvents("\u001b[<0;5;3M\u001b[<64;5;3M\u001b[<32;10;3M\u001b[<0;10;3m"),
+    ).toEqual([
+      { kind: "press", button: 0, x: 5, y: 3 },
+      { kind: "drag", button: 32, x: 10, y: 3 },
+      { kind: "release", button: 0, x: 10, y: 3 },
+    ]);
+
+    expect(isSgrMouseSequence("[<32;10;3M")).toBe(true);
+    expect(isSgrMouseSequence("[<0;10;3m")).toBe(true);
+    expect(isSgrMouseSequence("[<32;10;3M[<0;10;3m")).toBe(true);
   });
 });
 

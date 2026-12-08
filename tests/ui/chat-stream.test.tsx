@@ -1,11 +1,16 @@
 import React, { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { cleanup, render } from "ink-testing-library";
 import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
 import { ChatStream, computeUserBubbleMaxWidth, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
+import {
+  extractSelectedText,
+  getSelectionOverlaySlices,
+  normalizeSelection,
+} from "../../src/ui/chat-selection.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
@@ -1190,5 +1195,132 @@ describe("TaskChecklist active spinner and styling", () => {
       dockInst.unmount();
     });
     expect(enabledClock.getSubscriberCount()).toBe(0);
+  });
+});
+
+describe("chat-selection and mouse drag selection", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("normalizes and extracts single-line and multi-line selections while stripping ANSI and trailing spaces", () => {
+    const lines = [
+      "\u001b[1mFirst line   \u001b[0m",
+      "  \u001b[32mSecond line here\u001b[0m   ",
+      "  Third line end  ",
+      "   ",
+    ];
+
+    // Single-line forward selection
+    const single = normalizeSelection({ row: 1, col: 2 }, { row: 1, col: 12 });
+    expect(extractSelectedText(lines, single)).toBe("Second line");
+
+    // Multi-line reversed drag (bottom-right to top-left), trimming trailing spaces and trailing empty line
+    const reversed = normalizeSelection({ row: 3, col: 5 }, { row: 0, col: 6 });
+    expect(reversed).toEqual({ startRow: 0, startCol: 6, endRow: 3, endCol: 5 });
+    expect(extractSelectedText(lines, reversed)).toBe(
+      "line\n  Second line here\n  Third line end",
+    );
+
+    expect(getSelectionOverlaySlices(lines, single)).toEqual([
+      { row: 1, col: 2, text: "Second line" },
+    ]);
+  });
+
+  it("supports mouse wheel scrolling and drag-to-copy selection while ignoring plain clicks", async () => {
+    const onCopy = vi.fn();
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "sel-1",
+        role: "assistant",
+        text: "First row\nHelloWorld123\nThird row\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9\nRow 10",
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 8, width: 60 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // Wheel up/down scrolling still works.
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;5M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[<65;10;5M");
+      instance.stdin.write("\u001b[<65;10;5M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
+
+    // Plain click without drag must NOT call onCopy.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      instance.stdin.write("\u001b[<0;3;2m");
+      await tick();
+    });
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // Press outside viewport bounds (y=20 > 8 rows) must be ignored.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;20M");
+      instance.stdin.write("\u001b[<32;12;20M");
+      instance.stdin.write("\u001b[<0;12;20m");
+      await tick();
+    });
+    expect(onCopy).not.toHaveBeenCalled();
+
+    // Scroll back to top so "First row" / "HelloWorld123" are at rows 0 and 1.
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;5M");
+      instance.stdin.write("\u001b[<64;10;5M");
+      await tick();
+    });
+
+    // Press at (x=3, y=2), drag to (x=12, y=2), release at (x=12, y=2) -> "HelloWorld".
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      instance.stdin.write("\u001b[<32;12;2M");
+      await tick();
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;12;2m");
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenCalledWith("HelloWorld");
+
+    // Pressing Escape during drag cancels selection without copying.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      instance.stdin.write("\u001b[<32;12;2M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      instance.stdin.write("\u001b[<0;12;2m");
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
   });
 });

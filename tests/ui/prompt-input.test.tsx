@@ -1502,4 +1502,15 @@ describe("PromptInput soft-wrapped vertical navigation", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/new");
   });
+
+  it("ignores SGR mouse drag and release sequences without inserting characters", async () => {
+    const { props, type } = await renderInput();
+    await type("hi");
+    await type("\u001b[<32;10;3M");
+    await type("\u001b[<0;10;3m");
+    await type("[<32;10;3M[<0;10;3m");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    expect(props.onSubmit).toHaveBeenCalledWith("hi");
+  });
 });

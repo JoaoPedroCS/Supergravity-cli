@@ -6,20 +6,21 @@ export const DISABLE_AUTOWRAP = "\u001b[?7l";
 export const ENABLE_AUTOWRAP = "\u001b[?7h";
 /** Default debounce interval (ms) before clearing and redrawing after a resize. */
 export const DEFAULT_RESIZE_DEBOUNCE_MS = 50;
-/** Enable X10/SGR mouse reporting (wheel + clicks in SGR coordinate format). */
-export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1006h";
-/** Disable X10/SGR mouse reporting. */
-export const DISABLE_SGR_MOUSE = "\u001b[?1000l\u001b[?1006l";
+/** Enable X10/SGR mouse reporting (wheel + button-event drag + clicks in SGR coordinate format). */
+export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
+/** Disable SGR mouse reporting (every enabled mode paired on exit). */
+export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 
 const SGR_MOUSE_RE = /^(?:\u001b)?\[<(\d+);(\d+);(\d+)([Mm])$/;
+const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
 
 /**
- * Return true if `input` is an SGR mouse event sequence (with or without the
- * leading ESC, which Ink's `useInput` strips).
+ * Return true if `input` consists solely of one or more SGR mouse event
+ * sequences (with or without the leading ESC, which Ink's `useInput` strips).
  */
 export function isSgrMouseSequence(input: string): boolean {
-  return SGR_MOUSE_RE.test(input);
+  return SGR_MOUSE_MULTI_RE.test(input);
 }
 
 /**
@@ -85,6 +86,34 @@ export function extractSgrMouseClicks(chunk: string): MouseClick[] {
     }
   }
   return clicks;
+}
+
+export interface SgrMousePointerEvent {
+  kind: "press" | "drag" | "release";
+  button: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Extract all non-wheel SGR mouse pointer events (press, drag, release) with
+ * `1`-based `x`, `y` coordinates from a raw stdin chunk.
+ */
+export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEvent[] {
+  const events: SgrMousePointerEvent[] = [];
+  for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
+    const button = Number(match[1]);
+    // Bit 6 (64) encodes wheel events; ignore them here.
+    if ((button & 64) !== 0) {
+      continue;
+    }
+    const x = Number(match[2]);
+    const y = Number(match[3]);
+    const kind: SgrMousePointerEvent["kind"] =
+      match[4] === "m" ? "release" : (button & 32) !== 0 ? "drag" : "press";
+    events.push({ kind, button, x, y });
+  }
+  return events;
 }
 
 const OSC8_TERM_PROGRAMS = /^(iTerm\.app|WezTerm|vscode|Hyper|ghostty|Alacritty|Tabby|WarpTerminal|rio)$/i;
