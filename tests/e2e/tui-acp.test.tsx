@@ -255,7 +255,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts).toHaveLength(2);
   });
 
-  it("multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and New sessions use defaults", async () => {
+  it("multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker", async () => {
     let closeReject = false;
     let modelReject = false;
     const activeTurnIds = new Map<string, number | string>();
@@ -310,24 +310,24 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     });
 
-    // Left arrow opens Agents view without calling session/list; pick defaults (Claude Opus) -> Esc preserves selection
+    // Left arrow opens Agents view without calling session/list; + New session opens ModelPicker and Esc restores focus
     await writeKeys(instance, ["\u001b[D"]);
-    expect(instance.lastFrame() ?? "").toContain("New sessions use: agy default");
+    expect(instance.lastFrame() ?? "").not.toContain("New sessions use:");
+    expect(instance.lastFrame() ?? "").toContain("+ New session");
     expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
 
-    // Move to "New sessions use" -> open ModelPicker -> Esc back restores focus on New sessions use, then reopen & pick Claude
-    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
+    // Move to "+ New session" -> open ModelPicker -> Esc back restores focus on + New session
+    await writeKeys(instance, ["\u001b[B", "\r"]);
+    expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
     await pressEsc(instance.stdin);
-    expect(instance.lastFrame() ?? "").toContain("› New sessions use:");
-    await writeKeys(instance, ["\r", "\u001b[B", "\r"]);
-    expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5");
+    expect(instance.lastFrame() ?? "").toContain("› + New session");
 
     // Typing a slash in Agents draft shows hint without creating a session
     await typeAndSubmit(instance, "/model");
     expect(instance.lastFrame() ?? "").toContain("Slash commands run inside a session");
 
     // Clear slash draft (Ctrl+C never clears a draft under an overlay) and submit a real
-    // prompt from the Agents view: createSession -> setModel -> sendPrompt
+    // prompt from the Agents view: createSession -> sendPrompt
     await writeKeys(
       instance,
       Array.from({ length: "/model".length }, () => "\u007f"),
@@ -336,13 +336,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "explain parallel");
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
     const seqMethods = server.requests.map((r) => r.method);
-    expect(seqMethods.slice(0, 3)).toEqual(["session/new", "session/set_model", "session/prompt"]);
+    expect(seqMethods.slice(0, 2)).toEqual(["session/new", "session/prompt"]);
     expect(store.getSession("s-1")?.entries).toHaveLength(0);
 
-    // Warning from failed default survives closeOverlay() when Agents prompt submits
+    // Warning from failed model selection survives closeOverlay() when + New session creates a session
     modelReject = true;
     await writeKeys(instance, ["\u001b[D"]);
-    await typeAndSubmit(instance, "explain warning");
+    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
+    await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() =>
       expect(instance.lastFrame() ?? "").toContain("Failed to apply default model: model rejected"),
     );
@@ -880,6 +881,58 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
 
     expect(store.getActiveSession()?.sessionId).toBe(sessionId);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("opens ModelPicker with inline effort selection from + New session in Agents View and creates session with selected model and effort", async () => {
+    const { server, store, instance } = await mountRealApp();
+
+    // Open Agents View and move to + New session
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("+ New session");
+      expect(frame).not.toContain("New sessions use:");
+    });
+
+    await writeKeys(instance, ["\u001b[B"]);
+    expect(instance.lastFrame() ?? "").toContain("› + New session");
+
+    // Enter opens ModelPicker with model and inline effort selection
+    await writeKeys(instance, ["\r"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("New session — Select model & effort");
+      expect(frame).toContain("Effort:");
+    });
+
+    // Select Claude Opus 5.5 and lower effort from medium to low, then confirm
+    server.requests.length = 0;
+    await writeKeys(instance, ["\u001b[B", "\u001b[D", "\r"]);
+
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    const created = store.getSession("s-2");
+    expect(created?.modelId).toBe("claude-opus-5-5");
+    expect(created?.thoughtLevel).toBe("low");
+    expect(server.requests.map((r) => r.method)).toEqual([
+      "session/new",
+      "session/set_model",
+      "session/set_config_option",
+    ]);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("creates session directly from + New session when 0 sessions have ever been opened", async () => {
+    const { server, store, instance } = await mountRealApp({}, {}, { createInitial: false });
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      expect(instance.lastFrame() ?? "").toContain("› + New session");
+    });
+
+    await writeKeys(instance, ["\r"]);
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
+    expect(instance.lastFrame() ?? "").not.toContain("New session — Select model & effort");
     expect(server.invariantErrors).toEqual([]);
   });
 });

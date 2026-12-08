@@ -29,6 +29,8 @@ export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 export interface ModelPickerProps {
   session: SessionState;
   hasHistory: boolean;
+  /** Optional header title override for list view (defaults to `"Select Model"`). */
+  title?: string;
   maxVisibleModels?: number;
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
@@ -460,6 +462,7 @@ function resolveInitialEffortIndex(
 export function ModelPicker({
   session,
   hasHistory,
+  title,
   maxVisibleModels = DEFAULT_MAX_VISIBLE_MODELS,
   maxHeightRows,
   onSelect,
@@ -715,7 +718,7 @@ export function ModelPicker({
     ? "Switch Model?"
     : view === "orchestrator"
       ? "Orchestrator Presets"
-      : "Select Model";
+      : (title ?? "Select Model");
   const headerHint = confirmState
     ? "Enter / y Confirm · Esc / n Back"
     : view === "orchestrator"

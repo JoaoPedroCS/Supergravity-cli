@@ -10,7 +10,7 @@ import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { MascotState } from "../../types/acp.js";
+import type { SessionState, MascotState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
@@ -26,7 +26,6 @@ import type { ParsedSlashCommand } from "../slash-commands.js";
 import {
   buildDefaultsTemplateSession,
   createAndActivateSession,
-  formatDefaultsLabel,
   type NewSessionDefaults,
 } from "../new-session.js";
 
@@ -79,7 +78,6 @@ export function SessionsOverlay({
   effort,
   quotaState,
   newSessionDefaults = null,
-  onChangeNewSessionDefaults,
   onClose,
   onError,
   onRestorePrompt,
@@ -167,7 +165,34 @@ export function SessionsOverlay({
     [store, onClose],
   );
 
+  const [creatingNewSession, setCreatingNewSession] = useState(false);
+  const lastSelectedKeyRef = useRef<string | undefined>(undefined);
+  const lastTemplateRef = useRef<SessionState | null>(null);
+  const handleSelectedKeyChange = useCallback((key: string) => {
+    lastSelectedKeyRef.current = key;
+  }, []);
+  const activeTemplateCandidate = activeSessionId
+    ? (store.getSession(activeSessionId) ?? null)
+    : null;
+  const templateSource =
+    (activeTemplateCandidate && activeTemplateCandidate.availableModels.length > 0
+      ? activeTemplateCandidate
+      : null) ??
+    store.listSessions().find((s) => s.availableModels.length > 0) ??
+    null;
+  const template = templateSource
+    ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
+    : null;
+  if (template) {
+    lastTemplateRef.current = template;
+  }
+  const effectiveTemplate = template ?? lastTemplateRef.current;
+
   const handleNewSession = useCallback(() => {
+    if (effectiveTemplate) {
+      setCreatingNewSession(true);
+      return;
+    }
     onClose();
     void createAndActivateSession(
       client,
@@ -178,7 +203,7 @@ export function SessionsOverlay({
     ).catch((error) => {
       onError(`Failed to create session: ${errorMessage(error)}`);
     });
-  }, [client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
+  }, [effectiveTemplate, client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
 
   const agentsDraft = useAgentsDraft({
     client,
@@ -190,18 +215,6 @@ export function SessionsOverlay({
     restorePrompt: (text) => onRestorePrompt?.(text),
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
   });
-
-  const [pickingDefaults, setPickingDefaults] = useState(false);
-  const lastSelectedKeyRef = useRef<string | undefined>(undefined);
-  const handleSelectedKeyChange = useCallback((key: string) => {
-    lastSelectedKeyRef.current = key;
-  }, []);
-  const templateSource = activeSessionId
-    ? (store.getSession(activeSessionId) ?? null)
-    : null;
-  const template = templateSource
-    ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
-    : null;
 
   const sessionPreviews = useMemo<
     Readonly<Record<string, SessionPreviewInfo>>
@@ -319,20 +332,30 @@ export function SessionsOverlay({
     );
   }
 
-  if (pickingDefaults && template) {
+  if (creatingNewSession && effectiveTemplate) {
     return (
       <ModelPicker
-        session={template}
+        session={effectiveTemplate}
         hasHistory={false}
+        title="New session — Select model & effort"
         maxHeightRows={rows}
-        onSelect={(modelId, effort) => {
-          onChangeNewSessionDefaults?.({
-            modelId,
-            ...(effort ? { effort } : {}),
+        onSelect={(selectedModelId, selectedEffort) => {
+          setCreatingNewSession(false);
+          onClose();
+          void createAndActivateSession(
+            client,
+            store,
+            workspaceRoot,
+            {
+              modelId: selectedModelId,
+              ...(selectedEffort ? { effort: selectedEffort } : {}),
+            },
+            onError,
+          ).catch((error) => {
+            onError(`Failed to create session: ${errorMessage(error)}`);
           });
-          setPickingDefaults(false);
         }}
-        onClose={() => setPickingDefaults(false)}
+        onClose={() => setCreatingNewSession(false)}
       />
     );
   }
@@ -359,11 +382,6 @@ export function SessionsOverlay({
       onSubmitPrompt={(text) => void agentsDraft.submit(text)}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
-      newSessionDefaults={{
-        label: formatDefaultsLabel(template, newSessionDefaults),
-        enabled: template !== null,
-      }}
-      onOpenDefaults={() => setPickingDefaults(true)}
       onCancelSession={handleCancelSession}
       onCloseSession={handleCloseSession}
       initialSelectedKey={lastSelectedKeyRef.current}

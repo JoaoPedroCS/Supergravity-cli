@@ -61,12 +61,6 @@ export interface SessionSwitcherProps {
   draftHint?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
-  /**
-   * Row after `+ New Session` showing the in-memory defaults for new sessions.
-   * Omit to hide the row; `enabled: false` renders it dim and inert.
-   */
-  newSessionDefaults?: { label: string; enabled: boolean };
-  onOpenDefaults?: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
   onCancelSession: (sessionId: string) => void;
   /** Second Ctrl+X within 2s: `session/close` and remove the session from the menu. */
@@ -77,7 +71,7 @@ export interface SessionSwitcherProps {
   onSelectedKeyChange?: (key: string) => void;
   /** Per-session metadata for dynamic hover preview in the Agents header. */
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
-  /** Fallback metadata previewed when `+ New Session` or defaults is highlighted or no sessions are open. */
+  /** Fallback metadata previewed when `+ New session` is highlighted or no sessions are open. */
   defaultSessionPreview?: SessionPreviewInfo;
   /** Called whenever the hovered session preview changes. */
   onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
@@ -150,12 +144,9 @@ export function formatAgentsSessionCounts(
 type ListLine =
   | { kind: "heading"; label: string }
   | { kind: "open"; badge: BadgeSummary }
-  | { kind: "pending" }
-  | { kind: "new" }
-  | { kind: "defaults" };
+  | { kind: "pending" };
 
 const NEW_KEY = "new";
-const DEFAULTS_KEY = "defaults";
 
 const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
   "Needs Approval": "yellow",
@@ -166,7 +157,8 @@ const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
 };
 
 const REMOVE_CONFIRM_MS = 2000;
-const FOOTER_BLOCK_ROWS = 2;
+const PINNED_NEW_SESSION_ROWS = 1;
+const FOOTER_MIN_ROWS = 1;
 const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
@@ -174,7 +166,7 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 /**
  * Render the full-screen Agents view: open sessions grouped by state with live
  * badges, a quota summary line, a windowed list that always keeps the selected
- * row and the pinned key hints footer on screen, the New Session action, and
+ * row and the pinned `+ New session` / key hints footer on screen, and
  * Ctrl+X two-step teardown (1st press cancels the turn, 2nd press within 2s
  * closes and removes the session).
  */
@@ -199,8 +191,6 @@ export function SessionSwitcher({
   draftHint,
   onSelectSession,
   onNewSession,
-  newSessionDefaults,
-  onOpenDefaults,
   onCancelSession,
   onCloseSession,
   initialSelectedKey,
@@ -216,14 +206,12 @@ export function SessionSwitcher({
   const effectiveRows = rows ?? windowSize.rows;
 
   const groups = useMemo(() => groupAgentBadges(badges), [badges]);
-  const hasDefaultsRow = newSessionDefaults !== undefined;
   const itemKeys = useMemo(
     () => [
       ...groups.flatMap((g) => g.badges.map((b) => b.sessionId)),
       NEW_KEY,
-      ...(hasDefaultsRow ? [DEFAULTS_KEY] : []),
     ],
-    [groups, hasDefaultsRow],
+    [groups],
   );
 
   const [selectedKey, setSelectedKey] = useState<string>(
@@ -236,10 +224,14 @@ export function SessionSwitcher({
   const lastIndexRef = useRef(0);
   const windowStartRef = useRef(0);
   const userMovedRef = useRef(false);
+  const mountedEmptyRef = useRef(
+    groups.length === 0 && initialSelectedKey === undefined,
+  );
 
   // If mounted with 0 open sessions (selectedKey === NEW_KEY) and the user hasn't
   // moved the selection yet, advance to the first grouped session when sessions arrive.
   const shouldAdvanceToFirstSession =
+    mountedEmptyRef.current &&
     groups.length > 0 &&
     selectedKey === NEW_KEY &&
     !userMovedRef.current;
@@ -256,10 +248,13 @@ export function SessionSwitcher({
 
   useEffect(() => {
     lastIndexRef.current = selectedIndex;
+    if (groups.length > 0) {
+      mountedEmptyRef.current = false;
+    }
     if (selectedKey !== resolvedKey) {
       setSelectedKey(resolvedKey);
     }
-  }, [selectedKey, resolvedKey, selectedIndex]);
+  }, [selectedKey, resolvedKey, selectedIndex, groups.length]);
 
   useEffect(() => {
     onSelectedKeyChange?.(resolvedKey);
@@ -278,7 +273,7 @@ export function SessionSwitcher({
 
   const hoveredPreview = useMemo<SessionPreviewInfo>(
     () =>
-      resolvedKey === NEW_KEY || resolvedKey === DEFAULTS_KEY
+      resolvedKey === NEW_KEY
         ? fallbackDefaultPreview
         : (sessionPreviews?.[resolvedKey] ?? fallbackDefaultPreview),
     [resolvedKey, sessionPreviews, fallbackDefaultPreview],
@@ -365,10 +360,6 @@ export function SessionSwitcher({
     const activateSelectedRow = (): void => {
       if (resolvedKey === NEW_KEY) {
         onNewSession();
-      } else if (resolvedKey === DEFAULTS_KEY) {
-        if (newSessionDefaults?.enabled) {
-          onOpenDefaults?.();
-        }
       } else {
         onSelectSession(resolvedKey);
       }
@@ -383,7 +374,7 @@ export function SessionSwitcher({
     }
 
     if (input === "x" && key.ctrl) {
-      if (resolvedKey === NEW_KEY || resolvedKey === DEFAULTS_KEY) {
+      if (resolvedKey === NEW_KEY) {
         return;
       }
       const targetId = resolvedKey;
@@ -449,24 +440,24 @@ export function SessionSwitcher({
         }
       }
     }
-    list.push({ kind: "new" });
-    if (hasDefaultsRow) {
-      list.push({ kind: "defaults" });
-    }
     return list;
-  }, [groups, pendingRemoveSessionId, hasDefaultsRow]);
+  }, [groups, pendingRemoveSessionId]);
 
   const quotaLine = formatQuotaSummaryLine(quotaState);
   const promptRows =
     DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
-  const listBudget = Math.max(
-    1,
-    effectiveRows -
-      HOME_BORDER_ROWS -
-      AGENTS_HEADER_ROWS -
-      promptRows -
-      FOOTER_BLOCK_ROWS,
-  );
+  const fixedChromeMin =
+    HOME_BORDER_ROWS +
+    AGENTS_HEADER_ROWS +
+    PINNED_NEW_SESSION_ROWS +
+    promptRows +
+    FOOTER_MIN_ROWS;
+  const minListRows = lines.length > 0 ? 1 : 0;
+  const remainingForOptional = effectiveRows - fixedChromeMin - minListRows;
+  const showPinnedDivider = remainingForOptional >= 1;
+  const showFooterSpacer = remainingForOptional >= 2;
+  const optionalRows = (showPinnedDivider ? 1 : 0) + (showFooterSpacer ? 1 : 0);
+  const listBudget = Math.max(1, effectiveRows - fixedChromeMin - optionalRows);
   const showTile = effectiveColumns >= AGENTS_TILE_MIN_COLUMNS;
   const tierName = accountTier?.name?.replace(/\s+/g, " ").trim();
   const versionTierText = [
@@ -477,19 +468,19 @@ export function SessionSwitcher({
     .join(" · ");
   const sessionCountsText = formatAgentsSessionCounts(badges);
 
-  const selectedLine = lines.findIndex((line) =>
-    line.kind === "new"
-      ? resolvedKey === NEW_KEY
-      : line.kind === "defaults"
-        ? resolvedKey === DEFAULTS_KEY
-        : line.kind === "open" && line.badge.sessionId === resolvedKey,
+  const selectedLine = lines.findIndex(
+    (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
-  const start = adjustScrollWindow(
-    windowStartRef.current,
-    Math.max(0, selectedLine),
-    lines.length,
-    listBudget,
-  );
+  const maxStart = Math.max(0, lines.length - listBudget);
+  const start =
+    selectedLine >= 0
+      ? adjustScrollWindow(
+          windowStartRef.current,
+          selectedLine,
+          lines.length,
+          listBudget,
+        )
+      : Math.min(windowStartRef.current, maxStart);
   windowStartRef.current = start;
   const visible = lines.slice(start, start + listBudget);
 
@@ -626,42 +617,6 @@ export function SessionSwitcher({
                   </Text>
                 </Box>
               );
-            case "new": {
-              const isSelected = resolvedKey === NEW_KEY;
-              return (
-                <Box key="new" flexDirection="row" gap={1}>
-                  <Text color={isSelected ? accent : undefined}>
-                    {isSelected ? "›" : " "}
-                  </Text>
-                  <Text
-                    bold={isSelected}
-                    color={isSelected ? "green" : undefined}
-                  >
-                    + New Session
-                  </Text>
-                </Box>
-              );
-            }
-            case "defaults": {
-              const isSelected = resolvedKey === DEFAULTS_KEY;
-              const enabled = newSessionDefaults?.enabled ?? false;
-              return (
-                <Box key="defaults" flexDirection="row" gap={1}>
-                  <Text color={isSelected ? accent : undefined}>
-                    {isSelected ? "›" : " "}
-                  </Text>
-                  <Text
-                    wrap="truncate"
-                    dimColor={!enabled}
-                    bold={isSelected && enabled}
-                  >
-                    {enabled
-                      ? `New sessions use: ${newSessionDefaults?.label ?? ""}`
-                      : "New sessions use: Open a session to choose defaults"}
-                  </Text>
-                </Box>
-              );
-            }
             case "open": {
               const { badge } = line;
               const isSelected = badge.sessionId === resolvedKey;
@@ -713,6 +668,25 @@ export function SessionSwitcher({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
+        {showPinnedDivider ? (
+          <Text dimColor wrap="truncate">
+            {"─".repeat(Math.max(1, effectiveColumns - 4))}
+          </Text>
+        ) : null}
+        <Box flexDirection="row" gap={1}>
+          <Text color={resolvedKey === NEW_KEY ? accent : undefined}>
+            {resolvedKey === NEW_KEY ? "›" : " "}
+          </Text>
+          <Text
+            bold={resolvedKey === NEW_KEY}
+            color={resolvedKey === NEW_KEY ? "green" : undefined}
+          >
+            + New session
+          </Text>
+        </Box>
+      </Box>
+
+      <Box flexDirection="column" flexShrink={0}>
         <Box
           flexDirection="row"
           gap={1}
@@ -749,7 +723,7 @@ export function SessionSwitcher({
         </Box>
       </Box>
 
-      <Box flexShrink={0} marginTop={1}>
+      <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
         <Text dimColor wrap="truncate">
           ↑/↓ navigate · →/Enter open · Ctrl+X cancel/close · Esc back
         </Text>

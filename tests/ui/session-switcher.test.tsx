@@ -398,10 +398,10 @@ describe("SessionSwitcher", () => {
       instance.stdin.write("\r");
     });
     expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+    expect(instance.lastFrame() ?? "").toContain("› + New session");
   });
 
-  it("selects + New Session after the only session is closed", async () => {
+  it("selects + New session after the only session is closed", async () => {
     vi.useFakeTimers();
     const onNewSession = vi.fn();
     const props = {
@@ -444,7 +444,7 @@ describe("SessionSwitcher", () => {
       instance.stdin.write("\r");
     });
     expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(instance.lastFrame() ?? "").toContain("› + New Session");
+    expect(instance.lastFrame() ?? "").toContain("› + New session");
   });
 
   it("windows 10 sessions at 14 rows keeping selection, footer and height in bounds", async () => {
@@ -856,7 +856,7 @@ describe("SessionSwitcher", () => {
     });
   });
 
-  it('renders "Current chat" for an unnamed session while keeping "+ New Session"', async () => {
+  it('renders "Current chat" for an unnamed session while keeping "+ New session"', async () => {
     const badges: BadgeSummary[] = [
       {
         sessionId: "s-untitled",
@@ -885,7 +885,7 @@ describe("SessionSwitcher", () => {
     });
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Current chat");
-    expect(frame).toContain("+ New Session");
+    expect(frame).toContain("+ New session");
   });
 
   it("opens highlighted session or New Session on Right Arrow when draft is empty, and ignores Right Arrow when draft is non-empty", async () => {
@@ -1051,7 +1051,6 @@ describe("SessionSwitcher", () => {
             activeSessionId: "s-alpha",
             sessionPreviews,
             defaultSessionPreview: defaultPreview,
-            newSessionDefaults: { label: "agy default", enabled: true },
             onHoveredPreviewChange,
             columns: 110,
             rows: 24,
@@ -1067,20 +1066,14 @@ describe("SessionSwitcher", () => {
         );
       });
 
-      // Move down to + New Session
+      // Move down to + New session
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
 
       const newFrame = instance.lastFrame() ?? "";
-      expect(newFrame).toContain("› + New Session");
+      expect(newFrame).toContain("› + New session");
       expect(newFrame).toContain("Model: Gemini 4 Neon · Mode: accept-edits · Effort: medium");
-      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
-
-      // Move down to New sessions use: (DEFAULTS_KEY)
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
 
       await act(async () => {
@@ -1159,6 +1152,76 @@ describe("SessionSwitcher", () => {
       const defaultsLine = lines[draftIdx + 2] ?? "";
       expect(defaultsLine).toContain("▸▸ accept-edits");
       expect(defaultsLine).toContain("effort: medium");
+    });
+
+    it("pins a single + New session row below the divider and above the draft bar without New sessions use, and activates it via Enter or Right Arrow", async () => {
+      const onNewSession = vi.fn();
+      const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
+        sessionId: `s-${i}`,
+        title: `Session number ${i}`,
+        cwd: "/repo",
+        status: "idle",
+        badge: "Idle",
+        isActive: i === 0,
+      }));
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: many,
+            activeSessionId: "s-0",
+            columns: 100,
+            rows: 20,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession,
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const initialFrame = instance.lastFrame() ?? "";
+      expect(initialFrame).not.toContain("New sessions use:");
+      expect(initialFrame.match(/\+ New session/g)).toHaveLength(1);
+
+      const lines = initialFrame.split("\n");
+      const newSessionIdx = lines.findIndex((l) => l.includes("+ New session"));
+      const dividerIdx = newSessionIdx - 1;
+      const draftBorderIdx = lines.findIndex((l) => l.includes("New chat with")) - 1;
+      expect(dividerIdx).toBeGreaterThan(0);
+      expect(lines[dividerIdx]).toContain("────");
+      expect(lines[dividerIdx]).not.toContain("╭");
+      expect(lines[dividerIdx]).not.toContain("╰");
+      expect(draftBorderIdx).toBeGreaterThan(newSessionIdx);
+
+      // Navigate down to the last open session (9 steps from s-0 -> s-9)
+      for (let i = 0; i < 9; i++) {
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+      }
+      expect(instance.lastFrame() ?? "").toContain("› Session number 9");
+
+      // One more Down moves focus from the last open session to + New session
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      expect(instance.lastFrame() ?? "").toContain("› + New session");
+
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onNewSession).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        instance.stdin.write("\u001b[C");
+      });
+      expect(onNewSession).toHaveBeenCalledTimes(2);
     });
   });
 
