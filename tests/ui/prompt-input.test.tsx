@@ -208,9 +208,9 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/mo" highlights /model; Down moves to /mode; Enter opens the mode picker immediately.
+    // "/perm" highlights /permissions-mode; Down moves to /permissions; Enter opens the mode picker immediately.
     await act(async () => {
-      instance.stdin.write("/mo");
+      instance.stdin.write("/perm");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
@@ -222,7 +222,7 @@ describe("PromptInput", () => {
     expect(onOpenPicker).toHaveBeenCalledTimes(1);
     expect(onOpenPicker).toHaveBeenCalledWith("mode");
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").not.toContain("> /mo");
+    expect(instance.lastFrame() ?? "").not.toContain("> /perm");
 
     // Pressing Enter again does not submit anything since input was cleared.
     await act(async () => {
@@ -353,9 +353,9 @@ describe("PromptInput", () => {
       );
     });
 
-    // Tab on /mo + Down completes "/mode" into input without opening picker yet.
+    // Tab on /perm + Down completes "/permissions" into input without opening picker yet.
     await act(async () => {
-      instance.stdin.write("/mo");
+      instance.stdin.write("/perm");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
@@ -366,7 +366,7 @@ describe("PromptInput", () => {
 
     expect(onOpenPicker).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("> /mode");
+    expect(instance.lastFrame() ?? "").toContain("> /permissions ");
 
     // Next Enter opens the mode picker.
     await act(async () => {
@@ -384,7 +384,10 @@ describe("PromptInput", () => {
       instance = render(
         React.createElement(PromptInput, {
           isTurnRunning: false,
-          availableCommands: sampleCommands,
+          availableCommands: [
+            ...sampleCommands,
+            { name: "model-x", description: "Agent model variant" },
+          ],
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
@@ -393,9 +396,9 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/mode" matches /mode at index 0 and /model at index 1; Down + Enter opens "model".
+    // "/model" matches /model at index 0 and /model-x at index 1; Down + Enter submits "/model-x".
     await act(async () => {
-      instance.stdin.write("/mode");
+      instance.stdin.write("/model");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
@@ -404,9 +407,9 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onOpenPicker).toHaveBeenCalledTimes(1);
-    expect(onOpenPicker).toHaveBeenCalledWith("model");
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/model-x");
   });
 
   it("Tab completes the arrow-highlighted lower suggestion instead of index 0", async () => {
@@ -427,8 +430,9 @@ describe("PromptInput", () => {
       );
     });
 
+    // "/permissions" matches /permissions at index 0 and /permissions-mode at index 1.
     await act(async () => {
-      instance.stdin.write("/mode");
+      instance.stdin.write("/permissions");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
@@ -439,7 +443,47 @@ describe("PromptInput", () => {
 
     expect(onOpenPicker).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("> /model ");
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("> /permissions-mode ");
+  });
+
+  it("opens mode picker on /mode + Enter while hiding /mode from the /mo dropdown", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/mo");
+    });
+    const moFrame = stripAnsi(instance.lastFrame() ?? "");
+    expect(moFrame).toContain("/model");
+    expect(moFrame).toContain("/permissions-mode");
+    expect(
+      moFrame.split("\n").some((line) => /^│\s*[❯ ]?\s*\/mode\b/.test(line)),
+    ).toBe(false);
+
+    await act(async () => {
+      instance.stdin.write("de");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("Enter after Esc dismisses the dropdown still opens exact LOCAL_PICKER_MAP command", async () => {

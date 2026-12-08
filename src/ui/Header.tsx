@@ -224,7 +224,7 @@ export function Header({
         ) : null}
 
         <Text dimColor wrap="truncate">
-          ← Sessions  /model  /mode  /thought  PgUp/PgDn Scroll  Esc Cancel
+          ← Sessions  /model  /permissions-mode  /thought  PgUp/PgDn Scroll  Esc Cancel
         </Text>
       </Box>
     </Box>

@@ -104,6 +104,12 @@ const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
   ]),
 );
 
+const HIDDEN_LOCAL_PICKER_MAP = new Map<string, PickerKind>(
+  LOCAL_SLASH_COMMANDS.filter(
+    (cmd) => cmd.pickerKind !== undefined && cmd.hiddenFromAutocomplete === true,
+  ).map((cmd) => [`/${cmd.name}`, cmd.pickerKind!]),
+);
+
 const MAX_MENTION_RESULTS = 50;
 
 function getSlashSuggestions(
@@ -329,6 +335,7 @@ export function PromptInput({
   const stateRef = useRef<InputState>(state);
   const [dropdownDismissed, setDropdownDismissed] = useState(false);
   const dropdownDismissedRef = useRef(false);
+  const suggestionNavigatedRef = useRef(false);
   const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
   const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
   const loadedRootRef = useRef<string | null>(null);
@@ -352,9 +359,12 @@ export function PromptInput({
   }, [workspaceRoot]);
 
   const commitState = (next: InputState): void => {
-    if (next.value !== stateRef.current.value && dropdownDismissedRef.current) {
-      dropdownDismissedRef.current = false;
-      setDropdownDismissed(false);
+    if (next.value !== stateRef.current.value) {
+      suggestionNavigatedRef.current = false;
+      if (dropdownDismissedRef.current) {
+        dropdownDismissedRef.current = false;
+        setDropdownDismissed(false);
+      }
     }
     stateRef.current = next;
     setState(next);
@@ -362,6 +372,7 @@ export function PromptInput({
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
     clipboardGenRef.current += 1;
+    suggestionNavigatedRef.current = false;
     if (dropdownDismissedRef.current) {
       dropdownDismissedRef.current = false;
       setDropdownDismissed(false);
@@ -543,6 +554,17 @@ export function PromptInput({
       }
 
       if (key.return) {
+        // Hidden local picker aliases (e.g. /mode) are omitted from the dropdown, so
+        // typing the exact alias + Enter opens its picker unless the user arrow-navigated.
+        if (!suggestionNavigatedRef.current) {
+          const hiddenPicker = HIDDEN_LOCAL_PICKER_MAP.get(current.value.trim().toLowerCase());
+          if (hiddenPicker) {
+            resetInput(EMPTY_STATE);
+            onOpenPicker(hiddenPicker);
+            return;
+          }
+        }
+
         // Enter on a highlighted suggestion acts on the selection instead of
         // sending partial typed text: picker commands open immediately, no-arg
         // commands execute right away, and arg commands insert `/<name> `.
@@ -650,6 +672,7 @@ export function PromptInput({
             ? currentSuggestions.length
             : currentMentionMatches.length;
         if (activeCount > 0) {
+          suggestionNavigatedRef.current = true;
           const nextIndex = wrapIndex(current.suggestionIndex + direction, activeCount);
           const nextWindowStart = adjustScrollWindow(
             current.windowStart,

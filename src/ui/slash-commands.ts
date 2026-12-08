@@ -52,17 +52,29 @@ interface LocalCommandDef {
   hint?: string;
   /** Opens a local config picker when present. */
   pickerKind?: PickerKind;
+  /** Keep command runnable locally and suppress advertised duplicates without listing it in menus. */
+  hiddenFromAutocomplete?: boolean;
 }
 
 export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "clear", description: "Start a fresh session in this workspace (alias: /new)" },
   { name: "new", description: "Start a fresh session in this workspace (alias for /clear)" },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
-  { name: "mode", description: "Switch ACP mode", pickerKind: "mode" },
+  {
+    name: "permissions-mode",
+    description: "Switch permission mode (aliases: /permissions, /mode)",
+    pickerKind: "mode",
+  },
   {
     name: "permissions",
-    description: "Switch permission mode (alias for /mode)",
+    description: "Switch permission mode",
     pickerKind: "mode",
+  },
+  {
+    name: "mode",
+    description: "Switch permission mode",
+    pickerKind: "mode",
+    hiddenFromAutocomplete: true,
   },
   { name: "plan", description: "Enter plan mode, or run /plan <task>" },
   { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
@@ -140,11 +152,13 @@ export function buildSlashSuggestions(
   query: string,
   availableCommands: readonly AvailableCommand[],
 ): SlashSuggestion[] {
-  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.map((cmd) => ({
+  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter(
+    (cmd) => cmd.hiddenFromAutocomplete !== true,
+  ).map((cmd) => ({
     ...cmd,
     group: "supergravity",
   }));
-  const seen = new Set<string>(local.map((c) => c.name.toLowerCase()));
+  const seen = new Set<string>(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
   const agy: SlashSuggestion[] = [];
   const skills: SlashSuggestion[] = [];
 
@@ -195,6 +209,9 @@ export function formatHelpText(
 ): string {
   const lines: string[] = [`${SLASH_GROUP_LABELS.supergravity}:`];
   for (const cmd of LOCAL_SLASH_COMMANDS) {
+    if (cmd.hiddenFromAutocomplete) {
+      continue;
+    }
     const sig = cmd.hint ? `/${cmd.name} <${cmd.hint}>` : `/${cmd.name}`;
     lines.push(`  ${sig} — ${cmd.description}`);
   }

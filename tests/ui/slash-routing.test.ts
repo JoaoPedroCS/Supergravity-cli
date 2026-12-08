@@ -181,6 +181,13 @@ describe("dispatchSlash", () => {
     expect(busy.sendInitPrompt).not.toHaveBeenCalled();
     expect(busyOpened).toEqual([]);
   });
+  it("opens mode picker for /permissions-mode, /permissions, and hidden alias /mode", () => {
+    for (const cmd of ["/permissions-mode", "/permissions", "/mode"]) {
+      const { ctx, opened } = makeCtx();
+      expect(dispatchSlash(ctx, parse(cmd)), cmd).toBe("handled");
+      expect(opened, cmd).toEqual([{ kind: "picker", picker: "mode" }]);
+    }
+  });
 });
 
 // ---- slash-commands ----
@@ -233,6 +240,17 @@ describe("formatCompactFeedback and /compact help hint", () => {
     expect(help.indexOf("Supergravity:")).toBeLessThan(help.indexOf("agy:"));
     expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
   });
+
+  it("formatHelpText lists /permissions-mode and omits a separate /mode bullet", () => {
+    const help = formatHelpText([]);
+    expect(help).toContain("/permissions-mode");
+    const bullets = help
+      .split("\n")
+      .map((line) => line.trimStart())
+      .filter((line) => line.startsWith("/"));
+    expect(bullets.some((line) => line.startsWith("/permissions-mode"))).toBe(true);
+    expect(bullets.some((line) => /^\/mode\b/.test(line))).toBe(false);
+  });
 });
 
 describe("classifyAgentCommand & buildSlashSuggestions", () => {
@@ -274,6 +292,20 @@ describe("classifyAgentCommand & buildSlashSuggestions", () => {
     expect(matches[0]?.name).toBe("help");
   });
 
+  it("hides /mode from autocomplete and suppresses advertised mode while keeping /permissions-mode", () => {
+    const moMatches = buildSlashSuggestions("mo", []).map((s) => s.name);
+    expect(moMatches).toContain("model");
+    expect(moMatches).not.toContain("mode");
+
+    const advertisedModeMatches = buildSlashSuggestions("mode", [
+      { name: "mode", description: "agy mode" },
+    ]).map((s) => s.name);
+    expect(advertisedModeMatches).not.toContain("mode");
+
+    const permMatches = buildSlashSuggestions("perm", []).map((s) => s.name);
+    expect(permMatches).toContain("permissions-mode");
+    expect(permMatches).toContain("permissions");
+  });
 });
 
 describe("dispatchSessionlessSlash", () => {

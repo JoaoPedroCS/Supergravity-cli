@@ -35,7 +35,7 @@ import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
-import { StatusLine, STATUS_HINT_INTERVAL_MS } from "../../src/ui/StatusLine.js";
+import { StatusLine, STATUS_HINT_INTERVAL_MS, STATUS_HINTS } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import {
@@ -144,6 +144,7 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
     ["/effort", "Effort — Gemini 4 Neon"],
     ["/color", "Select session color"],
     ["/mode", "Select Mode"],
+    ["/permissions-mode", "Select Mode"],
     ["/context", "Context Usage"],
     ["/config", "Status | Config | Usage | Stats"],
     ["/usage", "Account quota"],
@@ -1729,6 +1730,10 @@ describe("<Header /> ModelArt integration", () => {
     expect(frame).toContain("10");
     expect(frame).toContain("Ne");
     expect(frame).toContain("Neon");
+    expect(frame).toContain("/permissions-mode");
+    expect(frame).not.toMatch(/\/mode\b/);
+    expect(STATUS_HINTS.join(" ")).toContain("/permissions-mode");
+    expect(STATUS_HINTS.join(" ")).not.toMatch(/\/mode\b/);
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
