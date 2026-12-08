@@ -5,6 +5,7 @@ import path from "node:path";
 import React from "react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ClipboardContent } from "../../src/input/clipboard.js";
 import { ClipboardImageError } from "../../src/input/clipboard.js";
 import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
@@ -1124,6 +1125,103 @@ describe("PromptInput image attachments (Ctrl+V)", () => {
     });
     expect(instance.lastFrame()).toContain("hi");
     expect(instance.lastFrame()).not.toContain("[Image");
+  });
+});
+
+describe("PromptInput unified Ctrl+V paste (readClipboardContent)", () => {
+  let dir: string | undefined;
+  const shotBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+
+  afterEach(() => {
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
+    }
+  });
+
+  it("attaches an image when readClipboardContent resolves { kind: 'image' }", async () => {
+    const readClipboardContent = vi.fn(
+      async (): Promise<ClipboardContent> => ({ kind: "image", image: PNG_A }),
+    );
+    const { instance, props, type } = await renderInput({ readClipboardContent });
+
+    await type("see ");
+    await type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(instance.lastFrame()).toContain("see [Image #1]");
+    });
+    expect(props.onAttachError).not.toHaveBeenCalled();
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("see", {
+      images: [PNG_A],
+      displayText: "see [Image #1] ",
+    });
+  });
+
+  it("inserts text (including image-path detection) when readClipboardContent resolves { kind: 'text' }", async () => {
+    const readClipboardContent = vi.fn(
+      async (): Promise<ClipboardContent> => ({ kind: "text", text: "hello world" }),
+    );
+    const { instance, props, type } = await renderInput({
+      readClipboardContent,
+      imagesSupported: false,
+    });
+
+    await type("say ");
+    await type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(instance.lastFrame()).toContain("say hello world");
+    });
+    expect(props.onAttachError).not.toHaveBeenCalled();
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("say hello world");
+
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-ctrlv-path-"));
+    const shot = path.join(dir, "shot.png");
+    fs.writeFileSync(shot, shotBytes);
+    const readPathContent = vi.fn(
+      async (): Promise<ClipboardContent> => ({ kind: "text", text: shot }),
+    );
+    const imgInput = await renderInput({ readClipboardContent: readPathContent });
+    await imgInput.type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(imgInput.instance.lastFrame()).toContain("[Image #1]");
+    });
+    await imgInput.type("\r");
+    expect(imgInput.props.onSubmit).toHaveBeenCalledWith("", {
+      images: [{ data: shotBytes.toString("base64"), mimeType: "image/png" }],
+      displayText: "[Image #1] ",
+    });
+  });
+
+  it("calls onAttachError only when neither image nor text can be read or when image is unsupported", async () => {
+    const failingRead = vi.fn(async (): Promise<ClipboardContent> => {
+      throw new ClipboardImageError("Clipboard is empty");
+    });
+    const failed = await renderInput({ readClipboardContent: failingRead });
+    await failed.type("hi");
+    await failed.type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(failed.props.onAttachError).toHaveBeenCalledWith("Clipboard is empty");
+    });
+    expect(failed.instance.lastFrame()).toContain("hi");
+
+    const imageRead = vi.fn(
+      async (): Promise<ClipboardContent> => ({ kind: "image", image: PNG_A }),
+    );
+    const unsupported = await renderInput({
+      readClipboardContent: imageRead,
+      imagesSupported: false,
+    });
+    await unsupported.type(CTRL_V);
+    await vi.waitFor(() => {
+      expect(unsupported.props.onAttachError).toHaveBeenCalledWith(
+        "Images aren't supported by this agy version",
+      );
+    });
+    expect(unsupported.instance.lastFrame()).not.toContain("[Image");
   });
 });
 

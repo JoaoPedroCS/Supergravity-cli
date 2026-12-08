@@ -3,7 +3,8 @@ import { Box, Text, useInput, usePaste, useStdin, useWindowSize } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
-  readClipboardImage as readSystemClipboardImage,
+  readClipboardContent as readSystemClipboardContent,
+  type ClipboardContent,
 } from "../input/clipboard.js";
 import { imageFromPastedText } from "../input/image-path.js";
 import {
@@ -87,7 +88,9 @@ export interface PromptInputProps {
   imagesSupported?: boolean;
   /** Shows an attachment problem (no image, missing tool, unsupported) to the user. */
   onAttachError?: (message: string) => void;
-  /** Clipboard image reader (injectable for tests). */
+  /** Unified clipboard reader (injectable for tests). */
+  readClipboardContent?: () => Promise<ClipboardContent>;
+  /** Legacy clipboard image reader (injectable for tests; wrapped when readClipboardContent is omitted). */
   readClipboardImage?: () => Promise<PromptImage>;
   /** Workspace root used for inline `@` file/folder mention autocomplete. */
   workspaceRoot?: string;
@@ -315,7 +318,8 @@ export function PromptInput({
   onCycleMode,
   imagesSupported = false,
   onAttachError,
-  readClipboardImage = readSystemClipboardImage,
+  readClipboardContent,
+  readClipboardImage,
   workspaceRoot,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
@@ -408,19 +412,35 @@ export function PromptInput({
     [],
   );
 
-  const triggerClipboardImageRead = (): void => {
-    if (!imagesSupported) {
+  const triggerClipboardPaste = (): void => {
+    if (!readClipboardContent && readClipboardImage && !imagesSupported) {
       onAttachError?.(IMAGES_UNSUPPORTED_MESSAGE);
       return;
     }
+    const read =
+      readClipboardContent ??
+      (readClipboardImage
+        ? async (): Promise<ClipboardContent> => ({
+            kind: "image",
+            image: await readClipboardImage(),
+          })
+        : readSystemClipboardContent);
     const gen = clipboardGenRef.current;
     const isStale = (): boolean => !mountedRef.current || gen !== clipboardGenRef.current;
-    void readClipboardImage().then(
-      (image) => {
+    void read().then(
+      (content) => {
         if (isStale()) {
           return;
         }
-        commitState(attachImage(stateRef.current, image));
+        if (content.kind === "image") {
+          if (!imagesSupported) {
+            onAttachError?.(IMAGES_UNSUPPORTED_MESSAGE);
+            return;
+          }
+          commitState(attachImage(stateRef.current, content.image));
+          return;
+        }
+        insertPastedText(content.text);
       },
       (error: unknown) => {
         if (isStale()) {
@@ -805,7 +825,7 @@ export function PromptInput({
       }
 
       if (key.ctrl && input === "v") {
-        triggerClipboardImageRead();
+        triggerClipboardPaste();
         return;
       }
 
@@ -855,7 +875,7 @@ export function PromptInput({
     (text) => {
       // An empty bracketed paste is how terminals report a non-text (image) clipboard.
       if (text.length === 0) {
-        triggerClipboardImageRead();
+        triggerClipboardPaste();
         return;
       }
       insertPastedText(text);

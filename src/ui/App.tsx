@@ -22,7 +22,10 @@ import type {
   SessionState,
 } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
-import { writeClipboardText as defaultWriteClipboardText } from "../input/clipboard.js";
+import {
+  writeClipboardText as defaultWriteClipboardText,
+  type ClipboardContent,
+} from "../input/clipboard.js";
 import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
@@ -86,6 +89,8 @@ export interface AppProps {
   workspaceRoot: string;
   /** Whether mouse-wheel scrolling is active (disabled via `--no-mouse`). */
   mouseEnabled?: boolean;
+  /** Unified clipboard reader for Ctrl+V (injectable for tests). */
+  readClipboardContent?: () => Promise<ClipboardContent>;
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
   /** Clipboard text writer for `/copy` (injectable for tests). */
@@ -147,6 +152,7 @@ export function App({
   client,
   workspaceRoot,
   mouseEnabled = true,
+  readClipboardContent,
   readClipboardImage,
   writeClipboardText,
   ctrlCExitWindowMs = DEFAULT_CTRL_C_EXIT_WINDOW_MS,
@@ -752,6 +758,7 @@ export function App({
             onOpenHelp={handleOpenHelp}
             imagesSupported={client.supportsImagePrompts?.() ?? false}
             onAttachError={setBannerError}
+            {...(readClipboardContent ? { readClipboardContent } : {})}
             {...(readClipboardImage ? { readClipboardImage } : {})}
           />
           {exitNoticeLine}
@@ -857,6 +864,7 @@ export function App({
         onCycleMode={actions.cycleMode}
         imagesSupported={client.supportsImagePrompts?.() ?? false}
         onAttachError={setBannerError}
+        {...(readClipboardContent ? { readClipboardContent } : {})}
         {...(readClipboardImage ? { readClipboardImage } : {})}
       />
 

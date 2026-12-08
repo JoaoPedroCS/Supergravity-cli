@@ -8,7 +8,9 @@ import {
   ClipboardImageError,
   MAX_IMAGE_BYTES,
   ClipboardWriteError,
+  readClipboardContent,
   readClipboardImage,
+  readClipboardText,
   writeClipboardText,
   type CommandRunner,
   type WriteCommandRunner,
@@ -96,6 +98,90 @@ describe("readClipboardImage", () => {
     await expect(
       readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
     ).rejects.toThrow("Install wl-clipboard (wl-paste) or xclip to paste images");
+  });
+});
+
+describe("readClipboardText", () => {
+  it("reads UTF-8 text with wl-paste --no-newline on Wayland", async () => {
+    const { run, calls } = recordingRunner(() => Buffer.from("hello 世界", "utf8"));
+    const text = await readClipboardText({ env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    expect(calls).toEqual([["wl-paste", ["--no-newline"]]]);
+    expect(text).toBe("hello 世界");
+  });
+
+  it("reads UTF-8 text with xclip on X11 and falls back from wl-paste on ENOENT", async () => {
+    const x11 = recordingRunner(() => Buffer.from("from x11", "utf8"));
+    expect(await readClipboardText({ env: { DISPLAY: ":0" }, run: x11.run })).toBe("from x11");
+    expect(x11.calls).toEqual([["xclip", ["-selection", "clipboard", "-o"]]]);
+
+    const fallback = recordingRunner((cmd) =>
+      cmd === "wl-paste" ? enoent() : Buffer.from("fallback text", "utf8"),
+    );
+    expect(
+      await readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: fallback.run }),
+    ).toBe("fallback text");
+    expect(fallback.calls.map(([cmd]) => cmd)).toEqual(["wl-paste", "xclip"]);
+  });
+
+  it("throws ClipboardImageError when clipboard is empty or no tool is installed", async () => {
+    const empty = recordingRunner(() => Buffer.alloc(0));
+    await expect(
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run }),
+    ).rejects.toThrow(ClipboardImageError);
+
+    const failed = recordingRunner(() => new Error("Nothing is copied"));
+    await expect(
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run }),
+    ).rejects.toThrow(ClipboardImageError);
+
+    const missing = recordingRunner(() => enoent());
+    await expect(
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run }),
+    ).rejects.toThrow(ClipboardImageError);
+  });
+});
+
+describe("readClipboardContent", () => {
+  it("returns { kind: 'image', image } when an image is on the clipboard", async () => {
+    const { run, calls } = recordingRunner(() => PNG_BYTES);
+    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run });
+    expect(content).toEqual({
+      kind: "image",
+      image: { data: PNG_BYTES.toString("base64"), mimeType: "image/png" },
+    });
+    expect(calls).toEqual([["wl-paste", ["--no-newline", "--type", "image/png"]]]);
+  });
+
+  it("falls back to { kind: 'text', text } when image read fails and text is present", async () => {
+    const { run, calls } = recordingRunner((_cmd, args) =>
+      args.includes("image/png")
+        ? new Error("No suitable type of content copied")
+        : Buffer.from("pasted text", "utf8"),
+    );
+    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run });
+    expect(content).toEqual({ kind: "text", text: "pasted text" });
+    expect(calls).toEqual([
+      ["wl-paste", ["--no-newline", "--type", "image/png"]],
+      ["wl-paste", ["--no-newline"]],
+    ]);
+  });
+
+  it("throws when both image and text fail or when image exceeds 20 MB", async () => {
+    const empty = recordingRunner(() => new Error("Nothing is copied"));
+    await expect(
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run }),
+    ).rejects.toThrow(ClipboardImageError);
+
+    const missing = recordingRunner(() => enoent());
+    await expect(
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run }),
+    ).rejects.toThrow(ClipboardImageError);
+
+    const huge = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
+    const big = recordingRunner(() => huge);
+    await expect(
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: big.run }),
+    ).rejects.toThrow(/too large \(max 20 MB\)/);
   });
 });
 
