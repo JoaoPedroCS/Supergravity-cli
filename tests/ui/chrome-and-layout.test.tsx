@@ -18,7 +18,13 @@ import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
-import { computeFullHeaderRows, Header, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../../src/ui/Header.js";
+import {
+  computeFullHeaderRows,
+  formatWorkspaceFolderName,
+  Header,
+  HEADER_COMPACT_ROWS,
+  MIN_CHAT_ROWS,
+} from "../../src/ui/Header.js";
 import {
   MODEL_BIG_ART,
   MODEL_BIG_COLS,
@@ -1836,11 +1842,21 @@ describe("<Header /> ModelArt integration", () => {
     });
   });
 
-  it("full Header renders the Normal element tile (10 / Ne / Neon) on the left and computeFullHeaderRows(true, false) === 7", () => {
-    expect(computeFullHeaderRows(true, false)).toBe(7);
-    expect(computeFullHeaderRows(true, true)).toBe(8);
+  it("formatWorkspaceFolderName returns the workspace folder basename and handles edge cases", () => {
+    expect(formatWorkspaceFolderName("/home/joao/Projects/Anti-friction")).toBe("Anti-friction");
+    expect(formatWorkspaceFolderName("/home/joao/Projects/Anti-friction/")).toBe("Anti-friction");
+    expect(formatWorkspaceFolderName("/")).toBe("/");
+    expect(formatWorkspaceFolderName("")).toBe("");
+  });
 
-    const session = createSessionState("s1", "/workspace/app");
+  it("full Header renders the Normal element tile (10 / Ne / Neon), basename only, no Mode/Thinking/hints, and computeFullHeaderRows(true, false) === 5", () => {
+    expect(computeFullHeaderRows(true, false)).toBe(5);
+    expect(computeFullHeaderRows(true, true)).toBe(6);
+    expect(computeFullHeaderRows(false, false)).toBe(5);
+    expect(computeFullHeaderRows(false, true)).toBe(6);
+
+    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
+    session.title = "Refactor header";
     session.modelId = "gemini-4-neon";
     session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
 
@@ -1850,13 +1866,21 @@ describe("<Header /> ModelArt integration", () => {
       </ThemeProvider>,
     );
     const frame = lastFrame() ?? "";
-    const lines = frame.split("\n");
-    expect(lines).toHaveLength(7);
-    expect(frame).toContain("10");
-    expect(frame).toContain("Ne");
-    expect(frame).toContain("Neon");
-    expect(frame).toContain("/permissions-mode");
-    expect(frame).not.toMatch(/\/mode\b/);
+    const plain = frame.replace(/\x1b\[[0-9;]*m/g, "");
+    const lines = plain.split("\n");
+    expect(lines).toHaveLength(5);
+    expect(plain).toContain("10");
+    expect(plain).toContain("Ne");
+    expect(plain).toContain("Neon");
+    expect(plain).toContain("Supergravity");
+    expect(plain).toContain("Refactor header");
+    expect(plain).toContain("Model: Gemini 4 Neon");
+    expect(plain).toContain("Anti-friction");
+    expect(plain).not.toContain("/home/");
+    expect(plain).not.toContain("Mode:");
+    expect(plain).not.toContain("Thinking:");
+    expect(plain).not.toContain("/permissions-mode");
+    expect(plain).not.toContain("Esc Cancel");
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
@@ -1864,8 +1888,9 @@ describe("<Header /> ModelArt integration", () => {
     );
   });
 
-  it("compact Header renders the Small 4x2 tile (10 / Ne) on the left within HEADER_COMPACT_ROWS", () => {
-    const session = createSessionState("s1", "/workspace/app");
+  it("compact Header renders the Small 4x2 tile (10 / Ne), Model and basename, and omits Mode/Thinking within HEADER_COMPACT_ROWS", () => {
+    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
+    session.title = "Refactor header";
     session.modelId = "gemini-4-neon";
     session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
 
@@ -1875,10 +1900,18 @@ describe("<Header /> ModelArt integration", () => {
       </ThemeProvider>,
     );
     const frame = lastFrame() ?? "";
-    const lines = frame.split("\n");
+    const plain = frame.replace(/\x1b\[[0-9;]*m/g, "");
+    const lines = plain.split("\n");
     expect(lines).toHaveLength(HEADER_COMPACT_ROWS);
-    expect(frame).toContain("10");
-    expect(frame).toContain("Ne");
+    expect(plain).toContain("10");
+    expect(plain).toContain("Ne");
+    expect(plain).toContain("Supergravity");
+    expect(plain).toContain("Refactor header");
+    expect(plain).toContain("Model: Gemini 4 Neon");
+    expect(plain).toContain("Anti-friction");
+    expect(plain).not.toContain("/home/");
+    expect(plain).not.toContain("Mode:");
+    expect(plain).not.toContain("Thinking:");
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(

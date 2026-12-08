@@ -1,3 +1,4 @@
+import path from "node:path";
 import React from "react";
 import { Box, Text } from "ink";
 import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
@@ -80,6 +81,16 @@ function HeaderTitleRow({
 }
 
 /**
+ * Return the workspace folder basename for display in headers and switchers.
+ * Trailing slashes are stripped except for the root path `"/"`.
+ */
+export function formatWorkspaceFolderName(cwd: string): string {
+  if (!cwd) return "";
+  const trimmed = cwd.replace(/\/+$/, "") || "/";
+  return path.basename(trimmed) || trimmed;
+}
+
+/**
  * Compute the exact full header height (including top/bottom borders) so the
  * layout never shrinks the header or crops the mascot.
  */
@@ -87,7 +98,7 @@ export function computeFullHeaderRows(
   showMascot: boolean,
   hasErrorMessage: boolean,
 ): number {
-  const textRows = hasErrorMessage ? 6 : 5;
+  const textRows = hasErrorMessage ? 4 : 3;
   const contentRows = showMascot ? Math.max(textRows, MODEL_NORMAL_ROWS) : textRows;
   return contentRows + 2;
 }
@@ -108,12 +119,7 @@ export function Header({
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
-  const modeName =
-    session.availableModes.find((m) => m.id === session.modeId)?.name ??
-    (session.modeId || "default");
-  const thoughtName =
-    session.availableThoughtLevels.find((t) => t.value === session.thoughtLevel)
-      ?.name ?? (session.thoughtLevel || "default");
+  const folderName = formatWorkspaceFolderName(session.cwd);
 
   const statusMeta = STATUS_META[session.status];
   const displayTitle = resolveSessionDisplayTitle({
@@ -158,10 +164,8 @@ export function Header({
             <Text wrap="truncate">
               <Text dimColor>Model: </Text>
               <Text>{modelName}</Text>
-              <Text dimColor> · Mode: </Text>
-              <Text>{modeName}</Text>
-              <Text dimColor> · Thinking: </Text>
-              <Text>{thoughtName}</Text>
+              <Text dimColor> · </Text>
+              <Text>{folderName}</Text>
             </Text>
           )}
         </Box>
@@ -202,16 +206,8 @@ export function Header({
           <Text>{modelName}</Text>
         </Text>
 
-        <Text wrap="truncate">
-          <Text dimColor>Mode: </Text>
-          <Text>{modeName}</Text>
-          <Text dimColor>  |  Thinking: </Text>
-          <Text>{thoughtName}</Text>
-        </Text>
-
         <Text wrap="truncate-middle">
-          <Text dimColor>CWD: </Text>
-          <Text>{session.cwd}</Text>
+          <Text>{folderName}</Text>
           {(session.additionalDirectories?.length ?? 0) > 0 ? (
             <Text dimColor>{`  +${session.additionalDirectories.length} dirs`}</Text>
           ) : null}
@@ -222,10 +218,6 @@ export function Header({
             {session.errorMessage}
           </Text>
         ) : null}
-
-        <Text dimColor wrap="truncate">
-          ← Sessions  /model  /permissions-mode  /thought  PgUp/PgDn Scroll  Esc Cancel
-        </Text>
       </Box>
     </Box>
   );
