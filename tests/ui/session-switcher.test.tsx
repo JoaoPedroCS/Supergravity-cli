@@ -886,4 +886,60 @@ describe("SessionSwitcher", () => {
     expect(frame).toContain("+ New Session");
   });
 
+  it("opens highlighted session or New Session on Right Arrow when draft is empty, and ignores Right Arrow when draft is non-empty", async () => {
+    const onSelectSession = vi.fn();
+    const onNewSession = vi.fn();
+    const badges = makeBadges().slice(0, 2);
+
+    let instance!: ReturnType<typeof render>;
+    const renderWithDraft = (draft: string) =>
+      React.createElement(SessionSwitcher, {
+        draft,
+        onDraftChange: vi.fn(),
+        onSubmitPrompt: vi.fn(),
+        badges,
+        activeSessionId: "s-working",
+        onSelectSession,
+        onNewSession,
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: vi.fn(),
+      });
+
+    await act(async () => {
+      instance = render(renderWithDraft(""));
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("→/Enter open");
+
+    // Highlighted session (s-approval is first in grouped order)
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("s-approval");
+
+    // Move down twice to + New Session and press Right Arrow
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+
+    // Non-empty draft: Right Arrow must not select or start
+    await act(async () => {
+      instance.rerender(renderWithDraft("hello"));
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+  });
+
 });

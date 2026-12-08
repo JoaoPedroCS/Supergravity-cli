@@ -285,6 +285,26 @@ export function SessionSwitcher({
       return;
     }
 
+    const activateSelectedRow = (): void => {
+      if (resolvedKey === NEW_KEY) {
+        onNewSession();
+      } else if (resolvedKey === DEFAULTS_KEY) {
+        if (newSessionDefaults?.enabled) {
+          onOpenDefaults?.();
+        }
+      } else {
+        onSelectSession(resolvedKey);
+      }
+    };
+
+    if (key.rightArrow) {
+      if (draft.length === 0) {
+        clearConfirm();
+        activateSelectedRow();
+      }
+      return;
+    }
+
     if (input === "x" && key.ctrl) {
       if (resolvedKey === NEW_KEY || resolvedKey === DEFAULTS_KEY) {
         return;
@@ -312,15 +332,7 @@ export function SessionSwitcher({
         onSubmitPrompt(draft);
         return;
       }
-      if (resolvedKey === NEW_KEY) {
-        onNewSession();
-      } else if (resolvedKey === DEFAULTS_KEY) {
-        if (newSessionDefaults?.enabled) {
-          onOpenDefaults?.();
-        }
-      } else {
-        onSelectSession(resolvedKey);
-      }
+      activateSelectedRow();
       return;
     }
 
@@ -600,7 +612,7 @@ export function SessionSwitcher({
 
       <Box flexShrink={0} marginTop={1}>
         <Text dimColor wrap="truncate">
-          ↑/↓ navigate · Enter select/start · Ctrl+X cancel/close · Esc back
+          ↑/↓ navigate · →/Enter open · Ctrl+X cancel/close · Esc back
         </Text>
       </Box>
     </Box>

@@ -770,4 +770,26 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("opens Agents view with Left Arrow and re-enters the highlighted session with Right Arrow", async () => {
+    const { server, store, sessionId, instance } = await mountRealApp();
+    await vi.waitFor(() => {
+      expect(store.getActiveSession()?.sessionId).toBe(sessionId);
+    });
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity · Agents");
+      expect(frame).toContain("→/Enter open");
+    });
+
+    await writeKeys(instance, ["\u001b[C"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).not.toContain("Supergravity · Agents");
+    });
+    expect(store.getActiveSession()?.sessionId).toBe(sessionId);
+    expect(server.invariantErrors).toEqual([]);
+  });
 });
