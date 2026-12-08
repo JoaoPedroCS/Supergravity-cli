@@ -12,7 +12,7 @@ import {
   getSelectionOverlaySlices,
   useChatMouseSelection,
 } from "./chat-selection.js";
-import { useTheme } from "./theme.js";
+import { useTheme, type ColorMode } from "./theme.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import type {
@@ -61,13 +61,6 @@ export interface ChatStreamProps {
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
-
-const TOOL_STATUS_COLORS: Partial<Record<ToolCallStatus, string>> = {
-  pending: "yellow",
-  completed: "green",
-  failed: "red",
-  answered: "green",
-};
 
 const TOOL_STATUS_ICONS: Record<ToolCallStatus, string> = {
   in_progress: "●",
@@ -360,6 +353,108 @@ const TOOL_KIND_GLYPHS: Readonly<Record<string, string>> = {
   fetch: "⌕",
 };
 
+export type ToolCallCategory = "edit" | "execute" | "read" | "subagent" | "other";
+
+export interface ToolCallPillStyle {
+  category: ToolCallCategory;
+  statusIcon: string;
+  statusColor: string | undefined;
+  statusDim: boolean;
+  glyph: string | undefined;
+  glyphColor: string | undefined;
+  glyphDim: boolean;
+  labelColor: string | undefined;
+  labelDim: boolean;
+  labelBold: boolean;
+  badgeColor: string | undefined;
+  badgeDim: boolean;
+}
+
+const TOOL_CATEGORY_COLORS: Record<ToolCallCategory, string> = {
+  edit: "yellow",
+  execute: "cyan",
+  read: "blueBright",
+  subagent: "magenta",
+  other: "gray",
+};
+
+/** Classify a tool call into a visual category for icon and tinting hierarchy. */
+export function classifyToolCallCategory(
+  toolCall: Pick<ToolCallRecord, "kind" | "subagent">,
+): ToolCallCategory {
+  if (toolCall.subagent !== undefined) return "subagent";
+  switch (toolCall.kind) {
+    case "edit":
+    case "delete":
+    case "move":
+      return "edit";
+    case "execute":
+      return "execute";
+    case "read":
+    case "search":
+    case "fetch":
+      return "read";
+    default:
+      return "other";
+  }
+}
+
+/** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
+export function resolveToolCallPillStyle(
+  toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent">,
+  accent: string | undefined,
+  colorMode: ColorMode = "truecolor",
+): ToolCallPillStyle {
+  const noColor = colorMode === "none";
+  const category = classifyToolCallCategory(toolCall);
+  const statusIcon = TOOL_STATUS_ICONS[toolCall.status];
+  const glyph =
+    category === "subagent"
+      ? "◇"
+      : toolCall.kind
+        ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·")
+        : undefined;
+
+  if (toolCall.status === "completed" || toolCall.status === "answered") {
+    return {
+      category,
+      statusIcon,
+      statusColor: noColor ? undefined : "green",
+      statusDim: true,
+      glyph,
+      glyphColor: noColor ? undefined : TOOL_CATEGORY_COLORS[category],
+      glyphDim: true,
+      labelColor: undefined,
+      labelDim: true,
+      labelBold: false,
+      badgeColor: undefined,
+      badgeDim: true,
+    };
+  }
+
+  const activeColor =
+    toolCall.status === "in_progress"
+      ? accent
+      : toolCall.status === "pending"
+        ? "yellow"
+        : "red";
+  const resolved = noColor ? undefined : activeColor;
+  return {
+    category,
+    statusIcon,
+    statusColor: resolved,
+    statusDim: false,
+    glyph,
+    glyphColor: resolved,
+    glyphDim: false,
+    labelColor: resolved,
+    labelDim: false,
+    labelBold: false,
+    badgeColor: resolved,
+    badgeDim: false,
+  };
+}
+
 function relativeToolPath(p: string, workspaceRoot?: string): string {
   if (!workspaceRoot) return p;
   const rel = path.relative(workspaceRoot, p);
@@ -408,16 +503,11 @@ function ToolCallPill({
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
 }): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   const detailed = chatDetail === "detailed";
-  const color =
-    toolCall.status === "in_progress"
-      ? accent
-      : TOOL_STATUS_COLORS[toolCall.status];
-  const icon = TOOL_STATUS_ICONS[toolCall.status];
+  const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
-  const glyph = toolCall.kind ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·") : undefined;
   const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
   const paths = rawPaths.map((p) => relativeToolPath(p, workspaceRoot));
@@ -430,15 +520,32 @@ function ToolCallPill({
   return (
     <Box flexDirection="column">
     <Box flexDirection="row" gap={1}>
-      <Text color={color}>
-        {icon} {glyph ? `${glyph} ` : ""}
-        {label}
+      <Text>
+        <Text color={style.statusColor} dimColor={style.statusDim}>
+          {style.statusIcon}
+        </Text>
+        {style.glyph ? (
+          <>
+            {" "}
+            <Text color={style.glyphColor} dimColor={style.glyphDim}>
+              {style.glyph}
+            </Text>
+          </>
+        ) : null}
+        {" "}
+        <Text color={style.labelColor} dimColor={style.labelDim} bold={style.labelBold}>
+          {label}
+        </Text>
       </Text>
       {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
         <Text dimColor>{pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}</Text>
       ) : null}
-      {failed ? <Text color="red">✗ exit {toolCall.exitCode}</Text> : null}
-      <Text color={color} dimColor={toolCall.status === "completed"}>
+      {failed ? (
+        <Text color={colorMode === "none" ? undefined : "red"}>
+          ✗ exit {toolCall.exitCode}
+        </Text>
+      ) : null}
+      <Text color={style.badgeColor} dimColor={style.badgeDim}>
         [{toolCall.status}]
       </Text>
     </Box>

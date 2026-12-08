@@ -8,7 +8,7 @@ import {
   type AnimationClock,
 } from "./animation-clock.js";
 import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
-import { useTheme } from "./theme.js";
+import { useTheme, type ColorMode } from "./theme.js";
 
 export interface TaskChecklistProps {
   steps: TaskStep[];
@@ -43,30 +43,103 @@ export function checklistWindow(
   return { start: active, end: Math.min(n, active + visible) };
 }
 
+export interface TaskStepStyle {
+  glyph?: string;
+  glyphColor: string | undefined;
+  glyphDim: boolean;
+  titleColor: string | undefined;
+  titleDim: boolean;
+  titleBold: boolean;
+}
+
+const STEP_STATUS_GLYPHS: Record<Exclude<TaskStep["status"], "in_progress">, string> = {
+  done: "✓",
+  failed: "✗",
+  skipped: "–",
+  cancelled: "⊘",
+  pending: "○",
+};
+
+/** Resolve step glyph/title colors so completed steps stay subtle while active steps stand out. */
+export function resolveTaskStepStyle(
+  status: TaskStep["status"],
+  activeColor: string | undefined,
+  colorMode: ColorMode = "truecolor",
+): TaskStepStyle {
+  const noColor = colorMode === "none";
+  switch (status) {
+    case "done":
+      return {
+        glyph: STEP_STATUS_GLYPHS.done,
+        glyphColor: noColor ? undefined : "green",
+        glyphDim: true,
+        titleColor: undefined,
+        titleDim: true,
+        titleBold: false,
+      };
+    case "in_progress":
+      return {
+        glyphColor: noColor ? undefined : activeColor,
+        glyphDim: false,
+        titleColor: noColor ? undefined : activeColor,
+        titleDim: false,
+        titleBold: true,
+      };
+    case "failed":
+      return {
+        glyph: STEP_STATUS_GLYPHS.failed,
+        glyphColor: noColor ? undefined : "red",
+        glyphDim: false,
+        titleColor: noColor ? undefined : "red",
+        titleDim: false,
+        titleBold: false,
+      };
+    case "skipped":
+    case "cancelled":
+    case "pending":
+      return {
+        glyph: STEP_STATUS_GLYPHS[status],
+        glyphColor: undefined,
+        glyphDim: true,
+        titleColor: undefined,
+        titleDim: true,
+        titleBold: false,
+      };
+  }
+}
+
 function renderStep(
   step: TaskStep,
   key: string,
   activeColor: string | undefined,
   activeGlyph: string,
+  colorMode: ColorMode,
 ): React.JSX.Element {
-  switch (step.status) {
-    case "done":
-      return <Text key={key} color="green" wrap="truncate-end">{`✓ ${step.title}`}</Text>;
-    case "in_progress":
-      return (
-        <Text key={key} bold color={activeColor} wrap="truncate-end">
-          {`${activeGlyph} ${step.title}`}
-        </Text>
-      );
-    case "failed":
-      return <Text key={key} color="red" wrap="truncate-end">{`✗ ${step.title}`}</Text>;
-    case "skipped":
-      return <Text key={key} dimColor wrap="truncate-end">{`– ${step.title}`}</Text>;
-    case "cancelled":
-      return <Text key={key} dimColor wrap="truncate-end">{`⊘ ${step.title}`}</Text>;
-    case "pending":
-      return <Text key={key} dimColor wrap="truncate-end">{`○ ${step.title}`}</Text>;
+  const style = resolveTaskStepStyle(step.status, activeColor, colorMode);
+  const glyph = step.status === "in_progress" ? activeGlyph : style.glyph!;
+  if (style.glyphColor === style.titleColor && style.glyphDim === style.titleDim) {
+    return (
+      <Text
+        key={key}
+        bold={style.titleBold}
+        color={style.titleColor}
+        dimColor={style.titleDim}
+        wrap="truncate-end"
+      >
+        {`${glyph} ${step.title}`}
+      </Text>
+    );
   }
+  return (
+    <Text key={key} wrap="truncate-end">
+      <Text color={style.glyphColor} dimColor={style.glyphDim} bold={style.titleBold}>
+        {glyph}
+      </Text>{" "}
+      <Text color={style.titleColor} dimColor={style.titleDim} bold={style.titleBold}>
+        {step.title}
+      </Text>
+    </Text>
+  );
 }
 
 export function TaskChecklist({
@@ -76,7 +149,7 @@ export function TaskChecklist({
   accentColor,
   clock = sharedAnimationClock,
 }: TaskChecklistProps): React.JSX.Element | null {
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   const visibleChecklist = steps.length > 0 && maxRows >= 1;
   const hasInProgress =
     visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
@@ -122,7 +195,9 @@ export function TaskChecklist({
             : `⋮ ${hidden} earlier`}
         </Text>
       ) : null}
-      {visible.map((step, i) => renderStep(step, `${hidden + i}`, activeColor, activeGlyph))}
+      {visible.map((step, i) =>
+        renderStep(step, `${hidden + i}`, activeColor, activeGlyph, colorMode),
+      )}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
         <Text dimColor wrap="truncate-end">{`⋮ ${later} more`}</Text>
       ) : null}

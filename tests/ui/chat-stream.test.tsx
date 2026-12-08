@@ -5,14 +5,20 @@ import { assistantEntry } from "../helpers/entries.js";
 import { cleanup, render } from "ink-testing-library";
 import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
-import { ChatStream, computeUserBubbleMaxWidth, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
+import {
+  ChatStream,
+  classifyToolCallCategory,
+  computeUserBubbleMaxWidth,
+  resolveToolCallPillStyle,
+  stripTrailingNumberedChoices,
+} from "../../src/ui/ChatStream.js";
 import {
   extractSelectedText,
   getSelectionOverlaySlices,
   normalizeSelection,
 } from "../../src/ui/chat-selection.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
-import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
+import { TaskChecklist, resolveTaskStepStyle } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
@@ -721,6 +727,133 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("2/2 steps");
     expect(frame).toContain("✓ one");
   });
+
+  it("differentiates completed tool-call categories and keeps completed rows muted while active/failed states stay crisp", async () => {
+    const editCall = {
+      toolCallId: "tc-edit",
+      name: "edit_file",
+      title: "Edit App.tsx",
+      status: "completed" as const,
+      kind: "edit" as const,
+      locations: [],
+    };
+    const execToolCall = {
+      toolCallId: "tc-exec",
+      name: "run_command",
+      title: "npm test",
+      status: "completed" as const,
+      kind: "execute" as const,
+      locations: [],
+    };
+    const readCall = {
+      toolCallId: "tc-read",
+      name: "read_file",
+      title: "Read package.json",
+      status: "completed" as const,
+      kind: "read" as const,
+      locations: [],
+    };
+    const subagentCall = {
+      toolCallId: "tc-sub",
+      name: "invoke_subagent",
+      title: "Run invoke_subagent",
+      status: "completed" as const,
+      kind: "other" as const,
+      locations: [],
+      subagent: { role: "Code Reviewer" },
+    };
+
+    expect(classifyToolCallCategory(editCall)).toBe("edit");
+    expect(classifyToolCallCategory(execToolCall)).toBe("execute");
+    expect(classifyToolCallCategory(readCall)).toBe("read");
+    expect(classifyToolCallCategory(subagentCall)).toBe("subagent");
+
+    const accent = "#4285F4";
+    const editStyle = resolveToolCallPillStyle(editCall, accent, "truecolor");
+    const execStyle = resolveToolCallPillStyle(execToolCall, accent, "truecolor");
+    const readStyle = resolveToolCallPillStyle(readCall, accent, "truecolor");
+    const subStyle = resolveToolCallPillStyle(subagentCall, accent, "truecolor");
+
+    // Completed tool calls share muted green status glyph + neutral dimmed label/badge,
+    // while keeping distinct category glyphs and tints so they don't collapse into bright green.
+    for (const style of [editStyle, execStyle, readStyle, subStyle]) {
+      expect(style.statusIcon).toBe("✓");
+      expect(style.statusColor).toBe("green");
+      expect(style.statusDim).toBe(true);
+      expect(style.labelColor).toBeUndefined();
+      expect(style.labelDim).toBe(true);
+      expect(style.badgeDim).toBe(true);
+      expect(style.glyphDim).toBe(true);
+    }
+
+    expect(new Set([editStyle.glyph, execStyle.glyph, readStyle.glyph, subStyle.glyph]).size).toBe(
+      4,
+    );
+    expect(
+      new Set([
+        editStyle.glyphColor,
+        execStyle.glyphColor,
+        readStyle.glyphColor,
+        subStyle.glyphColor,
+      ]).size,
+    ).toBe(4);
+    expect([
+      editStyle.glyphColor,
+      execStyle.glyphColor,
+      readStyle.glyphColor,
+      subStyle.glyphColor,
+    ]).not.toContain("green");
+
+    // Active, pending, and failed states remain un-dimmed with clear status highlights.
+    const runningStyle = resolveToolCallPillStyle(
+      { ...execToolCall, status: "in_progress" },
+      accent,
+      "truecolor",
+    );
+    expect(runningStyle.statusColor).toBe(accent);
+    expect(runningStyle.statusDim).toBe(false);
+    expect(runningStyle.labelColor).toBe(accent);
+    expect(runningStyle.labelDim).toBe(false);
+    expect(runningStyle.badgeColor).toBe(accent);
+    expect(runningStyle.badgeDim).toBe(false);
+
+    const pendingStyle = resolveToolCallPillStyle(
+      { ...readCall, status: "pending" },
+      accent,
+      "truecolor",
+    );
+    expect(pendingStyle.statusColor).toBe("yellow");
+    expect(pendingStyle.statusDim).toBe(false);
+    expect(pendingStyle.labelColor).toBe("yellow");
+    expect(pendingStyle.labelDim).toBe(false);
+
+    const failedStyle = resolveToolCallPillStyle(
+      { ...editCall, status: "failed" },
+      accent,
+      "truecolor",
+    );
+    expect(failedStyle.statusColor).toBe("red");
+    expect(failedStyle.statusDim).toBe(false);
+    expect(failedStyle.labelColor).toBe("red");
+    expect(failedStyle.labelDim).toBe(false);
+
+    // NO_COLOR omits color tokens while keeping glyphs and dim hierarchy.
+    const noColorStyle = resolveToolCallPillStyle(editCall, accent, "none");
+    expect(noColorStyle.statusColor).toBeUndefined();
+    expect(noColorStyle.glyphColor).toBeUndefined();
+    expect(noColorStyle.labelColor).toBeUndefined();
+    expect(noColorStyle.badgeColor).toBeUndefined();
+    expect(noColorStyle.statusDim).toBe(true);
+    expect(noColorStyle.labelDim).toBe(true);
+
+    // Real Ink render verifies distinct category glyphs + labels across all four kinds.
+    const frame = await frameFor([editCall, execToolCall, readCall, subagentCall]);
+    expect(frame).toContain("✓ ✎ Edit App.tsx");
+    expect(frame).toContain("✓ $ npm test");
+    expect(frame).toContain("✓ ⌕ Read package.json");
+    expect(frame).toContain("✓ ◇ Code Reviewer");
+    expect(frame).toContain("[completed]");
+  });
 });
 
 describe("focused / detailed chat view and file icons", () => {
@@ -1195,6 +1328,46 @@ describe("TaskChecklist active spinner and styling", () => {
       dockInst.unmount();
     });
     expect(enabledClock.getSubscriberCount()).toBe(0);
+  });
+
+  it("styles done checklist steps subtly while active in_progress and failed steps stay crisp", () => {
+    const accent = "#4285F4";
+    const doneStyle = resolveTaskStepStyle("done", accent, "truecolor");
+    const activeStyle = resolveTaskStepStyle("in_progress", accent, "truecolor");
+    const pendingStyle = resolveTaskStepStyle("pending", accent, "truecolor");
+    const failedStyle = resolveTaskStepStyle("failed", accent, "truecolor");
+
+    // Done step: subtle muted green ✓ with dimmed neutral title (not solid bright green).
+    expect(doneStyle.glyph).toBe("✓");
+    expect(doneStyle.glyphColor).toBe("green");
+    expect(doneStyle.glyphDim).toBe(true);
+    expect(doneStyle.titleColor).toBeUndefined();
+    expect(doneStyle.titleDim).toBe(true);
+    expect(doneStyle.titleBold).toBe(false);
+
+    // Active step stands out with bold accent color.
+    expect(activeStyle.glyphColor).toBe(accent);
+    expect(activeStyle.glyphDim).toBe(false);
+    expect(activeStyle.titleColor).toBe(accent);
+    expect(activeStyle.titleDim).toBe(false);
+    expect(activeStyle.titleBold).toBe(true);
+
+    // Pending is dimmed neutral with ○; failed is clear un-dimmed red.
+    expect(pendingStyle.glyph).toBe("○");
+    expect(pendingStyle.titleColor).toBeUndefined();
+    expect(pendingStyle.titleDim).toBe(true);
+
+    expect(failedStyle.glyph).toBe("✗");
+    expect(failedStyle.glyphColor).toBe("red");
+    expect(failedStyle.titleColor).toBe("red");
+    expect(failedStyle.titleDim).toBe(false);
+
+    // NO_COLOR omits color tokens while preserving dim/bold distinction.
+    const noColorDone = resolveTaskStepStyle("done", accent, "none");
+    expect(noColorDone.glyphColor).toBeUndefined();
+    expect(noColorDone.titleColor).toBeUndefined();
+    expect(noColorDone.glyphDim).toBe(true);
+    expect(noColorDone.titleDim).toBe(true);
   });
 });
 
