@@ -375,6 +375,107 @@ describe("PromptInput", () => {
     expect(onOpenPicker).toHaveBeenCalledWith("mode");
   });
 
+  it("Enter selects the arrow-highlighted lower suggestion even when input exactly matches a picker command", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    // "/mode" matches /mode at index 0 and /model at index 1; Down + Enter opens "model".
+    await act(async () => {
+      instance.stdin.write("/mode");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onOpenPicker).toHaveBeenCalledWith("model");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("Tab completes the arrow-highlighted lower suggestion instead of index 0", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/mode");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+
+    expect(onOpenPicker).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("> /model ");
+  });
+
+  it("Enter after Esc dismisses the dropdown still opens exact LOCAL_PICKER_MAP command", async () => {
+    const onSubmit = vi.fn();
+    const onOpenPicker = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
+          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onOpenPicker).toHaveBeenCalledWith("model");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("submits a fully typed argument-less agent command on the first Enter", async () => {
     const onSubmit = vi.fn();
     let instance!: ReturnType<typeof render>;

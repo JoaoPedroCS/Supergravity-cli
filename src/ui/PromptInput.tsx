@@ -543,14 +543,6 @@ export function PromptInput({
       }
 
       if (key.return) {
-        const trimmed = current.value.trim().toLowerCase();
-        const localPicker = LOCAL_PICKER_MAP.get(trimmed);
-        if (localPicker) {
-          resetInput(EMPTY_STATE);
-          onOpenPicker(localPicker);
-          return;
-        }
-
         // Enter on a highlighted suggestion acts on the selection instead of
         // sending partial typed text: picker commands open immediately, no-arg
         // commands execute right away, and arg commands insert `/<name> `.
@@ -579,6 +571,14 @@ export function PromptInput({
             windowStart: 0,
             images: [],
           });
+          return;
+        }
+
+        // Fall back to exact local picker commands when no slash dropdown is active (e.g. after Esc).
+        const localPicker = LOCAL_PICKER_MAP.get(current.value.trim().toLowerCase());
+        if (localPicker) {
+          resetInput(EMPTY_STATE);
+          onOpenPicker(localPicker);
           return;
         }
 
