@@ -166,8 +166,15 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.prompts[2]?.prompt).toEqual([{ type: "text", text: "/compact keep types" }]);
 
     // /plan without args uses session/set_config_option; /plan <task> forwards; /permissions opens mode picker
+    expect(instance.lastFrame() ?? "").toContain("▸ default");
+    expect(instance.lastFrame() ?? "").not.toContain("default permissions");
     await typeAndSubmit(instance, "/plan");
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("▸▸ plan");
+      expect(frame).not.toContain("plan mode on");
+    });
     await typeAndSubmit(instance, "/plan refactor auth");
     await vi.waitFor(() => expect(server.prompts).toHaveLength(4));
     expect(server.prompts[3]?.prompt).toEqual([{ type: "text", text: "/plan refactor auth" }]);
@@ -497,6 +504,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
     holdModeRpc!({});
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("▸▸ plan");
+      expect(frame).not.toContain("plan mode on");
+    });
     expect(instance.lastFrame() ?? "").toContain("keep me [Image #1]");
 
     // Failed sendPrompt restores draft + [Image #1] chip

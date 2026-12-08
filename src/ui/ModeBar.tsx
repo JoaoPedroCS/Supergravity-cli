@@ -3,7 +3,7 @@ import { Box, Text, useStdout } from "ink";
 import type { AvailableMode } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { ShimmerText, shimmerStrengthForEffort } from "./EffortShimmer.js";
-import { useTheme } from "./theme.js";
+import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
 
 export interface ModeDisplay {
   prefix: string;
@@ -12,26 +12,48 @@ export interface ModeDisplay {
   dim?: boolean;
 }
 
+interface BuiltinModeStyle {
+  prefix: string;
+  label: string;
+  truecolor?: string;
+  ansi16?: string;
+  dim?: boolean;
+}
+
+const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map([
+  ["accept-edits", { prefix: "▸▸", label: "accept-edits", truecolor: "green", ansi16: "green" }],
+  ["auto", { prefix: "▸▸", label: "auto", truecolor: "#f59e0b", ansi16: "yellow" }],
+  ["plan", { prefix: "▸▸", label: "plan", truecolor: AGY_DEFAULT_BLUE, ansi16: "blue" }],
+  ["default", { prefix: "▸", label: "default", dim: true }],
+]);
+
 export function formatModeDisplay(
   modeId: string,
   availableModes: readonly AvailableMode[],
-  options?: { customColor?: string },
+  options?: { customColor?: string; colorMode?: ColorMode },
 ): ModeDisplay {
-  switch (modeId) {
-    case "auto":
-      return { prefix: "▸▸", label: "bypass permissions on", color: "red" };
-    case "accept-edits":
-      return { prefix: "▸▸", label: "accept edits on", color: "magenta" };
-    case "plan":
-      return { prefix: "▸▸", label: "plan mode on", color: "green" };
-    case "default":
-      return { prefix: "▸", label: "default permissions", dim: true };
-    default: {
-      const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
-      const color = options ? options.customColor : "cyan";
-      return { prefix: "▸▸", label: name, color };
+  const colorMode = options?.colorMode ?? "truecolor";
+  const builtin = BUILTIN_MODES.get(modeId);
+  if (builtin) {
+    if (builtin.dim) {
+      return { prefix: builtin.prefix, label: builtin.label, dim: true };
     }
+    const color =
+      colorMode === "none"
+        ? undefined
+        : colorMode === "ansi16"
+          ? builtin.ansi16
+          : builtin.truecolor;
+    return { prefix: builtin.prefix, label: builtin.label, color };
   }
+  const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
+  const color =
+    colorMode === "none"
+      ? undefined
+      : options && "customColor" in options
+        ? options.customColor
+        : "cyan";
+  return { prefix: "▸▸", label: name, color };
 }
 
 export interface ModeBarProps {
@@ -51,7 +73,10 @@ export function ModeBar({
 }: ModeBarProps): React.JSX.Element {
   const theme = useTheme();
   const { stdout } = useStdout();
-  const display = formatModeDisplay(modeId, availableModes, { customColor: theme.accent });
+  const display = formatModeDisplay(modeId, availableModes, {
+    customColor: theme.accent,
+    colorMode: theme.colorMode,
+  });
   const modeText = `${display.prefix} ${display.label}`;
   const effortLabel = thoughtLevel?.trim().toLowerCase() ?? "";
   const effortStrength = shimmerStrengthForEffort(effortLabel);

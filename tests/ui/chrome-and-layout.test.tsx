@@ -33,6 +33,7 @@ import {
 import { ModelArt, resolveModelTileSpec } from "../../src/mascot/ModelArt.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
+import { formatModeDisplay, ModeBar } from "../../src/ui/ModeBar.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
 import { StatusLine, STATUS_HINT_INTERVAL_MS, STATUS_HINTS } from "../../src/ui/StatusLine.js";
@@ -456,7 +457,8 @@ describe("fixed chrome layout (#31c)", () => {
     expect(statusLine).not.toContain("Turn:");
     expect(statusLine).toContain("Ctx:");
     expect(statusLine).toContain("← sessions");
-    expect(modeBar).toContain("default permissions");
+    expect(modeBar).toContain("▸ default");
+    expect(modeBar).not.toContain("default permissions");
     expect(promptTop).toMatch(/^╭─+╮$/);
     expect(promptMiddle).toContain("> ");
     expect(promptMiddle).toContain("Type a message");
@@ -1848,5 +1850,122 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
       expect(frame).toContain("Neon");
     });
     expect(stripAnsi(normal.lastFrame() ?? "")).not.toContain(neonBigLine);
+  });
+});
+
+describe("formatModeDisplay and <ModeBar />", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("returns agy-aligned labels, prefixes, and colorMode-aware colors for built-in and custom modes", () => {
+    expect(formatModeDisplay("accept-edits", [])).toEqual({
+      prefix: "▸▸",
+      label: "accept-edits",
+      color: "green",
+    });
+    expect(formatModeDisplay("accept-edits", [], { colorMode: "ansi16" })).toEqual({
+      prefix: "▸▸",
+      label: "accept-edits",
+      color: "green",
+    });
+    expect(formatModeDisplay("accept-edits", [], { colorMode: "none" })).toEqual({
+      prefix: "▸▸",
+      label: "accept-edits",
+      color: undefined,
+    });
+
+    expect(formatModeDisplay("auto", [])).toEqual({
+      prefix: "▸▸",
+      label: "auto",
+      color: "#f59e0b",
+    });
+    expect(formatModeDisplay("auto", [], { colorMode: "ansi16" })).toEqual({
+      prefix: "▸▸",
+      label: "auto",
+      color: "yellow",
+    });
+    expect(formatModeDisplay("auto", [], { colorMode: "none" })).toEqual({
+      prefix: "▸▸",
+      label: "auto",
+      color: undefined,
+    });
+
+    expect(formatModeDisplay("plan", [])).toEqual({
+      prefix: "▸▸",
+      label: "plan",
+      color: "#4285F4",
+    });
+    expect(formatModeDisplay("plan", [], { colorMode: "ansi16" })).toEqual({
+      prefix: "▸▸",
+      label: "plan",
+      color: "blue",
+    });
+    expect(formatModeDisplay("plan", [], { colorMode: "none" })).toEqual({
+      prefix: "▸▸",
+      label: "plan",
+      color: undefined,
+    });
+
+    expect(formatModeDisplay("default", [])).toEqual({
+      prefix: "▸",
+      label: "default",
+      dim: true,
+    });
+
+    expect(
+      formatModeDisplay(
+        "custom-mode",
+        [{ id: "custom-mode", name: "Custom Mode" }],
+        { customColor: "#ff00ff" },
+      ),
+    ).toEqual({
+      prefix: "▸▸",
+      label: "Custom Mode",
+      color: "#ff00ff",
+    });
+    expect(
+      formatModeDisplay("custom-mode", [], { customColor: "#ff00ff" }),
+    ).toEqual({
+      prefix: "▸▸",
+      label: "custom-mode",
+      color: "#ff00ff",
+    });
+    expect(
+      formatModeDisplay("custom-mode", [], { customColor: "#ff00ff", colorMode: "none" }),
+    ).toEqual({
+      prefix: "▸▸",
+      label: "custom-mode",
+      color: undefined,
+    });
+  });
+
+  it("renders agy-aligned labels for default, accept-edits, auto, and plan in <ModeBar />", async () => {
+    const modes = [
+      { id: "default", name: "Default" },
+      { id: "accept-edits", name: "Accept Edits" },
+      { id: "auto", name: "Auto" },
+      { id: "plan", name: "Plan" },
+    ];
+    for (const [modeId, expectedText, oldText] of [
+      ["default", "▸ default", "default permissions"],
+      ["accept-edits", "▸▸ accept-edits", "accept edits on"],
+      ["auto", "▸▸ auto", "bypass permissions on"],
+      ["plan", "▸▸ plan", "plan mode on"],
+    ] as const) {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          <ThemeProvider modelId="gemini-4-neon">
+            <ModeBar modeId={modeId} availableModes={modes} />
+          </ThemeProvider>,
+        );
+      });
+      const frame = inst.lastFrame() ?? "";
+      expect(frame).toContain(expectedText);
+      expect(frame).not.toContain(oldText);
+    }
   });
 });
