@@ -86,6 +86,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Open context window occupancy panel" },
   { name: "help", description: "Show available commands and shortcuts" },
+  { name: "commands", description: "Show available commands and shortcuts" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
   { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
   {
@@ -251,6 +252,15 @@ export function formatHelpText(
     lines.push("", ...extraNotes);
   }
   lines.push(
+    "",
+    "Shortcuts:",
+    "  ? — Show commands and shortcuts (when input is empty)",
+    "  ← / → — Open Agents view (← on empty prompt) / open session or switch tabs",
+    "  Shift+Tab — Cycle permission mode",
+    "  Ctrl+Enter — Interrupt and send immediately",
+    "  Ctrl+V — Paste image from clipboard",
+    "  PgUp/PgDn — Scroll chat history",
+    "  Esc — Cancel turn or dismiss overlay",
     "",
     EXTERNAL_TURNS_NOTE,
     "",

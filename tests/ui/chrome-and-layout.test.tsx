@@ -36,7 +36,7 @@ import { ThemeProvider } from "../../src/ui/theme.js";
 import { formatModeDisplay, ModeBar } from "../../src/ui/ModeBar.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
-import { StatusLine, STATUS_HINT_INTERVAL_MS, STATUS_HINTS } from "../../src/ui/StatusLine.js";
+import { formatStatusLineContext, StatusLine } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import {
@@ -456,12 +456,13 @@ describe("fixed chrome layout (#31c)", () => {
     const promptTop = lines[n - 5] ?? "";
     expect(statusLine).not.toContain("Turn:");
     expect(statusLine).toContain("Ctx:");
-    expect(statusLine).toContain("← sessions");
+    expect(statusLine).toContain("? for shortcuts");
+    expect(statusLine).not.toContain("← sessions");
     expect(modeBar).toContain("▸ default");
     expect(modeBar).not.toContain("default permissions");
     expect(promptTop).toMatch(/^╭─+╮$/);
     expect(promptMiddle).toContain("> ");
-    expect(promptMiddle).toContain("Type a message");
+    expect(promptMiddle).toContain("/commands to see available commands");
     expect(promptBottom).toMatch(/^╰─+╯$/);
   });
 });
@@ -581,7 +582,7 @@ describe("StatusLine rotating hint (#43)", () => {
     expect(lastFrame.split("\n").length).toBeLessThanOrEqual(16);
     const collapsed = lastFrame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
     expect(collapsed).toContain(longTitle);
-    expect(lastFrame).toContain("Type a message");
+    expect(lastFrame).toContain("/commands to see available commands");
   });
 });
 
@@ -1033,7 +1034,7 @@ describe("dock at 12 rows with a permission request (real render)", () => {
     expect(last).toContain("Allow once");
     expect(last).toContain("Reject");
     expect(last).toContain("3/8 steps · 2 subagents");
-    expect(last).toContain("Type a message");
+    expect(last).toContain("/commands to see available commands");
     expect(last).not.toContain("◇ A");
   });
 
@@ -1435,7 +1436,7 @@ describe("quota-format", () => {
 describe("StatusLine narrow width", () => {
   afterEach(() => cleanup());
 
-  it("drops the quota segment before Ctx on a narrow terminal", () => {
+  it("drops the quota segment before Ctx on a narrow terminal and falls back to '?'", () => {
     const make = (): React.JSX.Element => (
       <StatusLine
         modelId="gemini-4"
@@ -1449,11 +1450,72 @@ describe("StatusLine narrow width", () => {
     act(() => {
       narrow.rerender(make());
     });
-    expect(narrow.lastFrame()).toContain("Ctx:");
-    expect(narrow.lastFrame()).not.toContain("Gem");
+    const frame = narrow.lastFrame() ?? "";
+    expect(frame).toContain("Ctx: 1k / 2K");
+    expect(frame).toContain("?");
+    expect(frame).not.toContain("? for shortcuts");
+    expect(frame).not.toContain("Gem");
   });
 
-  it("computes Ctx percentage using launchAutoCompact when provided", () => {
+  it("drops remote before quota when narrow while keeping '? for shortcuts' when wide", () => {
+    const make = (): React.JSX.Element => (
+      <StatusLine
+        modelId="gemini-4"
+        contextUsage={{ used: 42_000, size: 1_048_576 }}
+        launchAutoCompact={parseAutoCompactOverride("1M")}
+        quotaState={makeState({}, Date.now())}
+        remoteActive={true}
+      />
+    );
+    const wide = render(make());
+    Object.defineProperty(wide.stdout, "columns", { value: 90, configurable: true });
+    act(() => {
+      wide.rerender(make());
+    });
+    const wideFrame = wide.lastFrame() ?? "";
+    expect(wideFrame).toContain("Ctx: 42k / 1M");
+    expect(wideFrame).toContain("? for shortcuts");
+    expect(wideFrame).toContain("⇄ remote");
+    expect(wideFrame).toContain("Gem");
+
+    Object.defineProperty(wide.stdout, "columns", { value: 55, configurable: true });
+    act(() => {
+      wide.rerender(make());
+    });
+    const tightFrame = wide.lastFrame() ?? "";
+    expect(tightFrame).toContain("Ctx: 42k / 1M");
+    expect(tightFrame).toContain("?");
+    expect(tightFrame).not.toContain("? for shortcuts");
+    expect(tightFrame).not.toContain("⇄ remote");
+    expect(tightFrame).toContain("Gem");
+  });
+
+  it("does not render rotating slash-command hints", () => {
+    vi.useFakeTimers();
+    try {
+      const inst = render(
+        <StatusLine
+          contextUsage={{ used: 42_000, size: 1_048_576 }}
+          launchAutoCompact={parseAutoCompactOverride("1M")}
+        />,
+      );
+      const checkNoHints = (frame: string): void => {
+        expect(frame).not.toContain("/usage · /quota");
+        expect(frame).not.toContain("/model · /mode");
+        expect(frame).not.toContain("Ctrl+C×2");
+        expect(frame).not.toContain("← sessions");
+      };
+      checkNoHints(inst.lastFrame() ?? "");
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      checkNoHints(inst.lastFrame() ?? "");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders Ctx in tokens using launchAutoCompact without '%' suffix and keeps severity colors", () => {
     let custom!: ReturnType<typeof render>;
     act(() => {
       custom = render(
@@ -1463,7 +1525,9 @@ describe("StatusLine narrow width", () => {
         />,
       );
     });
-    expect(custom.lastFrame()).toContain("Ctx: 50%");
+    const customFrame = custom.lastFrame() ?? "";
+    expect(customFrame).toContain("Ctx: 300k / 600K");
+    expect(customFrame).not.toContain("%");
 
     let pct!: ReturnType<typeof render>;
     act(() => {
@@ -1474,7 +1538,32 @@ describe("StatusLine narrow width", () => {
         />,
       );
     });
-    expect(pct.lastFrame()).toContain("Ctx: 50%");
+    const pctFrame = pct.lastFrame() ?? "";
+    expect(pctFrame).toContain("Ctx: 419k / 839K");
+    expect(pctFrame).not.toContain("%");
+
+    let noWindow!: ReturnType<typeof render>;
+    act(() => {
+      noWindow = render(
+        <StatusLine
+          contextUsage={{ used: 42_000, size: 0 }}
+          launchAutoCompact={null}
+        />,
+      );
+    });
+    expect(noWindow.lastFrame() ?? "").toContain("Ctx: 42k");
+    expect(noWindow.lastFrame() ?? "").not.toContain("0K");
+
+    expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", color: undefined });
+    expect(
+      formatStatusLineContext({ used: 42_000, size: 1_048_576 }, parseAutoCompactOverride("1M")),
+    ).toEqual({ text: "Ctx: 42k / 1M", color: undefined });
+    expect(
+      formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null),
+    ).toEqual({ text: "Ctx: 320k / 400K", color: "yellow" });
+    expect(
+      formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null),
+    ).toEqual({ text: "Ctx: 380k / 400K", color: "red" });
   });
 
   it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
@@ -1761,8 +1850,6 @@ describe("<Header /> ModelArt integration", () => {
     expect(frame).toContain("Neon");
     expect(frame).toContain("/permissions-mode");
     expect(frame).not.toMatch(/\/mode\b/);
-    expect(STATUS_HINTS.join(" ")).toContain("/permissions-mode");
-    expect(STATUS_HINTS.join(" ")).not.toMatch(/\/mode\b/);
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(

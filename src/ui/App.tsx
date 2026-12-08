@@ -557,6 +557,16 @@ export function App({
     [activeSessionId],
   );
 
+  const handleOpenHelp = useCallback(() => {
+    const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };
+    setBannerError(null);
+    if (!activeSessionId || !activeSession) {
+      dispatchSessionlessSlash(buildSlashContext(null), slash);
+      return;
+    }
+    dispatchSlash(buildSlashContext(activeSession), slash);
+  }, [activeSession, activeSessionId, buildSlashContext]);
+
   const activeQueue = (activeSessionId && promptQueue.queues.get(activeSessionId)) || [];
   const bannerRows = bannerError ? 3 : 0;
   const hasMessages =
@@ -725,6 +735,7 @@ export function App({
             onCancel={handleCancelTurn}
             onOpenSwitcher={handleOpenSwitcher}
             onOpenPicker={handleOpenPicker}
+            onOpenHelp={handleOpenHelp}
             imagesSupported={client.supportsImagePrompts?.() ?? false}
             onAttachError={setBannerError}
             {...(readClipboardImage ? { readClipboardImage } : {})}
@@ -827,6 +838,7 @@ export function App({
         onCancel={handleCancelTurn}
         onOpenSwitcher={handleOpenSwitcher}
         onOpenPicker={handleOpenPicker}
+        onOpenHelp={handleOpenHelp}
         onCycleMode={actions.cycleMode}
         imagesSupported={client.supportsImagePrompts?.() ?? false}
         onAttachError={setBannerError}

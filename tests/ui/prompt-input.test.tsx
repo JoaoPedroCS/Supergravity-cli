@@ -180,9 +180,9 @@ describe("PromptInput", () => {
     expect(onOpenPicker).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").not.toContain("> /new");
 
-    // Partial no-arg agent command: "/com" + Enter runs "/compact" immediately, never "/com".
+    // Partial no-arg agent command: "/comp" + Enter runs "/compact" immediately, never "/comp".
     await act(async () => {
-      instance.stdin.write("/com");
+      instance.stdin.write("/comp");
     });
     await act(async () => {
       instance.stdin.write("\r");
@@ -304,18 +304,18 @@ describe("PromptInput", () => {
     });
 
     await act(async () => {
-      instance.stdin.write("/com");
+      instance.stdin.write("/comp");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
-    // The highlighted command is submitted (the App queues it mid-turn), never the partial "/com".
+    // The highlighted command is submitted (the App queues it mid-turn), never the partial "/comp".
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/compact");
     onSubmit.mockClear();
 
     // Clearing and navigating "/" -> Down -> Down (/model) still opens picker during a turn.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       await act(async () => {
         instance.stdin.write("\u007f");
       });
@@ -655,6 +655,32 @@ describe("PromptInput", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders default /commands placeholder and supports custom placeholder", async () => {
+    const def = await renderInput();
+    expect(def.instance.lastFrame() ?? "").toContain("/commands to see available commands");
+
+    const custom = await renderInput({ placeholder: "Ask anything..." });
+    expect(custom.instance.lastFrame() ?? "").toContain("Ask anything...");
+    expect(custom.instance.lastFrame() ?? "").not.toContain("/commands to see available commands");
+  });
+
+  it("calls onOpenHelp when ? is pressed on empty input without inserting '?', and inserts '?' on non-empty input", async () => {
+    const onOpenHelp = vi.fn();
+    const { instance, props, type } = await renderInput({ onOpenHelp });
+
+    await type("?");
+    expect(onOpenHelp).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("/commands to see available commands");
+
+    await type("why");
+    await type("?");
+    expect(onOpenHelp).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("> why?");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("why?");
   });
 });
 

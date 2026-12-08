@@ -76,6 +76,10 @@ export interface PromptInputProps {
   onCancel: () => void;
   onOpenSwitcher: () => void;
   onOpenPicker: (kind: PickerKind) => void;
+  /** Called when `?` is pressed on an empty prompt. */
+  onOpenHelp?: () => void;
+  /** Placeholder shown when the prompt is empty. */
+  placeholder?: string;
   /** Shift+Tab: cycle the permissions mode (handled by the parent). */
   onCycleMode?: () => void;
   /** Whether `agy acp` accepts image content blocks (`promptCapabilities.image`). */
@@ -325,6 +329,8 @@ export function PromptInput({
   onCancel,
   onOpenSwitcher,
   onOpenPicker,
+  onOpenHelp,
+  placeholder = "/commands to see available commands",
   onCycleMode,
   imagesSupported = false,
   onAttachError,
@@ -815,6 +821,18 @@ export function PromptInput({
       }
 
       if (
+        input === "?" &&
+        !key.ctrl &&
+        !key.meta &&
+        current.value.length === 0 &&
+        current.images.length === 0 &&
+        onOpenHelp
+      ) {
+        onOpenHelp();
+        return;
+      }
+
+      if (
         key.ctrl ||
         key.meta ||
         !input ||
@@ -915,8 +933,8 @@ export function PromptInput({
           <Text inverse={!disabled}>{cursorChar}</Text>
           {afterCursor}
         </Text>
-        {state.value.length === 0 ? (
-          <Text dimColor>{"Type a message or /command... (\\ + Enter for a new line)"}</Text>
+        {state.value.length === 0 && state.images.length === 0 ? (
+          <Text dimColor>{placeholder}</Text>
         ) : null}
       </Box>
     </Box>

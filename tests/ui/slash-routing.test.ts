@@ -251,6 +251,25 @@ describe("formatCompactFeedback and /compact help hint", () => {
     expect(bullets.some((line) => line.startsWith("/permissions-mode"))).toBe(true);
     expect(bullets.some((line) => /^\/mode\b/.test(line))).toBe(false);
   });
+
+  it("formatHelpText includes a Shortcuts section with all core keybindings", () => {
+    const help = formatHelpText([]);
+    expect(help).toContain("Shortcuts:");
+    for (const key of ["?", "←", "→", "Shift+Tab", "Ctrl+Enter", "Ctrl+V", "PgUp/PgDn", "Esc"]) {
+      expect(help).toContain(key);
+    }
+  });
+
+  it("dispatchSlash handles /commands identically to /help", () => {
+    const helpCtx = makeCtx(["compact"]);
+    const cmdCtx = makeCtx(["compact"]);
+    expect(dispatchSlash(helpCtx.ctx, parse("/help"))).toBe("handled");
+    expect(dispatchSlash(cmdCtx.ctx, parse("/commands"))).toBe("handled");
+    expect(cmdCtx.ctx.store.appendSystemMessage).toHaveBeenCalledWith(
+      "s-1",
+      (helpCtx.ctx.store.appendSystemMessage as ReturnType<typeof vi.fn>).mock.calls[0]?.[1],
+    );
+  });
 });
 
 describe("classifyAgentCommand & buildSlashSuggestions", () => {
@@ -348,6 +367,8 @@ describe("dispatchSessionlessSlash", () => {
     expect(dispatchSessionlessSlash(ctx, parse("/resume"))).toBe("handled");
     expect(dispatchSessionlessSlash(ctx, parse("/help"))).toBe("handled");
     expect(ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([]));
+    expect(dispatchSessionlessSlash(ctx, parse("/commands"))).toBe("handled");
+    expect(ctx.showStatusNotice).toHaveBeenLastCalledWith(formatHelpText([]));
 
     expect(opened).toEqual([
       { kind: "settings", tab: "usage" },
