@@ -588,7 +588,14 @@ const TranscriptEntryView = memo(function TranscriptEntryView({
       renderedBlocks.push({
         key: `blk-steps-${i}`,
         kind: "steps",
-        node: <TaskChecklist steps={block.steps} maxRows={FROZEN_CHECKLIST_ROWS} />,
+        node: (
+          <TaskChecklist
+            steps={block.steps}
+            maxRows={FROZEN_CHECKLIST_ROWS}
+            running={isStreaming}
+            clock={clock}
+          />
+        ),
       });
     } else if (block.kind === "tool_call") {
       const tc = toolMap.get(block.toolCallId);

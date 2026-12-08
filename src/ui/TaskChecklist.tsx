@@ -2,7 +2,12 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { TaskStep } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
-import { fitLayout } from "./fit-layout.js";
+import {
+  sharedAnimationClock,
+  useAnimationTick,
+  type AnimationClock,
+} from "./animation-clock.js";
+import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
 import { useTheme } from "./theme.js";
 
 export interface TaskChecklistProps {
@@ -12,6 +17,7 @@ export interface TaskChecklistProps {
   /** Turn still running: header reads `n/m steps · Working...`. */
   running?: boolean;
   accentColor?: string;
+  clock?: AnimationClock;
 }
 
 /** Visible slice `[start, end)` of the steps; the rest collapse into markers. */
@@ -41,6 +47,7 @@ function renderStep(
   step: TaskStep,
   key: string,
   activeColor: string | undefined,
+  activeGlyph: string,
 ): React.JSX.Element {
   switch (step.status) {
     case "done":
@@ -48,7 +55,7 @@ function renderStep(
     case "in_progress":
       return (
         <Text key={key} bold color={activeColor} wrap="truncate-end">
-          {`● ${step.title}`}
+          {`${activeGlyph} ${step.title}`}
         </Text>
       );
     case "failed":
@@ -67,20 +74,46 @@ export function TaskChecklist({
   maxRows,
   running = false,
   accentColor,
+  clock = sharedAnimationClock,
 }: TaskChecklistProps): React.JSX.Element | null {
   const { accent } = useTheme();
-  if (steps.length === 0 || maxRows < 1) return null;
+  const visibleChecklist = steps.length > 0 && maxRows >= 1;
+  const hasInProgress =
+    visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
+  const clockEnabled = clock.isEnabled();
+  const tick = useAnimationTick(Boolean(running && hasInProgress), clock);
+  if (!visibleChecklist) return null;
+
+  const activeColor = accentColor ?? accent;
+  const activeGlyph =
+    running && clockEnabled
+      ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!
+      : "⠋";
   const { done, total } = stepProgress(steps);
   const { start: hidden, end } = checklistWindow(steps, maxRows);
   const visible = steps.slice(hidden, end);
   const later = steps.length - end;
   const omitted = hidden + later;
   return (
-    <Box flexDirection="column" flexShrink={0}>
-      <Text dimColor wrap="truncate-end">
-        {`${done}/${total} steps`}
-        {running ? " · Working..." : ""}
-        {maxRows === 2 && omitted > 0 ? ` · +${omitted} hidden` : ""}
+    <Box
+      flexDirection="column"
+      flexShrink={0}
+      borderStyle="single"
+      borderLeft={true}
+      borderTop={false}
+      borderRight={false}
+      borderBottom={false}
+      borderLeftColor={activeColor}
+      paddingLeft={1}
+    >
+      <Text wrap="truncate-end">
+        <Text bold color={activeColor}>
+          {`${done}/${total} steps`}
+        </Text>
+        <Text dimColor>
+          {running ? " · Working..." : ""}
+          {maxRows === 2 && omitted > 0 ? ` · +${omitted} hidden` : ""}
+        </Text>
       </Text>
       {hidden > 0 && maxRows >= 3 ? (
         <Text dimColor wrap="truncate-end">
@@ -89,7 +122,7 @@ export function TaskChecklist({
             : `⋮ ${hidden} earlier`}
         </Text>
       ) : null}
-      {visible.map((step, i) => renderStep(step, `${hidden + i}`, accentColor ?? accent))}
+      {visible.map((step, i) => renderStep(step, `${hidden + i}`, activeColor, activeGlyph))}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
         <Text dimColor wrap="truncate-end">{`⋮ ${later} more`}</Text>
       ) : null}

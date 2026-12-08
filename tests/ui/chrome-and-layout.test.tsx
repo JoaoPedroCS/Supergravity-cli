@@ -518,7 +518,7 @@ describe("StatusLine rotating hint (#43)", () => {
     const frame = instance.lastFrame() ?? "";
     expect(frame.split("\n").length).toBeLessThanOrEqual(24);
     expect(frame).toContain("1/3 steps · Working...");
-    expect(frame).toContain("● beta");
+    expect(frame).toContain("⠋ beta");
     expect(frame).not.toContain("Run update_steps");
   });
 
@@ -609,12 +609,12 @@ describe("TaskChecklist", () => {
 
   it("collapses earlier steps: 8 steps at maxRows 4", async () => {
     const out = await checklistFrame(<TaskChecklist maxRows={4} steps={eight} />);
-    expect(out.split("\n")).toEqual(["6/8 steps", "⋮ 6 earlier", "● s7", "○ s8"]);
+    expect(out.split("\n")).toEqual(["│ 6/8 steps", "│ ⋮ 6 earlier", "│ ⠋ s7", "│ ○ s8"]);
   });
 
   it("keeps the in-progress step visible even when it does not fit", async () => {
     const out = await checklistFrame(<TaskChecklist maxRows={2} steps={eight} />);
-    expect(out.split("\n")).toEqual(["6/8 steps · +7 hidden", "● s7"]);
+    expect(out.split("\n")).toEqual(["│ 6/8 steps · +7 hidden", "│ ⠋ s7"]);
   });
 
   it("indicates omitted steps at maxRows 2 and maxRows 3", async () => {
@@ -623,10 +623,10 @@ describe("TaskChecklist", () => {
       status: i < 2 ? "done" : i === 2 ? "in_progress" : "pending",
     }));
     const out2 = await checklistFrame(<TaskChecklist maxRows={2} steps={five} />);
-    expect(out2.split("\n")).toEqual(["2/5 steps · +4 hidden", "● step-3"]);
+    expect(out2.split("\n")).toEqual(["│ 2/5 steps · +4 hidden", "│ ⠋ step-3"]);
 
     const out3 = await checklistFrame(<TaskChecklist maxRows={3} steps={five} />);
-    expect(out3.split("\n")).toEqual(["2/5 steps", "⋮ 2 earlier · 2 more", "● step-3"]);
+    expect(out3.split("\n")).toEqual(["│ 2/5 steps", "│ ⋮ 2 earlier · 2 more", "│ ⠋ step-3"]);
   });
 });
 
@@ -643,18 +643,25 @@ describe("TaskChecklist row cap", () => {
       status: i === 0 ? "done" : i === 1 ? "in_progress" : "pending",
     }));
     const lines = (await checklistFrame(<TaskChecklist maxRows={6} steps={steps} />)).split("\n");
-    expect(lines).toEqual(["1/20 steps", "⋮ 1 earlier", "● p1", "○ p2", "○ p3", "⋮ 16 more"]);
+    expect(lines).toEqual([
+      "│ 1/20 steps",
+      "│ ⋮ 1 earlier",
+      "│ ⠋ p1",
+      "│ ○ p2",
+      "│ ○ p3",
+      "│ ⋮ 16 more",
+    ]);
   });
 
   it("never exceeds maxRows and handles degenerate sizes", async () => {
     for (let rows = 1; rows <= 12; rows += 1) {
       const out = await checklistFrame(<TaskChecklist maxRows={rows} steps={eight} />);
       expect(out.split("\n").length).toBeLessThanOrEqual(rows);
-      if (rows >= 2) expect(out).toContain("● s7");
+      if (rows >= 2) expect(out).toContain("⠋ s7");
     }
     expect(await checklistFrame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
     expect((await checklistFrame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(
-      ["6/8 steps"],
+      ["│ 6/8 steps"],
     );
   });
 });
@@ -774,7 +781,7 @@ describe("ActivityDock subagent strip", () => {
     expect(out).toContain("✗ bad");
     expect(out).toContain("– skip");
     expect(out).toContain("⊘ stop");
-    expect(out).toContain("● run");
+    expect(out).toContain("⠋ run");
   });
 
   it("caps 25 steps on a 50x16 terminal within dockMaxRows and preserves DOCK_MIN_CHAT_ROWS", async () => {

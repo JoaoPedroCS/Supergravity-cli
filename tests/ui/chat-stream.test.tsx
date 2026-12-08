@@ -7,6 +7,8 @@ import { Box } from "ink";
 import { Header } from "../../src/ui/Header.js";
 import { ChatStream, computeUserBubbleMaxWidth, stripTrailingNumberedChoices } from "../../src/ui/ChatStream.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
+import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
+import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { SessionStore } from "../../src/store/session-store.js";
@@ -1035,5 +1037,158 @@ describe("ThinkingIndicator", () => {
     const inactiveFrame = stripAnsi(inactiveInst.lastFrame() ?? "");
     expect(inactiveFrame).toBe("· Thinking…");
     expect(inactiveFrame).not.toMatch(/[✴✳✻]/);
+  });
+});
+
+describe("TaskChecklist active spinner and styling", () => {
+  const stripAnsi = (s: string): string =>
+    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders a styled left bar, progress summary, distinct step markers, and animates in_progress steps on clock ticks", async () => {
+    const enabledClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const steps = [
+      { title: "Done step", status: "done" as const },
+      { title: "Active step", status: "in_progress" as const },
+      { title: "Pending step", status: "pending" as const },
+      { title: "Failed step", status: "failed" as const },
+      { title: "Skipped step", status: "skipped" as const },
+    ];
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <TaskChecklist steps={steps} maxRows={6} running clock={enabledClock} />
+        </ThemeProvider>,
+      );
+    });
+
+    expect(enabledClock.getSubscriberCount()).toBe(1);
+    const initialLines = stripAnsi(inst.lastFrame() ?? "").split("\n");
+    expect(initialLines).toHaveLength(6);
+    for (const line of initialLines) {
+      expect(line).toMatch(/^[│┃] /);
+    }
+    const initialFrame = initialLines.join("\n");
+    expect(initialFrame).toContain("1/5 steps");
+    expect(initialFrame).toContain("✓ Done step");
+    expect(initialFrame).toContain(`${THINKING_GLYPHS[0]} Active step`);
+    expect(initialFrame).toContain("○ Pending step");
+    expect(initialFrame).toContain("✗ Failed step");
+    expect(initialFrame).toContain("– Skipped step");
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 110));
+    });
+
+    expect(enabledClock.getTick()).toBeGreaterThanOrEqual(2);
+    const glyphsSeen = new Set(
+      inst.frames
+        .map((frame) => {
+          const clean = stripAnsi(frame);
+          const match = clean.match(/([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) Active step/);
+          return match?.[1];
+        })
+        .filter((g): g is string => g !== undefined),
+    );
+    expect(glyphsSeen.size).toBeGreaterThanOrEqual(2);
+    for (const glyph of glyphsSeen) {
+      expect(THINKING_GLYPHS).toContain(glyph);
+    }
+
+    inst.unmount();
+    expect(enabledClock.getSubscriberCount()).toBe(0);
+  });
+
+  it("forwards clock and running state through ChatStream and ActivityDock", async () => {
+    const enabledClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const frozenEntry: TranscriptEntry = {
+      id: "turn-frozen",
+      role: "assistant",
+      text: "Completed",
+      toolCalls: [],
+      blocks: [
+        {
+          kind: "steps",
+          steps: [{ title: "Frozen step", status: "in_progress" }],
+        },
+      ],
+    };
+    const activeTurn: TranscriptEntry = {
+      id: "turn-live",
+      role: "assistant",
+      text: "Working",
+      toolCalls: [],
+      blocks: [
+        {
+          kind: "steps",
+          steps: [{ title: "Streaming step", status: "in_progress" }],
+        },
+      ],
+    };
+
+    let frozenInst!: ReturnType<typeof render>;
+    await act(async () => {
+      frozenInst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ChatStream
+            entries={[frozenEntry]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            clock={enabledClock}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(enabledClock.getSubscriberCount()).toBe(0);
+    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("│ ⠋ Frozen step");
+    await act(async () => {
+      frozenInst.unmount();
+    });
+
+    let chatInst!: ReturnType<typeof render>;
+    await act(async () => {
+      chatInst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ChatStream
+            entries={[]}
+            activeTurn={activeTurn}
+            hideTrailingChoices={false}
+            clock={enabledClock}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(enabledClock.getSubscriberCount()).toBe(1);
+    expect(stripAnsi(chatInst.lastFrame() ?? "")).toContain("│ ⠋ Streaming step");
+    await act(async () => {
+      chatInst.unmount();
+    });
+    expect(enabledClock.getSubscriberCount()).toBe(0);
+
+    const dockSession = makeSession({
+      status: "working",
+      taskSteps: [{ title: "Dock step", status: "in_progress" }],
+    });
+    let dockInst!: ReturnType<typeof render>;
+    await act(async () => {
+      dockInst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ActivityDock session={dockSession} maxRows={4} clock={enabledClock} />
+        </ThemeProvider>,
+      );
+    });
+    expect(enabledClock.getSubscriberCount()).toBe(1);
+    expect(stripAnsi(dockInst.lastFrame() ?? "")).toContain("│ ⠋ Dock step");
+    await act(async () => {
+      dockInst.unmount();
+    });
+    expect(enabledClock.getSubscriberCount()).toBe(0);
   });
 });

@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { SessionState } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
+import type { AnimationClock } from "./animation-clock.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import {
   runningSubagents,
@@ -15,6 +16,7 @@ export interface ActivityDockProps {
   /** Rows the dock may use; 0 hides it (the permission modal keeps its rows first). */
   maxRows: number;
   accentColor?: string;
+  clock?: AnimationClock;
 }
 
 function dockContent(session: SessionState): { stepCount: number; subagents: number } {
@@ -56,6 +58,7 @@ export function ActivityDock({
   session,
   maxRows,
   accentColor,
+  clock,
 }: ActivityDockProps): React.JSX.Element | null {
   const { stepCount, subagents } = dockContent(session);
   const wanted = activityDockRows(session);
@@ -85,6 +88,7 @@ export function ActivityDock({
           steps={session.taskSteps ?? []}
           maxRows={checklistRows}
           running
+          clock={clock}
           {...(accentColor ? { accentColor } : {})}
         />
       ) : null}
