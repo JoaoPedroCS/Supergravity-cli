@@ -267,7 +267,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/rename` and `/color` are stored only in `sessions.json`.
 - **Agents view (`←`):**
   - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (falling back to the default new-session preview when `+ New session` is focused or no sessions are open).
-  - Open sessions are grouped as Needs input, Working and Idle, under group headings. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
+  - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
   - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
   - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · <ring> Session X% · <ring> Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`.
@@ -284,10 +284,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Activity (display only)
 - **Tool-call parsing:**
   - The typed tool-call model reads `session/update` payloads. A malformed payload falls back to a plain line and never throws.
-  - Pills show agy's summary, workspace-relative paths and `exit N` on failure. A tool with no known kind gets no glyph.
+  - Pills show agy's summary, workspace-relative paths and `exit N` on failure, with category-differentiated muted completed styling (edits, commands, reads/searches, subagents) so completed tool logs stay distinct without competing with active `in_progress`/`pending`/`failed` states or assistant prose. A tool with no known kind gets no glyph.
 - **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
 - **Activity dock:** pinned above the prompt.
-  - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) styled with a left accent bar, progress header (`n/m steps`), and an animated braille spinner (`THINKING_GLYPHS`) on `in_progress` steps, plus a subagent strip.
+  - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) styled with a left accent bar, progress header (`n/m steps`), muted completed steps (`✓`), and an animated braille spinner (`THINKING_GLYPHS`) on `in_progress` steps, plus a subagent strip.
   - Non-swarm subagents show while running (`◇ <role> · working`). `/swarm` calls render as a checklist section (`swarm <done>/<total> done`) that keeps finished (`✓ <role> · done`) and failed (`✗ <role> · failed`) agents visible alongside working ones.
   - When the turn ends, the checklist is frozen into the transcript. The `update_steps` pill is hidden when its steps parse.
   - Long lists and narrow terminals truncate lines and collapse into bounded overflow markers.
