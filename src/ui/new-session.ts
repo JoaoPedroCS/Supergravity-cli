@@ -8,6 +8,7 @@ import type { AcpClientLike } from "./App.js";
 export interface NewSessionDefaults {
   modelId?: string;
   effort?: string;
+  modeId?: string;
 }
 
 export interface CreatedSession {
@@ -84,7 +85,50 @@ export async function createSessionWithDefaults(
       }
     }
   }
+
+  if (defaults.modeId) {
+    const latest = store.getSession(sessionId) ?? created;
+    if (defaults.modeId !== latest?.modeId) {
+      try {
+        await client.setConfigOption(sessionId, "mode", defaults.modeId);
+      } catch (error) {
+        warnings.push(`Failed to apply default mode: ${errorMessage(error)}`);
+      }
+    }
+  }
   return { sessionId, warnings };
+}
+
+/**
+ * Replace `current` with a fresh underlying session in place, carrying over
+ * its cwd, model/effort/mode, and local metadata while closing and removing
+ * the old session without deleting disk history.
+ */
+export async function resetCurrentSessionInPlace(
+  client: AcpClientLike,
+  store: SessionStore,
+  current: SessionState,
+): Promise<CreatedSession> {
+  const oldMeta = store.getSessionLocalMeta(current.sessionId);
+  const created = await createSessionWithDefaults(client, store, current.cwd, {
+    modelId: current.modelId,
+    effort: current.thoughtLevel,
+    modeId: current.modeId,
+  });
+  if (oldMeta?.title) {
+    store.setSessionLocalTitle(created.sessionId, oldMeta.title);
+  }
+  if (oldMeta?.color) {
+    store.setSessionLocalColor(created.sessionId, oldMeta.color);
+  }
+  const dirs = oldMeta?.additionalDirectories ?? current.additionalDirectories;
+  if (dirs && dirs.length > 0) {
+    store.setSessionAdditionalDirectories(created.sessionId, dirs);
+  }
+  store.setActiveSession(created.sessionId);
+  await client.closeSession(current.sessionId).catch(() => {});
+  store.removeSession(current.sessionId);
+  return created;
 }
 
 /**

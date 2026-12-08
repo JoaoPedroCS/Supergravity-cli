@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
+import type { NewSessionDefaults } from "../../src/ui/new-session.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
 import {
   dispatchSessionlessSlash,
@@ -385,5 +387,177 @@ describe("dispatchSessionlessSlash", () => {
     expect(dispatchSessionlessSlash(ctx, parse("/compact"))).toBe("needs_session");
     expect(dispatchSessionlessSlash(ctx, parse("/doesnotexist"))).toBe("unknown");
     expect(opened).toEqual([]);
+  });
+});
+
+describe("/new vs /clear session lifecycle", () => {
+  function makeSessionStoreCtx(opts?: {
+    session?: SessionState | null;
+    newSessionDefaults?: NewSessionDefaults | null;
+    createImpl?: (cwd: string) => Promise<string>;
+  }) {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const oldSession =
+      opts?.session === undefined
+        ? createSessionState("s-1", "/proj", {
+            modelId: "claude-opus-5-5",
+            availableModels: [
+              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+            ],
+            modeId: "plan",
+            availableModes: [
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+            thoughtLevel: "high",
+            availableThoughtLevels: [
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          })
+        : opts.session;
+
+    if (oldSession) {
+      store.upsertSession(oldSession);
+      store.setActiveSession(oldSession.sessionId);
+    }
+
+    let seq = 1;
+    const client = {
+      createSession: vi.fn(
+        opts?.createImpl ??
+          (async (cwd: string) => {
+            seq += 1;
+            const id = `s-${seq}`;
+            store.upsertSession(
+              createSessionState(id, cwd, {
+                modelId: "gemini-4-neon",
+                availableModels: [
+                  { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+                  { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+                ],
+                modeId: "default",
+                availableModes: [
+                  { id: "default", name: "Default" },
+                  { id: "plan", name: "Plan" },
+                ],
+                thoughtLevel: "medium",
+                availableThoughtLevels: [
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              }),
+            );
+            return id;
+          }),
+      ),
+      setModel: vi.fn(async (sessionId: string, modelId: string) => {
+        store.applyConfig(sessionId, { modelId });
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, configId: string, value: string) => {
+        if (configId === "mode") store.applyConfig(sessionId, { modeId: value });
+        if (configId === "thought_level") store.applyConfig(sessionId, { thoughtLevel: value });
+      }),
+      closeSession: vi.fn(async () => {}),
+    };
+
+    const ctx = {
+      session: oldSession,
+      store,
+      client,
+      workspaceRoot: "/w",
+      openOverlay: vi.fn(),
+      setBannerError: vi.fn(),
+      setQuotaEnabled: vi.fn(),
+      toggleChatDetail: vi.fn(() => "focused" as const),
+      showStatusNotice: vi.fn(),
+      sendInitPrompt: vi.fn(),
+      newSessionDefaults: opts?.newSessionDefaults,
+    } as unknown as SessionlessSlashContext;
+
+    return { ctx, store, client };
+  }
+
+  it("/new creates a new session and activates it while keeping the previous session open", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx();
+    expect(dispatchSlash(ctx as SlashContext, parse("/new"))).toBe("handled");
+
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    expect(store.getSession("s-1")).toBeDefined();
+    expect(store.listSessions().map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
+    expect(client.closeSession).not.toHaveBeenCalled();
+  });
+
+  it("/clear resets current session in place, carries over config & localMeta, and closes/removes old session", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx();
+    store.setSessionLocalTitle("s-1", "Auth work");
+    store.setSessionLocalColor("s-1", "cyan");
+    store.setSessionAdditionalDirectories("s-1", ["/extra"]);
+
+    expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
+
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
+
+    expect(client.createSession).toHaveBeenCalledWith("/proj");
+    expect(client.setModel).toHaveBeenCalledWith("s-2", "claude-opus-5-5");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");
+    expect(client.closeSession).toHaveBeenCalledWith("s-1");
+
+    const next = store.getSession("s-2");
+    expect(next?.cwd).toBe("/proj");
+    expect(next?.modelId).toBe("claude-opus-5-5");
+    expect(next?.modeId).toBe("plan");
+    expect(next?.thoughtLevel).toBe("high");
+    expect(next?.additionalDirectories).toEqual(["/extra"]);
+    expect(store.getSessionLocalMeta("s-2")).toEqual({
+      title: "Auth work",
+      color: "cyan",
+      additionalDirectories: ["/extra"],
+    });
+    expect(store.listSessions().map((s) => s.sessionId)).toEqual(["s-2"]);
+  });
+
+  it("/clear leaves old session intact and active without closing it when createSession rejects", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx({
+      createImpl: async () => {
+        throw new Error("spawn failed");
+      },
+    });
+    store.setSessionLocalTitle("s-1", "Keep me");
+    store.beginTurn("s-1", "hello");
+    store.completeTurn("s-1", "end_turn");
+
+    expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
+
+    await vi.waitFor(() =>
+      expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringContaining("spawn failed")),
+    );
+    expect(client.closeSession).not.toHaveBeenCalled();
+    expect(store.getActiveSession()?.sessionId).toBe("s-1");
+    expect(store.getSession("s-1")?.entries).toHaveLength(1);
+    expect(store.getSessionLocalMeta("s-1")?.title).toBe("Keep me");
+  });
+
+  it("/clear when sessionless creates and activates a fresh session using newSessionDefaults", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx({
+      session: null,
+      newSessionDefaults: {
+        modelId: "claude-opus-5-5",
+        effort: "high",
+        modeId: "plan",
+      } as NewSessionDefaults,
+    });
+
+    expect(dispatchSessionlessSlash(ctx, parse("/clear"))).toBe("handled");
+
+    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
+    expect(client.createSession).toHaveBeenCalledWith("/w");
+    expect(client.setModel).toHaveBeenCalledWith("s-2", "claude-opus-5-5");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
+    expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");
+    expect(client.closeSession).not.toHaveBeenCalled();
   });
 });

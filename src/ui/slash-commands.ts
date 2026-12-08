@@ -57,8 +57,8 @@ interface LocalCommandDef {
 }
 
 export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
-  { name: "clear", description: "Start a fresh session in this workspace (alias: /new)" },
-  { name: "new", description: "Start a fresh session in this workspace (alias for /clear)" },
+  { name: "clear", description: "Reset current session context in place" },
+  { name: "new", description: "Start a new session alongside current ones" },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   {
     name: "permissions-mode",

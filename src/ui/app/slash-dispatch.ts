@@ -22,7 +22,11 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "../slash-commands.js";
-import { createSessionWithDefaults, type NewSessionDefaults } from "../new-session.js";
+import {
+  createSessionWithDefaults,
+  resetCurrentSessionInPlace,
+  type NewSessionDefaults,
+} from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 
 export interface SlashContext {
@@ -112,6 +116,22 @@ const startFreshSession: SessionlessSlashHandler = (ctx) => {
     })
     .catch((error) => {
       ctx.setBannerError(`Failed to create session: ${errorMessage(error)}`);
+    });
+};
+
+const clearCurrentSession: SessionlessSlashHandler = (ctx, args) => {
+  if (!ctx.session) {
+    startFreshSession(ctx, args);
+    return;
+  }
+  void resetCurrentSessionInPlace(ctx.client, ctx.store, ctx.session)
+    .then(({ warnings }) => {
+      if (warnings[0]) {
+        ctx.setBannerError(warnings[0]);
+      }
+    })
+    .catch((error) => {
+      ctx.setBannerError(`Failed to reset session: ${errorMessage(error)}`);
     });
 };
 
@@ -381,7 +401,7 @@ const configHandler: SessionlessSlashHandler = (ctx) => {
 };
 
 const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = {
-  clear: startFreshSession,
+  clear: clearCurrentSession,
   new: startFreshSession,
   help: helpHandler,
   commands: helpHandler,

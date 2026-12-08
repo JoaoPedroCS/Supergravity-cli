@@ -12,7 +12,7 @@ import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
 import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
 import { App, type AppProps } from "../../src/ui/App.js";
-import { createConnectedClient, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
+import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
@@ -933,6 +933,60 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
     expect(instance.lastFrame() ?? "").not.toContain("New session — Select model & effort");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("resets the current session in place on /clear while preserving title and disk history", async () => {
+    const history: Array<{ sessionId: string; cwd: string; title?: string }> = [];
+    let seq = 0;
+    const { server, store, client, sessionId, instance } = await mountRealApp({
+      onSessionNew: (msg, child) => {
+        seq += 1;
+        const sid = `s-${seq}`;
+        history.push({
+          sessionId: sid,
+          cwd: String(msg.params?.cwd ?? "/workspace/app"),
+        });
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+      onSessionList: (msg, child) => {
+        child.respond(msg.id!, { sessions: history });
+      },
+      onSessionPrompt: (msg, child) => {
+        child.notify("session/update", {
+          sessionId: msg.params?.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Auth reply" },
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    await typeAndSubmit(instance, "/rename Auth work");
+    await typeAndSubmit(instance, "Check auth");
+    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+
+    await typeAndSubmit(instance, "/clear");
+    await vi.waitFor(() => {
+      const open = store.listSessions();
+      expect(open).toHaveLength(1);
+      expect(open[0]?.sessionId).not.toBe(sessionId);
+    });
+
+    const cleared = store.getActiveSession()!;
+    expect(store.getSessionLocalMeta(cleared.sessionId)?.title).toBe("Auth work");
+    expect(cleared.entries).toHaveLength(0);
+    expect(store.getSession(sessionId!)).toBeUndefined();
+    expect(
+      server.requests.some(
+        (r) => r.method === "session/close" && r.params.sessionId === sessionId,
+      ),
+    ).toBe(true);
+
+    const listed = await client.listSessions();
+    expect(listed.some((s) => s.sessionId === sessionId)).toBe(true);
     expect(server.invariantErrors).toEqual([]);
   });
 });
