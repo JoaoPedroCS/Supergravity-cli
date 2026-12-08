@@ -1,0 +1,171 @@
+export interface VisualRow {
+  start: number;
+  end: number;
+  visualLen: number;
+}
+
+export interface VerticalMoveOptions {
+  desiredCol?: number;
+  firstLinePrefixCols?: number;
+  charWidth?: (ch: string) => number;
+}
+
+const defaultCharWidth = (): number => 1;
+
+function sanitizePositiveWidth(width: number): number {
+  return Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+}
+
+function sanitizePrefixCols(prefixCols: number | undefined): number {
+  return prefixCols !== undefined && Number.isFinite(prefixCols)
+    ? Math.max(0, Math.floor(prefixCols))
+    : 0;
+}
+
+function safeCharWidth(ch: string, charWidth: (ch: string) => number): number {
+  const w = charWidth(ch);
+  return Number.isFinite(w) ? Math.max(0, w) : 1;
+}
+
+/**
+ * Compute visual rows for `value` wrapped to `innerWidth` columns.
+ * Row 0 reserves `firstLinePrefixCols` (e.g. `"> "`), and subsequent rows use `innerWidth`.
+ */
+export function computeVisualRows(
+  value: string,
+  innerWidth: number,
+  firstLinePrefixCols = 0,
+  charWidth: (ch: string) => number = defaultCharWidth,
+): VisualRow[] {
+  const safeWidth = sanitizePositiveWidth(innerWidth);
+  const safePrefix = sanitizePrefixCols(firstLinePrefixCols);
+  const rowMaxWidth = (rowIndex: number): number =>
+    rowIndex === 0 ? Math.max(1, safeWidth - safePrefix) : safeWidth;
+
+  const rows: VisualRow[] = [];
+  let rowStart = 0;
+  let col = 0;
+  let maxCols = rowMaxWidth(0);
+
+  let i = 0;
+  while (i < value.length) {
+    const cp = value.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const len = ch.length;
+
+    if (ch === "\n") {
+      rows.push({ start: rowStart, end: i, visualLen: col });
+      rowStart = i + len;
+      col = 0;
+      maxCols = rowMaxWidth(rows.length);
+      i += len;
+      continue;
+    }
+
+    const w = safeCharWidth(ch, charWidth);
+    if (col > 0 && col + w > maxCols) {
+      rows.push({ start: rowStart, end: i, visualLen: col });
+      rowStart = i;
+      col = 0;
+      maxCols = rowMaxWidth(rows.length);
+    }
+
+    col += w;
+    i += len;
+  }
+
+  rows.push({ start: rowStart, end: value.length, visualLen: col });
+  return rows;
+}
+
+function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): boolean {
+  return rowIndex + 1 < rows.length && rows[rowIndex + 1]!.start === rows[rowIndex]!.end;
+}
+
+function locateCursor(
+  value: string,
+  cursor: number,
+  rows: readonly VisualRow[],
+  charWidth: (ch: string) => number,
+): { rowIdx: number; visualCol: number } {
+  const clamped = Math.max(0, Math.min(cursor, value.length));
+  let rowIdx = rows.length - 1;
+  for (let r = 0; r < rows.length; r += 1) {
+    const row = rows[r]!;
+    const soft = isSoftWrappedRow(rows, r);
+    if (soft ? clamped >= row.start && clamped < row.end : clamped >= row.start && clamped <= row.end) {
+      rowIdx = r;
+      break;
+    }
+  }
+
+  const row = rows[rowIdx]!;
+  let visualCol = 0;
+  let i = row.start;
+  while (i < clamped && i < row.end) {
+    const ch = String.fromCodePoint(value.codePointAt(i)!);
+    visualCol += safeCharWidth(ch, charWidth);
+    i += ch.length;
+  }
+  return { rowIdx, visualCol };
+}
+
+function cursorForTargetCol(
+  value: string,
+  rows: readonly VisualRow[],
+  targetRowIdx: number,
+  targetCol: number,
+  charWidth: (ch: string) => number,
+): number {
+  const row = rows[targetRowIdx]!;
+  const soft = isSoftWrappedRow(rows, targetRowIdx);
+
+  let bestCursor = row.start;
+  let bestDist = Math.abs(targetCol - 0);
+
+  let col = 0;
+  let i = row.start;
+  while (i < row.end) {
+    const dist = Math.abs(targetCol - col);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestCursor = i;
+    }
+    const ch = String.fromCodePoint(value.codePointAt(i)!);
+    col += safeCharWidth(ch, charWidth);
+    i += ch.length;
+  }
+
+  if (!soft) {
+    const endDist = Math.abs(targetCol - col);
+    if (endDist < bestDist) {
+      bestCursor = row.end;
+    }
+  }
+
+  return bestCursor;
+}
+
+/**
+ * Move the cursor vertically by one visual row (`-1` up, `+1` down), preserving `desiredCol`
+ * across shorter lines and measuring codepoints/chips via `charWidth`.
+ * Returns `null` when already on the first (for `-1`) or last (for `+1`) visual row.
+ */
+export function moveCursorVerticallyVisual(
+  value: string,
+  cursor: number,
+  direction: -1 | 1,
+  innerWidth: number,
+  options: VerticalMoveOptions = {},
+): { cursor: number; desiredCol: number } | null {
+  const charWidth = options.charWidth ?? defaultCharWidth;
+  const rows = computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
+  const { rowIdx, visualCol } = locateCursor(value, cursor, rows, charWidth);
+  const targetRowIdx = rowIdx + direction;
+  if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
+    return null;
+  }
+  const desiredCol = options.desiredCol ?? visualCol;
+  const nextCursor = cursorForTargetCol(value, rows, targetRowIdx, desiredCol, charWidth);
+  return { cursor: nextCursor, desiredCol };
+}

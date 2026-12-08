@@ -15,6 +15,10 @@ import {
   type PromptInputHandle,
   type PromptInputProps,
 } from "../../src/ui/PromptInput.js";
+import {
+  computeVisualRows,
+  moveCursorVerticallyVisual,
+} from "../../src/ui/prompt-wrap.js";
 
 // ---- slash menu, editing and submit ----
 function promptSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -1350,5 +1354,152 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(isCtrlEnterSequence("\u001b[13;5u")).toBe(true);
     expect(isCtrlEnterSequence("\u001b[27;5;13~")).toBe(true);
     expect(isCtrlEnterSequence("\r")).toBe(false);
+  });
+});
+
+describe("PromptInput soft-wrapped vertical navigation", () => {
+  const UP = "\u001b[A";
+  const DOWN = "\u001b[B";
+  const LEFT = "\u001b[D";
+
+  it("Up/Down moves one visual row at a time across a soft-wrapped paragraph", async () => {
+    const { instance, props, type } = await renderInput({ columns: 20 });
+    const text = "abcdefghij0123456789abcdefghij0123456789abcde"; // 45 chars, no \n
+    await type(text);
+
+    // Border (2) + paddingX (2) + "> " gutter (2) leaves 14 cols per visual row:
+    // row 0: "abcdefghij0123" (0..13), row 1: "456789abcdefgh" (14..27),
+    // row 2: "ij0123456789ab" (28..41), row 3: "cde" (42..44), cursor at col 3.
+    const stripBox = (frame: string) =>
+      frame
+        .replace(/\x1b\[[0-9;]*m/g, "")
+        .split("\n")
+        .slice(1, -1);
+    const rowsBefore = stripBox(instance.lastFrame() ?? "");
+    expect(rowsBefore).toHaveLength(4);
+    expect(rowsBefore[0]).toContain("> abcdefghij0123");
+    expect(rowsBefore[2]).toContain("  ij0123456789ab");
+
+    await type(UP);
+    await type("X");
+    const rowsAfterX = stripBox(instance.lastFrame() ?? "");
+    expect(rowsAfterX[2]).toContain("  ij0X123456789a");
+
+    await type(DOWN);
+    await type("Y");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    expect(props.onSubmit).toHaveBeenCalledWith(
+      "abcdefghij0123456789abcdefghij0X123456789abcdeY",
+    );
+  });
+
+  it("preserves sticky visual column across a shorter hard-wrapped middle line", async () => {
+    const { props, type } = await renderInput({ columns: 40 });
+    await type("abcdefghij");
+    await type("\u001b\r"); // Alt+Enter -> \n
+    await type("x");
+    await type("\u001b\r"); // Alt+Enter -> \n
+    await type("1234567890");
+    // Move left 3 from col 10 -> col 7 on line 3 (before '8')
+    await type(LEFT);
+    await type(LEFT);
+    await type(LEFT);
+
+    await type(UP); // should land at end of "x"
+    await type(UP); // should land at col 7 on line 1 (before 'h')
+    await type("Z");
+    await type("\r");
+
+    expect(props.onSubmit).toHaveBeenCalledWith("abcdefgZhij\nx\n1234567890");
+  });
+
+  it("accounts for [Image #N] chip visual width and clamps innerWidth >= 1", () => {
+    const chip = String.fromCharCode(0xe001); // [Image #1], visual width 10
+    const chipWidth = (ch: string): number => (ch === chip ? 10 : 1);
+    // innerWidth = 20, firstLinePrefixCols = 2 => row 0 has 18 cols.
+    // Row 0: chip (10 cols) + "abcdefgh" (8 cols) = 18 cols (indices 0..8)
+    // Row 1: "ijklmnop" (indices 9..16)
+    const value = `${chip}abcdefghijklmnop`;
+    const rows = computeVisualRows(value, 20, 2, chipWidth);
+    expect(rows.length).toBe(2);
+    expect(rows[0]).toEqual({ start: 0, end: 9, visualLen: 18 });
+    expect(rows[1]).toEqual({ start: 9, end: 17, visualLen: 8 });
+
+    // Cursor at index 11 ('k', col 2 on row 1) -> Up should land at index 1? Wait:
+    // On row 0, chip is indices 0..1 spanning visual cols 0..9 (width 10).
+    // Let's test cursor on row 1 at visual col 12 (index 9 + 12 = 21 if long enough):
+    const longVal = `${chip}abcdefghijklmno1234567890`;
+    // Row 0: chip (10) + "abcdefgh" (8) = indices 0..8 (18 cols)
+    // Row 1: "ijklmno1234567890" (indices 9..25, 17 cols)
+    // At index 9 + 12 = 21 (visual col 12 on row 1), Up goes to visual col 12 on row 0.
+    // On row 0: chip covers cols 0..9 (idx 0 -> 1), 'a' is col 10 (idx 1), 'b' is col 11 (idx 2), 'c' is col 12 (idx 3).
+    const up = moveCursorVerticallyVisual(longVal, 21, -1, 20, {
+      firstLinePrefixCols: 2,
+      charWidth: chipWidth,
+    });
+    expect(up).not.toBeNull();
+    expect(up!.cursor).toBe(3);
+
+    // Narrow / invalid widths never hang or throw
+    expect(() =>
+      moveCursorVerticallyVisual(value, 5, -1, 0, {
+        firstLinePrefixCols: 2,
+        charWidth: chipWidth,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      moveCursorVerticallyVisual(value, 5, 1, -5, {
+        firstLinePrefixCols: 2,
+        charWidth: chipWidth,
+      }),
+    ).not.toThrow();
+    expect(moveCursorVerticallyVisual("abc", 1, -1, 1)).toEqual({ cursor: 0, desiredCol: 0 });
+    expect(moveCursorVerticallyVisual("abc", 0, -1, 10)).toBeNull();
+    expect(moveCursorVerticallyVisual("abc", 3, 1, 10)).toBeNull();
+  });
+
+  it("navigates across a soft-wrapped [Image #1] line inside PromptInput", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { props, type } = await renderInput({ columns: 25, readClipboardImage });
+    // 25 cols - 6 (border + padding + "> ") = 19 cols per row.
+    await type(CTRL_V);
+    await type("\u007f"); // Backspace removes trailing space, leaving 10-col [Image #1]
+    await type("123456789abcdefghij");
+    // Row 0: [Image #1] (10) + "123456789" (9) = 19 cols.
+    // Row 1: "abcdefghij" (10 cols), cursor at visual col 10 -> Up aligns to col 10 on Row 0 (after chip, before '1').
+    await type(UP);
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("X123456789abcdefghij", {
+      images: [PNG_A],
+      displayText: "[Image #1]X123456789abcdefghij",
+      imagesFirst: true,
+    });
+  });
+
+  it("recalls queued message on Up when empty and navigates dropdown with Up/Down when open", async () => {
+    const onRecallQueued = vi.fn(() => true);
+    const { type } = await renderInput({ onRecallQueued });
+    await type(UP);
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+
+    const onSubmit = vi.fn();
+    const dd = await renderInput({
+      onSubmit,
+      availableCommands: [
+        { name: "alpha", description: "first" },
+        { name: "beta", description: "second" },
+      ],
+    });
+    await dd.type("/");
+    await dd.type(DOWN);
+    await dd.type(DOWN);
+    await dd.type(UP);
+    await dd.type("\r");
+    // /clear (0), /new (1), /alpha (2) ... wait let's check exact command list or verify dropdown moved
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("/new");
   });
 });

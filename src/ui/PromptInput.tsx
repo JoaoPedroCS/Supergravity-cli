@@ -30,6 +30,7 @@ import {
 import type { FileIconMode } from "../store/local-config.js";
 import { iconForPath } from "./file-icons.js";
 import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
+import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { useTheme } from "./theme.js";
 
@@ -170,26 +171,6 @@ function wrapIndex(index: number, length: number): number {
 /** Normalize pasted or raw multi-char input so line breaks are always `\n`. */
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, "\n");
-}
-
-/** Move the cursor to the same column on the previous (-1) or next (+1) line. */
-function moveCursorVertically(value: string, cursor: number, direction: -1 | 1): number | null {
-  const lineStart = value.lastIndexOf("\n", cursor - 1) + 1;
-  const column = cursor - lineStart;
-  if (direction === -1) {
-    if (lineStart === 0) {
-      return null;
-    }
-    const prevStart = value.lastIndexOf("\n", lineStart - 2) + 1;
-    return Math.min(prevStart + column, lineStart - 1);
-  }
-  const lineEnd = value.indexOf("\n", cursor);
-  if (lineEnd === -1) {
-    return null;
-  }
-  const nextStart = lineEnd + 1;
-  const nextEnd = value.indexOf("\n", nextStart);
-  return Math.min(nextStart + column, nextEnd === -1 ? value.length : nextEnd);
 }
 
 const EMPTY_STATE: InputState = {
@@ -350,6 +331,7 @@ export function PromptInput({
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
+  const desiredColRef = useRef<number | null>(null);
   const [dropdownDismissed, setDropdownDismissed] = useState(false);
   const dropdownDismissedRef = useRef(false);
   const suggestionNavigatedRef = useRef(false);
@@ -375,7 +357,10 @@ export function PromptInput({
     setWorkspaceEntries([]);
   }, [workspaceRoot]);
 
-  const commitState = (next: InputState): void => {
+  const commitState = (next: InputState, preserveDesiredCol = false): void => {
+    if (!preserveDesiredCol) {
+      desiredColRef.current = null;
+    }
     if (next.value !== stateRef.current.value) {
       suggestionNavigatedRef.current = false;
       if (dropdownDismissedRef.current) {
@@ -389,6 +374,7 @@ export function PromptInput({
   /** Replace a draft that is being discarded (clear, submit, picker, completion). */
   const resetInput = (next: InputState): void => {
     clipboardGenRef.current += 1;
+    desiredColRef.current = null;
     suggestionNavigatedRef.current = false;
     if (dropdownDismissedRef.current) {
       dropdownDismissedRef.current = false;
@@ -762,9 +748,22 @@ export function PromptInput({
         ) {
           return;
         }
-        const nextCursor = moveCursorVertically(current.value, current.cursor, direction);
-        if (nextCursor !== null) {
-          commitState({ ...current, cursor: nextCursor });
+        // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text flex item.
+        const innerWidth = Math.max(1, terminalColumns - 6);
+        const moved = moveCursorVerticallyVisual(
+          current.value,
+          current.cursor,
+          direction,
+          innerWidth,
+          {
+            desiredCol: desiredColRef.current ?? undefined,
+            firstLinePrefixCols: 0,
+            charWidth: (ch) => (chipId(ch) !== null ? expandChips(ch).length : 1),
+          },
+        );
+        if (moved !== null) {
+          desiredColRef.current = moved.desiredCol;
+          commitState({ ...current, cursor: moved.cursor }, true);
         }
         return;
       }
@@ -925,9 +924,11 @@ export function PromptInput({
         borderColor={effectiveBorderColor}
         paddingX={1}
       >
-        <Text color={effectiveBorderColor} bold>
-          {"> "}
-        </Text>
+        <Box flexShrink={0}>
+          <Text color={effectiveBorderColor} bold>
+            {"> "}
+          </Text>
+        </Box>
         <Text>
           {beforeCursor}
           <Text inverse={!disabled}>{cursorChar}</Text>
