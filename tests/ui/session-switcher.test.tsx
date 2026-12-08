@@ -12,7 +12,10 @@ import {
   formatAgentsSessionCounts,
   groupAgentBadges,
 } from "../../src/ui/SessionSwitcher.js";
-import { formatQuotaSummaryLine } from "../../src/ui/quota-format.js";
+import {
+  formatAgentsGeminiQuotaLine,
+  type AgentsGeminiQuotaLine,
+} from "../../src/ui/quota-format.js";
 import type { QuotaViewState } from "../../src/acp/quota.js";
 
 function makeBadges(): BadgeSummary[] {
@@ -733,7 +736,7 @@ describe("SessionSwitcher", () => {
       expect(formatAgentsSessionCounts([])).toBe("0 sessions");
     });
 
-    it("renders header bar with Normal model tile, title, workspace, agyVersion + accountTier, counts, and quota", async () => {
+    it("renders header bar with Normal model tile, title, workspace, agyVersion + accountTier, counts, and compact Gemini quota above the draft bar", async () => {
       expect(AGENTS_HEADER_ROWS).toBe(5);
       const badges = [makeBadges()[0]!, makeBadges()[2]!, makeBadges()[3]!];
       let instance!: ReturnType<typeof render>;
@@ -771,7 +774,8 @@ describe("SessionSwitcher", () => {
       expect(frame).toContain("1.5.22");
       expect(frame).toContain("Google AI Pro");
       expect(frame).toContain("3 sessions · 1 working · 1 needs input");
-      const expectedQuota = formatQuotaSummaryLine(sampleQuotaState);
+      const expectedQuota: AgentsGeminiQuotaLine | null =
+        formatAgentsGeminiQuotaLine(sampleQuotaState);
       expect(expectedQuota).not.toBeNull();
       expect(frame).toContain(expectedQuota!.text);
     });
@@ -1222,6 +1226,142 @@ describe("SessionSwitcher", () => {
         instance.stdin.write("\u001b[C");
       });
       expect(onNewSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("compact Gemini quota indicator above draft bar", () => {
+    const now = 1_800_000_000_000;
+    const makeMultiGroupQuota = (
+      overrides: Partial<QuotaViewState> = {},
+    ): QuotaViewState => ({
+      enabled: true,
+      loading: false,
+      error: null,
+      snapshot: {
+        fetchedAt: now,
+        groups: [
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                id: "claude-5h",
+                window: "5h",
+                usedPercent: 88,
+                remainingFraction: 0.12,
+                usedFraction: 0.88,
+                resetTime: null,
+              },
+              {
+                id: "claude-weekly",
+                window: "weekly",
+                usedPercent: 95,
+                remainingFraction: 0.05,
+                usedFraction: 0.95,
+                resetTime: null,
+              },
+            ],
+          },
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-5h",
+                window: "5h",
+                usedPercent: 20,
+                remainingFraction: 0.8,
+                usedFraction: 0.2,
+                resetTime: null,
+              },
+              {
+                id: "gemini-weekly",
+                window: "weekly",
+                usedPercent: 50,
+                remainingFraction: 0.5,
+                usedFraction: 0.5,
+                resetTime: null,
+              },
+            ],
+          },
+        ],
+      },
+      ...overrides,
+    });
+
+    it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats 5h Session and weekly Weekly buckets", () => {
+      const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
+      expect(line).toEqual({
+        text: "Gemini · ◔ Session 20% · ◑ Weekly 50%",
+        dim: false,
+      });
+    });
+
+    it("formatAgentsGeminiQuotaLine returns null for null, too_old, or missing Gemini group, and Quota off when disabled", () => {
+      expect(formatAgentsGeminiQuotaLine(null, now)).toBeNull();
+      expect(formatAgentsGeminiQuotaLine(undefined, now)).toBeNull();
+      expect(
+        formatAgentsGeminiQuotaLine(
+          makeMultiGroupQuota({ snapshot: null, error: "too_old" }),
+          now,
+        ),
+      ).toBeNull();
+      expect(
+        formatAgentsGeminiQuotaLine(
+          makeMultiGroupQuota({ enabled: false }),
+          now,
+        ),
+      ).toEqual({ text: "Quota off · /quota on", dim: true });
+      const claudeOnly = makeMultiGroupQuota();
+      claudeOnly.snapshot!.groups = [claudeOnly.snapshot!.groups[0]!];
+      expect(formatAgentsGeminiQuotaLine(claudeOnly, now)).toBeNull();
+    });
+
+    it("renders the compact Gemini quota line directly above the bottom draft bar (not in header) and never displays Claude percentages", async () => {
+      const quotaState = makeMultiGroupQuota({
+        snapshot: {
+          fetchedAt: Date.now(),
+          groups: makeMultiGroupQuota().snapshot!.groups,
+        },
+      });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            badges: makeBadges().slice(0, 2),
+            activeSessionId: "s-working",
+            workspaceRoot: "/home/dev/project",
+            modelId: "gemini-4-neon",
+            quotaState,
+            columns: 100,
+            rows: 22,
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            onSelectSession: vi.fn(),
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      const frame = instance.lastFrame() ?? "";
+      const lines = frame.split("\n");
+      const draftBorderTopIdx = lines.findIndex((l) => l.includes("New chat with")) - 1;
+      expect(draftBorderTopIdx).toBeGreaterThan(AGENTS_HEADER_ROWS);
+
+      const lineAboveDraft = lines[draftBorderTopIdx - 1] ?? "";
+      expect(lineAboveDraft).toContain("Gemini · ◔ Session 20% · ◑ Weekly 50%");
+
+      // Not inside the top header box
+      const headerText = lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n");
+      expect(headerText).not.toContain("Session 20%");
+      expect(headerText).not.toContain("Weekly 50%");
+
+      // Never displays Claude/3P quota percentages
+      expect(frame).not.toContain("88%");
+      expect(frame).not.toContain("95%");
+      expect(frame).not.toContain("Claude");
     });
   });
 

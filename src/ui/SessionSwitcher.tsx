@@ -9,7 +9,7 @@ import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { formatModeDisplay } from "./ModeBar.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { formatQuotaSummaryLine } from "./quota-format.js";
+import { formatAgentsGeminiQuotaLine } from "./quota-format.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
@@ -443,9 +443,10 @@ export function SessionSwitcher({
     return list;
   }, [groups, pendingRemoveSessionId]);
 
-  const quotaLine = formatQuotaSummaryLine(quotaState);
+  const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
+  const quotaRows = quotaLine ? 1 : 0;
   const promptRows =
-    DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
+    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
   const fixedChromeMin =
     HOME_BORDER_ROWS +
     AGENTS_HEADER_ROWS +
@@ -573,23 +574,7 @@ export function SessionSwitcher({
             <Text dimColor> · Effort: </Text>
             <Text>{hoveredEffortLabel}</Text>
           </Text>
-          <Box
-            flexDirection="row"
-            justifyContent="space-between"
-            gap={1}
-            flexShrink={0}
-          >
-            <Text wrap="truncate">{sessionCountsText}</Text>
-            {quotaLine ? (
-              <Text
-                wrap="truncate"
-                color={quotaLine.color}
-                dimColor={quotaLine.dim}
-              >
-                {quotaLine.text}
-              </Text>
-            ) : null}
-          </Box>
+          <Text wrap="truncate">{sessionCountsText}</Text>
         </Box>
       </Box>
 
@@ -687,6 +672,17 @@ export function SessionSwitcher({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
+        {quotaLine ? (
+          <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+            <Text
+              wrap="truncate"
+              color={quotaLine.color}
+              dimColor={quotaLine.dim}
+            >
+              {quotaLine.text}
+            </Text>
+          </Box>
+        ) : null}
         <Box
           flexDirection="row"
           gap={1}

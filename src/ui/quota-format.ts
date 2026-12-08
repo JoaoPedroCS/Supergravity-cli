@@ -183,3 +183,43 @@ export function formatQuotaSummaryLine(
   if (color) result.color = color;
   return result;
 }
+
+export interface AgentsGeminiQuotaLine {
+  text: string;
+  color?: "yellow" | "red";
+  dim: boolean;
+}
+
+/** Compact Gemini-only quota indicator rendered above the Agents view draft bar. */
+export function formatAgentsGeminiQuotaLine(
+  state: QuotaViewState | null | undefined,
+  now: number = Date.now(),
+): AgentsGeminiQuotaLine | null {
+  if (!state || state.error === "too_old") return null;
+  if (!state.enabled) return { text: "Quota off · /quota on", dim: true };
+  const snapshot = state.snapshot;
+  const geminiGroup = snapshot?.groups.find((g) => /gemini/i.test(g.name));
+  if (!snapshot || !geminiGroup) return null;
+
+  const sessionBucket = geminiGroup.buckets.find((b) => b.window === "5h");
+  const weeklyBucket = geminiGroup.buckets.find((b) => b.window === "weekly");
+  const parts: string[] = [];
+  const percents: number[] = [];
+  if (sessionBucket) {
+    percents.push(sessionBucket.usedPercent);
+    parts.push(`${formatQuotaRing(sessionBucket.usedPercent)} Session ${sessionBucket.usedPercent}%`);
+  }
+  if (weeklyBucket) {
+    percents.push(weeklyBucket.usedPercent);
+    parts.push(`${formatQuotaRing(weeklyBucket.usedPercent)} Weekly ${weeklyBucket.usedPercent}%`);
+  }
+  if (parts.length === 0) return null;
+
+  const result: AgentsGeminiQuotaLine = {
+    text: `Gemini · ${parts.join(" · ")}`,
+    dim: now - snapshot.fetchedAt > QUOTA_STALE_MS,
+  };
+  const color = severityColor(Math.max(...percents));
+  if (color) result.color = color;
+  return result;
+}

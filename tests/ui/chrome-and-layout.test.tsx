@@ -53,6 +53,7 @@ import {
   formatQuotaRing,
   formatStatusLineQuota,
   formatQuotaSummaryLine,
+  formatAgentsGeminiQuotaLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
 import {
@@ -1325,6 +1326,38 @@ describe("formatQuotaSummaryLine", () => {
     expect(line?.text).toBe("● Gem 96% used (wk)");
     expect(line?.color).toBe("red");
     expect(line?.dim).toBe(true);
+  });
+});
+
+describe("formatAgentsGeminiQuotaLine", () => {
+  it("formats single-bucket Gemini groups, colors by max severity, and dims stale snapshots", () => {
+    const only5h = makeState({}, NOW);
+    only5h.snapshot!.groups = [
+      { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
+    ];
+    expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
+      text: "Gemini · ◕ Session 82%",
+      color: "yellow",
+      dim: false,
+    });
+
+    const staleWeeklyRed = makeState({}, NOW - QUOTA_STALE_MS - 1);
+    staleWeeklyRed.snapshot!.groups = [
+      { name: "Claude and GPT models", buckets: [bucket("5h", 10, null)] },
+      {
+        name: "Gemini Models",
+        buckets: [bucket("5h", 12, null), bucket("weekly", 96, null)],
+      },
+    ];
+    expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
+      text: "Gemini · ◔ Session 12% · ● Weekly 96%",
+      color: "red",
+      dim: true,
+    });
+
+    const emptyGemini = makeState({}, NOW);
+    emptyGemini.snapshot!.groups = [{ name: "Gemini Models", buckets: [] }];
+    expect(formatAgentsGeminiQuotaLine(emptyGemini, NOW)).toBeNull();
   });
 });
 
