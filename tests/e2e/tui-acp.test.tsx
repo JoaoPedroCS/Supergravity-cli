@@ -15,7 +15,7 @@ import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
 import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
-import { flushMicrotasks, pressEsc } from "../helpers/ui.js";
+import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   const stopClients: Array<() => Promise<void>> = [];
@@ -181,7 +181,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(server.prompts).toHaveLength(4));
     expect(server.prompts[3]?.prompt).toEqual([{ type: "text", text: "/plan refactor auth" }]);
     await typeAndSubmit(instance, "/permissions");
-    expect(instance.lastFrame() ?? "").toContain("Select Mode");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Select Mode"),
+    );
     await pressEsc(instance.stdin);
 
     // /init: immediately sends INIT_PROMPT without AGENTS.md; asks y/N when AGENTS.md exists
@@ -376,15 +379,25 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // Left arrow opens Agents view without calling session/list; + New session opens ModelPicker and Esc restores focus
     await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("+ New session"),
+    );
     expect(instance.lastFrame() ?? "").not.toContain("New sessions use:");
     expect(instance.lastFrame() ?? "").toContain("+ New session");
     expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
 
     // Move to "+ New session" -> open ModelPicker -> Esc back restores focus on + New session
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("New session — Select model & effort"),
+    );
     await pressEsc(instance.stdin);
-    expect(instance.lastFrame() ?? "").toContain("› + New session");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("› + New session"),
+    );
 
     // Typing a slash in Agents draft shows hint without creating a session
     await typeAndSubmit(instance, "/model");
@@ -807,7 +820,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "show code");
     await vi.waitFor(() => expect(quotaManager.notifyTurnCompleted).toHaveBeenCalledTimes(1));
     await typeAndSubmit(instance, "/copy");
-    expect(instance.lastFrame() ?? "").toContain("Code block #1 (ts)");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Code block #1 (ts)"),
+    );
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
 
@@ -815,6 +831,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/focus");
     expect(cfgStore.get().chatDetail).toBe("focused");
     await typeAndSubmit(instance, "/config");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Quota polling"),
+    );
     await writeKeys(instance, ["header", "\r"]);
     expect(cfgStore.get().stickyHeader).toBe(false);
     await pressEsc(instance.stdin);
@@ -849,7 +869,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // /logout confirms, logs out once, and a second /logout shows banner without re-sending logout
     await typeAndSubmit(instance, "/logout");
-    expect(instance.lastFrame() ?? "").toContain("Log out of agy? y/N");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Log out of agy? y/N"),
+    );
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Logged out of agy"));
     await typeAndSubmit(instance, "/logout");

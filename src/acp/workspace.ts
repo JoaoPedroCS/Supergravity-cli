@@ -4,25 +4,61 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 5_000;
+
+type GitRootRunner = (cwd: string, timeoutMs: number) => Promise<string>;
+
+async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
+  const { stdout } = await execFileAsync(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd, timeout: timeoutMs },
+  );
+  return stdout.trim();
+}
 
 /**
  * Resolve the workspace root to the enclosing git repository toplevel when
  * available, falling back to the real path of `cwd` (defaulting to `process.cwd()`).
  */
-export async function resolveWorkspaceRoot(cwd: string = process.cwd()): Promise<string> {
+export async function resolveWorkspaceRoot(
+  cwd: string = process.cwd(),
+  gitRootRunner: GitRootRunner = runGitRoot,
+): Promise<string> {
   const targetCwd = path.resolve(cwd);
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["rev-parse", "--show-toplevel"],
-      { cwd: targetCwd },
-    );
-    const toplevel = stdout.trim();
-    if (toplevel.length > 0) {
-      return fs.realpathSync(toplevel);
+
+  let useGit = Boolean(process.env.GIT_DIR);
+  if (!useGit) {
+    let dir = targetCwd;
+    while (true) {
+      try {
+        const gitPath = await fs.promises.stat(path.join(dir, ".git"));
+        if (gitPath.isDirectory()) {
+          return fs.realpathSync(dir);
+        }
+        useGit = true;
+        break;
+      } catch {
+        // Continue walking toward the filesystem root.
+      }
+
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        break;
+      }
+      dir = parent;
     }
-  } catch {
-    // Non-git directories or missing git binary fall back to the realpath of cwd.
+  }
+
+  if (useGit) {
+    try {
+      const toplevel = await gitRootRunner(targetCwd, GIT_TIMEOUT_MS);
+      if (toplevel.length > 0) {
+        return fs.realpathSync(toplevel);
+      }
+    } catch {
+      // Non-git directories, invalid worktrees or missing git fall back to cwd.
+    }
   }
   return fs.realpathSync(targetCwd);
 }
@@ -41,7 +77,11 @@ function safeRealpath(p: string): string {
  * avoiding sibling prefix collisions such as `/proj/app` vs `/proj/app-other`.
  */
 export function isUnderRoot(candidateCwd: string, root: string): boolean {
-  const rel = path.relative(safeRealpath(root), safeRealpath(candidateCwd));
+  return isResolvedPathUnderRoot(safeRealpath(candidateCwd), safeRealpath(root));
+}
+
+function isResolvedPathUnderRoot(candidateCwd: string, root: string): boolean {
+  const rel = path.relative(root, candidateCwd);
   return (
     rel === "" ||
     (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
@@ -55,5 +95,14 @@ export function filterSessionsByRoot<T extends { cwd: string }>(
   sessions: T[],
   root: string,
 ): T[] {
-  return sessions.filter((session) => isUnderRoot(session.cwd, root));
+  const resolvedRoot = safeRealpath(root);
+  const resolvedCwds = new Map<string, string>();
+  return sessions.filter((session) => {
+    let resolvedCwd = resolvedCwds.get(session.cwd);
+    if (!resolvedCwd) {
+      resolvedCwd = safeRealpath(session.cwd);
+      resolvedCwds.set(session.cwd, resolvedCwd);
+    }
+    return isResolvedPathUnderRoot(resolvedCwd, resolvedRoot);
+  });
 }

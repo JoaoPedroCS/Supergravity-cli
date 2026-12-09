@@ -2,9 +2,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import React from "react";
-import { render, type Instance, type RenderOptions } from "ink";
-import { AcpClient, checkAgyAvailability } from "./acp/client.js";
+import type * as React from "react";
+import type { Instance, RenderOptions } from "ink";
+import type { AcpClient } from "./acp/client.js";
+import type { checkAgyAvailability } from "./acp/agy-command.js";
 import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
@@ -17,8 +18,8 @@ import {
   resolveStateDir,
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
-import { QuotaManager } from "./acp/quota.js";
-import { createDefaultRemoteControl, type RemoteControlRunner } from "./acp/remote-control.js";
+import type { QuotaManager } from "./acp/quota.js";
+import type { RemoteControlRunner } from "./acp/remote-control.js";
 import {
   createLocalConfigStore,
   type LocalConfigStore,
@@ -28,11 +29,7 @@ import {
   type LocalStatsStore,
 } from "./store/local-stats.js";
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
-import { App, type AcpClientLike } from "./ui/App.js";
-import {
-  createSessionWithDefaults,
-  newSessionDefaultsFromConfig,
-} from "./ui/new-session.js";
+import type { AcpClientLike } from "./ui/App.js";
 import {
   DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
@@ -128,12 +125,17 @@ export function formatCliHelp(): string {
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
 export function getCliVersion(): string {
-  const raw = fs.readFileSync(
-    new URL("../package.json", import.meta.url),
-    "utf8",
-  );
-  return (JSON.parse(raw) as { version: string }).version;
+  if (!cliVersion) {
+    const raw = fs.readFileSync(
+      new URL("../package.json", import.meta.url),
+      "utf8",
+    );
+    cliVersion = (JSON.parse(raw) as { version: string }).version;
+  }
+  return cliVersion;
 }
+
+let cliVersion: string | undefined;
 
 /**
  * Launch the Supergravity TUI, verifying `agy acp` availability, starting the
@@ -145,15 +147,8 @@ export async function main(
   deps: MainDeps = {},
 ): Promise<void> {
   const flags = parseCliFlags(argv);
-  const checkAvailability = deps.checkAgyAvailability ?? checkAgyAvailability;
-  const resolveRoot = deps.resolveWorkspaceRoot ?? resolveWorkspaceRoot;
-  const createClient =
-    deps.createClient ??
-    ((options: ConstructorParameters<typeof AcpClient>[0]) =>
-      new AcpClient(options));
   const logError = deps.stderr ?? ((msg: string) => console.error(msg));
   const outStream = deps.stdout ?? process.stdout;
-  const renderApp = deps.render ?? render;
   const mouseEnabled = !flags.noMouse;
 
   if (flags.help) {
@@ -165,10 +160,47 @@ export async function main(
     return;
   }
 
-  const [availability, workspaceRoot] = await Promise.all([
-    checkAvailability(),
-    resolveRoot(process.cwd()),
+  const [
+    availability,
+    workspaceRoot,
+    reactModule,
+    inkModule,
+    clientModule,
+    appModule,
+    newSessionModule,
+    quotaModule,
+    remoteControlModule,
+  ] = await Promise.all([
+    deps.checkAgyAvailability
+      ? deps.checkAgyAvailability()
+      : import("./acp/agy-command.js").then(({ checkAgyAvailability }) =>
+          checkAgyAvailability(),
+        ),
+    (deps.resolveWorkspaceRoot ?? resolveWorkspaceRoot)(process.cwd()),
+    import("react"),
+    import("ink"),
+    import("./acp/client.js"),
+    import("./ui/App.js"),
+    import("./ui/new-session.js"),
+    import("./acp/quota.js"),
+    import("./acp/remote-control.js"),
   ]);
+  const ReactRuntime = reactModule.default;
+  const { render } = inkModule;
+  const { AcpClient } = clientModule;
+  const { App } = appModule;
+  const {
+    createSessionWithDefaults,
+    newSessionDefaultsFromConfig,
+  } = newSessionModule;
+  const { QuotaManager } = quotaModule;
+  const { createDefaultRemoteControl } = remoteControlModule;
+  const createClient =
+    deps.createClient ??
+    ((options: ConstructorParameters<typeof AcpClient>[0]) =>
+      new AcpClient(options));
+  const renderApp = deps.render ?? render;
+
   if (!availability.ok) {
     logError(availability.error);
     process.exitCode = 1;
@@ -343,7 +375,7 @@ export async function main(
     const rc = createDefaultRemoteControl();
     remoteControl = rc;
     const makeAppElement = () =>
-      React.createElement(App, {
+      ReactRuntime.createElement(App, {
         store,
         client,
         workspaceRoot,
@@ -407,9 +439,30 @@ function isMainModule(): boolean {
   }
 }
 
-if (isMainModule()) {
+function isDirectMainModule(): boolean {
+  const entry = process.argv[1];
+  return (
+    entry !== undefined &&
+    path.resolve(entry) === fileURLToPath(import.meta.url)
+  );
+}
+
+function startMain(): void {
   void main().catch((error) => {
     console.error(formatCliStartupError(error));
     process.exitCode = 1;
   });
+}
+
+if (isDirectMainModule()) {
+  const flags = parseCliFlags(process.argv.slice(2));
+  if (flags.help) {
+    process.stdout.write(formatCliHelp());
+  } else if (flags.version) {
+    process.stdout.write(`sgy ${getCliVersion()}\n`);
+  } else {
+    startMain();
+  }
+} else if (isMainModule()) {
+  startMain();
 }

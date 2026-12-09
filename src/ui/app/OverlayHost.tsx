@@ -9,20 +9,57 @@ import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
-import { ConfigPicker } from "../ConfigPicker.js";
-import { ContextPanel } from "../ContextPanel.js";
-import { CopyPicker } from "../CopyPicker.js";
 import type { CopyTarget } from "../copy-targets.js";
-import { EffortPicker } from "../EffortPicker.js";
-import { InitConfirm } from "../InitConfirm.js";
-import { LogoutConfirm } from "../LogoutConfirm.js";
-import { ModelPicker } from "../ModelPicker.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
-import { SettingsModal } from "../SettingsModal.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
-import { SessionsOverlay } from "./SessionsOverlay.js";
+
+const LazyConfigPicker = React.lazy(() =>
+  import("../ConfigPicker.js").then(({ ConfigPicker }) => ({
+    default: ConfigPicker,
+  })),
+);
+const LazyContextPanel = React.lazy(() =>
+  import("../ContextPanel.js").then(({ ContextPanel }) => ({
+    default: ContextPanel,
+  })),
+);
+const LazyCopyPicker = React.lazy(() =>
+  import("../CopyPicker.js").then(({ CopyPicker }) => ({
+    default: CopyPicker,
+  })),
+);
+const LazyEffortPicker = React.lazy(() =>
+  import("../EffortPicker.js").then(({ EffortPicker }) => ({
+    default: EffortPicker,
+  })),
+);
+const LazyInitConfirm = React.lazy(() =>
+  import("../InitConfirm.js").then(({ InitConfirm }) => ({
+    default: InitConfirm,
+  })),
+);
+const LazyLogoutConfirm = React.lazy(() =>
+  import("../LogoutConfirm.js").then(({ LogoutConfirm }) => ({
+    default: LogoutConfirm,
+  })),
+);
+const LazyModelPicker = React.lazy(() =>
+  import("../ModelPicker.js").then(({ ModelPicker }) => ({
+    default: ModelPicker,
+  })),
+);
+const LazySettingsModal = React.lazy(() =>
+  import("../SettingsModal.js").then(({ SettingsModal }) => ({
+    default: SettingsModal,
+  })),
+);
+const LazySessionsOverlay = React.lazy(() =>
+  import("./SessionsOverlay.js").then(({ SessionsOverlay }) => ({
+    default: SessionsOverlay,
+  })),
+);
 
 export interface OverlayHandlers {
   /** Closes the open overlay and clears the banner error. */
@@ -72,7 +109,7 @@ export interface OverlayHostProps {
 }
 
 /** Renders the single open overlay; the caller decides it takes precedence over permission and ask-question modals. */
-export const OverlayHost = React.memo(function OverlayHost({
+function OverlayHostContent({
   overlay,
   session,
   store,
@@ -100,7 +137,7 @@ export const OverlayHost = React.memo(function OverlayHost({
   switch (overlay.kind) {
     case "sessions":
       return (
-        <SessionsOverlay
+        <LazySessionsOverlay
           store={store}
           client={client}
           workspaceRoot={workspaceRoot}
@@ -129,7 +166,7 @@ export const OverlayHost = React.memo(function OverlayHost({
       }
       if (overlay.picker === "thought_level") {
         return (
-          <EffortPicker
+          <LazyEffortPicker
             key="thought_level"
             session={session}
             savedDefaultEffort={localConfig.defaultEffort}
@@ -143,7 +180,7 @@ export const OverlayHost = React.memo(function OverlayHost({
       }
       if (overlay.picker === "model") {
         return (
-          <ModelPicker
+          <LazyModelPicker
             key="model"
             session={session}
             hasHistory={hasMessages}
@@ -155,7 +192,7 @@ export const OverlayHost = React.memo(function OverlayHost({
         );
       }
       return (
-        <ConfigPicker
+        <LazyConfigPicker
           key={overlay.picker}
           kind={overlay.picker}
           session={session}
@@ -169,7 +206,7 @@ export const OverlayHost = React.memo(function OverlayHost({
     }
     case "logout":
       return (
-        <LogoutConfirm
+        <LazyLogoutConfirm
           key="logout"
           onConfirm={() => {
             if (!client.logout) {
@@ -183,7 +220,7 @@ export const OverlayHost = React.memo(function OverlayHost({
       );
     case "init_confirm":
       return (
-        <InitConfirm
+        <LazyInitConfirm
           key="init_confirm"
           onConfirm={handlers.onConfirmInit}
           onClose={handlers.onClose}
@@ -191,7 +228,7 @@ export const OverlayHost = React.memo(function OverlayHost({
       );
     case "copy":
       return (
-        <CopyPicker
+        <LazyCopyPicker
           key="copy"
           targets={overlay.targets}
           maxHeightRows={overlayBudgetRows}
@@ -204,7 +241,7 @@ export const OverlayHost = React.memo(function OverlayHost({
         return <></>;
       }
       return (
-        <ContextPanel
+        <LazyContextPanel
           key="context"
           session={session}
           launchAutoCompact={launchAutoCompact}
@@ -215,7 +252,7 @@ export const OverlayHost = React.memo(function OverlayHost({
       );
     case "settings":
       return (
-        <SettingsModal
+        <LazySettingsModal
           key="settings"
           initialTab={overlay.tab}
           session={session}
@@ -239,4 +276,14 @@ export const OverlayHost = React.memo(function OverlayHost({
         />
       );
   }
+}
+
+export const OverlayHost = React.memo(function OverlayHost(
+  props: OverlayHostProps,
+): React.JSX.Element {
+  return (
+    <React.Suspense fallback={null}>
+      <OverlayHostContent {...props} />
+    </React.Suspense>
+  );
 });

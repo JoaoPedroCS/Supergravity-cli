@@ -7,6 +7,10 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import type { LocalConfig } from "../../src/store/local-config.js";
 import type { TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
+import { App } from "../../src/ui/App.js";
+import { applySessionSettings } from "../../src/ui/new-session.js";
+import { createConnectedClient } from "../helpers/fake-agy.js";
+import { pressEsc, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
@@ -366,6 +370,77 @@ describe("AskQuestionPicker clearOther (#10)", () => {
     expect(cleared).toBe(true);
     expect(instance.lastFrame()).not.toContain("hello");
     expect(ref.current?.clearOther()).toBe(false);
+  });
+});
+
+describe("new-session settings", () => {
+  it("waits for model selection, then applies thought_level and mode concurrently", async () => {
+    const configIds: string[] = [];
+    let modelRequested = false;
+    let releaseModel!: () => void;
+    const modelGate = new Promise<void>((resolve) => {
+      releaseModel = resolve;
+    });
+    let releaseEffort!: () => void;
+    const effortGate = new Promise<void>((resolve) => {
+      releaseEffort = resolve;
+    });
+    const { server, store, client } = createConnectedClient({
+      onSetModel: (message, child) => {
+        modelRequested = true;
+        void modelGate.then(() => child.respond(message.id!, {}));
+      },
+      onSetConfigOption: (message, child) => {
+        const configId = String(message.params?.configId);
+        configIds.push(configId);
+        if (configId === "thought_level") {
+          void effortGate.then(() => child.respond(message.id!, {}));
+        } else {
+          child.respond(message.id!, {});
+        }
+      },
+    });
+
+    await client.start();
+    let applying: Promise<string[]> | undefined;
+    let bothStarted = false;
+    try {
+      const sessionId = await client.createSession("/workspace/app");
+      applying = applySessionSettings(
+        client,
+        store,
+        sessionId,
+        {
+          modelId: "claude-opus-5-5",
+          effort: "low",
+          modeId: "plan",
+        },
+        { missingModel: "warn" },
+      );
+      await vi.waitFor(() => expect(modelRequested).toBe(true));
+      expect(configIds).toEqual([]);
+      releaseModel();
+      bothStarted = await vi
+        .waitFor(
+          () => {
+            expect(configIds).toEqual(
+              expect.arrayContaining(["thought_level", "mode"]),
+            );
+          },
+          { timeout: 250 },
+        )
+        .then(() => true)
+        .catch(() => false);
+    } finally {
+      releaseModel();
+      releaseEffort();
+      await applying;
+      await client.stop();
+    }
+
+    expect(configIds).toEqual(expect.arrayContaining(["thought_level", "mode"]));
+    expect(bothStarted).toBe(true);
+    expect(server.invariantErrors).toEqual([]);
   });
 });
 
@@ -1839,5 +1914,52 @@ describe("<SettingsModal />", () => {
       instance.stdin.write("\u001b[C");
     });
     expect(instance.lastFrame() ?? "").toContain("All time");
+  });
+});
+
+describe("lazy overlay loading", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("opens ModelPicker on the first /model command and closes cleanly on Esc", async () => {
+    const { server, store, client } = createConnectedClient();
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+
+    let instance!: ReturnType<typeof render>;
+    try {
+      await act(async () => {
+        instance = render(
+          React.createElement(App, {
+            store,
+            client,
+            workspaceRoot: "/workspace/app",
+          }),
+        );
+      });
+
+      await act(async () => {
+        instance.stdin.write("/model");
+        instance.stdin.write("\r");
+      });
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => frame.includes("Select Model"),
+      );
+
+      await pressEsc(instance.stdin);
+      await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (frame) => !frame.includes("Select Model"),
+      );
+    } finally {
+      await client.stop();
+    }
+
+    expect(server.invariantErrors).toEqual([]);
   });
 });

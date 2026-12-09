@@ -136,11 +136,18 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
   }
 
-  function spawnCli(argv: string[], env: NodeJS.ProcessEnv) {
-    const child = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, ...argv], {
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+  function spawnCli(
+    argv: string[],
+    env: NodeJS.ProcessEnv,
+    entry = CLI_ENTRY,
+  ) {
+    const child = spawn(
+      process.execPath,
+      entry.endsWith(".ts")
+        ? ["--import", "tsx", entry, ...argv]
+        : [entry, ...argv],
+      { env, stdio: ["pipe", "pipe", "pipe"] },
+    );
     children.push(child);
     let stdout = "";
     let stderr = "";
@@ -166,6 +173,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       ...env,
       FAKE_AGY_RECORD_FILE: recordFile,
     });
+
     expect((await help.exited).code).toBe(0);
     expect(help.getStdout()).toContain("--process-per-session");
     expect(fs.existsSync(recordFile)).toBe(false);
@@ -182,6 +190,20 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
     expect((await authErr.exited).code).toBe(1);
     expect(authErr.getStderr()).toContain("agy acp --login");
+  });
+
+  it("sgy --version exits fast without loading Ink or ACP SDK", async () => {
+    const { env } = makeEnv();
+    const start = performance.now();
+    const version = spawnCli(
+      ["--version"],
+      env,
+      path.resolve(__dirname, "../../dist/cli.js"),
+    );
+    const result = await version.exited;
+    expect(result.code).toBe(0);
+    expect(version.getStdout()).toMatch(/^sgy \d+\.\d+\.\d+/);
+    expect(performance.now() - start).toBeLessThan(120);
   });
 
   it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {

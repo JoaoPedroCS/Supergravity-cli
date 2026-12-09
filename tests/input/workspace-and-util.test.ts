@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  filterSessionsByRoot,
+  resolveWorkspaceRoot,
+} from "../../src/acp/workspace.js";
 import {
   clearWorkspaceFileCache,
   filterWorkspaceEntries,
@@ -29,7 +33,57 @@ function writeFile(root: string, rel: string, content = ""): void {
   fs.writeFileSync(full, content, "utf8");
 }
 
+describe("resolveWorkspaceRoot", () => {
+  it("resolves a standard .git directory without spawning git", async () => {
+    const root = makeTempDir("sgy-workspace-root-");
+    const nested = path.join(root, "packages", "cli");
+    fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+    fs.mkdirSync(nested, { recursive: true });
+
+    await expect(
+      resolveWorkspaceRoot(nested, async () => {
+        throw new Error("git should not be spawned");
+      }),
+    ).resolves.toBe(fs.realpathSync(root));
+  });
+
+  it("uses the bounded git fallback for a .git worktree file", async () => {
+    const root = makeTempDir("sgy-worktree-root-");
+    const worktree = path.join(root, "worktree");
+    fs.mkdirSync(worktree, { recursive: true });
+    writeFile(worktree, ".git", "gitdir: ../.git/worktrees/worktree\n");
+    const gitRunner = vi.fn(async () => fs.realpathSync(root));
+
+    await expect(resolveWorkspaceRoot(worktree, gitRunner)).resolves.toBe(
+      fs.realpathSync(root),
+    );
+    expect(gitRunner).toHaveBeenCalledWith(worktree, 5_000);
+  });
+});
+
+describe("filterSessionsByRoot", () => {
+  it("resolves the root once and memoizes repeated session cwd realpaths", () => {
+    const parent = makeTempDir("sgy-session-root-");
+    const root = path.join(parent, "workspace");
+    const cwd = path.join(root, "child");
+    const sibling = path.join(parent, "workspace-other");
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.mkdirSync(sibling);
+
+    const realpath = vi.spyOn(fs, "realpathSync");
+    const sessions = [
+      { cwd, sessionId: "one" },
+      { cwd, sessionId: "two" },
+      { cwd: sibling, sessionId: "other" },
+    ];
+    expect(filterSessionsByRoot(sessions, root)).toEqual(sessions.slice(0, 2));
+    expect(realpath.mock.calls.filter(([arg]) => arg === root)).toHaveLength(1);
+    expect(realpath.mock.calls.filter(([arg]) => arg === cwd)).toHaveLength(1);
+  });
+});
+
 afterEach(() => {
+  vi.restoreAllMocks();
   clearWorkspaceFileCache();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });

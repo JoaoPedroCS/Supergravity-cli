@@ -592,7 +592,9 @@ describe("Footer rotating hint (#43)", () => {
         interactive: true,
       },
     );
-    await new Promise((r) => setTimeout(r, 150));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
     inst.unmount();
     // eslint-disable-next-line no-control-regex
     const lastFrame = written

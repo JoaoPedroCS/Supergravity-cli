@@ -23,7 +23,7 @@ import {
   type ClipboardContent,
 } from "../input/clipboard.js";
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
-import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
+import type { AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import type { CopyTarget } from "./copy-targets.js";
 import { Header } from "./Header.js";
@@ -31,7 +31,6 @@ import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer } from "./Footer.js";
-import { PermissionModal } from "./PermissionModal.js";
 import {
   PromptInput,
   type PendingDraft,
@@ -103,6 +102,17 @@ export interface AppProps {
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
 const STATUS_NOTICE_DURATION_MS = 2000;
+
+const loadAskQuestionPicker = () =>
+  import("./AskQuestionPicker.js").then(({ AskQuestionPicker }) => ({
+    default: AskQuestionPicker,
+  }));
+const loadPermissionModal = () =>
+  import("./PermissionModal.js").then(({ PermissionModal }) => ({
+    default: PermissionModal,
+  }));
+const LazyAskQuestionPicker = React.lazy(loadAskQuestionPicker);
+const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
@@ -199,6 +209,14 @@ export function App({
   const nextDraftIdRef = useRef(0);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadPermissionModal();
+      void loadAskQuestionPicker();
+    }, 200);
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -612,22 +630,26 @@ export function App({
         {overlay !== null ? (
           renderOverlay(overlay)
         ) : pendingPermission !== null ? (
-          <PermissionModal
-            permission={pendingPermission}
-            maxDetailRows={permissionDetailRows}
-            columns={columns}
-            rows={rows}
-            onSelect={actions.selectPermission}
-            onCancel={actions.cancelPermission}
-          />
+          <React.Suspense fallback={null}>
+            <LazyPermissionModal
+              permission={pendingPermission}
+              maxDetailRows={permissionDetailRows}
+              columns={columns}
+              rows={rows}
+              onSelect={actions.selectPermission}
+              onCancel={actions.cancelPermission}
+            />
+          </React.Suspense>
         ) : pendingAskQuestions !== null ? (
-          <AskQuestionPicker
-            ref={askQuestionRef}
-            key={`ask-${activeSession.sessionId}`}
-            questions={pendingAskQuestions}
-            onSubmit={actions.submitAskQuestion}
-            onDismiss={actions.dismissAskQuestion}
-          />
+          <React.Suspense fallback={null}>
+            <LazyAskQuestionPicker
+              ref={askQuestionRef}
+              key={`ask-${activeSession.sessionId}`}
+              questions={pendingAskQuestions}
+              onSubmit={actions.submitAskQuestion}
+              onDismiss={actions.dismissAskQuestion}
+            />
+          </React.Suspense>
         ) : null}
 
         <ActivityDock

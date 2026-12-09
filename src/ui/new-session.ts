@@ -107,41 +107,53 @@ export async function applySessionSettings(
     }
   }
 
-  if (
-    modelOk &&
-    defaults.effort &&
-    targetModel &&
-    !isOrchestratorModel(targetModel)
-  ) {
-    const latest = store.getSession(sessionId) ?? created;
+  const latest = store.getSession(sessionId) ?? created;
+  const applyEffort = async (): Promise<string | undefined> => {
+    if (
+      !modelOk ||
+      !defaults.effort ||
+      !targetModel ||
+      isOrchestratorModel(targetModel)
+    ) {
+      return;
+    }
     const levels = latest ? levelsFor(latest, targetModel) : null;
     const listed =
       levels?.includes(defaults.effort) ??
       latest?.availableThoughtLevels.some((l) => l.value === defaults.effort) ??
       false;
-    if (listed && defaults.effort !== latest?.thoughtLevel) {
-      try {
-        await client.setConfigOption(sessionId, "thought_level", defaults.effort);
-      } catch (error) {
-        warnings.push(
-          `Failed to apply default effort: ${errorMessage(error)}`,
-        );
-      }
+    if (!listed || defaults.effort === latest?.thoughtLevel) {
+      return;
     }
-  }
-
-  if (defaults.modeId) {
-    const latest = store.getSession(sessionId) ?? created;
+    try {
+      await client.setConfigOption(sessionId, "thought_level", defaults.effort);
+    } catch (error) {
+      return `Failed to apply default effort: ${errorMessage(error)}`;
+    }
+  };
+  const applyMode = async (): Promise<string | undefined> => {
     if (
-      defaults.modeId !== latest?.modeId &&
-      latest?.availableModes.some((m) => m.id === defaults.modeId)
+      !defaults.modeId ||
+      defaults.modeId === latest?.modeId ||
+      !latest?.availableModes.some((m) => m.id === defaults.modeId)
     ) {
-      try {
-        await client.setConfigOption(sessionId, "mode", defaults.modeId);
-      } catch (error) {
-        warnings.push(`Failed to apply default mode: ${errorMessage(error)}`);
-      }
+      return;
     }
+    try {
+      await client.setConfigOption(sessionId, "mode", defaults.modeId);
+    } catch (error) {
+      return `Failed to apply default mode: ${errorMessage(error)}`;
+    }
+  };
+  const [effortWarning, modeWarning] = await Promise.all([
+    applyEffort(),
+    applyMode(),
+  ]);
+  if (effortWarning) {
+    warnings.push(effortWarning);
+  }
+  if (modeWarning) {
+    warnings.push(modeWarning);
   }
   return warnings;
 }
