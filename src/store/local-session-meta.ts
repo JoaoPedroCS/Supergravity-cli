@@ -9,6 +9,10 @@ export interface SessionLocalMeta {
   color?: string;
   /** Extra folders the session may work in (`/add-dir`). */
   additionalDirectories?: string[];
+  /** Model, effort and mode the session last ran with (restored on resume). */
+  modelId?: string;
+  thoughtLevel?: string;
+  modeId?: string;
 }
 
 /** Model, effort and mode a session runs with. */
@@ -29,7 +33,11 @@ export interface LocalSessionMetaStore {
     color: string | undefined,
   ): SessionLocalMetaMap;
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap;
+  /** Merge the non-empty values into the session's saved settings. */
+  setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap;
 }
+
+const SETTINGS_KEYS = ["modelId", "thoughtLevel", "modeId"] as const;
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -85,6 +93,12 @@ export function loadSessionMeta(
     }
     if (typeof entry.color === "string" && entry.color.trim().length > 0) {
       meta.color = entry.color.trim();
+    }
+    for (const key of SETTINGS_KEYS) {
+      const value = entry[key];
+      if (typeof value === "string" && value.length > 0) {
+        meta[key] = value;
+      }
     }
     if (Array.isArray(entry.additionalDirectories)) {
       const dirs = entry.additionalDirectories.filter(
@@ -182,6 +196,19 @@ export function createLocalSessionMetaStore(
     },
     setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
       return updateEntry(sessionId, { additionalDirectories: [...dirs] });
+    },
+    setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap {
+      const patch: SessionSettings = {};
+      for (const key of SETTINGS_KEYS) {
+        const value = settings[key];
+        if (typeof value === "string" && value.length > 0) {
+          patch[key] = value;
+        }
+      }
+      if (Object.keys(patch).length === 0) {
+        return currentMap;
+      }
+      return updateEntry(sessionId, patch);
     },
   };
 }

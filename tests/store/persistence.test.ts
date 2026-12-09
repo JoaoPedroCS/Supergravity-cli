@@ -478,6 +478,25 @@ describe("local-session-meta", () => {
       store3.setSessionColorOverride("s-color-only", undefined);
       expect(store3.getSessionMeta("s-color-only")).toBeUndefined();
     });
+
+    it("round-trips session settings and drops non-string values", () => {
+      const dir = makeTempDir();
+      const file = path.join(dir, "supergravity", "sessions.json");
+      const store1 = createLocalSessionMetaStore(file);
+      store1.setSessionSettings("s1", { modelId: "m", thoughtLevel: "low", modeId: "plan" });
+      store1.setSessionSettings("s1", { thoughtLevel: "" });
+      expect(createLocalSessionMetaStore(file).getSessionMeta("s1")).toEqual({
+        modelId: "m",
+        thoughtLevel: "low",
+        modeId: "plan",
+      });
+
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ s2: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] } }),
+      );
+      expect(loadSessionMeta(file)).toEqual({ s2: { title: "t" } });
+    });
   });
 });
 

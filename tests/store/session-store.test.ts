@@ -620,7 +620,7 @@ describe("SessionStore", () => {
       store.setSessionLocalTitle("s-1", "  My Custom Title  ");
       expect(localMetaListener).toHaveBeenCalledTimes(1);
       expect(activeListener).toHaveBeenCalledTimes(1);
-      expect(store.getSessionLocalMeta("s-1")).toEqual({
+      expect(store.getSessionLocalMeta("s-1")).toMatchObject({
         title: "My Custom Title",
       });
       expect(store.getAllLocalMeta()).not.toBe(metaBefore);
@@ -638,10 +638,10 @@ describe("SessionStore", () => {
       const reloadedStore = new SessionStore({
         localMetaStore: createLocalSessionMetaStore(metaPath),
       });
-      expect(reloadedStore.getSessionLocalMeta("s-1")).toEqual({
+      expect(reloadedStore.getSessionLocalMeta("s-1")).toMatchObject({
         title: "My Custom Title",
       });
-      expect(reloadedStore.getSessionLocalMeta("s-2")).toEqual({
+      expect(reloadedStore.getSessionLocalMeta("s-2")).toMatchObject({
         title: "BG Renamed",
       });
     } finally {
@@ -882,6 +882,28 @@ describe("SessionStore local config and load helpers", () => {
     expect(s.activeTurn).toBeNull();
     expect(s.entries.map((e) => e.text)).toEqual(["partial"]);
     expect(s.modelId).toBe("m");
+  });
+
+  it("persists settings on applyConfig and mode updates but never on finishLoad", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-"));
+    try {
+      const file = path.join(dir, "sessions.json");
+      const metaStore = createLocalSessionMetaStore(file);
+      const store = new SessionStore({ localMetaStore: metaStore });
+      store.upsertSession(makeSession("s1", { modelId: "a", modeId: "default" }));
+      expect(metaStore.getSessionMeta("s1")).toMatchObject({ modelId: "a", modeId: "default" });
+      store.applyConfig("s1", { modelId: "claude-opus-5-5" });
+      expect(metaStore.getSessionMeta("s1")?.modelId).toBe("claude-opus-5-5");
+      store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      expect(metaStore.getSessionMeta("s1")?.modeId).toBe("plan");
+
+      store.upsertSession(makeSession("s2", { modelId: "" }));
+      store.applySessionUpdate("s2", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      store.finishLoad("s2", { ...META, modelId: "other" }, { replayed: false });
+      expect(metaStore.getSessionMeta("s2")).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("finishLoad on a replayed session clears error only", () => {

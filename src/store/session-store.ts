@@ -350,6 +350,9 @@ export class SessionStore {
         ...(session.modeId ? { modeId: session.modeId } : {}),
       };
     }
+    if (!prev && session.modelId) {
+      this.persistSettings(session);
+    }
     const next: SessionState = { ...session };
     this.commitSession(prev, next);
   }
@@ -359,7 +362,44 @@ export class SessionStore {
     if (!session || Object.keys(patch).length === 0) {
       return;
     }
-    this.commitSession(session, { ...session, ...patch });
+    const next = { ...session, ...patch };
+    this.persistSettingsChange(session, next);
+    this.commitSession(session, next);
+  }
+
+  /**
+   * Save a session's model, effort and mode when they change. A session still
+   * loading has no model yet, so replayed config updates never overwrite the
+   * saved settings before the resume restore reads them.
+   */
+  private persistSettingsChange(prev: SessionState, next: SessionState): void {
+    if (
+      prev.modelId &&
+      (prev.modelId !== next.modelId ||
+        prev.thoughtLevel !== next.thoughtLevel ||
+        prev.modeId !== next.modeId)
+    ) {
+      this.persistSettings(next);
+    }
+  }
+
+  private persistSettings(session: SessionState): void {
+    const settings: SessionSettings = {
+      ...(session.modelId ? { modelId: session.modelId } : {}),
+      ...(session.thoughtLevel ? { thoughtLevel: session.thoughtLevel } : {}),
+      ...(session.modeId ? { modeId: session.modeId } : {}),
+    };
+    if (Object.keys(settings).length === 0) {
+      return;
+    }
+    if (this.localMetaStore) {
+      this.localMeta = this.localMetaStore.setSessionSettings(session.sessionId, settings);
+    } else {
+      this.localMeta = {
+        ...this.localMeta,
+        [session.sessionId]: { ...this.localMeta[session.sessionId], ...settings },
+      };
+    }
   }
 
   finishLoad(
@@ -480,6 +520,9 @@ export class SessionStore {
       nextEntryId: () => this.nextEntryId(),
     });
     if (next) {
+      if (kind === "current_mode_update" || kind === "config_option_update") {
+        this.persistSettingsChange(session, next);
+      }
       this.commitSession(session, next);
     }
   }

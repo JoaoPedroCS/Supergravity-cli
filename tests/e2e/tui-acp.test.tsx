@@ -8,6 +8,8 @@ import { AcpClient } from "../../src/acp/client.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
+import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
 import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
@@ -416,6 +418,99 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.filter((r) => r.method === "session/list")).toHaveLength(1);
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+  });
+
+  describe("resume restores saved settings", () => {
+    function resumeHandlers(): FakeAgyHandlers {
+      return {
+        onSessionList: (msg, child) => {
+          child.respond(msg.id!, {
+            sessions: [{ sessionId: "past-in", cwd: "/workspace/app", title: "Old chat" }],
+          });
+        },
+        onSessionLoad: (msg, child) => {
+          const payload = defaultSessionNewPayload("past-in") as {
+            configOptions: Array<{ id: string; currentValue: string }>;
+          };
+          child.notify("session/update", {
+            sessionId: "past-in",
+            update: { sessionUpdate: "config_option_update", configOptions: payload.configOptions },
+          });
+          child.respond(msg.id!, payload);
+        },
+      };
+    }
+
+    it("resume restores the saved model, effort and mode", async () => {
+      const dir = mkTemp("sgy-resume-");
+      const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
+      metaStore.setSessionSettings("past-in", {
+        modelId: "claude-opus-5-5",
+        thoughtLevel: "low",
+        modeId: "plan",
+      });
+      const store = new SessionStore({ badgeThrottleMs: 0, localMetaStore: metaStore });
+      const { server, client } = createConnectedClient(resumeHandlers(), { store });
+      stopClients.push(async () => {
+        await client.stop();
+        expect(server.invariantErrors).toEqual([]);
+      });
+      await client.start();
+      const id = await client.createSession("/workspace/app");
+      store.setActiveSession(id);
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+        );
+      });
+      await typeAndSubmit(instance, "/resume old");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      server.requests.length = 0;
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+      const sent = server.requests
+        .filter((r) => r.method === "session/set_model" || r.method === "session/set_config_option")
+        .map((r) => [r.method, r.params?.modelId ?? r.params?.configId, r.params?.value]);
+      expect(sent).toEqual([
+        ["session/set_model", "claude-opus-5-5", undefined],
+        ["session/set_config_option", "thought_level", "low"],
+        ["session/set_config_option", "mode", "plan"],
+      ]);
+      expect(metaStore.getSessionMeta("past-in")).toMatchObject({
+        modelId: "claude-opus-5-5",
+        thoughtLevel: "low",
+        modeId: "plan",
+      });
+    });
+
+    it("resume skips a model agy no longer offers", async () => {
+      const dir = mkTemp("sgy-resume-");
+      const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
+      metaStore.setSessionSettings("past-in", { modelId: "gone-model" });
+      const store = new SessionStore({ badgeThrottleMs: 0, localMetaStore: metaStore });
+      const { server, client } = createConnectedClient(resumeHandlers(), { store });
+      stopClients.push(async () => {
+        await client.stop();
+        expect(server.invariantErrors).toEqual([]);
+      });
+      await client.start();
+      const id = await client.createSession("/workspace/app");
+      store.setActiveSession(id);
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+        );
+      });
+      await typeAndSubmit(instance, "/resume old");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      server.requests.length = 0;
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
+      expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
+      expect(instance.lastFrame() ?? "").not.toContain("gone-model");
+    });
   });
 
   it("handles inline approvals and ask_question over real JSON-RPC without orphaning permissions on model failure", async () => {

@@ -512,7 +512,7 @@ describe("/new vs /clear session lifecycle", () => {
     expect(next?.modeId).toBe("plan");
     expect(next?.thoughtLevel).toBe("high");
     expect(next?.additionalDirectories).toEqual(["/extra"]);
-    expect(store.getSessionLocalMeta("s-2")).toEqual({
+    expect(store.getSessionLocalMeta("s-2")).toMatchObject({
       title: "Auth work",
       color: "cyan",
       additionalDirectories: ["/extra"],

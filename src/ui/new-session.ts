@@ -144,6 +144,32 @@ export async function applySessionSettings(
 }
 
 /**
+ * After a resume, put back the model, effort and mode the session last ran with.
+ * A model agy no longer offers is skipped silently.
+ */
+export function restoreSessionSettings(
+  client: Pick<AcpClientLike, "setModel" | "setConfigOption">,
+  store: Pick<SessionStore, "getSession">,
+  sessionId: string,
+  saved: SessionSettings | undefined,
+): Promise<string[]> {
+  if (!saved) {
+    return Promise.resolve([]);
+  }
+  return applySessionSettings(
+    client,
+    store,
+    sessionId,
+    {
+      ...(saved.modelId ? { modelId: saved.modelId } : {}),
+      ...(saved.thoughtLevel ? { effort: saved.thoughtLevel } : {}),
+      ...(saved.modeId ? { modeId: saved.modeId } : {}),
+    },
+    { missingModel: "skip" },
+  );
+}
+
+/**
  * Create a session, then apply the optional defaults via `session/set_model` and
  * `session/set_config_option` only (no prompt text). Failures to apply defaults
  * become warnings; the new session id is still returned.

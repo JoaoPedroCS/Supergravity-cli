@@ -28,6 +28,7 @@ import {
   createAndActivateSession,
   type NewSessionDefaults,
   resolveNewSessionPreview,
+  restoreSessionSettings,
 } from "../new-session.js";
 
 export interface SessionsOverlayProps {
@@ -279,10 +280,16 @@ export function SessionsOverlay({
   const handleResumeSession = useCallback(
     (sessionId: string, cwd: string) => {
       onClose();
+      // Read before loading: replayed config updates must not change what is restored.
+      const saved = store.getSessionLocalMeta(sessionId);
       void client
         .loadSession(sessionId, cwd)
-        .then(() => {
+        .then(async () => {
+          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
           store.setActiveSession(sessionId);
+          if (warnings[0]) {
+            onError(warnings[0]);
+          }
         })
         .catch((error) => {
           onError(`Failed to resume session: ${errorMessage(error)}`);
