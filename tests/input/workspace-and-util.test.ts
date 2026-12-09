@@ -308,6 +308,10 @@ describe("fuzzyScore", () => {
     const nonBoundaryScore = fuzzyScore("plan", "applan")!;
     expect(boundaryScore).toBeGreaterThan(nonBoundaryScore);
   });
+
+  it("sizes scoring rows for lowercase expansions", () => {
+    expect(fuzzyScore("x", "İx")).toBeGreaterThan(fuzzyScore("x", "abcx")!);
+  });
 });
 
 describe("fuzzyFilter", () => {
@@ -332,6 +336,14 @@ describe("fuzzyFilter", () => {
       "plan-mode",
       "my-plan",
       "p_l_a_n",
+    ]);
+  });
+
+  it("ranks lowercase-expanding matches with their full folded length", () => {
+    const items = [{ name: "İx" }, { name: "abcx" }];
+    expect(fuzzyFilter(items, "x", (item) => item.name).map((item) => item.name)).toEqual([
+      "İx",
+      "abcx",
     ]);
   });
 });

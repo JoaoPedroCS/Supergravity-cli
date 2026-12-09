@@ -109,7 +109,12 @@ function createRows(length: number): ScoreRows {
  */
 export function fuzzyScore(query: string, candidate: string): number | null {
   const candidateLower = candidate.toLowerCase();
-  return scoreLowered(query.toLowerCase(), candidate, candidateLower, createRows(candidate.length));
+  return scoreLowered(
+    query.toLowerCase(),
+    candidate,
+    candidateLower,
+    createRows(candidateLower.length),
+  );
 }
 
 /**
@@ -133,8 +138,8 @@ export function fuzzyFilter<T>(
     const item = items[i]!;
     const candidate = getText(item);
     const candidateLower = getLowerText?.(item) ?? candidate.toLowerCase();
-    if (candidate.length > rows.first.length) {
-      rows = createRows(candidate.length);
+    if (candidateLower.length > rows.first.length) {
+      rows = createRows(candidateLower.length);
     }
     const score = scoreLowered(queryLower, candidate, candidateLower, rows);
     if (score !== null) {
