@@ -9,6 +9,7 @@ import {
   ChatStream,
   classifyToolCallCategory,
   computeUserBubbleMaxWidth,
+  formatToolActivitySummary,
   resolveToolCallPillStyle,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
@@ -966,8 +967,155 @@ describe("focused / detailed chat view and file icons", () => {
     expect(stripAnsiDetailed).not.toMatch(/\bd\b/);
     expect(stripAnsiDetailed).not.toContain("Command exited");
     const focused = await frame({ entries: [entry], chatDetail: "focused" });
-    expect(focused).toContain("List files");
+    expect(focused).toContain("Ran 1 shell command");
     expect(focused).not.toContain("ls -la");
+    expect(focused).not.toContain("List files");
+  });
+
+  it("formatToolActivitySummary tallies visible tool calls deterministically with pluralization and failures", () => {
+    const mk = (overrides: Partial<TranscriptEntry["toolCalls"][number]>): TranscriptEntry["toolCalls"][number] => ({
+      toolCallId: `tc-${Math.random()}`,
+      name: "tool",
+      title: "tool",
+      status: "completed",
+      kind: "other",
+      locations: [],
+      ...overrides,
+    });
+
+    expect(
+      formatToolActivitySummary([
+        ...Array.from({ length: 8 }, () => mk({ kind: "read" })),
+        mk({ kind: "execute" }),
+      ]),
+    ).toBe("Read 8 files, ran 1 shell command");
+
+    expect(
+      formatToolActivitySummary([
+        mk({ kind: "read" }),
+        mk({ kind: "edit" }),
+        mk({ kind: "edit" }),
+        mk({ kind: "delete" }),
+        mk({ kind: "search" }),
+        mk({ kind: "search" }),
+        mk({ kind: "search" }),
+        mk({ kind: "fetch" }),
+        mk({ kind: "other", subagent: { role: "r" } }),
+        mk({ kind: "execute", subagent: { role: "r2" } }),
+        mk({ kind: "other" }),
+      ]),
+    ).toBe("Read 1 file, searched 3 times, edited 3 files, fetched 1 resource, ran 2 subagents, ran 1 tool");
+
+    expect(formatToolActivitySummary([mk({ name: "update_steps", hasValidSteps: true })])).toBe("");
+    expect(
+      formatToolActivitySummary([
+        mk({ kind: "read" }),
+        mk({ kind: "read" }),
+        mk({ kind: "execute", status: "failed", exitCode: 1 }),
+      ]),
+    ).toBe("Read 2 files, ran 1 shell command (1 failed)");
+  });
+
+  it("focused mode shows only active tool while streaming and collapses completed tools above text", async () => {
+    const mk = (
+      id: string,
+      title: string,
+      kind: TranscriptEntry["toolCalls"][number]["kind"],
+      status: TranscriptEntry["toolCalls"][number]["status"],
+    ): TranscriptEntry["toolCalls"][number] => ({
+      toolCallId: id,
+      name: kind ?? "tool",
+      title,
+      summary: title,
+      status,
+      kind,
+      locations: [],
+    });
+
+    const streamingTurn: TranscriptEntry = {
+      id: "turn-stream",
+      role: "assistant",
+      text: "",
+      blocks: [
+        { kind: "thought", text: "planning" },
+        { kind: "tool_call", toolCallId: "t1" },
+        { kind: "tool_call", toolCallId: "t2" },
+        { kind: "tool_call", toolCallId: "t3" },
+      ],
+      toolCalls: [
+        mk("t1", "Read a.ts", "read", "completed"),
+        mk("t2", "Read b.ts", "read", "completed"),
+        mk("t3", "Run tests", "execute", "in_progress"),
+      ],
+    };
+    const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "focused" });
+    expect(streamingOut).toContain("Thinking…");
+    expect(streamingOut).toContain("Run tests");
+    expect(streamingOut).not.toContain("Read a.ts");
+    expect(streamingOut).not.toContain("Read b.ts");
+
+    const finishedTurn: TranscriptEntry = {
+      id: "turn-done",
+      role: "assistant",
+      text: "All checks passed.",
+      blocks: [
+        { kind: "tool_call", toolCallId: "t1" },
+        { kind: "tool_call", toolCallId: "t2" },
+        { kind: "tool_call", toolCallId: "t3" },
+        { kind: "text", text: "All checks passed." },
+      ],
+      toolCalls: [
+        mk("t1", "Read a.ts", "read", "completed"),
+        mk("t2", "Read b.ts", "read", "completed"),
+        mk("t3", "List files", "execute", "completed"),
+      ],
+    };
+    const finishedOut = await frame({ entries: [finishedTurn], chatDetail: "focused" });
+    expect(finishedOut).not.toContain("Read a.ts");
+    expect(finishedOut).not.toContain("Read b.ts");
+    expect(finishedOut).not.toContain("List files");
+    expect(finishedOut).toContain("Read 2 files, ran 1 shell command");
+    expect(finishedOut).toContain("All checks passed.");
+    expect(finishedOut.indexOf("Read 2 files, ran 1 shell command")).toBeLessThan(
+      finishedOut.indexOf("All checks passed."),
+    );
+
+    const toolOnlyTurn: TranscriptEntry = {
+      id: "turn-tool-only",
+      role: "assistant",
+      text: "",
+      blocks: [],
+      toolCalls: [
+        mk("t1", "Read a.ts", "read", "completed"),
+        mk("t2", "Read b.ts", "read", "completed"),
+        mk("t3", "Read c.ts", "read", "completed"),
+        mk("t4", "Read d.ts", "read", "completed"),
+      ],
+    };
+    const toolOnlyOut = await frame({ entries: [toolOnlyTurn], chatDetail: "focused" });
+    expect(toolOnlyOut).toContain("Read 4 files");
+
+    const sixToolsEntry: TranscriptEntry = {
+      id: "turn-6",
+      role: "assistant",
+      text: "Done.",
+      blocks: [{ kind: "text", text: "Done." }],
+      toolCalls: Array.from({ length: 6 }, (_, i) =>
+        mk(`s${i}`, `Read file${i}.ts`, "read", "completed"),
+      ),
+    };
+    const focusedRows = estimateEntryRows(sixToolsEntry, 80, {
+      stripChoices: false,
+      chatDetail: "focused",
+      fileIcons: "unicode",
+    });
+    const detailedRows = estimateEntryRows(sixToolsEntry, 80, {
+      stripChoices: false,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+    });
+    expect(focusedRows).toBeLessThan(detailedRows);
+    expect(focusedRows).toBe(4); // summary (1) + gap (1) + text (1) + marginBottom (1)
   });
 });
 

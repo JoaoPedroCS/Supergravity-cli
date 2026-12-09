@@ -146,7 +146,7 @@ export function buildConfigRows(
       id: "chatdetail",
       label: "Chat view",
       value: localConfig.chatDetail,
-      note: "focused hides thoughts; same as /focus",
+      note: "focused collapses thoughts & tool activity; same as /focus",
       searchText: "chat view focus focused detailed thinking",
     },
     {

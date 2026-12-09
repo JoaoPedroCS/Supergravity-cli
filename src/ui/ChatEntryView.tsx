@@ -333,11 +333,74 @@ export const ThoughtBlock = memo(function ThoughtBlock({
   );
 });
 
+const TOOL_SUMMARY_BUCKETS = [
+  { key: "read", noun: (n: number) => `read ${n} file${n === 1 ? "" : "s"}` },
+  { key: "search", noun: (n: number) => `searched ${n} time${n === 1 ? "" : "s"}` },
+  { key: "edit", noun: (n: number) => `edited ${n} file${n === 1 ? "" : "s"}` },
+  { key: "execute", noun: (n: number) => `ran ${n} shell command${n === 1 ? "" : "s"}` },
+  { key: "fetch", noun: (n: number) => `fetched ${n} resource${n === 1 ? "" : "s"}` },
+  { key: "subagent", noun: (n: number) => `ran ${n} subagent${n === 1 ? "" : "s"}` },
+  { key: "other", noun: (n: number) => `ran ${n} tool${n === 1 ? "" : "s"}` },
+] as const;
+
+type ToolSummaryBucket = (typeof TOOL_SUMMARY_BUCKETS)[number]["key"];
+
+function classifySummaryBucket(tc: ToolCallRecord): ToolSummaryBucket {
+  if (tc.subagent !== undefined) return "subagent";
+  if (tc.kind === "read" || tc.kind === "search" || tc.kind === "execute" || tc.kind === "fetch") {
+    return tc.kind;
+  }
+  if (tc.kind === "edit" || tc.kind === "delete" || tc.kind === "move") {
+    return "edit";
+  }
+  return "other";
+}
+
+function isToolCallFailed(tc: ToolCallRecord): boolean {
+  return tc.status === "failed" || (typeof tc.exitCode === "number" && tc.exitCode !== 0);
+}
+
+/**
+ * Format a compact one-line summary of completed/visible tool calls for
+ * Claude Code-style `focused` mode.
+ */
+export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]): string {
+  const counts: Record<ToolSummaryBucket, number> = {
+    read: 0,
+    search: 0,
+    edit: 0,
+    execute: 0,
+    fetch: 0,
+    subagent: 0,
+    other: 0,
+  };
+  let failed = 0;
+
+  for (const tc of toolCalls) {
+    if (isHiddenToolCall(tc)) continue;
+    counts[classifySummaryBucket(tc)] += 1;
+    if (isToolCallFailed(tc)) failed += 1;
+  }
+
+  const phrases: string[] = [];
+  for (const bucket of TOOL_SUMMARY_BUCKETS) {
+    const count = counts[bucket.key];
+    if (count > 0) {
+      phrases.push(bucket.noun(count));
+    }
+  }
+  if (phrases.length === 0) return "";
+
+  const joined = phrases.join(", ");
+  const capitalized = joined[0]!.toUpperCase() + joined.slice(1);
+  return failed > 0 ? `${capitalized} (${failed} failed)` : capitalized;
+}
+
 type RenderedBlock =
   | { key: string; kind: "thought"; thought: string }
   | {
       key: string;
-      kind: "focused-thought" | "text" | "steps" | "tool_call";
+      kind: "focused-thought" | "tool-summary" | "text" | "steps" | "tool_call";
       node: React.JSX.Element;
     };
 
@@ -356,7 +419,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   clock?: AnimationClock;
   maxUserWidth?: number;
 }): React.JSX.Element {
-  const { userBar, accent, dimAccent } = useTheme();
+  const { userBar, accent, dimAccent, colorMode } = useTheme();
 
   if (entry.role === "user") {
     const displayText = stripChoices
@@ -399,22 +462,64 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
+  const isFocused = linkOptions.chatDetail === "focused";
   const renderedBlocks: RenderedBlock[] = [];
-  let focusedThinkingShown = false;
+  if (isFocused) {
+    const visibleToolCalls = entry.toolCalls.filter((tc) => !isHiddenToolCall(tc));
+    const hasThoughts = entry.blocks.some(
+      (b) => b.kind === "thought" && b.text.trim().length > 0,
+    );
+
+    if (isStreaming) {
+      if (hasThoughts || visibleToolCalls.length > 0 || entry.blocks.length === 0) {
+        renderedBlocks.push({
+          key: "blk-focused-thinking",
+          kind: "focused-thought",
+          node: <ThinkingIndicator active={true} clock={clock} />,
+        });
+      }
+      const activeTool = [...visibleToolCalls]
+        .reverse()
+        .find((tc) => tc.status === "in_progress" || tc.status === "pending");
+      if (activeTool) {
+        renderedBlocks.push({
+          key: `blk-tool-${activeTool.toolCallId}`,
+          kind: "tool_call",
+          node: (
+            <ToolCallPill
+              toolCall={activeTool}
+              workspaceRoot={linkOptions.workspaceRoot}
+              fileIcons={linkOptions.fileIcons}
+              chatDetail={linkOptions.chatDetail}
+            />
+          ),
+        });
+      }
+    } else if (visibleToolCalls.length > 0) {
+      const summary = formatToolActivitySummary(visibleToolCalls);
+      if (summary.length > 0) {
+        const hasFailure = visibleToolCalls.some(isToolCallFailed);
+        const markerColor =
+          colorMode === "none" ? undefined : hasFailure ? "red" : "green";
+        renderedBlocks.push({
+          key: "blk-tool-summary",
+          kind: "tool-summary",
+          node: (
+            <Text dimColor={!hasFailure}>
+              <Text color={markerColor}>{hasFailure ? "✗" : "✓"}</Text>
+              {` ${summary}`}
+            </Text>
+          ),
+        });
+      }
+    }
+  }
+
   for (let i = 0; i < entry.blocks.length; i += 1) {
     const block = entry.blocks[i]!;
     if (block.kind === "thought") {
       const trimmedThought = block.text.trim();
-      if (trimmedThought.length > 0 && linkOptions.chatDetail === "focused") {
-        if (isStreaming && !focusedThinkingShown) {
-          focusedThinkingShown = true;
-          renderedBlocks.push({
-            key: `blk-thought-${i}`,
-            kind: "focused-thought",
-            node: <ThinkingIndicator active={isStreaming} clock={clock} />,
-          });
-        }
-      } else if (trimmedThought.length > 0) {
+      if (trimmedThought.length > 0 && !isFocused) {
         renderedBlocks.push({
           key: `blk-thought-${i}`,
           kind: "thought",
@@ -446,7 +551,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
           />
         ),
       });
-    } else if (block.kind === "tool_call") {
+    } else if (block.kind === "tool_call" && !isFocused) {
       const tc = toolMap.get(block.toolCallId);
       if (tc && !isHiddenToolCall(tc)) {
         renderedBlocks.push({
@@ -465,23 +570,25 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  const placedToolCallIds = new Set(
-    entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-  );
-  for (const tc of entry.toolCalls) {
-    if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
-      renderedBlocks.push({
-        key: `blk-tool-${tc.toolCallId}`,
-        kind: "tool_call",
-        node: (
-          <ToolCallPill
-            toolCall={tc}
-            workspaceRoot={linkOptions.workspaceRoot}
-            fileIcons={linkOptions.fileIcons}
-            chatDetail={linkOptions.chatDetail}
-          />
-        ),
-      });
+  if (!isFocused) {
+    const placedToolCallIds = new Set(
+      entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+    );
+    for (const tc of entry.toolCalls) {
+      if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+        renderedBlocks.push({
+          key: `blk-tool-${tc.toolCallId}`,
+          kind: "tool_call",
+          node: (
+            <ToolCallPill
+              toolCall={tc}
+              workspaceRoot={linkOptions.workspaceRoot}
+              fileIcons={linkOptions.fileIcons}
+              chatDetail={linkOptions.chatDetail}
+            />
+          ),
+        });
+      }
     }
   }
 

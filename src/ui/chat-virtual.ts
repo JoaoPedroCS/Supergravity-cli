@@ -2,6 +2,7 @@ import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import {
   computeUserBubbleMaxWidth,
+  formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
   outputPreviewLines,
@@ -175,12 +176,23 @@ export function estimateEntryRows(
     }
   }
 
+  const isFocused = options.chatDetail === "focused";
   const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; rows: number }> = [];
+  if (isFocused) {
+    const summary = formatToolActivitySummary(entry.toolCalls);
+    if (summary.length > 0) {
+      blocks.push({
+        kind: "tool_call",
+        rows: wrapCells(`✓ ${summary}`, innerWidth).length,
+      });
+    }
+  }
+
   for (let i = 0; i < entry.blocks.length; i += 1) {
     const block = entry.blocks[i]!;
     if (block.kind === "thought") {
       const trimmed = block.text.trim();
-      if (trimmed.length > 0 && options.chatDetail !== "focused") {
+      if (trimmed.length > 0 && !isFocused) {
         let rows = wrapCells("· Thinking…", innerWidth).length;
         for (const line of trimmed.split(/\r?\n/)) {
           if (line.length > 0) {
@@ -208,7 +220,7 @@ export function estimateEntryRows(
             ? 0
             : Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1),
       });
-    } else if (block.kind === "tool_call") {
+    } else if (block.kind === "tool_call" && !isFocused) {
       const tc = toolMap.get(block.toolCallId);
       if (tc && !isHiddenToolCall(tc)) {
         blocks.push({
@@ -219,15 +231,17 @@ export function estimateEntryRows(
     }
   }
 
-  const placedToolCallIds = new Set(
-    entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-  );
-  for (const tc of entry.toolCalls) {
-    if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
-      blocks.push({
-        kind: "tool_call",
-        rows: estimateToolCallRows(tc, innerWidth, options),
-      });
+  if (!isFocused) {
+    const placedToolCallIds = new Set(
+      entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+    );
+    for (const tc of entry.toolCalls) {
+      if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+        blocks.push({
+          kind: "tool_call",
+          rows: estimateToolCallRows(tc, innerWidth, options),
+        });
+      }
     }
   }
 
