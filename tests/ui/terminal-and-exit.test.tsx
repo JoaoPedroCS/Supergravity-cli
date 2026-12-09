@@ -5,7 +5,7 @@ import React from "react";
 import { act, createRef, type RefObject } from "react";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
-import { type PromptInputHandle } from "../../src/ui/PromptInput.js";
+import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import {
   AnimationClock,
   DEFAULT_ANIMATION_INTERVAL_MS,
@@ -359,10 +359,11 @@ function Harness(props: {
 
 function refs() {
   const clear = vi.fn(() => true);
+  const copySelection = vi.fn(() => false);
   const promptRef = createRef<PromptInputHandle>() as {
     current: PromptInputHandle | null;
   };
-  promptRef.current = { clear } as unknown as PromptInputHandle;
+  promptRef.current = { clear, copySelection } as unknown as PromptInputHandle;
   const askRef = createRef<AskQuestionPickerHandle>();
   return { clear, promptRef, askRef };
 }
@@ -417,5 +418,84 @@ describe("useCtrlCExit draft guard", () => {
     });
     expect(clear).not.toHaveBeenCalled();
     expect(instance.lastFrame()).toContain("no notice");
+  });
+
+  describe("with a real PromptInput", () => {
+    const SHIFT_LEFT = "\u001b[1;2D";
+    const RIGHT = "\u001b[C";
+
+    async function mountPrompt() {
+      const copied: string[] = [];
+      const promptRef = createRef<PromptInputHandle>();
+      const askRef = createRef<AskQuestionPickerHandle>();
+      function Real(): React.JSX.Element {
+        const { exitNotice } = useCtrlCExit({
+          exitWindowMs: 1000,
+          overlayOpen: false,
+          askOpen: false,
+          promptRef,
+          askRef,
+        });
+        return (
+          <>
+            <PromptInput
+              ref={promptRef}
+              isTurnRunning={false}
+              availableCommands={[]}
+              onSubmit={vi.fn()}
+              onCancel={vi.fn()}
+              onOpenSwitcher={vi.fn()}
+              onOpenPicker={vi.fn()}
+              imagesSupported
+              onCopySelection={(text) => copied.push(text)}
+            />
+            <Text>{exitNotice ?? "no notice"}</Text>
+          </>
+        );
+      }
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(<Real />);
+      });
+      const type = async (text: string) => {
+        await act(async () => {
+          instance.stdin.write(text);
+        });
+      };
+      return { instance, type, copied };
+    }
+
+    it("copies the selection on legacy Ctrl+C without clearing, then clears once nothing is selected", async () => {
+      const { instance, type, copied } = await mountPrompt();
+      await type("hello world");
+      for (let i = 0; i < 5; i += 1) {
+        await type(SHIFT_LEFT);
+      }
+      await type("\u0003");
+      expect(copied).toEqual(["world"]);
+      expect(instance.lastFrame()).toContain("hello world");
+      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
+
+      await type(RIGHT);
+      await type("\u0003");
+      expect(copied).toEqual(["world"]);
+      expect(instance.lastFrame()).not.toContain("hello world");
+    });
+
+    it("kitty Ctrl+Shift+C with no selection leaves the prompt and shows no notice", async () => {
+      const { instance, type, copied } = await mountPrompt();
+      await type("hello world");
+      await type("\u001b[99;6u");
+      expect(copied).toEqual([]);
+      expect(instance.lastFrame()).toContain("hello world");
+      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
+    });
+
+    it("kitty-encoded Ctrl+C behaves like \\x03", async () => {
+      const { instance, type } = await mountPrompt();
+      await type("hello");
+      await type("\u001b[99;5u");
+      expect(instance.lastFrame()).not.toContain("hello");
+    });
   });
 });

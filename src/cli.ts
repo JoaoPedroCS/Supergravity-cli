@@ -77,6 +77,8 @@ export const INK_RENDER_OPTIONS: RenderOptions = {
   alternateScreen: true,
   // Ctrl+C is handled by <App /> (double press) so it can clear input and exit with code 130.
   exitOnCtrlC: false,
+  // Lets terminals that support it send Ctrl+Shift+C as `\x1b[99;6u` (distinct from Ctrl+C).
+  kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] },
 };
 
 /** Conventional exit codes for termination by SIGINT (Ctrl+C) and SIGTERM. */

@@ -53,9 +53,12 @@ export function useCtrlCExit({
         disarm();
         return;
       }
-    } else if (!overlay && promptRef.current?.clear()) {
-      disarm();
-      return;
+    } else if (!overlay) {
+      // Terminals that send legacy \x03 for Ctrl+Shift+C: a selection means "copy".
+      if (promptRef.current?.copySelection() || promptRef.current?.clear()) {
+        disarm();
+        return;
+      }
     }
     if (Date.now() < armedUntilRef.current) {
       disarm();

@@ -71,6 +71,8 @@ export interface PromptInputHandle {
    * nothing, when the input already holds a new draft.
    */
   restore(draft: { text: string; images?: PromptImage[] }): boolean;
+  /** Copy the selected text to the clipboard; returns false when nothing is selected. */
+  copySelection(): boolean;
 }
 
 export interface PromptInputProps {
@@ -298,6 +300,7 @@ export function PromptInput({
         resetInput(draftToState(draft.text, draft.images ?? []));
         return true;
       },
+      copySelection: () => copySelectedTextRef.current(),
     }),
     [],
   );
@@ -444,21 +447,22 @@ export function PromptInput({
     }
   };
 
-  const copySelectedTextRef = useRef<() => void>(() => {});
+  const copySelectedTextRef = useRef<() => boolean>(() => false);
   copySelectedTextRef.current = () => {
     const sel = getSelectionRange(stateRef.current);
     if (!sel) {
-      return;
+      return false;
     }
     const selected = expandChips(stateRef.current.value.slice(sel.start, sel.end));
     if (onCopySelection) {
       onCopySelection(selected);
-      return;
+      return true;
     }
     const write = writeClipboardText ?? defaultWriteClipboardText;
     void write(selected).catch((error: unknown) => {
       onAttachError?.(error instanceof Error ? error.message : String(error));
     });
+    return true;
   };
 
   // Ink drops unrecognized CSI sequences (xterm modifyOtherKeys Ctrl+Enter `\u001b[27;5;13~`
