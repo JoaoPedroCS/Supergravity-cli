@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
@@ -165,7 +165,7 @@ export function SessionSwitcher({
     onCancelSession,
     onCloseSession,
   });
-  const windowStartRef = useRef(0);
+  const [windowStart, setWindowStart] = useState(0);
 
   const hoveredTheme = useMemo(
     () =>
@@ -214,15 +214,17 @@ export function SessionSwitcher({
   const start =
     selectedLine >= 0
       ? adjustScrollWindow(
-          windowStartRef.current,
+          windowStart,
           selectedLine,
           lines.length,
           listBudget,
         )
-      : Math.min(windowStartRef.current, maxStart);
+      : Math.min(windowStart, maxStart);
   useEffect(() => {
-    windowStartRef.current = start;
-  }, [start]);
+    if (windowStart !== start) {
+      setWindowStart(start);
+    }
+  }, [start, windowStart]);
   const visible = lines.slice(start, start + listBudget);
 
   return (

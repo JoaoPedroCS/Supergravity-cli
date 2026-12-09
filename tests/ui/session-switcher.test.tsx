@@ -1,4 +1,5 @@
 import React, { act } from "react";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import type { BadgeSummary } from "../../src/types/acp.js";
@@ -80,6 +81,21 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       cleanup();
     });
+  });
+
+  it("does not read selection or list-window refs during render", () => {
+    const switcher = readFileSync(
+      new URL("../../src/ui/SessionSwitcher.tsx", import.meta.url),
+      "utf8",
+    );
+    const selection = readFileSync(
+      new URL("../../src/ui/app/use-agents-selection.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(switcher).not.toContain("windowStartRef.current");
+    expect(selection).not.toContain("mountedEmptyRef.current");
+    expect(selection).not.toContain("lastIndexRef.current");
   });
 
   it("typing in the Agents draft bar does not re-render AgentsHeader or SessionSwitcher list", async () => {
@@ -518,6 +534,101 @@ describe("SessionSwitcher", () => {
     });
     expect(onNewSession).toHaveBeenCalledTimes(1);
     expect(instance.lastFrame() ?? "").toContain("› + New session");
+  });
+
+  it("keeps an initially empty selection on New session after sessions arrive once the user moved", async () => {
+    const onNewSession = vi.fn();
+    const onSelectSession = vi.fn();
+    const props = {
+      activeSessionId: null,
+      columns: 100,
+      rows: 24,
+      onSubmitPrompt: vi.fn(),
+      onSelectSession,
+      onNewSession,
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, { ...props, badges: [] }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: makeBadges().slice(0, 2),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).not.toHaveBeenCalled();
+  });
+
+  it("preserves the selected row and scroll window when the badge list shrinks and grows", async () => {
+    const badges: BadgeSummary[] = Array.from({ length: 10 }, (_, index) => ({
+      sessionId: `s-${index}`,
+      title: `Session ${index}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    const props = {
+      activeSessionId: "s-0",
+      columns: 100,
+      rows: 14,
+      onSubmitPrompt: vi.fn(),
+      onSelectSession: vi.fn(),
+      onNewSession: vi.fn(),
+      onCancelSession: vi.fn(),
+      onCloseSession: vi.fn(),
+      onClose: vi.fn(),
+    };
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, { ...props, badges }),
+      );
+    });
+    for (let index = 0; index < 9; index++) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("› Session 9");
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, {
+          ...props,
+          badges: badges.slice(0, 5),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("› + New session");
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(SessionSwitcher, { ...props, badges }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[A");
+    });
+    expect(instance.lastFrame() ?? "").toContain("› Session 9");
+    expect((instance.lastFrame() ?? "").split("\n").length).toBeLessThanOrEqual(14);
   });
 
   it("windows 10 sessions at 14 rows keeping selection, footer and height in bounds", async () => {

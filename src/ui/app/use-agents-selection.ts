@@ -53,34 +53,36 @@ export function useAgentsSelection({
     string | null
   >(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastIndexRef = useRef(0);
+  const [lastIndex, setLastIndex] = useState(0);
   const lastHoveredPreviewRef = useRef<SessionPreviewInfo | null>(null);
-  const userMovedRef = useRef(false);
-  const mountedEmptyRef = useRef(
+  const [userMoved, setUserMoved] = useState(false);
+  const [mountedEmpty, setMountedEmpty] = useState(
     groups.length === 0 && initialSelectedKey === undefined,
   );
   const shouldAdvanceToFirstSession =
-    mountedEmptyRef.current &&
+    mountedEmpty &&
     groups.length > 0 &&
     selectedKey === NEW_KEY &&
-    !userMovedRef.current;
+    !userMoved;
   const foundIndex = itemKeys.indexOf(selectedKey);
   const selectedIndex = shouldAdvanceToFirstSession
     ? 0
     : foundIndex >= 0
       ? foundIndex
-      : Math.min(lastIndexRef.current, itemKeys.length - 1);
+      : Math.min(lastIndex, itemKeys.length - 1);
   const resolvedKey = itemKeys[selectedIndex] ?? NEW_KEY;
 
   useEffect(() => {
-    lastIndexRef.current = selectedIndex;
-    if (groups.length > 0) {
-      mountedEmptyRef.current = false;
+    if (lastIndex !== selectedIndex) {
+      setLastIndex(selectedIndex);
+    }
+    if (groups.length > 0 && mountedEmpty) {
+      setMountedEmpty(false);
     }
     if (selectedKey !== resolvedKey) {
       setSelectedKey(resolvedKey);
     }
-  }, [selectedKey, resolvedKey, selectedIndex, groups.length]);
+  }, [selectedKey, resolvedKey, selectedIndex, groups.length, lastIndex, mountedEmpty]);
 
   useEffect(() => {
     onSelectedKeyChange?.(resolvedKey);
@@ -129,11 +131,12 @@ export function useAgentsSelection({
   useInput((input, key) => {
     if (key.upArrow || key.downArrow) {
       clearConfirm();
-      userMovedRef.current = true;
+      setUserMoved(true);
       const delta = key.upArrow ? -1 : 1;
       const next = (selectedIndex + delta + itemKeys.length) % itemKeys.length;
       const nextKey = itemKeys[next] ?? NEW_KEY;
       setSelectedKey(nextKey);
+      setLastIndex(next);
       const nextPreview =
         nextKey === NEW_KEY
           ? fallbackDefaultPreview
