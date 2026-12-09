@@ -1,20 +1,22 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useStdin, type DOMElement } from "ink";
-import {
-  MODEL_BIG_ART,
-  MODEL_BIG_COLS,
-  MODEL_NORMAL_COLS,
-  resolveModelArtKey,
-} from "./model-art.generated.js";
-import { getAbsoluteBoxRect, isClickInsideRect } from "./Mascot.js";
+import { resolveModelSpec } from "../domain/models.js";
 import type { MascotState } from "../types/acp.js";
 import {
   AnimationClock,
   sharedAnimationClock,
   useAnimationTick,
 } from "../ui/animation-clock.js";
+import { getAbsoluteBoxRect, isClickInsideRect } from "../ui/layout-rect.js";
 import { extractSgrMouseClicks, supportsTruecolor } from "../ui/terminal.js";
-import { AGY_DEFAULT_BLUE, useTheme } from "../ui/theme.js";
+import { useTheme } from "../ui/theme.js";
+import {
+  MODEL_BIG_COLS,
+  MODEL_NORMAL_COLS,
+  MODEL_SMALL_COLS,
+  getModelBigArtLines,
+  type ModelArtColorMode,
+} from "./model-art.generated.js";
 
 export type ModelArtSize = "small" | "normal" | "big";
 
@@ -46,138 +48,22 @@ export const MODEL_ART_BIG_MIN_COLS = MODEL_BIG_COLS;
 /** Below this column width, `size="big"` falls back to the plain element symbol. */
 export const MODEL_ART_NORMAL_MIN_COLS = 40;
 
-const MODEL_SMALL_COLS = 4;
-const EFFORT_SUFFIX_RE = /-(?:low|medium|high|xhigh|max)$/i;
-const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/g;
-
-const TILE_SPECS: ReadonlyArray<{
-  match: (base: string) => boolean;
-  spec: ModelTileSpec;
-}> = [
-  {
-    match: (b) => b.includes("orchestrator-neon"),
-    spec: {
-      small: { top: "OR", bottom: "Ne" },
-      normal: { top: "ORCH", symbol: "Ne", name: "Orch·Ne" },
-      symbolOnly: "Ne",
-      accentHex: "#F7BC1B",
-      secondaryHex: "#FF2E4D",
-      bgHex: "#2B200B",
-    },
-  },
-  {
-    match: (b) => b.includes("orchestrator-argon"),
-    spec: {
-      small: { top: "OR", bottom: "Ar" },
-      normal: { top: "ORCH", symbol: "Ar", name: "Orch·Ar" },
-      symbolOnly: "Ar",
-      accentHex: "#F7BC1B",
-      secondaryHex: "#A970FF",
-      bgHex: "#2B200B",
-    },
-  },
-  {
-    match: (b) => b.includes("orchestrator"),
-    spec: {
-      small: { top: "OR", bottom: "C" },
-      normal: { top: "ORCH", symbol: "C", name: "Orch·C" },
-      symbolOnly: "C",
-      accentHex: "#F7BC1B",
-      secondaryHex: "#7A8491",
-      bgHex: "#2B200B",
-    },
-  },
-  {
-    match: (b) => b.includes("gemini-4-neon"),
-    spec: {
-      small: { top: "10", bottom: "Ne" },
-      normal: { top: "10", symbol: "Ne", name: "Neon" },
-      symbolOnly: "Ne",
-      accentHex: "#FF2E4D",
-      bgHex: "#2B0E16",
-    },
-  },
-  {
-    match: (b) => b.includes("gemini-4-carbon"),
-    spec: {
-      small: { top: "6", bottom: "C" },
-      normal: { top: "6", symbol: "C", name: "Carbon" },
-      symbolOnly: "C",
-      accentHex: "#7A8491",
-      bgHex: "#181C22",
-    },
-  },
-  {
-    match: (b) => b.includes("gemini-4-hydrogen"),
-    spec: {
-      small: { top: "1", bottom: "H" },
-      normal: { top: "1", symbol: "H", name: "Hydrogen" },
-      symbolOnly: "H",
-      accentHex: "#EEF3FF",
-      bgHex: "#1B212E",
-    },
-  },
-  {
-    match: (b) => b.includes("gemini-4-argon"),
-    spec: {
-      small: { top: "18", bottom: "Ar" },
-      normal: { top: "18", symbol: "Ar", name: "Argon" },
-      symbolOnly: "Ar",
-      accentHex: "#A970FF",
-      bgHex: "#221636",
-    },
-  },
-  {
-    match: (b) => b.includes("opus"),
-    spec: {
-      small: { top: "5.5", bottom: "Op" },
-      normal: { top: "5.5", symbol: "Op", name: "Opus" },
-      symbolOnly: "Op",
-      accentHex: "#D9622B",
-      bgHex: "#28140B",
-    },
-  },
-  {
-    match: (b) => b.includes("sonnet"),
-    spec: {
-      small: { top: "5.5", bottom: "So" },
-      normal: { top: "5.5", symbol: "So", name: "Sonnet" },
-      symbolOnly: "So",
-      accentHex: "#F59E0B",
-      bgHex: "#281D08",
-    },
-  },
-  {
-    match: (b) => b.includes("haiku"),
-    spec: {
-      small: { top: "5.5", bottom: "Ha" },
-      normal: { top: "5.5", symbol: "Ha", name: "Haiku" },
-      symbolOnly: "Ha",
-      accentHex: "#FDBA74",
-      bgHex: "#281E12",
-    },
-  },
-];
-
-const DEFAULT_TILE_SPEC: ModelTileSpec = {
-  small: { top: "AI", bottom: "Sg" },
-  normal: { top: "AI", symbol: "Sg", name: "Model" },
-  symbolOnly: "Sg",
-  accentHex: AGY_DEFAULT_BLUE,
-  bgHex: "#101D33",
-};
+function tileSpecFromModelSpec(spec: ReturnType<typeof resolveModelSpec>): ModelTileSpec {
+  return {
+    small: { top: spec.tileNumber, bottom: spec.tileSymbol },
+    normal: { top: spec.tileNormalTop, symbol: spec.tileSymbol, name: spec.tileLabel },
+    symbolOnly: spec.tileSymbol,
+    accentHex: spec.accentHex,
+    ...(spec.secondaryHex ? { secondaryHex: spec.secondaryHex } : {}),
+    bgHex: spec.bgHex,
+  };
+}
 
 /**
  * Resolve the periodic-element tile metadata and palette for any model ID.
  */
 export function resolveModelTileSpec(modelId: string): ModelTileSpec {
-  const base = modelId.trim().toLowerCase().replace(EFFORT_SUFFIX_RE, "");
-  for (const rule of TILE_SPECS) {
-    if (rule.match(base)) {
-      return rule.spec;
-    }
-  }
-  return DEFAULT_TILE_SPEC;
+  return tileSpecFromModelSpec(resolveModelSpec(modelId));
 }
 
 function fitTileRow(text: string, width: number, leadingPad = 1): string {
@@ -212,7 +98,7 @@ function resolveEffectiveSize(size: ModelArtSize, columns?: number): ModelArtSiz
  */
 export function ModelArt({
   modelId,
-  effort: _effort,
+  effort,
   state,
   size,
   columns,
@@ -269,7 +155,9 @@ export function ModelArt({
     };
   }, [mouseEnabled, stdin, clock, colorDisabled]);
 
-  const spec = resolveModelTileSpec(modelId);
+  const modelSpec = useMemo(() => resolveModelSpec(modelId), [modelId]);
+  const spec = useMemo(() => tileSpecFromModelSpec(modelSpec), [modelSpec]);
+  const truecolorSupported = useMemo(() => supportsTruecolor(), []);
   const effectiveSize = resolveEffectiveSize(size, columns);
 
   const fgColor = colorDisabled
@@ -333,15 +221,15 @@ export function ModelArt({
     );
   }
 
-  const artKey = resolveModelArtKey(modelId);
-  const bigEntry = MODEL_BIG_ART[artKey] ?? MODEL_BIG_ART.default;
-  const spriteMode = supportsTruecolor() ? "truecolor" : "ansi256";
-  const rawFrame = shouldAnimate
-    ? (bigEntry.pulse[spriteMode][tick % bigEntry.pulse[spriteMode].length] ??
-        bigEntry.static[spriteMode])
-    : bigEntry.static[spriteMode];
-  const frameText = colorDisabled ? rawFrame.replace(ANSI_ESCAPE_RE, "") : rawFrame;
-  const lines = frameText.split("\n");
+  const bigMode: ModelArtColorMode = colorDisabled
+    ? "none"
+    : truecolorSupported
+      ? "truecolor"
+      : "ansi256";
+  const isHighEffort =
+    effort === "high" || effort === "xhigh" || effort === "max";
+  const frameIndex = shouldAnimate ? (isHighEffort ? tick % 4 : tick % 2) : 0;
+  const lines = getModelBigArtLines(modelSpec.artKey, bigMode, frameIndex);
 
   return (
     <Box ref={boxRef} flexDirection="column" flexShrink={0}>

@@ -1,10 +1,10 @@
 import React, { createContext, useContext, useMemo } from "react";
-import { baseModelId, isOrchestratorModel } from "../domain/models.js";
+import { AGY_DEFAULT_BLUE, resolveModelSpec } from "../domain/models.js";
 import { supportsTruecolor } from "./terminal.js";
 
 export type ColorMode = "none" | "ansi16" | "truecolor";
 
-export const AGY_DEFAULT_BLUE = "#4285F4";
+export { AGY_DEFAULT_BLUE };
 
 export interface ModelTheme {
   modelId: string;
@@ -25,53 +25,6 @@ export interface ModelPaletteEntry {
 
 const HEX_COLOR_RE = /^#([0-9a-f]{6})$/i;
 
-const MODEL_PALETTE_RULES: ReadonlyArray<{
-  match: (base: string) => boolean;
-  entry: ModelPaletteEntry;
-}> = [
-  {
-    match: (base) => isOrchestratorModel(base),
-    entry: { hex: "#F7BC1B", ansi16: "yellow" },
-  },
-  {
-    match: (base) => base.includes("gemini-4-neon"),
-    entry: { hex: "#FF2E4D", ansi16: "redBright" },
-  },
-  {
-    match: (base) => base.includes("gemini-4-hydrogen"),
-    entry: { hex: "#EEF3FF", ansi16: "whiteBright" },
-  },
-  {
-    match: (base) => base.includes("gemini-4-argon"),
-    entry: { hex: "#A970FF", ansi16: "magentaBright" },
-  },
-  {
-    match: (base) => base.includes("gemini-4-carbon"),
-    entry: { hex: "#7A8491", ansi16: "gray" },
-  },
-  {
-    match: (base) => /opus/i.test(base),
-    entry: { hex: "#D9622B", ansi16: "red" },
-  },
-  {
-    match: (base) => /fable/i.test(base),
-    entry: { hex: "#E8735A", ansi16: "redBright" },
-  },
-  {
-    match: (base) => /sonnet/i.test(base),
-    entry: { hex: "#F59E0B", ansi16: "yellow" },
-  },
-  {
-    match: (base) => /haiku/i.test(base),
-    entry: { hex: "#FDBA74", ansi16: "yellowBright" },
-  },
-];
-
-const DEFAULT_PALETTE_ENTRY: ModelPaletteEntry = {
-  hex: AGY_DEFAULT_BLUE,
-  ansi16: "blueBright",
-};
-
 /**
  * Determine the active terminal color capability, honoring `NO_COLOR` and `TERM=dumb`.
  */
@@ -91,13 +44,8 @@ export function resolveColorMode(
  * Look up the base hex and ANSI16 fallback color for a model ID.
  */
 export function getModelPaletteEntry(modelId: string): ModelPaletteEntry {
-  const base = baseModelId(modelId);
-  for (const rule of MODEL_PALETTE_RULES) {
-    if (rule.match(base)) {
-      return rule.entry;
-    }
-  }
-  return DEFAULT_PALETTE_ENTRY;
+  const spec = resolveModelSpec(modelId);
+  return { hex: spec.accentHex, ansi16: spec.ansi16 };
 }
 
 function hexToHsl(hex: string): [number, number, number] | null {

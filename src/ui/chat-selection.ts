@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DOMElement } from "ink";
-import { getAbsoluteBoxRect } from "../mascot/Mascot.js";
+import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { extractSgrMousePointerEvents } from "./terminal.js";
 
 export interface SelectionPoint {

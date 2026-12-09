@@ -26,7 +26,7 @@ import {
   writeClipboardText as defaultWriteClipboardText,
   type ClipboardContent,
 } from "../input/clipboard.js";
-import { MASCOT_MIN_COLUMNS } from "../mascot/Mascot.js";
+import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import type { CopyTarget } from "./copy-targets.js";

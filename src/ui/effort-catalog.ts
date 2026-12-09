@@ -1,12 +1,16 @@
 import {
-  baseModelId,
   isClaudeModel,
   isOrchestratorModel,
   isValidEffortLevel,
+  resolveModelSpec,
   type EffortLevel,
+  type OrchestratorPresetSpec,
+  type OrchestratorRoleSpec,
 } from "../domain/models.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
 import { resolveModelTheme } from "./theme.js";
+
+export type { OrchestratorRoleSpec };
 
 const EFFORT_LABELS: Record<EffortLevel, string> = {
   low: "low",
@@ -32,76 +36,9 @@ const CLAUDE_DESCRIPTIONS: Record<EffortLevel, string> = {
   max: "Hardest problems; diminishing returns and prone to overthinking",
 };
 
-/** Concise official model use-cases from Antigravity and Claude docs only. */
-const OFFICIAL_MODEL_USE_CASES: Readonly<Record<string, string>> = {
-  "gemini-4-neon": "Balanced depth and speed for everyday coding workflows",
-  "gemini-4-carbon": "Deep reasoning for complex architecture and long-horizon tasks",
-  "gemini-4-hydrogen": "Fast, lightweight everyday execution and quick edits",
-  "gemini-pro-orchestrator-neon": "Planner (Neon) + Executor (Hydrogen) multi-step routing",
-  "gemini-pro-orchestrator": "Planner (Carbon) + Executor (Hydrogen) multi-step routing",
-  "gemini-pro-orchestrator-argon": "Planner (Argon) + Executor (Hydrogen) multi-step routing",
-  "claude-opus-5-5": "Long-running agentic coding and knowledge work",
-  "claude-sonnet-5-5": "Best combination of speed and intelligence for everyday tasks",
-  "claude-haiku-5-5": "Fastest model for high-volume, latency-sensitive tasks",
-  "claude-fable-5-2": "Demanding reasoning and long-horizon agentic work",
-};
-
-export interface OrchestratorRoleSpec {
-  modelName: string;
+export interface OrchestratorPresetInfo extends OrchestratorPresetSpec {
   modelId: string;
-  effort: EffortLevel | "preset";
 }
-
-export interface OrchestratorPresetInfo {
-  modelId: string;
-  shortName: string;
-  planner: OrchestratorRoleSpec;
-  executor: OrchestratorRoleSpec;
-}
-
-const KNOWN_ORCHESTRATOR_PRESETS: Readonly<
-  Record<string, Omit<OrchestratorPresetInfo, "modelId">>
-> = {
-  "gemini-pro-orchestrator": {
-    shortName: "Carbon",
-    planner: {
-      modelName: "Gemini 4 Carbon",
-      modelId: "gemini-4-carbon",
-      effort: "high",
-    },
-    executor: {
-      modelName: "Gemini 4 Hydrogen",
-      modelId: "gemini-4-hydrogen",
-      effort: "high",
-    },
-  },
-  "gemini-pro-orchestrator-neon": {
-    shortName: "Neon",
-    planner: {
-      modelName: "Gemini 4 Neon",
-      modelId: "gemini-4-neon",
-      effort: "preset",
-    },
-    executor: {
-      modelName: "Gemini 4 Hydrogen",
-      modelId: "gemini-4-hydrogen",
-      effort: "preset",
-    },
-  },
-  "gemini-pro-orchestrator-argon": {
-    shortName: "Argon",
-    planner: {
-      modelName: "Gemini 4 Argon",
-      modelId: "gemini-4-argon",
-      effort: "preset",
-    },
-    executor: {
-      modelName: "Gemini 4 Hydrogen",
-      modelId: "gemini-4-hydrogen",
-      effort: "preset",
-    },
-  },
-};
 
 function resolveUnknownOrchestratorShortName(
   modelId: string,
@@ -128,8 +65,7 @@ export function getOrchestratorPresetInfo(
   fallbackName?: string,
 ): OrchestratorPresetInfo {
   const trimmedId = modelId.trim();
-  const normalizedId = trimmedId.toLowerCase();
-  const known = KNOWN_ORCHESTRATOR_PRESETS[normalizedId];
+  const known = resolveModelSpec(modelId).orchestratorPreset;
   if (known) {
     return {
       modelId: trimmedId || modelId,
@@ -159,16 +95,11 @@ export function getOrchestratorPresetInfo(
  * effort is fixed by the model (e.g. Orchestrator) or unverified.
  */
 export function getDefaultEffortForModel(modelId: string): EffortLevel | null {
-  if (isOrchestratorModel(modelId)) {
-    return null;
+  const spec = resolveModelSpec(modelId);
+  if (spec.defaultEffort !== null) {
+    return spec.defaultEffort;
   }
-  if (isClaudeModel(modelId)) {
-    return /opus[-.]?5[-.]?5|haiku[-.]?5[-.]?5/i.test(modelId) ? "medium" : "high";
-  }
-  if (/gemini-4-neon/i.test(modelId)) {
-    return "medium";
-  }
-  return null;
+  return isClaudeModel(modelId) && !isOrchestratorModel(modelId) ? "high" : null;
 }
 
 /** Return the display label, official sourced description, and default marker for a level. */
@@ -201,8 +132,7 @@ export function getEffortLevelColor(level: string, modelId: string): string | un
 
 /** Return the concise official use-case for a known model, or `null` when unpublished. */
 export function getModelUseCase(modelId: string): string | null {
-  const baseId = baseModelId(modelId);
-  return OFFICIAL_MODEL_USE_CASES[baseId] ?? null;
+  return resolveModelSpec(modelId).useCase;
 }
 
 /**

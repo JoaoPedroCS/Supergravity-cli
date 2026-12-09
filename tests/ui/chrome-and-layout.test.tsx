@@ -1,10 +1,13 @@
 import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
+import fs from "node:fs";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import stringWidth from "string-width";
 import React from "react";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
+import { resolveModelSpec } from "../../src/domain/models.js";
 import { type QuotaManager, type QuotaViewState, type QuotaBucket } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
@@ -34,6 +37,7 @@ import {
   MODEL_NORMAL_ROWS,
   MODEL_SMALL_COLS,
   MODEL_SMALL_ROWS,
+  getModelBigArtLines,
   resolveModelArtKey,
   type ModelArtKey,
 } from "../../src/mascot/model-art.generated.js";
@@ -2340,4 +2344,22 @@ describe("formatModeDisplay and <Footer />", () => {
       expect(frame).not.toContain(oldText);
     }
   });
+});
+
+test("resolveModelSpec resolves fable, haiku, and gemini-4-argon consistently with zero catalog drift", () => {
+  for (const id of ["claude-fable", "claude-haiku-4-5", "gemini-4-argon-high"]) {
+    const spec = resolveModelSpec(id);
+    expect(spec.family).not.toBe("unknown");
+    expect(spec.accentHex).toMatch(/^#/);
+    expect(spec.tileSymbol.length).toBeGreaterThan(0);
+  }
+});
+
+test("model-art.generated.ts stays compact (<30 KB), sprites.generated.ts is deleted, and big art lines are memoized", () => {
+  expect(fs.statSync(path.resolve("src/mascot/model-art.generated.ts")).size).toBeLessThan(30_000);
+  expect(fs.existsSync(path.resolve("src/mascot/sprites.generated.ts"))).toBe(false);
+  const linesA = getModelBigArtLines("neon", "truecolor", 0);
+  const linesB = getModelBigArtLines("neon", "truecolor", 0);
+  expect(linesA).toBe(linesB);
+  expect(linesA.length).toBe(MODEL_BIG_ROWS);
 });

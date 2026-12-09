@@ -1,15 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PNG } from "pngjs";
-
-/**
- * Generate `src/mascot/sprites.generated.ts` from the native-resolution genie sprites.
- *
- * Both PNGs are used as is (no resizing): every vertical pair of pixels becomes one
- * terminal cell drawn with a half block, foreground = top pixel and background =
- * bottom pixel. Transparent pixels show the terminal's own background.
- */
+import type { ModelArtKey } from "../src/domain/models.js";
 
 interface Rgb {
   r: number;
@@ -21,16 +13,11 @@ type Pixel = Rgb | null;
 type PixelGrid = Pixel[][];
 type ColorMode = "truecolor" | "ansi256";
 
-const ALPHA_THRESHOLD = 128;
-
 const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, "..");
-const FULL_PNG_PATH = path.join(ROOT_DIR, "Mascot-look", "genie_34x48.png");
-const SMALL_PNG_PATH = path.join(ROOT_DIR, "Mascot-look", "genie_18x26.png");
-const OUTPUT_TS_PATH = path.join(ROOT_DIR, "src", "mascot", "sprites.generated.ts");
 const MODEL_ART_TS_PATH = path.join(ROOT_DIR, "src", "mascot", "model-art.generated.ts");
 
 const RESET = "\x1b[0m";
@@ -70,23 +57,6 @@ function rgbToAnsi256({ r, g, b }: Rgb): number {
   return bestIdx;
 }
 
-function readPixelGrid(png: PNG): PixelGrid {
-  const grid: PixelGrid = [];
-  for (let y = 0; y < png.height; y++) {
-    const row: Pixel[] = [];
-    for (let x = 0; x < png.width; x++) {
-      const idx = (y * png.width + x) * 4;
-      row.push(
-        png.data[idx + 3]! >= ALPHA_THRESHOLD
-          ? { r: png.data[idx]!, g: png.data[idx + 1]!, b: png.data[idx + 2]! }
-          : null,
-      );
-    }
-    grid.push(row);
-  }
-  return grid;
-}
-
 function sgr(mode: ColorMode, layer: "fg" | "bg", px: Rgb): string {
   const base = layer === "fg" ? 38 : 48;
   return mode === "truecolor"
@@ -95,9 +65,7 @@ function sgr(mode: ColorMode, layer: "fg" | "bg", px: Rgb): string {
 }
 
 /**
- * Render pixel rows as half-block cells: `▀` with fg = top and bg = bottom; a
- * transparent bottom leaves the terminal background, and a transparent top uses `▄`
- * (fg = bottom) so the top half stays the terminal background.
+ * Render pixel rows as half-block cells (retained for preview tooling).
  */
 export function renderHalfBlocks(grid: PixelGrid, mode: ColorMode): string {
   const lines: string[] = [];
@@ -141,169 +109,10 @@ export function renderHalfBlocks(grid: PixelGrid, mode: ColorMode): string {
   return lines.join("\n");
 }
 
-function isGenieGasPixel(px: Pixel): px is Rgb {
-  return px !== null && px.b > px.r + 20 && px.b >= px.g;
-}
-
-/**
- * Create a flowing-gas animation frame by horizontally rippling blue genie-gas
- * pixels in the lower swirl & wisps while keeping face, eyes, sparkles, and
- * golden lamp pixels crisp and unshifted. Phase 0 returns the original grid.
- */
-function createFlowingGasFrame(grid: PixelGrid, phase: number): PixelGrid {
-  if (phase === 0) {
-    return grid;
-  }
-
-  const height = grid.length;
-  const width = grid[0]?.length ?? 0;
-  const startY = Math.floor(height * 0.37);
-  const endY = Math.floor(height * 0.78);
-  const next: PixelGrid = grid.map((row) => [...row]);
-
-  for (let y = startY; y <= endY && y < height; y++) {
-    const srcRow = grid[y]!;
-    const dstRow = next[y]!;
-    const dx = Math.round(
-      Math.sin((y - startY) * 0.65 + (phase * Math.PI) / 2),
-    );
-    if (dx === 0) {
-      continue;
-    }
-
-    // Clear original gas positions in this row before writing shifted positions.
-    for (let x = 0; x < width; x++) {
-      if (isGenieGasPixel(srcRow[x] ?? null)) {
-        dstRow[x] = null;
-      }
-    }
-
-    for (let x = 0; x < width; x++) {
-      const px = srcRow[x] ?? null;
-      if (!isGenieGasPixel(px)) {
-        continue;
-      }
-      const targetX = x + dx;
-      if (targetX < 0 || targetX >= width) {
-        continue;
-      }
-      // Never overwrite non-gas pixels (e.g. gold sparkles or lamp).
-      if (dstRow[targetX] === null) {
-        dstRow[targetX] = px;
-      } else if (dstRow[x] === null) {
-        dstRow[x] = px;
-      }
-    }
-  }
-
-  return next;
-}
-
-const ACTIVE_FRAME_COUNT = 4;
-
-function loadHalfBlockFrames(pngPath: string): {
-  cols: number;
-  rows: number;
-  staticFrames: { truecolor: string[]; ansi256: string[] };
-  activeFrames: { truecolor: string[]; ansi256: string[] };
-} {
-  const png = PNG.sync.read(fs.readFileSync(pngPath));
-  const grid = readPixelGrid(png);
-  const frame0Truecolor = renderHalfBlocks(grid, "truecolor");
-  const frame0Ansi256 = renderHalfBlocks(grid, "ansi256");
-
-  const activeTruecolor = [frame0Truecolor];
-  const activeAnsi256 = [frame0Ansi256];
-  for (let phase = 1; phase < ACTIVE_FRAME_COUNT; phase++) {
-    const shifted = createFlowingGasFrame(grid, phase);
-    activeTruecolor.push(renderHalfBlocks(shifted, "truecolor"));
-    activeAnsi256.push(renderHalfBlocks(shifted, "ansi256"));
-  }
-
-  return {
-    cols: png.width,
-    rows: Math.ceil(png.height / 2),
-    staticFrames: {
-      truecolor: [frame0Truecolor],
-      ansi256: [frame0Ansi256],
-    },
-    activeFrames: {
-      truecolor: activeTruecolor,
-      ansi256: activeAnsi256,
-    },
-  };
-}
-
-function generateSpritesFile(): void {
-  const full = loadHalfBlockFrames(FULL_PNG_PATH);
-  const small = loadHalfBlockFrames(SMALL_PNG_PATH);
-
-  const fileContents = [
-    "// This file is auto-generated by scripts/generate-mascot.ts from Mascot-look/genie_34x48.png and Mascot-look/genie_18x26.png.",
-    "// Run `npm run generate:mascot` to regenerate.",
-    'import type { MascotState } from "../types/acp.js";',
-    "",
-    "export interface MascotSpriteFrames {",
-    "  truecolor: string[];",
-    "  ansi256: string[];",
-    "}",
-    "",
-    "export interface MascotStateSprites {",
-    "  /** Whole 34x24 sprite, used on the welcome screen. */",
-    "  full: MascotSpriteFrames;",
-    "  /** Small 18x13 genie with lamp, used in the header. */",
-    "  small: MascotSpriteFrames;",
-    "}",
-    "",
-    `export const MASCOT_WIDTH = ${full.cols};`,
-    `export const MASCOT_FULL_ROWS = ${full.rows};`,
-    `export const MASCOT_SMALL_COLS = ${small.cols};`,
-    `export const MASCOT_SMALL_ROWS = ${small.rows};`,
-    "",
-    `const FULL_STATIC: MascotSpriteFrames = ${JSON.stringify(full.staticFrames, null, 2)};`,
-    "",
-    `const SMALL_STATIC: MascotSpriteFrames = ${JSON.stringify(small.staticFrames, null, 2)};`,
-    "",
-    `const FULL_ACTIVE: MascotSpriteFrames = ${JSON.stringify(full.activeFrames, null, 2)};`,
-    "",
-    `const SMALL_ACTIVE: MascotSpriteFrames = ${JSON.stringify(small.activeFrames, null, 2)};`,
-    "",
-    "const STATIC_FRAMES: MascotStateSprites = { full: FULL_STATIC, small: SMALL_STATIC };",
-    "",
-    "export const MASCOT_ACTIVE_FRAMES: MascotStateSprites = { full: FULL_ACTIVE, small: SMALL_ACTIVE };",
-    "",
-    "export const MASCOT_SPRITES: Record<MascotState, MascotStateSprites> = {",
-    "  idle: STATIC_FRAMES,",
-    "  thinking: MASCOT_ACTIVE_FRAMES,",
-    "  working: MASCOT_ACTIVE_FRAMES,",
-    "  waiting_approval: STATIC_FRAMES,",
-    "  waiting_input: STATIC_FRAMES,",
-    "  done: STATIC_FRAMES,",
-    "  error: STATIC_FRAMES,",
-    "};",
-    "",
-  ].join("\n");
-
-  fs.mkdirSync(path.dirname(OUTPUT_TS_PATH), { recursive: true });
-  fs.writeFileSync(OUTPUT_TS_PATH, fileContents, "utf8");
-}
-
-// ---- 64x18 model art renderer (emits src/mascot/model-art.generated.ts) ----
+// ---- 64x18 model art renderer (emits compact palette-RLE src/mascot/model-art.generated.ts) ----
 
 const MODEL_BIG_WIDTH = 64;
 const MODEL_BIG_HEIGHT = 18;
-const PULSE_SCALES = [1.0, 1.14, 1.28, 1.14] as const;
-
-type ModelArtKey =
-  | "neon"
-  | "carbon"
-  | "hydrogen"
-  | "orch-neon"
-  | "orch-carbon"
-  | "orch-argon"
-  | "opus"
-  | "sonnet"
-  | "default";
 
 function hexToRgb(hex: string): Rgb {
   const clean = hex.replace("#", "");
@@ -322,21 +131,6 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
     g: Math.round(a.g + (b.g - a.g) * clamped),
     b: Math.round(a.b + (b.b - a.b) * clamped),
   };
-}
-
-function scaleGridBrightness(grid: PixelGrid, scale: number): PixelGrid {
-  if (scale === 1) return grid;
-  return grid.map((row) =>
-    row.map((px) =>
-      px
-        ? {
-            r: Math.min(255, Math.max(0, Math.round(px.r * scale))),
-            g: Math.min(255, Math.max(0, Math.round(px.g * scale))),
-            b: Math.min(255, Math.max(0, Math.round(px.b * scale))),
-          }
-        : null,
-    ),
-  );
 }
 
 class PixelCanvas {
@@ -843,92 +637,285 @@ const MODEL_BIG_DRAWERS: Record<ModelArtKey, (canvas: PixelCanvas) => void> = {
   default: drawDefaultLogo,
 };
 
-function renderModelBigSprites(drawBig: (canvas: PixelCanvas) => void): {
-  static: { truecolor: string; ansi256: string };
-  pulse: { truecolor: string[]; ansi256: string[] };
+function encodePaletteRle(grid: PixelGrid): {
+  p: Array<[number, number, number]>;
+  g: string;
 } {
-  const canvas = new PixelCanvas(MODEL_BIG_WIDTH, MODEL_BIG_HEIGHT);
-  drawBig(canvas);
-  const staticTruecolor = renderHalfBlocks(canvas.grid, "truecolor");
-  const staticAnsi256 = renderHalfBlocks(canvas.grid, "ansi256");
+  const p: Array<[number, number, number]> = [];
+  const palMap = new Map<string, number>();
+  const flat: number[] = [];
 
-  const pulseTruecolor: string[] = [];
-  const pulseAnsi256: string[] = [];
-  for (const scale of PULSE_SCALES) {
-    const scaled = scaleGridBrightness(canvas.grid, scale);
-    pulseTruecolor.push(
-      scale === 1 ? staticTruecolor : renderHalfBlocks(scaled, "truecolor"),
-    );
-    pulseAnsi256.push(
-      scale === 1 ? staticAnsi256 : renderHalfBlocks(scaled, "ansi256"),
-    );
+  for (const row of grid) {
+    for (const px of row) {
+      if (!px) {
+        flat.push(0);
+        continue;
+      }
+      const key = `${px.r},${px.g},${px.b}`;
+      let idx = palMap.get(key);
+      if (idx === undefined) {
+        p.push([px.r, px.g, px.b]);
+        idx = p.length;
+        if (idx > 26) {
+          throw new Error(`Palette exceeded 26 colors (${idx})`);
+        }
+        palMap.set(key, idx);
+      }
+      flat.push(idx);
+    }
   }
 
-  return {
-    static: { truecolor: staticTruecolor, ansi256: staticAnsi256 },
-    pulse: { truecolor: pulseTruecolor, ansi256: pulseAnsi256 },
-  };
+  let g = "";
+  let i = 0;
+  while (i < flat.length) {
+    const val = flat[i]!;
+    let run = 1;
+    while (i + run < flat.length && flat[i + run] === val) {
+      run++;
+    }
+    const sym = val === 0 ? "_" : String.fromCharCode(96 + val);
+    g += run > 1 ? `${run}${sym}` : sym;
+    i += run;
+  }
+
+  return { p, g };
 }
 
 function generateModelArtFile(): void {
-  const entries = Object.fromEntries(
-    (Object.keys(MODEL_BIG_DRAWERS) as ModelArtKey[]).map((key) => [
-      key,
-      renderModelBigSprites(MODEL_BIG_DRAWERS[key]),
-    ]),
-  );
+  const encoded: Record<string, { p: Array<[number, number, number]>; g: string }> = {};
+  for (const key of Object.keys(MODEL_BIG_DRAWERS) as ModelArtKey[]) {
+    const canvas = new PixelCanvas(MODEL_BIG_WIDTH, MODEL_BIG_HEIGHT);
+    MODEL_BIG_DRAWERS[key](canvas);
+    encoded[key] = encodePaletteRle(canvas.grid);
+  }
 
-  const fileContents = [
-    "// This file is auto-generated by scripts/generate-mascot.ts.",
-    "// Run `npm run generate:mascot` to regenerate.",
-    "",
-    'export type ModelArtKey =',
-    '  | "neon"',
-    '  | "carbon"',
-    '  | "hydrogen"',
-    '  | "orch-neon"',
-    '  | "orch-carbon"',
-    '  | "orch-argon"',
-    '  | "opus"',
-    '  | "sonnet"',
-    '  | "default";',
-    "",
-    `export const MODEL_BIG_COLS = ${MODEL_BIG_WIDTH};`,
-    `export const MODEL_BIG_ROWS = ${MODEL_BIG_HEIGHT / 2};`,
-    "export const MODEL_NORMAL_COLS = 8;",
-    "export const MODEL_NORMAL_ROWS = 3;",
-    "export const MODEL_SMALL_COLS = 4;",
-    "export const MODEL_SMALL_ROWS = 2;",
-    "",
-    "export interface ModelBigSprites {",
-    "  static: { truecolor: string; ansi256: string };",
-    "  pulse: { truecolor: string[]; ansi256: string[] };",
-    "}",
-    "",
-    `export const MODEL_BIG_ART: Record<ModelArtKey, ModelBigSprites> = ${JSON.stringify(entries, null, 2)};`,
-    "",
-    "const EFFORT_SUFFIX_RE = /-(?:low|medium|high|xhigh|max)$/i;",
-    "",
-    "export function resolveModelArtKey(modelId: string): ModelArtKey {",
-    "  const base = modelId.trim().toLowerCase().replace(EFFORT_SUFFIX_RE, \"\");",
-    '  if (base.includes("orchestrator-neon")) return "orch-neon";',
-    '  if (base.includes("orchestrator-argon")) return "orch-argon";',
-    '  if (base.includes("orchestrator")) return "orch-carbon";',
-    '  if (base.includes("gemini-4-neon")) return "neon";',
-    '  if (base.includes("gemini-4-carbon")) return "carbon";',
-    '  if (base.includes("gemini-4-hydrogen")) return "hydrogen";',
-    '  if (base.includes("opus")) return "opus";',
-    '  if (base.includes("sonnet")) return "sonnet";',
-    '  return "default";',
-    "}",
-    "",
-  ].join("\n");
+  const fileContents = `// This file is auto-generated by scripts/generate-mascot.ts.
+// Run \`npm run generate:mascot\` to regenerate.
+import { resolveModelSpec, type ModelArtKey } from "../domain/models.js";
+
+export type { ModelArtKey };
+
+export const MODEL_BIG_COLS = ${MODEL_BIG_WIDTH};
+export const MODEL_BIG_ROWS = ${MODEL_BIG_HEIGHT / 2};
+export const MODEL_NORMAL_COLS = 8;
+export const MODEL_NORMAL_ROWS = 3;
+export const MODEL_SMALL_COLS = 4;
+export const MODEL_SMALL_ROWS = 2;
+
+export type ModelArtColorMode = "truecolor" | "ansi256" | "none";
+
+export interface ModelBigSprites {
+  static: { truecolor: string; ansi256: string };
+  pulse: { truecolor: string[]; ansi256: string[] };
+}
+
+type RgbTuple = readonly [number, number, number];
+interface CompactArtEntry {
+  readonly p: readonly RgbTuple[];
+  readonly g: string;
+}
+
+const DATA: Record<ModelArtKey, CompactArtEntry> = ${JSON.stringify(encoded)};
+
+const PULSE_SCALES = [1, 1.14, 1.28] as const;
+const CUBE = [0, 95, 135, 175, 215, 255] as const;
+const GRID_CACHE = new Map<ModelArtKey, Uint8Array>();
+const LINE_CACHE = new Map<string, readonly string[]>();
+
+function rgbToAnsi256(r: number, g: number, b: number): number {
+  let bestIdx = 16;
+  let bestDist = Infinity;
+  for (let ri = 0; ri < 6; ri++) {
+    for (let gi = 0; gi < 6; gi++) {
+      for (let bi = 0; bi < 6; bi++) {
+        const dr = r - CUBE[ri]!;
+        const dg = g - CUBE[gi]!;
+        const db = b - CUBE[bi]!;
+        const dist = dr * dr + dg * dg + db * db;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = 16 + 36 * ri + 6 * gi + bi;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    const gray = 8 + i * 10;
+    const dist = (r - gray) ** 2 + (g - gray) ** 2 + (b - gray) ** 2;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = 232 + i;
+    }
+  }
+  return bestIdx;
+}
+
+function decodeGrid(key: ModelArtKey): Uint8Array {
+  let grid = GRID_CACHE.get(key);
+  if (grid) return grid;
+  grid = new Uint8Array(MODEL_BIG_COLS * ${MODEL_BIG_HEIGHT});
+  const rle = DATA[key].g;
+  let pos = 0;
+  let count = 0;
+  for (let i = 0; i < rle.length; i++) {
+    const ch = rle.charCodeAt(i);
+    if (ch >= 48 && ch <= 57) {
+      count = count * 10 + (ch - 48);
+    } else {
+      const n = count || 1;
+      count = 0;
+      const val = ch === 95 ? 0 : ch - 96;
+      grid.fill(val, pos, pos + n);
+      pos += n;
+    }
+  }
+  GRID_CACHE.set(key, grid);
+  return grid;
+}
+
+function renderBigLines(key: ModelArtKey, mode: ModelArtColorMode, scaleIdx: number): readonly string[] {
+  const grid = decodeGrid(key);
+  const scale = PULSE_SCALES[scaleIdx] ?? 1;
+  const pal = DATA[key].p;
+  const colorKeys = new Array<string>(pal.length + 1);
+  colorKeys[0] = "";
+  for (let i = 0; i < pal.length; i++) {
+    const [r0, g0, b0] = pal[i]!;
+    const r = scale === 1 ? r0 : Math.min(255, Math.round(r0 * scale));
+    const g = scale === 1 ? g0 : Math.min(255, Math.round(g0 * scale));
+    const b = scale === 1 ? b0 : Math.min(255, Math.round(b0 * scale));
+    colorKeys[i + 1] = mode === "ansi256" ? \`5;\${rgbToAnsi256(r, g, b)}\` : \`2;\${r};\${g};\${b}\`;
+  }
+
+  const lines: string[] = [];
+  for (let row = 0; row < MODEL_BIG_ROWS; row++) {
+    const topOff = row * 2 * MODEL_BIG_COLS;
+    const botOff = topOff + MODEL_BIG_COLS;
+    let line = "";
+    let curFg = "";
+    let curBg = "";
+
+    const resetBg = () => {
+      if (curBg) {
+        line += "\\x1b[0m";
+        curFg = "";
+        curBg = "";
+      }
+    };
+    const emitFg = (fk: string) => {
+      if (curFg !== fk) {
+        line += \`\\x1b[38;\${fk}m\`;
+        curFg = fk;
+      }
+    };
+
+    for (let x = 0; x < MODEL_BIG_COLS; x++) {
+      const t = grid[topOff + x]!;
+      const b = grid[botOff + x]!;
+      if (mode === "none") {
+        line += t && b ? (t === b ? "█" : "▀") : t ? "▀" : b ? "▄" : " ";
+        continue;
+      }
+      if (!t && !b) {
+        resetBg();
+        line += " ";
+        continue;
+      }
+      const fk = colorKeys[t]!;
+      const bk = colorKeys[b]!;
+      if (t && b && fk === bk) {
+        resetBg();
+        emitFg(fk);
+        line += "█";
+      } else if (t && !b) {
+        resetBg();
+        emitFg(fk);
+        line += "▀";
+      } else if (!t && b) {
+        resetBg();
+        emitFg(bk);
+        line += "▄";
+      } else {
+        emitFg(fk);
+        if (curBg !== bk) {
+          line += \`\\x1b[48;\${bk}m\`;
+          curBg = bk;
+        }
+        line += "▀";
+      }
+    }
+    if (curFg || curBg) {
+      line += "\\x1b[0m";
+    }
+    lines.push(line);
+  }
+  return Object.freeze(lines);
+}
+
+/**
+ * Return cached 9-row Big art lines for \`key\`, \`colorMode\`, and \`frameIndex\` (0..3).
+ */
+export function getModelBigArtLines(
+  key: ModelArtKey,
+  colorMode: ModelArtColorMode,
+  frameIndex: number,
+): readonly string[] {
+  const safeKey = key in DATA ? key : "default";
+  const norm = ((frameIndex % 4) + 4) % 4;
+  const scaleIdx = colorMode === "none" ? 0 : norm === 3 ? 1 : norm;
+  const cacheKey = \`\${safeKey}:\${colorMode}:\${scaleIdx}\`;
+  let lines = LINE_CACHE.get(cacheKey);
+  if (!lines) {
+    lines = renderBigLines(safeKey, colorMode, scaleIdx);
+    LINE_CACHE.set(cacheKey, lines);
+  }
+  return lines;
+}
+
+function makeLazySprites(key: ModelArtKey): ModelBigSprites {
+  const joinFrame = (mode: "truecolor" | "ansi256", frame: number): string =>
+    getModelBigArtLines(key, mode, frame).join("\\n");
+  return {
+    static: {
+      get truecolor() {
+        return joinFrame("truecolor", 0);
+      },
+      get ansi256() {
+        return joinFrame("ansi256", 0);
+      },
+    },
+    pulse: {
+      get truecolor() {
+        return [0, 1, 2, 3].map((f) => joinFrame("truecolor", f));
+      },
+      get ansi256() {
+        return [0, 1, 2, 3].map((f) => joinFrame("ansi256", f));
+      },
+    },
+  };
+}
+
+export const MODEL_BIG_ART: Record<ModelArtKey, ModelBigSprites> = {
+  neon: makeLazySprites("neon"),
+  carbon: makeLazySprites("carbon"),
+  hydrogen: makeLazySprites("hydrogen"),
+  "orch-neon": makeLazySprites("orch-neon"),
+  "orch-carbon": makeLazySprites("orch-carbon"),
+  "orch-argon": makeLazySprites("orch-argon"),
+  opus: makeLazySprites("opus"),
+  sonnet: makeLazySprites("sonnet"),
+  default: makeLazySprites("default"),
+};
+
+export function resolveModelArtKey(modelId: string): ModelArtKey {
+  return resolveModelSpec(modelId).artKey;
+}
+`;
 
   fs.mkdirSync(path.dirname(MODEL_ART_TS_PATH), { recursive: true });
   fs.writeFileSync(MODEL_ART_TS_PATH, fileContents, "utf8");
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)) {
-  generateSpritesFile();
   generateModelArtFile();
 }

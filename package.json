@@ -26,10 +26,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.3",
     "ink-testing-library": "^4.0.0",
-    "pngjs": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

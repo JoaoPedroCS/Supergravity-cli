@@ -14,7 +14,383 @@ const EFFORT_ORDER = new Map<string, number>(
   VALID_EFFORT_LEVELS.map((level, index) => [level, index]),
 );
 
-const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
+export const EFFORT_SUFFIX_RE = new RegExp(`-(?:${VALID_EFFORT_LEVELS.join("|")})$`, "i");
+
+export const AGY_DEFAULT_BLUE = "#4285F4";
+
+export type ModelFamily =
+  | "neon"
+  | "hydrogen"
+  | "argon"
+  | "carbon"
+  | "orchestrator"
+  | "opus"
+  | "fable"
+  | "sonnet"
+  | "haiku"
+  | "unknown";
+
+export type ModelArtKey =
+  | "neon"
+  | "carbon"
+  | "hydrogen"
+  | "orch-neon"
+  | "orch-carbon"
+  | "orch-argon"
+  | "opus"
+  | "sonnet"
+  | "default";
+
+export interface OrchestratorRoleSpec {
+  modelName: string;
+  modelId: string;
+  effort: EffortLevel | "preset";
+}
+
+export interface OrchestratorPresetSpec {
+  shortName: string;
+  planner: OrchestratorRoleSpec;
+  executor: OrchestratorRoleSpec;
+}
+
+export interface ModelSpec {
+  family: ModelFamily;
+  artKey: ModelArtKey;
+  accentHex: string;
+  ansi16: string;
+  secondaryHex?: string;
+  bgHex: string;
+  tileSymbol: string;
+  tileNumber: string;
+  tileNormalTop: string;
+  tileLabel: string;
+  defaultEffort: EffortLevel | null;
+  useCase: string | null;
+  orchestratorPreset: OrchestratorPresetSpec | null;
+}
+
+export interface ModelCatalogEntry {
+  match: (baseId: string) => boolean;
+  officialModelId?: string;
+  spec: ModelSpec;
+}
+
+const UNKNOWN_MODEL_SPEC: ModelSpec = {
+  family: "unknown",
+  artKey: "default",
+  accentHex: AGY_DEFAULT_BLUE,
+  ansi16: "blueBright",
+  bgHex: "#101D33",
+  tileSymbol: "Sg",
+  tileNumber: "AI",
+  tileNormalTop: "AI",
+  tileLabel: "Model",
+  defaultEffort: null,
+  useCase: null,
+  orchestratorPreset: null,
+};
+
+function claudeEntry(opts: {
+  family: ModelFamily;
+  artKey: ModelArtKey;
+  match: (baseId: string) => boolean;
+  officialModelId: string;
+  accentHex: string;
+  ansi16: string;
+  bgHex: string;
+  tileSymbol: string;
+  tileNumber: string;
+  tileLabel: string;
+  defaultEffort: EffortLevel;
+  useCase: string;
+}): ModelCatalogEntry {
+  return {
+    match: opts.match,
+    officialModelId: opts.officialModelId,
+    spec: {
+      family: opts.family,
+      artKey: opts.artKey,
+      accentHex: opts.accentHex,
+      ansi16: opts.ansi16,
+      bgHex: opts.bgHex,
+      tileSymbol: opts.tileSymbol,
+      tileNumber: opts.tileNumber,
+      tileNormalTop: opts.tileNumber,
+      tileLabel: opts.tileLabel,
+      defaultEffort: opts.defaultEffort,
+      useCase: opts.useCase,
+      orchestratorPreset: null,
+    },
+  };
+}
+
+/**
+ * Single authoritative catalog for model families, palettes, tiles, art keys,
+ * default efforts, official use-cases, and Orchestrator presets.
+ * Ordered most-specific first (Orchestrator variants before standalone elements).
+ */
+export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
+  {
+    match: (b) => b.includes("orchestrator-neon"),
+    officialModelId: "gemini-pro-orchestrator-neon",
+    spec: {
+      family: "orchestrator",
+      artKey: "orch-neon",
+      accentHex: "#F7BC1B",
+      ansi16: "yellow",
+      secondaryHex: "#FF2E4D",
+      bgHex: "#2B200B",
+      tileSymbol: "Ne",
+      tileNumber: "OR",
+      tileNormalTop: "ORCH",
+      tileLabel: "Orch·Ne",
+      defaultEffort: null,
+      useCase: "Planner (Neon) + Executor (Hydrogen) multi-step routing",
+      orchestratorPreset: {
+        shortName: "Neon",
+        planner: { modelName: "Gemini 4 Neon", modelId: "gemini-4-neon", effort: "preset" },
+        executor: { modelName: "Gemini 4 Hydrogen", modelId: "gemini-4-hydrogen", effort: "preset" },
+      },
+    },
+  },
+  {
+    match: (b) => b.includes("orchestrator-argon"),
+    officialModelId: "gemini-pro-orchestrator-argon",
+    spec: {
+      family: "orchestrator",
+      artKey: "orch-argon",
+      accentHex: "#F7BC1B",
+      ansi16: "yellow",
+      secondaryHex: "#A970FF",
+      bgHex: "#2B200B",
+      tileSymbol: "Ar",
+      tileNumber: "OR",
+      tileNormalTop: "ORCH",
+      tileLabel: "Orch·Ar",
+      defaultEffort: null,
+      useCase: "Planner (Argon) + Executor (Hydrogen) multi-step routing",
+      orchestratorPreset: {
+        shortName: "Argon",
+        planner: { modelName: "Gemini 4 Argon", modelId: "gemini-4-argon", effort: "preset" },
+        executor: { modelName: "Gemini 4 Hydrogen", modelId: "gemini-4-hydrogen", effort: "preset" },
+      },
+    },
+  },
+  {
+    match: (b) => b === "gemini-pro-orchestrator",
+    officialModelId: "gemini-pro-orchestrator",
+    spec: {
+      family: "orchestrator",
+      artKey: "orch-carbon",
+      accentHex: "#F7BC1B",
+      ansi16: "yellow",
+      secondaryHex: "#7A8491",
+      bgHex: "#2B200B",
+      tileSymbol: "C",
+      tileNumber: "OR",
+      tileNormalTop: "ORCH",
+      tileLabel: "Orch·C",
+      defaultEffort: null,
+      useCase: "Planner (Carbon) + Executor (Hydrogen) multi-step routing",
+      orchestratorPreset: {
+        shortName: "Carbon",
+        planner: { modelName: "Gemini 4 Carbon", modelId: "gemini-4-carbon", effort: "high" },
+        executor: { modelName: "Gemini 4 Hydrogen", modelId: "gemini-4-hydrogen", effort: "high" },
+      },
+    },
+  },
+  {
+    match: (b) => b.includes("orchestrator"),
+    spec: {
+      family: "orchestrator",
+      artKey: "orch-carbon",
+      accentHex: "#F7BC1B",
+      ansi16: "yellow",
+      secondaryHex: "#7A8491",
+      bgHex: "#2B200B",
+      tileSymbol: "C",
+      tileNumber: "OR",
+      tileNormalTop: "ORCH",
+      tileLabel: "Orch·C",
+      defaultEffort: null,
+      useCase: null,
+      orchestratorPreset: null,
+    },
+  },
+  {
+    match: (b) => b.includes("gemini-4-neon"),
+    officialModelId: "gemini-4-neon",
+    spec: {
+      family: "neon",
+      artKey: "neon",
+      accentHex: "#FF2E4D",
+      ansi16: "redBright",
+      bgHex: "#2B0E16",
+      tileSymbol: "Ne",
+      tileNumber: "10",
+      tileNormalTop: "10",
+      tileLabel: "Neon",
+      defaultEffort: "medium",
+      useCase: "Balanced depth and speed for everyday coding workflows",
+      orchestratorPreset: null,
+    },
+  },
+  {
+    match: (b) => b.includes("gemini-4-hydrogen"),
+    officialModelId: "gemini-4-hydrogen",
+    spec: {
+      family: "hydrogen",
+      artKey: "hydrogen",
+      accentHex: "#EEF3FF",
+      ansi16: "whiteBright",
+      bgHex: "#1B212E",
+      tileSymbol: "H",
+      tileNumber: "1",
+      tileNormalTop: "1",
+      tileLabel: "Hydrogen",
+      defaultEffort: null,
+      useCase: "Fast, lightweight everyday execution and quick edits",
+      orchestratorPreset: null,
+    },
+  },
+  {
+    match: (b) => b.includes("gemini-4-argon"),
+    spec: {
+      family: "argon",
+      artKey: "default",
+      accentHex: "#A970FF",
+      ansi16: "magentaBright",
+      bgHex: "#221636",
+      tileSymbol: "Ar",
+      tileNumber: "18",
+      tileNormalTop: "18",
+      tileLabel: "Argon",
+      defaultEffort: null,
+      useCase: null,
+      orchestratorPreset: null,
+    },
+  },
+  {
+    match: (b) => b.includes("gemini-4-carbon"),
+    officialModelId: "gemini-4-carbon",
+    spec: {
+      family: "carbon",
+      artKey: "carbon",
+      accentHex: "#7A8491",
+      ansi16: "gray",
+      bgHex: "#181C22",
+      tileSymbol: "C",
+      tileNumber: "6",
+      tileNormalTop: "6",
+      tileLabel: "Carbon",
+      defaultEffort: null,
+      useCase: "Deep reasoning for complex architecture and long-horizon tasks",
+      orchestratorPreset: null,
+    },
+  },
+  claudeEntry({
+    family: "opus",
+    artKey: "opus",
+    match: (b) => /opus[-.]?5[-.]?5/.test(b),
+    officialModelId: "claude-opus-5-5",
+    accentHex: "#D9622B",
+    ansi16: "red",
+    bgHex: "#28140B",
+    tileSymbol: "Op",
+    tileNumber: "5.5",
+    tileLabel: "Opus",
+    defaultEffort: "medium",
+    useCase: "Long-running agentic coding and knowledge work",
+  }),
+  claudeEntry({
+    family: "opus",
+    artKey: "opus",
+    match: (b) => b.includes("opus"),
+    officialModelId: "claude-opus-5-5",
+    accentHex: "#D9622B",
+    ansi16: "red",
+    bgHex: "#28140B",
+    tileSymbol: "Op",
+    tileNumber: "5.5",
+    tileLabel: "Opus",
+    defaultEffort: "high",
+    useCase: "Long-running agentic coding and knowledge work",
+  }),
+  claudeEntry({
+    family: "fable",
+    artKey: "default",
+    match: (b) => b.includes("fable"),
+    officialModelId: "claude-fable-5-2",
+    accentHex: "#E8735A",
+    ansi16: "redBright",
+    bgHex: "#2B1612",
+    tileSymbol: "Fa",
+    tileNumber: "5.2",
+    tileLabel: "Fable",
+    defaultEffort: "high",
+    useCase: "Demanding reasoning and long-horizon agentic work",
+  }),
+  claudeEntry({
+    family: "sonnet",
+    artKey: "sonnet",
+    match: (b) => b.includes("sonnet"),
+    officialModelId: "claude-sonnet-5-5",
+    accentHex: "#F59E0B",
+    ansi16: "yellow",
+    bgHex: "#281D08",
+    tileSymbol: "So",
+    tileNumber: "5.5",
+    tileLabel: "Sonnet",
+    defaultEffort: "high",
+    useCase: "Best combination of speed and intelligence for everyday tasks",
+  }),
+  claudeEntry({
+    family: "haiku",
+    artKey: "default",
+    match: (b) => /haiku[-.]?5[-.]?5/.test(b),
+    officialModelId: "claude-haiku-5-5",
+    accentHex: "#FDBA74",
+    ansi16: "yellowBright",
+    bgHex: "#281E12",
+    tileSymbol: "Ha",
+    tileNumber: "5.5",
+    tileLabel: "Haiku",
+    defaultEffort: "medium",
+    useCase: "Fastest model for high-volume, latency-sensitive tasks",
+  }),
+  claudeEntry({
+    family: "haiku",
+    artKey: "default",
+    match: (b) => b.includes("haiku"),
+    officialModelId: "claude-haiku-5-5",
+    accentHex: "#FDBA74",
+    ansi16: "yellowBright",
+    bgHex: "#281E12",
+    tileSymbol: "Ha",
+    tileNumber: "5.5",
+    tileLabel: "Haiku",
+    defaultEffort: "high",
+    useCase: "Fastest model for high-volume, latency-sensitive tasks",
+  }),
+];
+
+/**
+ * Resolve the unified `ModelSpec` (family, palette, tile, art key, effort, and
+ * preset metadata) for any model ID.
+ */
+export function resolveModelSpec(modelId: string): ModelSpec {
+  const base = baseModelId(modelId);
+  for (const entry of MODEL_CATALOG) {
+    if (!entry.match(base)) {
+      continue;
+    }
+    if (entry.officialModelId && entry.officialModelId !== base && entry.spec.useCase !== null) {
+      return { ...entry.spec, useCase: null };
+    }
+    return entry.spec;
+  }
+  return UNKNOWN_MODEL_SPEC;
+}
 
 /** Return true when `value` is one of the supported discrete effort levels. */
 export function isValidEffortLevel(value: unknown): value is EffortLevel {
@@ -43,10 +419,10 @@ export type QuotaPool = "gemini" | "third_party";
  * GPT models share the third-party pool.
  */
 export function quotaPoolForModel(modelId: string): QuotaPool | null {
-  if (/claude|opus|sonnet|haiku|fable|gpt/i.test(modelId)) {
+  if (isClaudeModel(modelId) || /gpt/i.test(modelId)) {
     return "third_party";
   }
-  if (/gemini|orchestrator/i.test(modelId)) {
+  if (/gemini/i.test(modelId) || isOrchestratorModel(modelId)) {
     return "gemini";
   }
   return null;
