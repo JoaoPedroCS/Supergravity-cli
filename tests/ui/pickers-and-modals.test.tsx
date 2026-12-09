@@ -12,7 +12,7 @@ import { App } from "../../src/ui/App.js";
 import { applySessionSettings } from "../../src/ui/new-session.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { pressEsc, waitForFrame } from "../helpers/ui.js";
+import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
@@ -343,6 +343,63 @@ describe("AskQuestionPicker", () => {
     });
 
     expect(onSubmit).toHaveBeenCalledWith("yes");
+  });
+
+  it("windows options to terminal height and scrolls the focused choice into view", async () => {
+    const options = Array.from({ length: 20 }, (_, index) => `Option ${index + 1}`);
+    const onSubmit = vi.fn();
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Choose an option", options }],
+        onSubmit,
+        onDismiss: vi.fn(),
+      }),
+      { columns: 80, rows: 12 },
+    );
+    try {
+      let frame = await waitForFrame(
+        tty.getLastFrame,
+        (value) => value.includes("Option 1"),
+      );
+      expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+      expect(frame).toContain("↓");
+      expect(frame).not.toContain("Option 10");
+
+      for (let index = 0; index < 9; index += 1) {
+        await act(async () => {
+          tty.stdin.write("\u001b[B");
+        });
+      }
+      frame = await waitForFrame(
+        tty.getLastFrame,
+        (value) => value.includes("❯ Option 10"),
+      );
+      expect(frame).toContain("↑");
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      expect(onSubmit).toHaveBeenCalledWith("Option 10");
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("dismisses the empty-question prompt on Esc", async () => {
+    const onDismiss = vi.fn();
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [],
+        onSubmit: vi.fn(),
+        onDismiss,
+      }),
+      { columns: 80, rows: 12 },
+    );
+    try {
+      await pressEsc(tty.stdin);
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      await tty.unmount();
+    }
   });
 
   it("calls onDismiss when Esc is pressed", async () => {
