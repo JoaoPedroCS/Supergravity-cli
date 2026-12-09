@@ -67,7 +67,6 @@ export function newSessionDefaultsFromConfig(
     ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
   };
 }
-
 /**
  * Apply model, then effort, then mode to an existing session through
  * `session/set_model` and `session/set_config_option` only. A model agy no longer
@@ -298,23 +297,4 @@ export function buildDefaultsTemplateSession(
     turnUsage: null,
     contextUsage: null,
   };
-}
-
-/** `agy default`, or `<model name> · <effort>` (`· preset` for Orchestrator). */
-export function formatDefaultsLabel(
-  template: SessionState | null,
-  defaults: NewSessionDefaults | null,
-): string {
-  if (!defaults || (!defaults.modelId && !defaults.effort)) {
-    return "agy default";
-  }
-  const modelId = defaults.modelId ?? template?.modelId;
-  const name =
-    template?.availableModels.find((m) => m.modelId === modelId)?.name ??
-    modelId ??
-    "agy default";
-  if (modelId && isOrchestratorModel(modelId)) {
-    return `${name} · preset`;
-  }
-  return defaults.effort ? `${name} · ${defaults.effort}` : name;
 }

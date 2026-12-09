@@ -27,7 +27,6 @@ import {
   extractSgrMousePointerEvents,
   installResizeClear,
   isSgrMouseSequence,
-  parseSgrMouseWheel,
   supportsHyperlinks,
 } from "../../src/ui/terminal.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
@@ -96,21 +95,11 @@ describe("installResizeClear", () => {
 });
 
 describe("SGR mouse reporting helpers (#45)", () => {
-  it("exports enable/disable sequences and parses wheel up/down while ignoring other mouse events", () => {
+  it("exports enable/disable sequences and recognizes SGR mouse sequences", () => {
     expect(ENABLE_SGR_MOUSE).toBe("\u001b[?1000h\u001b[?1002h\u001b[?1006h");
     expect(DISABLE_SGR_MOUSE).toBe("\u001b[?1002l\u001b[?1000l\u001b[?1006l");
     expect(ENABLE_SGR_MOUSE).toContain("?1002h");
     expect(DISABLE_SGR_MOUSE).toContain("?1002l");
-
-    expect(parseSgrMouseWheel("\u001b[<64;10;5M")).toBe("up");
-    expect(parseSgrMouseWheel("[<64;10;5M")).toBe("up");
-    expect(parseSgrMouseWheel("\u001b[<65;10;5M")).toBe("down");
-    expect(parseSgrMouseWheel("[<65;10;5M")).toBe("down");
-    // Left click, release, motion, and normal text are ignored.
-    expect(parseSgrMouseWheel("[<0;10;5M")).toBeNull();
-    expect(parseSgrMouseWheel("[<0;10;5m")).toBeNull();
-    expect(parseSgrMouseWheel("[<35;10;5M")).toBeNull();
-    expect(parseSgrMouseWheel("hello")).toBeNull();
 
     expect(isSgrMouseSequence("[<0;10;5M")).toBe(true);
     expect(isSgrMouseSequence("[<64;10;5M")).toBe(true);

@@ -8,8 +8,6 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   - Tune element/model colors so each element looks distinct and fitting (e.g. Hydrogen currently looks too gray/carbon-like instead of a clearer white/hydrogen tone).
 - **Voice input (speech-to-text):**
   - Explore adding voice input / transcription directly in the TUI, evaluating feasibility, runtime/startup weight, and local vs. external dependencies.
-- **UI performance & code-size review (post-upcoming batches):**
-  - Run a dedicated performance and simplification pass on our TUI/UI layer to minimize startup time, maximize rendering/runtime speed, and cut unnecessary line count while improving overall code quality.
 - **Custom secure web remote-control UI:**
   - Explore building our own web interface for remote control (replacing/supplementing `agy`'s current remote control UI) hosted from the user's PC and accessible from mobile devices, with a strong focus on authentication, transport security, and safe command exposure.
 - **Prompt history cycling (`ArrowUp`/`ArrowDown`):**

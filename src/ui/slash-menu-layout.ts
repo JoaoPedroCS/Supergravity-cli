@@ -1,5 +1,5 @@
 import { fitLayout } from "./fit-layout.js";
-import { cellWidth, truncateCells, wrapCells } from "./text-layout.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 
 /** Maximum number of command rows shown at once in the slash menu. */
 export const MAX_VISIBLE_SUGGESTIONS = 8;
@@ -85,16 +85,6 @@ export function computeDropdownWidths(
 }
 
 /**
- * Compute shared column widths for all rows of the slash suggestion menu.
- */
-export function computeSlashMenuWidths(
-  items: readonly SlashMenuCommandLike[],
-  terminalColumns: number,
-): SlashMenuWidths {
-  return computeDropdownWidths(items.map(formatSlashCommandLabel), terminalColumns);
-}
-
-/**
  * Collapse newlines and repeated whitespace into single spaces and trim ends.
  */
 export function collapseWhitespace(text: string): string {
@@ -109,13 +99,6 @@ export function formatSingleLineDescription(
   width: number,
 ): string {
   return truncateText(collapseWhitespace(description), width);
-}
-
-/**
- * Word-wrap the highlighted item's full description, preserving explicit line breaks.
- */
-export function wrapDescriptionText(description: string, width: number): string[] {
-  return wrapCells(description, width);
 }
 
 /**

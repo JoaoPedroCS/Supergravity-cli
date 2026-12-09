@@ -8,7 +8,6 @@ import type {
 
 export const QUOTA_STALE_MS = 10 * 60 * 1000;
 
-const QUOTA_OFF_MESSAGE = "Quota is off. Run /quota on to turn it on.";
 const QUOTA_TOO_OLD_MESSAGE = "Quota needs agy 1.5.22 or newer. Run `agy update`.";
 
 const ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
@@ -46,37 +45,8 @@ export function formatBucketLabel(windowName: string, fallbackName?: string): st
   return fallbackName ?? windowName;
 }
 
-function bucketLabel(bucket: QuotaBucket): string {
-  return formatBucketLabel(bucket.window, bucket.name);
-}
-
 export function formatQuotaError(error: QuotaErrorKind): string {
   return error === "too_old" ? QUOTA_TOO_OLD_MESSAGE : ERROR_MESSAGES[error];
-}
-
-export function formatQuotaReport(
-  state: QuotaViewState,
-  now: number = Date.now(),
-): string {
-  if (!state.enabled) return QUOTA_OFF_MESSAGE;
-  if (state.error === "too_old") return QUOTA_TOO_OLD_MESSAGE;
-  if (state.snapshot) {
-    const lines: string[] = [];
-    for (const group of state.snapshot.groups) {
-      lines.push(group.name);
-      for (const bucket of group.buckets) {
-        lines.push(
-          `  ${bucketLabel(bucket)}: ${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime, now)})`,
-        );
-      }
-    }
-    lines.push(formatUpdatedAgo(state.snapshot.fetchedAt, now));
-    if (state.error) lines.push(`Last refresh failed: ${formatQuotaError(state.error)}`);
-    return lines.join("\n");
-  }
-  if (state.loading) return "Checking account quota...";
-  if (state.error) return formatQuotaError(state.error);
-  return "Quota not loaded yet. Run /quota refresh.";
 }
 
 function shortGroupName(name: string): string {
@@ -143,34 +113,6 @@ export function formatStatusLineQuota(
   const result: { text: string; percent: number; dim: boolean } = {
     text: `${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
     percent: pct,
-    dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
-  };
-  return result;
-}
-
-/** One-line summary of every quota group for the Agents view; `% used` only. */
-export function formatQuotaSummaryLine(
-  state: QuotaViewState | null | undefined,
-  now: number = Date.now(),
-): { text: string; percent: number; dim: boolean } | null {
-  if (!state || state.error === "too_old") return null;
-  if (!state.enabled) return { text: "Quota off · /quota on", percent: 0, dim: true };
-  if (!state.snapshot) return null;
-  const parts: string[] = [];
-  let worst = -1;
-  for (const group of state.snapshot.groups) {
-    const picked = pickBucket(group);
-    if (!picked) continue;
-    const pct = picked.bucket.usedPercent;
-    worst = Math.max(worst, pct);
-    parts.push(
-      `${shortGroupName(group.name)} ${pct}% used${picked.weekly ? " (wk)" : ""}`,
-    );
-  }
-  if (parts.length === 0) return null;
-  const result: { text: string; percent: number; dim: boolean } = {
-    text: parts.join(" · "),
-    percent: Math.max(0, worst),
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
   return result;

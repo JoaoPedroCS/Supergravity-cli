@@ -1,6 +1,6 @@
 # Supergravity — Roadmap
 
-**Status:** Batch 10 is shipped. Pick work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md). When you pick up an idea, add it here as a batch.
+**Status:** Batches 1–10 and the UI performance/code-size review are shipped. Pick work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md). When you pick up an idea, add it here as a batch.
 
 ## Shipped
 Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
@@ -22,6 +22,7 @@ Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT
 | 8D: Checklists & swarm strip | `34af83f`..`c860a7f` | Live `agy acp` 1.5.25 `update_steps` and `/swarm` fixtures; `failed`/`skipped`/`cancelled` step statuses, optional `id`/`description`, narrow-terminal truncation, and `swarm <done>/<total> done` checklist section |
 | 9: Slash autocomplete, writing bar, chat polish & Agents view | `4693d5c`..`86cec4d` | Dropdown-first `Enter`/`Tab` and `/permissions-mode`, agy-aligned `<ModeBar />`, `Esc`/`Ctrl+X` interrupt and `Ctrl+Enter` force-send, token `Ctx:`, `?` shortcuts and `/commands`, soft-wrap cursor navigation, braille `<ThinkingIndicator />`, right-aligned user bubbles, styled `<TaskChecklist />` spinner, mouse drag auto-copy (`?1002h`), unified `Ctrl+V` paste, decluttered `<Header />`, `"Current chat"` default title, Agents view `→` / hover preview / pinned `+ New session` picker / Gemini quota strip / decluttered row badges (`· current`), `/clear` in-place reset vs `/new`, prompt readline + `Shift+Arrow` shortcuts, and tool-call/checklist color hierarchy |
 | 10: Defaults, footer and color polish | `e19ba1a`..`f4636a8` | Quota ring glyphs removed, fixed blue→red usage gradient (`usage-color.ts`) and neutral `/usage` headers, saved default model and mode (`auto`) for every new session, Agents draft preview of the saved defaults, `/resume` restores the session's own model, effort and mode, effort in the header (or on the prompt border when the header scrolls), one-line `<Footer />` replacing `<ModeBar />` and `<StatusLine />`, context color steps toward auto-compact, `Ctrl+Shift+C` copies the prompt selection (kitty keyboard protocol, CSI-u Esc) |
+| 15: UI performance & code-size review | `9a03e64..HEAD` | Final benchmark: `--version` 262.51→32.07 ms (8.2×), `dist/cli.js` import 236.99→13.43 ms (17.6×), streaming 801.69→27.01 ms (29.7×), long-chat scroll/drag 279.04→27.40 ms (10.2×), model-art import 8.82→3.30 ms (2.7×). 10k mentions 8.46→7.86 ms, permission diff 22.45→22.98 ms, and 10k stats 10.94→10.73 ms do not meet the >2× target. `src` 23,809→25,920 lines (+2,111); `dist` 2,645,792→1,832,674 B (−813,118 B), below 1.18 MB. Every source file is ≤750 lines. |
 
 ## Watch list (blocked on agy)
 Re-check on every agy update with an ACP probe:

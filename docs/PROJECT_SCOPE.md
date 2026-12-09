@@ -54,6 +54,7 @@ A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1
 
 ## Architecture
 One `agy acp` process is shared by all sessions and multiplexed by `sessionId`. An external `SessionStore` (a `Map`) lives outside React. `--isolated` opts in to agy's `--process-per-session`.
+The store coalesces active-session notifications during update bursts. The append-only stats store reads `stats.jsonl` lazily, so startup does not parse the full history.
 
 | Mode | Memory | Session start |
 |---|---|---|
@@ -66,6 +67,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Startup, recovery, exit
 - **Startup:**
+  - `--help` and `--version` return before loading the React/Ink app or starting agy. Normal startup dynamically loads the UI and session helpers; large overlays are loaded only when opened.
   - Startup checks `agy acp --help`. A missing agy, an agy older than 1.5.0 or no login exits with code 1 and a hint to run `agy acp --login`.
   - The quota probe starts in parallel with agy startup.
 - **Crash recovery:**
@@ -105,6 +107,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Sizing:**
   - The root is terminal columns × rows. The prompt box and footer never shrink; only the chat viewport does.
   - Resize is debounced 50 ms, then the screen is cleared and redrawn.
+- **Rendering:** Ink incremental rendering is enabled. `<ChatStream />` virtualizes the transcript and caches measured row heights by terminal width for long-chat scrolling.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript. When the header scrolls with the chat, the effort is shown as a label on the prompt's top border instead.
   - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name> · Effort: <level>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
@@ -234,6 +237,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **`/permissions-mode` (aliases `/permissions`, `/mode`), `/color`:** `<ConfigPicker />`.
 - **Permission modal:**
   - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
+  - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
   - Esc, or closing the session, answers `cancelled`.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.
@@ -317,6 +321,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `[Image #1] /etc/hosts` is sent as a normal prompt.
 
 ### Model art
+- The former genie sprite assets are removed. The generated `ModelArt` logo uses compact palette run-length encoding.
 - **Sizes (`<ModelArt />`):**
   - `small`: 4×2 text tile on a colored background, shown in the compact header when width allows.
   - `normal`: 8×3 periodic-table / model tile, shown in the full session header and the Agents view header.

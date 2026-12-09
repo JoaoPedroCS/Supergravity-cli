@@ -55,11 +55,9 @@ import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import {
   QUOTA_STALE_MS,
-  formatQuotaReport,
   formatResetTime,
   formatQuotaBar,
   formatStatusLineQuota,
-  formatQuotaSummaryLine,
   formatAgentsGeminiQuotaLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
@@ -71,10 +69,8 @@ import {
 } from "../../src/ui/usage-color.js";
 import {
   adjustScrollWindow,
-  computeSlashMenuWidths,
   formatSingleLineDescription,
   resolvePickerChromeLayout,
-  wrapDescriptionText,
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
@@ -204,32 +200,8 @@ describe("pure layout math", () => {
     }
   });
 
-  it("computeSlashMenuWidths fits one row in the terminal and caps the name column", () => {
-    const items = [{ name: "a-very-long-command-name-that-goes-on", hint: "arg" }, { name: "x" }];
-    for (const cols of [60, 80, 100, 160]) {
-      const w = computeSlashMenuWidths(items, cols);
-      expect(w.descIndentWidth + w.descColWidth).toBeLessThanOrEqual(w.availableRowWidth);
-      expect(w.availableRowWidth).toBeLessThanOrEqual(cols);
-      expect(w.nameColWidth).toBeLessThanOrEqual(Math.max(24, Math.floor(cols * 0.3)));
-    }
-    expect(computeSlashMenuWidths(items, Number.NaN)).toEqual(computeSlashMenuWidths(items, 80));
-  });
-
-  it("handles unbroken tokens, empty descriptions, and hint widths deterministically", () => {
-    expect(wrapDescriptionText("https://example.com/very/long/path", 12)).toEqual([
-      "https://exam",
-      "ple.com/very",
-      "/long/path",
-    ]);
-    expect(wrapDescriptionText("", 20)).toEqual([""]);
+  it("collapses whitespace before truncating a single-line description", () => {
     expect(formatSingleLineDescription("Line 1\n  Line 2\tLine 3", 14)).toBe("Line 1 Line 2…");
-    const widths = computeSlashMenuWidths(
-      [{ name: "goal", hint: "objective" }, { name: "clear" }],
-      80,
-    );
-    // "/goal <objective>" is 17 chars (< 24 cap), so nameColWidth fits it exactly.
-    expect(widths.nameColWidth).toBe(17);
-    expect(widths.descColWidth).toBe(80 - 4 - 2 - 17 - 2);
   });
 
   it("guards NaN and non-finite inputs in resolvePickerChromeLayout", () => {
@@ -1311,42 +1283,6 @@ function makeState(over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaVi
   };
 }
 
-describe("formatQuotaSummaryLine", () => {
-  it("returns null without state or when agy is too old", () => {
-    expect(formatQuotaSummaryLine(null, NOW)).toBeNull();
-    expect(formatQuotaSummaryLine(undefined, NOW)).toBeNull();
-    expect(formatQuotaSummaryLine(makeState({ snapshot: null, error: "too_old" }), NOW)).toBeNull();
-  });
-
-  it("joins every group as % used and reports the worst percent", () => {
-    const state = makeState({}, NOW);
-    state.snapshot!.groups = [
-      { name: "Gemini Models", buckets: [bucket("5h", 42, null)] },
-      { name: "Claude and GPT models", buckets: [bucket("5h", 85, null)] },
-    ];
-    const line = formatQuotaSummaryLine(state, NOW);
-    expect(line).toEqual({
-      text: "Gem 42% used · Claude 85% used",
-      percent: 85,
-      dim: false,
-    });
-  });
-
-  it("marks weekly buckets and dims stale snapshots", () => {
-    const state = makeState({}, NOW - QUOTA_STALE_MS - 1);
-    state.snapshot!.groups = [
-      {
-        name: "Gemini Models",
-        buckets: [bucket("5h", 10, null), bucket("weekly", 96, null)],
-      },
-    ];
-    const line = formatQuotaSummaryLine(state, NOW);
-    expect(line?.text).toBe("Gem 96% used (wk)");
-    expect(line?.percent).toBe(96);
-    expect(line?.dim).toBe(true);
-  });
-});
-
 describe("usageColor", () => {
   it("anchors the truecolor gradient and interpolates between stops", () => {
     expect(usageColor(0, "truecolor")).toBe("#3b82f6");
@@ -1418,39 +1354,6 @@ describe("formatAgentsGeminiQuotaLine", () => {
 });
 
 describe("quota-format", () => {
-  it("formatQuotaReport renders both groups as % used", () => {
-    const text = formatQuotaReport(makeState({}, NOW - 2 * MIN), NOW);
-    expect(text).toContain("Gemini Models");
-    expect(text).toContain("Claude and GPT models");
-    expect(text).toContain("5h: 2% used (resets in 4h 4m)");
-    expect(text).toContain("Weekly: 1% used (resets in 6d 23h)");
-    expect(text).toContain("5h: 0% used (not started)");
-    expect(text).toContain("updated 2 min ago");
-  });
-
-  it("formatQuotaReport states", () => {
-    expect(formatQuotaReport(makeState({ enabled: false }), NOW)).toBe(
-      "Quota is off. Run /quota on to turn it on.",
-    );
-    const none = { snapshot: null };
-    expect(formatQuotaReport(makeState({ ...none, error: "too_old" }), NOW)).toBe(
-      "Quota needs agy 1.5.22 or newer. Run `agy update`.",
-    );
-    expect(formatQuotaReport(makeState({ ...none, error: "auth" }), NOW)).toContain(
-      "Sign in by running `agy` in a terminal",
-    );
-    expect(formatQuotaReport(makeState({ ...none, error: "timeout" }), NOW)).toContain("Timed out");
-    expect(formatQuotaReport(makeState({ ...none, error: "error" }), NOW)).toContain(
-      "Couldn't read quota from agy",
-    );
-    expect(formatQuotaReport(makeState({ ...none, loading: true }), NOW)).toBe(
-      "Checking account quota...",
-    );
-    const withErr = formatQuotaReport(makeState({ error: "timeout" }), NOW);
-    expect(withErr).toContain("5h: 2% used");
-    expect(withErr).toContain("Timed out");
-  });
-
   it("formatQuotaBar fills cells by % used, never full below 100 or empty above 0", () => {
     expect(formatQuotaBar(0, 10)).toEqual({
       filled: "",

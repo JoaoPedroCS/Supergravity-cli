@@ -23,16 +23,9 @@ import {
 } from "../../src/ui/prompt-wrap.js";
 import {
   EMPTY_STATE,
-  deleteWordBackward,
   getSelectionRange,
   insertAt,
-  killToLineEnd,
-  killToLineStart,
-  lineEnd,
-  lineStart,
   moveCursor,
-  nextWordBoundary,
-  prevWordBoundary,
 } from "../../src/ui/prompt-editing.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 
@@ -1918,35 +1911,12 @@ describe("PromptInput readline shortcuts and Shift+Arrow selection", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("see it");
   });
 
-  it("handles line/word boundaries, selection ranges, and surrogate pairs in prompt-editing helpers", () => {
-    expect(lineStart("a\nb\nc", 0)).toBe(0);
-    expect(lineStart("a\nb\nc", 3)).toBe(2);
-    expect(lineEnd("a\nb\nc", 2)).toBe(3);
-    expect(lineEnd("a\nb\nc", 4)).toBe(5);
-
-    expect(prevWordBoundary("foo-bar  baz!", 13)).toBe(9);
-    expect(prevWordBoundary("foo-bar  baz!", 9)).toBe(4);
-    expect(nextWordBoundary("foo-bar  baz!", 0)).toBe(3);
-    expect(nextWordBoundary("foo-bar  baz!", 3)).toBe(7);
-
-    // Surrogate pairs (4-byte emoji) are never split by word boundaries.
-    const emojiText = "hi 🚀 world";
-    const worldStart = prevWordBoundary(emojiText, emojiText.length);
-    expect(emojiText.slice(worldStart)).toBe("world");
-    expect(prevWordBoundary(emojiText, worldStart)).toBe(0);
-
+  it("tracks selection ranges while editing prompt state", () => {
     let s = insertAt(EMPTY_STATE, "hello world");
     s = moveCursor(s, 6, true);
     expect(getSelectionRange(s)).toEqual({ start: 6, end: 11 });
     // Moving back to anchor clears selection
     s = moveCursor(s, 11, true);
     expect(getSelectionRange(s)).toBeNull();
-
-    // Ctrl+U / Ctrl+K / Ctrl+W at line boundaries
-    s = insertAt(EMPTY_STATE, "one\ntwo three");
-    s = moveCursor(s, 8, false); // "one\ntwo |three"
-    expect(killToLineStart(s).value).toBe("one\nthree");
-    expect(killToLineEnd(s).value).toBe("one\ntwo ");
-    expect(deleteWordBackward(s).value).toBe("one\nthree");
   });
 });

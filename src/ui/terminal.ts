@@ -11,7 +11,6 @@ export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
 /** Disable SGR mouse reporting (every enabled mode paired on exit). */
 export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 
-const SGR_MOUSE_RE = /^(?:\u001b)?\[<(\d+);(\d+);(\d+)([Mm])$/;
 const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const ESCAPE_SEQUENCES_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][\s\S]*?(?:\u0007|\u001b\\)|[\x20-\x2f]*[\x30-\x7e])/g;
@@ -34,26 +33,6 @@ export function extractPrintableInput(input: string): string {
     return "";
   }
   return input.replace(ESCAPE_SEQUENCES_RE, "").replace(CONTROL_CHARS_RE, "");
-}
-
-/**
- * Parse a single SGR mouse wheel event into `"up"` or `"down"`, ignoring clicks,
- * releases, drags, and non-mouse input.
- */
-export function parseSgrMouseWheel(input: string): "up" | "down" | null {
-  const match = SGR_MOUSE_RE.exec(input);
-  if (!match || match[4] !== "M") {
-    return null;
-  }
-  const button = Number(match[1]);
-  // Bits 6 (64) + 0..1 encode wheel up (64) and wheel down (65); ignore modifiers in bits 2..4.
-  if ((button & 67) === 64) {
-    return "up";
-  }
-  if ((button & 67) === 65) {
-    return "down";
-  }
-  return null;
 }
 
 /**

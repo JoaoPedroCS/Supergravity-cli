@@ -1,6 +1,6 @@
 import type { PromptImage } from "../types/acp.js";
 
-export interface ImageAttachment {
+interface ImageAttachment {
   id: number;
   image: PromptImage;
 }
@@ -48,7 +48,7 @@ const CHIP_BASE = 0xe000;
 const PRIVATE_USE_REGEX = /[\ue000-\uf8ff]/g;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 
-export function chipChar(id: number): string {
+function chipChar(id: number): string {
   return String.fromCharCode(CHIP_BASE + id);
 }
 
@@ -88,7 +88,7 @@ export function getSelectionRange(
 }
 
 /** Replace `[start, end)` in `value`, dropping any image chips removed in that slice. */
-export function replaceRange(
+function replaceRange(
   state: InputState,
   start: number,
   end: number,
@@ -195,7 +195,7 @@ export function collectAttachments(state: InputState): {
 }
 
 /** Return the index of the start of the line containing `cursor`. */
-export function lineStart(value: string, cursor: number): number {
+function lineStart(value: string, cursor: number): number {
   const pos = clampCursor(value, cursor);
   if (pos === 0) {
     return 0;
@@ -205,7 +205,7 @@ export function lineStart(value: string, cursor: number): number {
 }
 
 /** Return the index of the end of the line containing `cursor` (before any `\n`). */
-export function lineEnd(value: string, cursor: number): number {
+function lineEnd(value: string, cursor: number): number {
   const pos = clampCursor(value, cursor);
   const nextNewline = value.indexOf("\n", pos);
   return nextNewline === -1 ? value.length : nextNewline;
@@ -237,7 +237,7 @@ function isChip(ch: string): boolean {
 }
 
 /** Return the previous word-start boundary before `cursor` (treating image chips as single units). */
-export function prevWordBoundary(value: string, cursor: number): number {
+function prevWordBoundary(value: string, cursor: number): number {
   let i = clampCursor(value, cursor);
   while (i > 0) {
     const prev = prevCodePoint(value, i);
@@ -263,7 +263,7 @@ export function prevWordBoundary(value: string, cursor: number): number {
 }
 
 /** Return the next word-end boundary after `cursor` (treating image chips as single units). */
-export function nextWordBoundary(value: string, cursor: number): number {
+function nextWordBoundary(value: string, cursor: number): number {
   const len = value.length;
   let i = clampCursor(value, cursor);
   while (i < len) {
@@ -290,7 +290,7 @@ export function nextWordBoundary(value: string, cursor: number): number {
 }
 
 /** Delete the active selection, or the single character/chip before `cursor` on Backspace. */
-export function deleteSelectionOrBackward(state: InputState): InputState {
+function deleteSelectionOrBackward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -302,7 +302,7 @@ export function deleteSelectionOrBackward(state: InputState): InputState {
 }
 
 /** Delete the active selection, or the single character/chip at `cursor` on Forward Delete. */
-export function deleteSelectionOrForward(state: InputState): InputState {
+function deleteSelectionOrForward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -314,17 +314,17 @@ export function deleteSelectionOrForward(state: InputState): InputState {
 }
 
 /** Kill from the start of the current line up to `cursor` (`Ctrl+U`). */
-export function killToLineStart(state: InputState): InputState {
+function killToLineStart(state: InputState): InputState {
   return replaceRange(state, lineStart(state.value, state.cursor), state.cursor);
 }
 
 /** Kill from `cursor` to the end of the current line (`Ctrl+K`). */
-export function killToLineEnd(state: InputState): InputState {
+function killToLineEnd(state: InputState): InputState {
   return replaceRange(state, state.cursor, lineEnd(state.value, state.cursor));
 }
 
 /** Delete the active selection or the previous word (`Ctrl+W` / `Alt+Backspace`). */
-export function deleteWordBackward(state: InputState): InputState {
+function deleteWordBackward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
     return replaceRange(state, sel.start, sel.end);
@@ -354,7 +354,7 @@ export function moveCursor(
   };
 }
 
-export interface EditingKey {
+interface EditingKey {
   ctrl?: boolean;
   shift?: boolean;
   meta?: boolean;
