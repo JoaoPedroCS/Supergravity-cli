@@ -404,6 +404,22 @@ type RenderedBlock =
       node: React.JSX.Element;
     };
 
+/**
+ * Format an epoch millisecond timestamp as local 24-hour `HH:MM`, or `""` when invalid.
+ */
+export function formatMessageTime(ts: number): string {
+  if (!Number.isFinite(ts)) {
+    return "";
+  }
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) {
+    return "";
+  }
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 export const TranscriptEntryView = memo(function TranscriptEntryView({
   entry,
   stripChoices,
@@ -425,8 +441,9 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     const displayText = stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
+    const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
     return (
-      <Box width="100%" justifyContent="flex-end" marginBottom={1}>
+      <Box width="100%" flexDirection="column" alignItems="flex-end" marginBottom={1}>
         <Box
           borderStyle="round"
           borderColor={userBar ?? accent ?? dimAccent}
@@ -435,6 +452,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         >
           <Text bold>{displayText}</Text>
         </Box>
+        {timeLabel.length > 0 ? <Text dimColor>{timeLabel}</Text> : null}
       </Box>
     );
   }
@@ -594,6 +612,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
 
   const isEmptyStreaming =
     isStreaming && renderedBlocks.length === 0 && entry.toolCalls.length === 0;
+  const timeLabel =
+    !isStreaming && entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
 
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
@@ -621,6 +641,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
             </Box>
           );
         })}
+        {timeLabel.length > 0 ? <Text dimColor>{timeLabel}</Text> : null}
       </Box>
     </Box>
   );

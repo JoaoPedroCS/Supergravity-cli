@@ -144,6 +144,8 @@ export interface TranscriptEntry {
    */
   blocks: TurnBlock[];
   hideNumberedChoices?: boolean;
+  /** Epoch milliseconds when the message was sent (user) or completed (assistant). */
+  timestamp?: number;
 }
 
 export interface AvailableModel {

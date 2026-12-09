@@ -13,6 +13,7 @@ import {
   resolveToolCallPillStyle,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
+import { formatMessageTime } from "../../src/ui/ChatEntryView.js";
 import { parseInlineSegments } from "../../src/ui/chat-markdown.js";
 import {
   computeVirtualWindow,
@@ -2195,6 +2196,123 @@ describe("chat-selection and mouse drag selection", () => {
     const mixedCopied = (onCopy.mock.calls[1]?.[0] as string).split("\n");
     expect(mixedCopied[0]).toBe("◆ Assistant reply line");
     expect(mixedCopied[mixedCopied.length - 1]?.startsWith(" ")).toBe(false);
+  });
+});
+
+describe("message HH:MM timestamps", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("formatMessageTime formats zero-padded 24h local HH:MM and returns empty for non-finite values", () => {
+    expect(formatMessageTime(new Date(2026, 0, 1, 9, 5).getTime())).toBe("09:05");
+    expect(formatMessageTime(new Date(2026, 0, 1, 17, 42).getTime())).toBe("17:42");
+    expect(formatMessageTime(Number.NaN)).toBe("");
+    expect(formatMessageTime(Number.POSITIVE_INFINITY)).toBe("");
+  });
+
+  it("renders HH:MM on user and completed assistant entries, omits on streaming/replayed/system, and adjusts estimateEntryRows", async () => {
+    const tUser = new Date(2026, 0, 1, 9, 5).getTime();
+    const tAsst = new Date(2026, 0, 1, 17, 42).getTime();
+    const onCopy = vi.fn();
+
+    const userWithTs: TranscriptEntry = {
+      id: "ts-u",
+      role: "user",
+      text: "Hello timestamp",
+      blocks: [{ kind: "text", text: "Hello timestamp" }],
+      toolCalls: [],
+      timestamp: tUser,
+    };
+    const asstWithTs: TranscriptEntry = {
+      id: "ts-a",
+      role: "assistant",
+      text: "Done here",
+      blocks: [{ kind: "text", text: "Done here" }],
+      toolCalls: [],
+      timestamp: tAsst,
+    };
+    const replayedNoTs: TranscriptEntry = {
+      id: "ts-r",
+      role: "assistant",
+      text: "Replayed reply",
+      blocks: [{ kind: "text", text: "Replayed reply" }],
+      toolCalls: [],
+    };
+    const sysEntry: TranscriptEntry = {
+      id: "ts-s",
+      role: "system",
+      text: "System notice",
+      blocks: [],
+      toolCalls: [],
+      timestamp: tUser,
+    };
+    const activeTurn: TranscriptEntry = {
+      id: "ts-live",
+      role: "assistant",
+      text: "Streaming now",
+      blocks: [{ kind: "text", text: "Streaming now" }],
+      toolCalls: [],
+      timestamp: tAsst,
+    };
+
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 24, width: 60 },
+          React.createElement(ChatStream, {
+            entries: [userWithTs, asstWithTs, replayedNoTs, sysEntry],
+            activeTurn,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    const plain = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    const lines = plain.split("\n");
+    const tsUserLine = lines.find((l) => l.includes("09:05")) ?? "";
+    expect(tsUserLine.trim()).toBe("09:05");
+    expect(tsUserLine.indexOf("09:05")).toBeGreaterThan(30); // right-aligned under bubble
+
+    expect(plain).toContain("17:42");
+    // 17:42 appears only once (completed assistant, not streaming activeTurn)
+    expect(plain.match(/17:42/g)).toHaveLength(1);
+    // 09:05 appears only once (user entry, not system entry)
+    expect(plain.match(/09:05/g)).toHaveLength(1);
+
+    // User bubble selection still excludes left margin when timestamp is present
+    const bubbleTextRow = lines.findIndex((l) => l.includes("Hello timestamp"));
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;1;${bubbleTextRow + 1}M`);
+      instance.stdin.write(`\u001b[<32;60;${bubbleTextRow + 1}M`);
+      instance.stdin.write(`\u001b[<0;60;${bubbleTextRow + 1}m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledWith("Hello timestamp");
+
+    const baseOpts = {
+      stripChoices: false,
+      chatDetail: "detailed" as const,
+      fileIcons: "unicode" as const,
+    };
+    expect(estimateEntryRows(userWithTs, 80, baseOpts)).toBe(
+      estimateEntryRows({ ...userWithTs, timestamp: undefined }, 80, baseOpts) + 1,
+    );
+    expect(estimateEntryRows(asstWithTs, 80, baseOpts)).toBe(
+      estimateEntryRows({ ...asstWithTs, timestamp: undefined }, 80, baseOpts) + 1,
+    );
+    expect(estimateEntryRows(sysEntry, 80, baseOpts)).toBe(
+      estimateEntryRows({ ...sysEntry, timestamp: undefined }, 80, baseOpts),
+    );
   });
 });
 

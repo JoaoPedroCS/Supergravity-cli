@@ -1262,4 +1262,41 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(title.text.length).toBe(40);
     expect(title.text.endsWith("…")).toBe(true);
   });
+
+  test("records timestamps on beginTurn and completeTurn while omitting them on replayed history", () => {
+    let now = 1_700_000_000_000;
+    const store = new SessionStore({ now: () => now });
+    store.upsertSession(makeSession("s-ts"));
+    store.beginTurn("s-ts", "hello");
+
+    const during = store.getSession("s-ts")!;
+    expect(during.entries[0]?.timestamp).toBe(1_700_000_000_000);
+    expect(during.activeTurn?.timestamp).toBeUndefined();
+
+    now = 1_700_000_060_000;
+    store.applySessionUpdate("s-ts", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "world" },
+    });
+    store.completeTurn("s-ts", "end_turn");
+
+    const after = store.getSession("s-ts")!;
+    expect(after.entries[1]?.timestamp).toBe(1_700_000_060_000);
+
+    // Replayed history never fabricates timestamps
+    store.upsertSession(makeSession("s-replay"));
+    store.applySessionUpdate("s-replay", {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "old user" },
+    });
+    store.applySessionUpdate("s-replay", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "old assistant" },
+    });
+    store.finishLoad("s-replay", META, { replayed: true });
+    const replayed = store.getSession("s-replay")!;
+    for (const entry of replayed.entries) {
+      expect(entry.timestamp).toBeUndefined();
+    }
+  });
 });

@@ -82,8 +82,16 @@ function makeEntry(
   id: string,
   role: TranscriptEntry["role"],
   text: string,
+  timestamp?: number,
 ): TranscriptEntry {
-  return { id, role, text, toolCalls: [], blocks: [] };
+  return {
+    id,
+    role,
+    text,
+    toolCalls: [],
+    blocks: [],
+    ...(timestamp !== undefined ? { timestamp } : {}),
+  };
 }
 
 export function applyFinishLoad(
@@ -109,13 +117,14 @@ export function applyBeginTurn(
   current: SessionState,
   userText: string,
   nextEntryId: () => string,
+  now = Date.now(),
 ): SessionState {
   const session = freezeTaskSteps(current);
   const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
   return {
     ...session,
     status: "thinking",
-    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText)],
+    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText, now)],
     activeTurn: makeEntry(nextEntryId(), "assistant", ""),
     errorMessage: undefined,
   };
@@ -125,6 +134,7 @@ export function applyCompleteTurn(
   current: SessionState,
   stopReason?: string | null,
   usage?: TurnUsage | null,
+  now = Date.now(),
 ): SessionState {
   const session = freezeTaskSteps(current);
   const activeTurn = session.activeTurn;
@@ -138,9 +148,11 @@ export function applyCompleteTurn(
 
   let nextEntries = session.entries;
   if (activeTurn) {
-    const finalizedTurn: TranscriptEntry = hasPendingAsk
-      ? { ...activeTurn, hideNumberedChoices: true }
-      : { ...activeTurn };
+    const finalizedTurn: TranscriptEntry = {
+      ...activeTurn,
+      timestamp: now,
+      ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
+    };
     if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
       nextEntries = [...session.entries, finalizedTurn];
     }

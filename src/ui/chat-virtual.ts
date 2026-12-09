@@ -2,6 +2,7 @@ import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import {
   computeUserBubbleMaxWidth,
+  formatMessageTime,
   formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
@@ -150,8 +151,10 @@ export function estimateEntryRows(
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
     const textRows = displayText.length === 0 ? 0 : wrapCells(displayText, innerWidth).length;
-    // Top/bottom round borders (2) + marginBottom(1) = 3 rows.
-    return textRows + 3;
+    const timestampRows =
+      entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
+    // Top/bottom round borders (2) + optional timestamp (1) + marginBottom(1).
+    return textRows + timestampRows + 3;
   }
 
   if (entry.role === "system") {
@@ -257,7 +260,10 @@ export function estimateEntryRows(
     contentRows += item.rows;
   }
 
-  return Math.max(1, contentRows) + 1;
+  const timestampRows =
+    entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
+
+  return Math.max(1, contentRows) + timestampRows + 1;
 }
 
 function getCachedEntryRows(

@@ -55,6 +55,8 @@ export interface SessionStoreOptions {
   initialLocalMeta?: SessionLocalMetaMap;
   /** Optional callback invoked when a turn completes with ACP-reported token usage. */
   onTurnCompleted?: (event: TurnCompletedEvent) => void;
+  /** Optional clock for turn timestamps (defaults to `Date.now`). */
+  now?: () => number;
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
@@ -80,6 +82,7 @@ export class SessionStore {
   private readonly activeEmitIntervalMs: number;
   private readonly localMetaStore: LocalSessionMetaStore;
   private readonly onTurnCompleted?: (event: TurnCompletedEvent) => void;
+  private readonly now: () => number;
   private readonly updateCtx: UpdateContext = { nextEntryId: () => this.nextEntryId() };
 
   private activeSessionId: string | null = null;
@@ -101,6 +104,7 @@ export class SessionStore {
     this.localMetaStore =
       options.localMetaStore ?? createInMemorySessionMetaStore(options.initialLocalMeta);
     this.onTurnCompleted = options.onTurnCompleted;
+    this.now = options.now ?? Date.now;
     this.localMeta = this.localMetaStore.getAll();
   }
 
@@ -319,8 +323,9 @@ export class SessionStore {
   }
 
   beginTurn(sessionId: string, userText: string): void {
+    const ts = this.now();
     this.transitionSession(sessionId, (session) =>
-      applyBeginTurn(session, userText, () => this.nextEntryId()),
+      applyBeginTurn(session, userText, () => this.nextEntryId(), ts),
     );
   }
 
@@ -352,11 +357,12 @@ export class SessionStore {
     if (!session) {
       return;
     }
-    this.commitSession(session, applyCompleteTurn(session, stopReason, usage));
+    const ts = this.now();
+    this.commitSession(session, applyCompleteTurn(session, stopReason, usage, ts));
     if (usage && this.onTurnCompleted) {
       try {
         this.onTurnCompleted({
-          ts: Date.now(),
+          ts,
           sessionId: session.sessionId,
           modelId: session.modelId,
           effort: session.thoughtLevel,
