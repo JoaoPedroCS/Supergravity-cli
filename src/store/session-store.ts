@@ -154,6 +154,8 @@ export class SessionStore {
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
   private agyNewSessionBaseline: SessionSettings | null = null;
+  /** Sessions between their empty load/fork upsert and `finishLoad`: replays never persist. */
+  private readonly loadingSessions = new Set<string>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private nextEntrySeq = 1;
 
@@ -350,8 +352,13 @@ export class SessionStore {
         ...(session.modeId ? { modeId: session.modeId } : {}),
       };
     }
-    if (!prev && session.modelId) {
-      this.persistSettings(session);
+    if (session.modelId) {
+      this.loadingSessions.delete(session.sessionId);
+      if (!prev) {
+        this.persistSettings(session);
+      }
+    } else {
+      this.loadingSessions.add(session.sessionId);
     }
     const next: SessionState = { ...session };
     this.commitSession(prev, next);
@@ -375,6 +382,7 @@ export class SessionStore {
   private persistSettingsChange(prev: SessionState, next: SessionState): void {
     if (
       prev.modelId &&
+      !this.loadingSessions.has(prev.sessionId) &&
       (prev.modelId !== next.modelId ||
         prev.thoughtLevel !== next.thoughtLevel ||
         prev.modeId !== next.modeId)
@@ -407,6 +415,7 @@ export class SessionStore {
     metadata: SessionMetadata,
     options: { replayed: boolean },
   ): void {
+    this.loadingSessions.delete(sessionId);
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
@@ -457,6 +466,7 @@ export class SessionStore {
   }
 
   removeSession(id: string): void {
+    this.loadingSessions.delete(id);
     if (!this.sessions.has(id)) {
       return;
     }

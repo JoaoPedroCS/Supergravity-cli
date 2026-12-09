@@ -906,6 +906,28 @@ describe("SessionStore local config and load helpers", () => {
     }
   });
 
+  it("replayed updates during a load never overwrite saved settings", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-replay-"));
+    try {
+      const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
+      metaStore.setSessionSettings("s1", { modelId: "saved", thoughtLevel: "low", modeId: "plan" });
+      const store = new SessionStore({ localMetaStore: metaStore });
+      store.upsertSession(makeSession("s1", { modelId: "" }));
+      store.applySessionUpdate("s1", { sessionUpdate: "config_option_update", modelId: "agy-model" });
+      store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      store.finishLoad("s1", { ...META, modelId: "agy-model" }, { replayed: false });
+      expect(metaStore.getSessionMeta("s1")).toEqual({
+        modelId: "saved",
+        thoughtLevel: "low",
+        modeId: "plan",
+      });
+      store.applyConfig("s1", { modelId: "later" });
+      expect(metaStore.getSessionMeta("s1")?.modelId).toBe("later");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("finishLoad on a replayed session clears error only", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s1", { status: "error", errorMessage: "boom" }));

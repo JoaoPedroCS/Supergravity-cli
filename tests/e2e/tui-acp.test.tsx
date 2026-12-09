@@ -510,6 +510,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("past-in"));
       expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
       expect(instance.lastFrame() ?? "").not.toContain("gone-model");
+      expect(metaStore.getSessionMeta("past-in")?.modelId).toBe("gone-model");
     });
   });
 
