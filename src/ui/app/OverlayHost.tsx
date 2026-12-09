@@ -146,6 +146,7 @@ function OverlayHostContent({
           agyVersion={agyVersion}
           accountTier={store.getAccountTier()}
           quotaState={quotaState}
+          localMeta={localMeta}
           newSessionDefaults={newSessionDefaults}
           onClose={handlers.onClose}
           onError={handlers.onError}

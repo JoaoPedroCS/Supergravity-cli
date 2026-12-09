@@ -5,6 +5,9 @@ import type { BadgeSummary } from "../../src/types/acp.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AcpClientLike } from "../../src/ui/App.js";
 import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
+import { AgentsDraftBar } from "../../src/ui/AgentsDraftBar.js";
+import { AgentsHeader } from "../../src/ui/AgentsHeader.js";
+import { AgentsSessionList } from "../../src/ui/AgentsSessionList.js";
 import {
   AGENTS_HEADER_ROWS,
   SessionSwitcher,
@@ -77,6 +80,73 @@ describe("SessionSwitcher", () => {
     await act(async () => {
       cleanup();
     });
+  });
+
+  it("typing in the Agents draft bar does not re-render AgentsHeader or SessionSwitcher list", async () => {
+    let headerRenders = 0;
+    let listRenders = 0;
+    let instance!: ReturnType<typeof render>;
+
+    function AgentsDraftHarness(): React.JSX.Element {
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          React.Profiler,
+          {
+            id: "agents-header",
+            onRender: () => {
+              headerRenders++;
+            },
+          },
+          React.createElement(AgentsHeader, {
+            badges: makeBadges(),
+            preview: { modelId: "", modeId: "default", cwd: "/repo" },
+            columns: 80,
+            mascotState: "idle",
+          }),
+        ),
+        React.createElement(
+          React.Profiler,
+          {
+            id: "agents-list",
+            onRender: () => {
+              listRenders++;
+            },
+          },
+          React.createElement(AgentsSessionList, {
+            lines: [
+              { kind: "heading", label: "Working" },
+              { kind: "open", badge: makeBadges()[0]! },
+            ],
+            start: 0,
+            resolvedKey: "s-working",
+            activeSessionId: "s-working",
+            effectiveColumns: 80,
+            accent: "blue",
+          }),
+        ),
+        React.createElement(AgentsDraftBar, {
+          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+          onSubmitPrompt: () => true,
+          onActivateSelectedRow: vi.fn(),
+          onClose: vi.fn(),
+          onEscape: () => false,
+          onActivity: vi.fn(),
+        }),
+      );
+    }
+
+    await act(async () => {
+      instance = render(React.createElement(AgentsDraftHarness));
+    });
+    await act(async () => {
+      instance.stdin.write("0123456789");
+    });
+
+    expect(headerRenders).toBeLessThanOrEqual(1);
+    expect(listRenders).toBeLessThanOrEqual(1);
+    expect(instance.lastFrame() ?? "").toContain("0123456789");
   });
 
   it("navigates with arrows and activates open session and New Session on Enter", async () => {
@@ -639,7 +709,7 @@ describe("SessionSwitcher", () => {
         draft: agentsDraft.draft,
         draftHint: agentsDraft.hint,
         onDraftChange: agentsDraft.setDraft,
-        onSubmitPrompt: (text: string) => void agentsDraft.submit(text),
+        onSubmitPrompt: (text: string) => agentsDraft.submit(text),
         onSelectSession: vi.fn(),
         onNewSession: vi.fn(),
         onCancelSession: vi.fn(),

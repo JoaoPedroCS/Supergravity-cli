@@ -31,12 +31,14 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
   draft: string;
   hint: string | null;
   setDraft: (draft: string) => void;
-  submit: (text: string) => Promise<void>;
+  submit: (text: string) => Promise<boolean>;
 } {
   const [draft, setDraftState] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const depsRef = useRef(deps);
-  depsRef.current = deps;
+  useEffect(() => {
+    depsRef.current = deps;
+  }, [deps]);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
 
@@ -52,7 +54,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     setHint(null);
   }, []);
 
-  const submit = useCallback(async (text: string): Promise<void> => {
+  const submit = useCallback(async (text: string): Promise<boolean> => {
     if (text.trimStart().startsWith("/")) {
       const slash = parseSlashCommand(text);
       if (slash && depsRef.current.onSessionlessSlash?.(slash) === "handled") {
@@ -60,13 +62,13 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
           setDraftState("");
           setHint(null);
         }
-        return;
+        return true;
       }
       setHint(SLASH_DRAFT_HINT);
-      return;
+      return false;
     }
     if (busyRef.current) {
-      return;
+      return false;
     }
     busyRef.current = true;
     const d = depsRef.current;
@@ -85,7 +87,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
     } catch (error) {
       busyRef.current = false;
       d.onError(`Failed to create session: ${errorMessage(error)}`);
-      return;
+      return false;
     }
     busyRef.current = false;
     // closeOverlay clears the banner, so the defaults warning is shown after it.
@@ -103,6 +105,7 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       d.restorePrompt(text);
       d.onError(`Failed to send prompt: ${errorMessage(error)}`);
     }
+    return true;
   }, []);
 
   return { draft, hint, setDraft, submit };

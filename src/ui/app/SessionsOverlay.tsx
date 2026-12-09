@@ -10,6 +10,7 @@ import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { SessionState, MascotState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
@@ -23,6 +24,7 @@ import {
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
+import { resolveModelDisplayName } from "../use-windowed-list.js";
 import { ThemeProvider } from "../theme.js";
 import {
   buildDefaultsTemplateSession,
@@ -47,6 +49,7 @@ export interface SessionsOverlayProps {
   agyVersion?: string | undefined;
   accountTier?: AccountTier | null;
   quotaState?: QuotaViewState | null;
+  localMeta: SessionLocalMetaMap;
   /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
   onClose: () => void;
@@ -74,6 +77,7 @@ export function SessionsOverlay({
   agyVersion,
   accountTier,
   quotaState,
+  localMeta,
   newSessionDefaults = null,
   onClose,
   onError,
@@ -94,26 +98,15 @@ export function SessionsOverlay({
     getBadgesSnapshot,
   );
 
-  const stepProgressMap: Record<string, { done: number; total: number }> = {};
-  for (const sess of store.listSessions()) {
-    if (sess.taskSteps && sess.taskSteps.length > 0) {
-      stepProgressMap[sess.sessionId] = stepProgress(sess.taskSteps);
+  const stepProgressMap = useMemo(() => {
+    const progress: Record<string, { done: number; total: number }> = {};
+    for (const sess of store.listSessions()) {
+      if (sess.taskSteps && sess.taskSteps.length > 0) {
+        progress[sess.sessionId] = stepProgress(sess.taskSteps);
+      }
     }
-  }
-
-  const subscribeLocalMeta = useCallback(
-    (listener: () => void) => store.subscribeLocalMeta(listener),
-    [store],
-  );
-  const getLocalMetaSnapshot = useCallback(
-    () => store.getAllLocalMeta(),
-    [store],
-  );
-  const localMeta = useSyncExternalStore(
-    subscribeLocalMeta,
-    getLocalMetaSnapshot,
-    getLocalMetaSnapshot,
-  );
+    return progress;
+  }, [badges, store]);
 
   const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
   const [loadingPast, setLoadingPast] = useState(true);
@@ -167,16 +160,22 @@ export function SessionsOverlay({
   const handleSelectedKeyChange = useCallback((key: string) => {
     lastSelectedKeyRef.current = key;
   }, []);
-  const { source: templateSource, fallback: fallbackSession } = pickCatalogSession(
-    store,
-    activeSessionId,
+  const { source: templateSource, fallback: fallbackSession } = useMemo(
+    () => pickCatalogSession(store, activeSessionId),
+    [store, activeSessionId, badges],
   );
-  const template = templateSource
-    ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
-    : null;
-  if (template) {
-    lastTemplateRef.current = template;
-  }
+  const template = useMemo(
+    () =>
+      templateSource
+        ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
+        : null,
+    [templateSource, newSessionDefaults],
+  );
+  useEffect(() => {
+    if (template) {
+      lastTemplateRef.current = template;
+    }
+  }, [template]);
   const effectiveTemplate = template ?? lastTemplateRef.current;
 
   const handleNewSession = useCallback(() => {
@@ -214,9 +213,10 @@ export function SessionsOverlay({
     for (const badge of badges) {
       const sess = store.getSession(badge.sessionId);
       if (!sess) continue;
-      const modelName = sess.availableModels.find(
-        (m) => m.modelId === sess.modelId,
-      )?.name;
+      const modelName = resolveModelDisplayName(
+        sess.modelId,
+        sess.availableModels,
+      );
       const modeName = sess.availableModes.find(
         (m) => m.id === sess.modeId,
       )?.name;
@@ -225,7 +225,8 @@ export function SessionsOverlay({
       );
       map[sess.sessionId] = {
         modelId: sess.modelId,
-        ...(modelName ? { modelName } : {}),
+        modelName,
+        availableModels: sess.availableModels,
         ...(sess.thoughtLevel ? { effort: sess.thoughtLevel } : {}),
         modeId: sess.modeId,
         ...(modeName ? { modeName } : {}),
@@ -251,15 +252,24 @@ export function SessionsOverlay({
     );
   }, []);
 
-  const preview = resolveNewSessionPreview(
-    newSessionDefaults ?? {},
-    store.getAgyNewSessionBaseline(),
-    fallbackSession,
+  const preview = useMemo(
+    () =>
+      resolveNewSessionPreview(
+        newSessionDefaults ?? {},
+        store.getAgyNewSessionBaseline(),
+        fallbackSession,
+      ),
+    [newSessionDefaults, store, fallbackSession],
   );
   const defaultModelId = preview.modelId;
-  const defaultModelName = (template ?? fallbackSession)?.availableModels.find(
-    (m) => m.modelId === defaultModelId,
-  )?.name;
+  const defaultModels = useMemo(
+    () => (template ?? fallbackSession)?.availableModels ?? [],
+    [template, fallbackSession],
+  );
+  const defaultModelName =
+    defaultModels.length > 0
+      ? resolveModelDisplayName(defaultModelId, defaultModels)
+      : undefined;
   const defaultEffort = preview.effort;
   const defaultModeId = preview.modeId;
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
@@ -272,6 +282,7 @@ export function SessionsOverlay({
     () => ({
       modelId: defaultModelId,
       ...(defaultModelName ? { modelName: defaultModelName } : {}),
+      availableModels: defaultModels,
       ...(defaultEffort ? { effort: defaultEffort } : {}),
       modeId: defaultModeId,
       ...(defaultModeName ? { modeName: defaultModeName } : {}),
@@ -280,6 +291,7 @@ export function SessionsOverlay({
     [
       defaultModelId,
       defaultModelName,
+      defaultModels,
       defaultEffort,
       defaultModeId,
       defaultModeName,
@@ -396,10 +408,8 @@ export function SessionsOverlay({
         modelId={defaultModelId}
         effort={defaultEffort}
         quotaState={quotaState ?? null}
-        draft={agentsDraft.draft}
         draftHint={agentsDraft.hint}
-        onDraftChange={agentsDraft.setDraft}
-        onSubmitPrompt={(text) => void agentsDraft.submit(text)}
+        onSubmitPrompt={(text) => agentsDraft.submit(text)}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onCancelSession={handleCancelSession}
