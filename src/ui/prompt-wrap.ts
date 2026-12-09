@@ -169,3 +169,90 @@ export function moveCursorVerticallyVisual(
   const nextCursor = cursorForTargetCol(value, rows, targetRowIdx, desiredCol, charWidth);
   return { cursor: nextCursor, desiredCol };
 }
+
+export interface VisualPointHit {
+  index: number;
+  isPastLineEnd: boolean;
+  rowEnd: number;
+}
+
+/**
+ * Map a 0-based visual `(visualRow, visualCol)` coordinate inside wrapped `value`
+ * to a string index hit, preserving atomic multi-cell tokens (e.g. image chips).
+ */
+export function visualPointToHit(
+  value: string,
+  visualRow: number,
+  visualCol: number,
+  innerWidth: number,
+  options: { firstLinePrefixCols?: number; charWidth?: (ch: string) => number } = {},
+): VisualPointHit {
+  const charWidth = options.charWidth ?? defaultCharWidth;
+  const rows = computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
+  const clampedRowIdx = Math.max(0, Math.min(rows.length - 1, Math.floor(visualRow)));
+  const row = rows[clampedRowIdx]!;
+  const targetCol = Math.max(0, Math.floor(visualCol));
+
+  let col = 0;
+  let i = row.start;
+  while (i < row.end) {
+    const ch = String.fromCodePoint(value.codePointAt(i)!);
+    const w = safeCharWidth(ch, charWidth);
+    if (targetCol < col + w) {
+      return { index: i, isPastLineEnd: false, rowEnd: row.end };
+    }
+    col += w;
+    i += ch.length;
+  }
+
+  return { index: row.end, isPastLineEnd: true, rowEnd: row.end };
+}
+
+function nextCodepointIndex(value: string, idx: number, maxEnd: number): number {
+  if (idx >= maxEnd) {
+    return idx;
+  }
+  const cp = value.codePointAt(idx);
+  return cp === undefined ? idx : Math.min(maxEnd, idx + String.fromCodePoint(cp).length);
+}
+
+/**
+ * Compute `{ cursor, selectionAnchor }` from mouse `anchor` and `current` hits.
+ */
+export function computeMouseSelection(
+  value: string,
+  anchor: VisualPointHit,
+  current: VisualPointHit,
+  isDragging: boolean,
+): { cursor: number; selectionAnchor: number | null } {
+  if (!isDragging) {
+    return { cursor: anchor.index, selectionAnchor: null };
+  }
+
+  if (current.index > anchor.index) {
+    const end = current.isPastLineEnd
+      ? current.index
+      : nextCodepointIndex(value, current.index, current.rowEnd);
+    return end === anchor.index
+      ? { cursor: anchor.index, selectionAnchor: null }
+      : { selectionAnchor: anchor.index, cursor: end };
+  }
+
+  if (current.index < anchor.index) {
+    const start = anchor.isPastLineEnd
+      ? anchor.index
+      : nextCodepointIndex(value, anchor.index, anchor.rowEnd);
+    return start === current.index
+      ? { cursor: current.index, selectionAnchor: null }
+      : { selectionAnchor: start, cursor: current.index };
+  }
+
+  if (!anchor.isPastLineEnd) {
+    const end = nextCodepointIndex(value, anchor.index, anchor.rowEnd);
+    if (end > anchor.index) {
+      return { selectionAnchor: anchor.index, cursor: end };
+    }
+  }
+
+  return { cursor: anchor.index, selectionAnchor: null };
+}

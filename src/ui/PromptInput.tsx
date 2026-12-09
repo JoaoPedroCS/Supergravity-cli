@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useStdin } from "ink";
+import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
@@ -35,6 +35,7 @@ import {
   sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
+import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
@@ -83,6 +84,8 @@ export interface PromptInputProps {
   availableCommands: AvailableCommand[];
   /** Optional local session accent color for the prompt border. */
   accentColor?: string;
+  /** Whether SGR mouse click/drag selection is enabled (default true). */
+  mouseEnabled?: boolean;
   /** Label drawn in the top border (the effort, when the header is not sticky). */
   borderLabel?: { text: string; color?: string };
   /** Optional terminal column override (defaults to `useTerminalColumns()`). */
@@ -142,6 +145,7 @@ export interface PromptInputProps {
  */
 export const PromptInput = React.memo(function PromptInput({
   disabled = false,
+  mouseEnabled = true,
   isTurnRunning,
   availableCommands,
   accentColor,
@@ -637,6 +641,17 @@ export const PromptInput = React.memo(function PromptInput({
     borderLabel !== undefined &&
     labelText.length > 0 &&
     terminalColumns >= labelText.length + 6;
+  const promptBoxRef = useRef<DOMElement | null>(null);
+
+  usePromptMouseSelection({
+    enabled: !disabled && mouseEnabled,
+    stdin,
+    boxRef: promptBoxRef,
+    hasTopBorder: !showBorderLabel,
+    stateRef,
+    commitState,
+    onCopySelection: () => copySelectedTextRef.current(),
+  });
 
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
@@ -661,6 +676,7 @@ export const PromptInput = React.memo(function PromptInput({
         </Text>
       ) : null}
       <Box
+        ref={promptBoxRef}
         flexDirection="row"
         flexShrink={0}
         borderStyle="round"

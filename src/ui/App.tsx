@@ -564,6 +564,7 @@ export function App({
           <PromptInput
             ref={promptInputRef}
             disabled={hasOverlay}
+            mouseEnabled={mouseEnabled}
             isTurnRunning={false}
             availableCommands={EMPTY_COMMANDS}
             columns={columns}
@@ -663,6 +664,7 @@ export function App({
         <PromptInput
           ref={promptInputRef}
           disabled={hasOverlay}
+          mouseEnabled={mouseEnabled}
           isTurnRunning={isTurnRunning}
           availableCommands={activeSession.availableCommands}
           accentColor={activeAccentColor}

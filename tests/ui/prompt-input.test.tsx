@@ -19,8 +19,10 @@ import {
   type PromptInputProps,
 } from "../../src/ui/PromptInput.js";
 import {
+  computeMouseSelection,
   computeVisualRows,
   moveCursorVerticallyVisual,
+  visualPointToHit,
 } from "../../src/ui/prompt-wrap.js";
 import {
   EMPTY_STATE,
@@ -1972,5 +1974,164 @@ describe("PromptInput readline shortcuts and Shift+Arrow selection", () => {
     // Moving back to anchor clears selection
     s = moveCursor(s, 11, true);
     expect(getSelectionRange(s)).toBeNull();
+  });
+});
+
+describe("PromptInput mouse selection", () => {
+  it("visualPointToHit and computeMouseSelection map visual coordinates and chips", () => {
+    const val = "hello world";
+    const h0 = visualPointToHit(val, 0, 0, 30);
+    const h4 = visualPointToHit(val, 0, 4, 30);
+    expect(computeMouseSelection(val, h0, h4, true)).toEqual({
+      selectionAnchor: 0,
+      cursor: 5,
+    });
+    expect(computeMouseSelection(val, h4, h0, true)).toEqual({
+      selectionAnchor: 5,
+      cursor: 0,
+    });
+
+    const h2 = visualPointToHit(val, 0, 2, 30);
+    expect(computeMouseSelection(val, h2, h2, false)).toEqual({
+      cursor: 2,
+      selectionAnchor: null,
+    });
+
+    const hPast = visualPointToHit(val, 0, 20, 30);
+    expect(hPast).toEqual({ index: 11, isPastLineEnd: true, rowEnd: 11 });
+    expect(computeMouseSelection(val, hPast, hPast, false)).toEqual({
+      cursor: 11,
+      selectionAnchor: null,
+    });
+    const h6 = visualPointToHit(val, 0, 6, 30);
+    expect(computeMouseSelection(val, hPast, h6, true)).toEqual({
+      selectionAnchor: 11,
+      cursor: 6,
+    });
+
+    // Soft-wrapped line
+    const wrappedHit = visualPointToHit("abcdefghij", 1, 2, 6);
+    expect(wrappedHit.index).toBe(8);
+
+    // Multi-cell [Image #1] chip
+    const chipVal = "\uE000 ok";
+    const chipWidth = (ch: string) => (ch === "\uE000" ? 10 : 1);
+    const chipStart = visualPointToHit(chipVal, 0, 0, 30, { charWidth: chipWidth });
+    const chipMid = visualPointToHit(chipVal, 0, 5, 30, { charWidth: chipWidth });
+    const chipEnd = visualPointToHit(chipVal, 0, 9, 30, { charWidth: chipWidth });
+    expect(chipStart.index).toBe(0);
+    expect(chipMid.index).toBe(0);
+    expect(chipEnd.index).toBe(0);
+    expect(computeMouseSelection(chipVal, chipStart, chipEnd, true)).toEqual({
+      selectionAnchor: 0,
+      cursor: 1,
+    });
+  });
+
+  it("supports drag-to-select, auto-copy, backward drag, plain click, and multiline drag", async () => {
+    const onCopySelection = vi.fn();
+    const { instance, props, type } = await renderInput({
+      columns: 40,
+      onCopySelection,
+    });
+
+    await type("hello world");
+
+    // Forward drag from 'w' (x=11, y=2) to 'd' (x=15, y=2)
+    await type("\u001b[<0;11;2M");
+    await type("\u001b[<32;15;2M");
+    await type("\u001b[<0;15;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(1);
+    expect(onCopySelection).toHaveBeenLastCalledWith("world");
+
+    // Selection stays active so Backspace deletes "world"
+    await type("\u007f");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("hello ");
+
+    // Backward drag from 'o' (x=9, y=2) to 'h' (x=5, y=2)
+    await type("hello world");
+    await type("\u001b[<0;9;2M");
+    await type("\u001b[<32;5;2M");
+    await type("\u001b[<0;5;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
+    expect(onCopySelection).toHaveBeenLastCalledWith("hello");
+
+    // Plain click on 'w' (x=11, y=2) moves cursor without copying
+    await type("\u001b[<0;11;2M");
+    await type("\u001b[<0;11;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("hello Xworld");
+
+    // Multiline prompt drag from row 0 col 5 to row 1 col 6
+    await type("line one");
+    await type("\u001b[13;2u");
+    await type("line two");
+    await type("\u001b[<0;10;2M"); // row 0 col 5 ('o' of "one")
+    await type("\u001b[<32;11;3M"); // row 1 col 6 ('w' of "two")
+    await type("\u001b[<0;11;3m");
+    expect(onCopySelection).toHaveBeenCalledTimes(3);
+    expect(onCopySelection).toHaveBeenLastCalledWith("one\nline tw");
+  });
+
+  it("handles borderLabel (borderTop=false), atomic [Image #N] chips, Esc cancel, disabled, and mouseEnabled=false", async () => {
+    const onCopySelection = vi.fn();
+    const labeled = await renderInput({
+      columns: 40,
+      borderLabel: { text: "high" },
+      onCopySelection,
+    });
+    await labeled.type("hello");
+    await labeled.type("\u001b[<0;5;2M");
+    await labeled.type("\u001b[<32;9;2M");
+    await labeled.type("\u001b[<0;9;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(1);
+    expect(onCopySelection).toHaveBeenLastCalledWith("hello");
+
+    // Image chip atomic drag
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const chipInput = await renderInput({
+      columns: 40,
+      readClipboardImage,
+      onCopySelection,
+    });
+    await chipInput.type(CTRL_V);
+    await chipInput.type("ok");
+    await chipInput.type("\u001b[<0;6;2M");
+    await chipInput.type("\u001b[<32;12;2M");
+    await chipInput.type("\u001b[<0;12;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
+    expect(onCopySelection).toHaveBeenLastCalledWith("[Image #1]");
+
+    // Esc mid-drag cancels without copying on release
+    for (const esc of ["\u001b", "\u001b[27u"]) {
+      await chipInput.type("\u001b[<0;5;2M");
+      await chipInput.type("\u001b[<32;10;2M");
+      await chipInput.type(esc);
+      await chipInput.type("\u001b[<0;10;2m");
+      expect(onCopySelection).toHaveBeenCalledTimes(2);
+    }
+
+    // disabled, mouseEnabled=false, and empty prompt ignore pointer events
+    const dis = await renderInput({ columns: 40, disabled: true, onCopySelection });
+    await dis.type("\u001b[<0;5;2M");
+    await dis.type("\u001b[<32;10;2M");
+    await dis.type("\u001b[<0;10;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
+
+    const noMouse = await renderInput({ columns: 40, mouseEnabled: false, onCopySelection });
+    await noMouse.type("hello");
+    await noMouse.type("\u001b[<0;5;2M");
+    await noMouse.type("\u001b[<32;9;2M");
+    await noMouse.type("\u001b[<0;9;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
+
+    const empty = await renderInput({ columns: 40, onCopySelection });
+    await empty.type("\u001b[<0;5;2M");
+    await empty.type("\u001b[<32;15;2M");
+    await empty.type("\u001b[<0;15;2m");
+    expect(onCopySelection).toHaveBeenCalledTimes(2);
   });
 });
