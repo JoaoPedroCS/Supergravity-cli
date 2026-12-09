@@ -867,6 +867,7 @@ export class AcpClient {
       const metadata = extractSessionMetadata(response, current);
       this.store.finishLoad(sessionId, metadata, { replayed: suppressReplay });
     } catch (error) {
+      this.store.abortLoad(sessionId);
       if (!isExisting) {
         this.store.removeSession(sessionId);
       }

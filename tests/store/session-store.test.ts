@@ -928,6 +928,23 @@ describe("SessionStore local config and load helpers", () => {
     }
   });
 
+  it("a failed load of an open session stops blocking settings persistence", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-failed-load-"));
+    try {
+      const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
+      const store = new SessionStore({ localMetaStore: metaStore });
+      store.upsertSession(makeSession("s1", { modelId: "a" }));
+      // A load starts by upserting an empty state over the open session.
+      store.upsertSession(makeSession("s1", { modelId: "" }));
+      store.abortLoad("s1");
+      store.applyConfig("s1", { modelId: "b" });
+      store.applyConfig("s1", { modelId: "c" });
+      expect(metaStore.getSessionMeta("s1")?.modelId).toBe("c");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("finishLoad on a replayed session clears error only", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s1", { status: "error", errorMessage: "boom" }));

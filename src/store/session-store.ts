@@ -410,6 +410,11 @@ export class SessionStore {
     }
   }
 
+  /** A load failed on a session that stays open: it no longer blocks settings persistence. */
+  abortLoad(sessionId: string): void {
+    this.loadingSessions.delete(sessionId);
+  }
+
   finishLoad(
     sessionId: string,
     metadata: SessionMetadata,
