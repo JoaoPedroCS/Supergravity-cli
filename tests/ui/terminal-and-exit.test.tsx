@@ -554,3 +554,7 @@ test("extractPrintableInput filters escape sequences, SGR mouse reports, and con
   expect(extractPrintableInput("\u001b[<32;10;5M")).toBe("");
   expect(extractPrintableInput("")).toBe("");
 });
+
+test("extractPrintableInput preserves printable text around escape sequences", () => {
+  expect(extractPrintableInput("hello\u001b[A")).toBe("hello");
+});

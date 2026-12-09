@@ -14,6 +14,7 @@ export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 const SGR_MOUSE_RE = /^(?:\u001b)?\[<(\d+);(\d+);(\d+)([Mm])$/;
 const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
+const ESCAPE_SEQUENCES_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][\s\S]*?(?:\u0007|\u001b\\)|[@-_])/g;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
 
 /**
@@ -29,10 +30,10 @@ export function isSgrMouseSequence(input: string): boolean {
  * sequences, Ink-stripped SGR mouse reports, and ASCII control characters.
  */
 export function extractPrintableInput(input: string): string {
-  if (!input || input.includes("\u001b") || isSgrMouseSequence(input)) {
+  if (!input || isSgrMouseSequence(input)) {
     return "";
   }
-  return input.replace(CONTROL_CHARS_RE, "");
+  return input.replace(ESCAPE_SEQUENCES_RE, "").replace(CONTROL_CHARS_RE, "");
 }
 
 /**
