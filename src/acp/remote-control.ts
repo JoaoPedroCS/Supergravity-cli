@@ -41,30 +41,50 @@ export interface RemoteControl {
   /** Runs `status` unless one was attempted within `maxAgeMs`; never rejects. */
   refreshIfStale(maxAgeMs: number): Promise<void>;
   subscribe(fn: () => void): () => void;
+  dispose?(): void;
 }
+
+export type RemoteControlRunner = RemoteControl & { dispose(): void };
 
 export function createRemoteControl(deps: {
   run: typeof runAgyCommand;
   now?: () => number;
-}): RemoteControl {
+}): RemoteControlRunner {
   const now = deps.now ?? Date.now;
   let busy = false;
+  let disposed = false;
+  let activeAbort: (() => void) | null = null;
   let last: RemoteControlStatus | null = null;
   let lastAttemptAt: number | null = null;
   const listeners = new Set<() => void>();
 
   const publish = (status: RemoteControlStatus): RemoteControlStatus => {
+    if (disposed) {
+      return status;
+    }
     last = status;
     for (const fn of [...listeners]) fn();
     return status;
   };
 
   const exec = async (args: string[]): Promise<string> => {
-    const result = await deps.run(["remote-control", ...args], {
+    if (disposed) {
+      throw new Error("Remote control disposed");
+    }
+    const command = deps.run(["remote-control", ...args], {
       timeoutMs: REMOTE_CONTROL_TIMEOUT_MS,
       output: { maxBytes: REMOTE_CONTROL_MAX_OUTPUT_BYTES, onOverflow: "fail" },
       env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
-    }).promise;
+    });
+    activeAbort = command.abort;
+    let result: Awaited<typeof command.promise>;
+    try {
+      result = await command.promise;
+    } finally {
+      if (activeAbort === command.abort) {
+        activeAbort = null;
+      }
+    }
     switch (result.kind) {
       case "timeout":
         throw new Error("agy remote-control timed out");
@@ -85,6 +105,7 @@ export function createRemoteControl(deps: {
   };
 
   const guarded = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (disposed) throw new Error("Remote control disposed");
     if (busy) throw new Error("Remote control is busy");
     busy = true;
     lastAttemptAt = now();
@@ -124,7 +145,7 @@ export function createRemoteControl(deps: {
       }),
     getLast: () => last,
     async refreshIfStale(maxAgeMs) {
-      if (busy || (lastAttemptAt !== null && now() - lastAttemptAt < maxAgeMs)) return;
+      if (disposed || busy || (lastAttemptAt !== null && now() - lastAttemptAt < maxAgeMs)) return;
       await guarded(readStatus).catch(() => {});
     },
     subscribe(fn) {
@@ -133,10 +154,22 @@ export function createRemoteControl(deps: {
         listeners.delete(fn);
       };
     },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      const abort = activeAbort;
+      activeAbort = null;
+      try {
+        abort?.();
+      } catch {
+        // ignore
+      }
+      listeners.clear();
+    },
   };
 }
 
 /** Production instance bound to the real `runAgyCommand`. */
-export function createDefaultRemoteControl(): RemoteControl {
+export function createDefaultRemoteControl(): RemoteControlRunner {
   return createRemoteControl({ run: runAgyCommand });
 }

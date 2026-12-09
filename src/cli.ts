@@ -19,7 +19,7 @@ import {
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
-import { createDefaultRemoteControl } from "./acp/remote-control.js";
+import { createDefaultRemoteControl, type RemoteControlRunner } from "./acp/remote-control.js";
 import {
   createLocalConfigStore,
   resolveConfigPath,
@@ -217,10 +217,12 @@ export async function main(
   const launchAutoCompact = parseAutoCompactOverride(
     localConfigStore.get().autoCompactOverride,
   );
+  const appVersion = getCliVersion();
   const client = createClient({
     store,
     debugLogger,
     isolated: flags.isolated,
+    appVersion,
     ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
   });
 
@@ -228,9 +230,11 @@ export async function main(
   quotaManager.start();
 
   let inkInstance: Instance | null = null;
+  let remoteControl: RemoteControlRunner | null = null;
   let mouseReportingActive = false;
   let autowrapDisabled = false;
   let cleanedUp = false;
+  let cleanupPromise: Promise<void> | null = null;
 
   const cleanupSync = (): void => {
     if (cleanedUp) {
@@ -239,24 +243,29 @@ export async function main(
     cleanedUp = true;
     client.stopSync?.();
     quotaManager.dispose();
+    remoteControl?.dispose();
     debugLogger.close();
     store.dispose();
   };
 
-  const cleanupAsync = async (): Promise<void> => {
-    if (cleanedUp) {
-      return;
+  const cleanupAsync = (): Promise<void> => {
+    if (cleanupPromise) {
+      return cleanupPromise;
     }
     cleanedUp = true;
-    // Dispose first so a hanging client.stop() cannot keep the quota probe alive.
-    quotaManager.dispose();
-    try {
-      await client.stop();
-    } catch {
-      // Ignore shutdown errors during teardown.
-    }
-    debugLogger.close();
-    store.dispose();
+    cleanupPromise = (async () => {
+      // Dispose first so a hanging client.stop() cannot keep background probes alive.
+      quotaManager.dispose();
+      remoteControl?.dispose();
+      try {
+        await client.stop();
+      } catch {
+        // Ignore shutdown errors during teardown.
+      }
+      debugLogger.close();
+      store.dispose();
+    })();
+    return cleanupPromise;
   };
 
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
@@ -321,8 +330,8 @@ export async function main(
     );
     store.setActiveSession(sessionId);
 
-    const appVersion = getCliVersion();
-    const remoteControl = createDefaultRemoteControl();
+    const rc = createDefaultRemoteControl();
+    remoteControl = rc;
     const makeAppElement = () =>
       React.createElement(App, {
         store,
@@ -330,7 +339,7 @@ export async function main(
         workspaceRoot,
         mouseEnabled,
         quotaManager,
-        remoteControl,
+        remoteControl: rc,
         localConfigStore,
         launchAutoCompact,
         statsStore,

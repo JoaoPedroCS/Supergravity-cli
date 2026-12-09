@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createLoggedStream } from "../../src/acp/transport.js";
 import {
   AcpClient,
   checkAgyAvailability,
@@ -98,6 +99,10 @@ describe("checkAgyAvailability & startup error mapping", () => {
     expect(formatStartupError(new Error("Error designing schema"), "signing failed").message).toBe(
       "Failed to start 'agy acp': Error designing schema (signing failed)",
     );
+    const once = formatStartupError({ code: -32000, message: "nope" });
+    expect(formatStartupError(once).message).toBe(once.message);
+    const onceGeneric = formatStartupError(new Error("boom"), "stderr line");
+    expect(formatStartupError(onceGeneric, "stderr line").message).toBe(onceGeneric.message);
   });
 });
 
@@ -741,10 +746,12 @@ describe("ACP protocol & AcpClient", () => {
     const recoveryLoads = server.requests.filter((r) => r.method === "session/load");
     expect(recoveryLoads.some((r) => Array.isArray(r.params.additionalDirectories))).toBe(true);
 
-    // Failed fork load closes forked copy best-effort
+    // Failed fork load closes forked copy best-effort and leaves no orphan metadata in sessions.json
     failForkLoad = true;
+    const metaKeysBeforeFailedFork = new Set(Object.keys(store.getAllLocalMeta()));
     await expect(client.forkSession(src)).rejects.toThrow(/Forked, but loading the copy failed/);
     expect(server.requests.some((r) => r.method === "session/close")).toBe(true);
+    expect(new Set(Object.keys(store.getAllLocalMeta()))).toEqual(metaKeysBeforeFailedFork);
 
     // Mid-turn guards
     holdPrompt = true;
@@ -803,5 +810,185 @@ describe("ACP protocol & AcpClient", () => {
     const load = second.server.requests.find((r) => r.method === "session/load");
     expect(load?.params.additionalDirectories).toEqual(["/a"]);
     expect(second.store.getSession(sid)?.additionalDirectories).toEqual(["/a"]);
+  });
+
+  it("Review Focus #1: failed reloadSession preserves title, usage, commands, model, and mode", async () => {
+    let failNextLoad = false;
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sid = msg.params?.sessionId as string;
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "session_info_update", title: "Server Title" },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "usage_update", used: 4200, size: 100_000 },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "compact", description: "Compact context" }],
+          },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } },
+        });
+        child.respond(msg.id!, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
+        });
+      },
+      onSessionLoad: (msg, child) => {
+        if (failNextLoad) {
+          child.respondError(msg.id!, -32000, "reload boom");
+          return;
+        }
+        child.respond(msg.id!, {});
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/ws");
+    await client.setModel(sid, "claude-opus-5-5");
+    await client.setConfigOption(sid, "mode", "plan");
+    await client.sendPrompt(sid, "seed");
+
+    const before = store.getSession(sid)!;
+    expect(before.title).toBe("Server Title");
+    expect(before.contextUsage).toEqual({ used: 4200, size: 100_000 });
+    expect(before.turnUsage).toEqual({ inputTokens: 120, outputTokens: 30, totalTokens: 150 });
+    expect(before.availableCommands).toEqual([{ name: "compact", description: "Compact context" }]);
+    expect(before.modelId).toBe("claude-opus-5-5");
+    expect(before.modeId).toBe("plan");
+
+    failNextLoad = true;
+    await expect(client.reloadSession(sid)).rejects.toThrow(/reload boom/);
+
+    const after = store.getSession(sid)!;
+    expect(after.title).toBe("Server Title");
+    expect(after.contextUsage).toEqual({ used: 4200, size: 100_000 });
+    expect(after.turnUsage).toEqual({ inputTokens: 120, outputTokens: 30, totalTokens: 150 });
+    expect(after.availableCommands).toEqual([{ name: "compact", description: "Compact context" }]);
+    expect(after.modelId).toBe("claude-opus-5-5");
+    expect(after.modeId).toBe("plan");
+    expect(after.entries.map((e) => e.text)).toEqual(["seed", "hi"]);
+  });
+
+  it("Review Focus #1: crash recovery reloads open sessions concurrently without blocking closeSession", async () => {
+    const loadDelayMs = 45;
+    let activeLoads = 0;
+    let maxConcurrentLoads = 0;
+    const { server, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        activeLoads += 1;
+        maxConcurrentLoads = Math.max(maxConcurrentLoads, activeLoads);
+        setTimeout(() => {
+          activeLoads -= 1;
+          child.respond(msg.id!, {});
+        }, loadDelayMs);
+      },
+    });
+    track(client, server);
+    await client.start();
+    await client.createSession("/ws/1");
+    await client.createSession("/ws/2");
+    await client.createSession("/ws/3");
+    const unrelated = await client.createSession("/ws/unrelated");
+
+    const crashAt = Date.now();
+    server.children[0]!.crash(1);
+    await vi.waitFor(() => expect(server.children).toHaveLength(2));
+
+    // Closing an unrelated session during recovery must not wait behind slow session/load replays.
+    const closeStart = Date.now();
+    await client.closeSession(unrelated);
+    const closeElapsed = Date.now() - closeStart;
+    expect(closeElapsed).toBeLessThan(loadDelayMs);
+
+    await client.listSessions();
+    const totalRecoveryElapsed = Date.now() - crashAt;
+    expect(maxConcurrentLoads).toBeGreaterThanOrEqual(3);
+    expect(totalRecoveryElapsed).toBeLessThan(100);
+  });
+
+  it("sendPrompt rejects overlapping re-entrant turns on the same sessionId", async () => {
+    let pendingPromptId: number | string | null = null;
+    let pendingChild: FakeChildProcess | null = null;
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        pendingPromptId = msg.id!;
+        pendingChild = child;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const s1 = await client.createSession("/ws");
+
+    const firstTurn = client.sendPrompt(s1, "first");
+    await vi.waitFor(() => expect(pendingPromptId).not.toBeNull());
+
+    await expect(client.sendPrompt(s1, "second")).rejects.toThrow(/already active/i);
+    expect(store.getSession(s1)?.activeTurn).not.toBeNull();
+
+    pendingChild!.respond(pendingPromptId!, { stopReason: "end_turn" });
+    await firstTurn;
+    expect(store.getSession(s1)?.status).toBe("done");
+  });
+
+  it("createLoggedStream returns base.writable unwrapped when debugLogger is disabled", () => {
+    const base = {
+      readable: new ReadableStream(),
+      writable: new WritableStream(),
+    };
+    const logged = createLoggedStream(base as never, createDebugLogger({ enabled: false }));
+    expect(logged.writable).toBe(base.writable);
+  });
+
+  it("createLoggedStream serializes write and close when logging is enabled without locked-stream errors", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-lock-"));
+    tempDirs.push(dir);
+    const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "d.jsonl") });
+    let releaseWrite!: () => void;
+    const written: unknown[] = [];
+    const base = {
+      readable: new ReadableStream(),
+      writable: new WritableStream({
+        write(chunk) {
+          written.push(chunk);
+          return new Promise<void>((r) => {
+            releaseWrite = r;
+          });
+        },
+      }),
+    };
+    const logged = createLoggedStream(base as never, logger);
+    const writer = logged.writable.getWriter();
+    const pendingWrite = writer.write({ jsonrpc: "2.0", method: "test" } as never);
+    const pendingClose = writer.close();
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
+    releaseWrite();
+    await expect(Promise.all([pendingWrite, pendingClose])).resolves.toBeDefined();
+    expect(written).toHaveLength(1);
+    logger.close();
+  });
+
+  it("forwards appVersion to initialize clientInfo.version", async () => {
+    const server = new FakeAgyServer();
+    const client = track(
+      new AcpClient({
+        store: new SessionStore({ badgeThrottleMs: 0 }),
+        debugLogger: createDebugLogger({ enabled: false }),
+        spawnFn: server.spawnFn,
+        killGraceMs: 30,
+        appVersion: "9.8.7",
+      }),
+      server,
+    );
+    await client.start();
+    const init = server.requests.find((r) => r.method === "initialize");
+    expect(init?.params.clientInfo).toEqual({ name: "supergravity-cli", version: "9.8.7" });
   });
 });

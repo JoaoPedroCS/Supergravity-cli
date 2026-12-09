@@ -1,7 +1,7 @@
 import type { spawn } from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
 import { runAgyCommand } from "./agy-command.js";
+import { AUTH_TEXT_RE } from "./startup-errors.js";
 import { writeFileAtomic } from "../store/atomic-file.js";
 import { isRecord } from "../util/guards.js";
 import { compareSemver } from "../util/semver.js";
@@ -120,8 +120,6 @@ export function parseAgyUsageOutput(rawJson: string, now: number = Date.now()): 
 
 const TOO_OLD_RE =
   /unexpected argument ["']?usage["']?|unknown (?:sub)?command ["']?usage["']?/i;
-const AUTH_RE =
-  /not (?:logged|signed) in|unauthenticated|login required|please (?:log|sign) in|\bauth(?:entication|orization)?\b/i;
 
 export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   promise: Promise<QuotaProbeResult>;
@@ -131,14 +129,14 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   const maxBytes = options.maxOutputBytes ?? QUOTA_MAX_OUTPUT_BYTES;
   const now = options.now ?? Date.now;
 
-  if (
-    options.agyVersion &&
-    compareSemver(options.agyVersion, MINIMUM_AGY_QUOTA_VERSION) < 0
-  ) {
-    return {
-      promise: Promise.resolve({ ok: false, error: "too_old" }),
-      abort: () => {},
-    };
+  if (options.agyVersion) {
+    const cmp = compareSemver(options.agyVersion, MINIMUM_AGY_QUOTA_VERSION);
+    if (cmp === null || cmp < 0) {
+      return {
+        promise: Promise.resolve({ ok: false, error: "too_old" }),
+        abort: () => {},
+      };
+    }
   }
 
   const command = runAgyCommand(["usage", "--json"], {
@@ -151,13 +149,13 @@ export function probeAgyQuota(options: ProbeAgyQuotaOptions = {}): {
   const promise = command.promise.then((result): QuotaProbeResult => {
     if (result.kind === "timeout") return { ok: false, error: "timeout" };
     if (result.kind !== "exit") return { ok: false, error: "error" };
-    const text = `${result.stderr}\n${result.stdout}`;
     if (result.code === 0) {
       const snapshot = parseAgyUsageOutput(result.stdout, now());
       return snapshot ? { ok: true, snapshot } : { ok: false, error: "error" };
     }
+    const text = `${result.stderr}\n${result.stdout}`;
     if (TOO_OLD_RE.test(text)) return { ok: false, error: "too_old" };
-    if (AUTH_RE.test(text)) return { ok: false, error: "auth" };
+    if (AUTH_TEXT_RE.test(text)) return { ok: false, error: "auth" };
     return { ok: false, error: "error" };
   });
 
@@ -268,13 +266,21 @@ export class QuotaManager {
     return this.disposed || !this.state.enabled || this.state.error === "too_old";
   }
 
-  refresh(options: { force?: boolean } = {}): Promise<QuotaViewState> {
+  refresh(
+    optionsOrMinAge: { force?: boolean } | number = QUOTA_AUTO_REFRESH_MS,
+  ): Promise<QuotaViewState> {
     if (this.blocked) return Promise.resolve(this.state);
     if (this.inFlight) return this.inFlight;
+    const minAgeMs =
+      typeof optionsOrMinAge === "number"
+        ? optionsOrMinAge
+        : optionsOrMinAge.force
+          ? 0
+          : QUOTA_AUTO_REFRESH_MS;
     if (
-      !options.force &&
+      minAgeMs > 0 &&
       this.lastAttemptAt !== null &&
-      this.now() - this.lastAttemptAt < QUOTA_AUTO_REFRESH_MS
+      this.now() - this.lastAttemptAt < minAgeMs
     ) {
       return Promise.resolve(this.state);
     }
@@ -314,19 +320,7 @@ export class QuotaManager {
   }
 
   notifyTurnCompleted(): void {
-    this.refreshWithFloor();
-  }
-
-  /** Background probe: forced past the 5-min cache but never within 1 min of the last attempt. */
-  private refreshWithFloor(): void {
-    if (this.blocked || this.inFlight) return;
-    if (
-      this.lastAttemptAt !== null &&
-      this.now() - this.lastAttemptAt < QUOTA_POST_TURN_REFRESH_MS
-    ) {
-      return;
-    }
-    void this.refresh({ force: true });
+    void this.refresh(QUOTA_POST_TURN_REFRESH_MS);
   }
 
   setEnabled(enabled: boolean): void {
@@ -345,9 +339,12 @@ export class QuotaManager {
 
   start(): void {
     if (this.blocked || this.timer) return;
-    this.timer = setInterval(() => this.refreshWithFloor(), QUOTA_AUTO_REFRESH_MS);
+    this.timer = setInterval(
+      () => void this.refresh(QUOTA_POST_TURN_REFRESH_MS),
+      QUOTA_AUTO_REFRESH_MS,
+    );
     this.timer.unref?.();
-    this.refreshWithFloor();
+    void this.refresh(QUOTA_POST_TURN_REFRESH_MS);
   }
 
   dispose(): void {

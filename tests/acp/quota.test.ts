@@ -175,13 +175,18 @@ describe("probeAgyQuota", () => {
     expect(loud.children[0]!.killed[0]).toBe("SIGTERM");
   });
 
-  it("short-circuits too_old by version without spawning", async () => {
+  it("short-circuits too_old by version without spawning and fails closed on unparseable version", async () => {
     const f = fakeSpawn();
     const { promise } = probeAgyQuota({
       spawnImpl: f.spawnImpl,
       agyVersion: "1.5.20",
     });
     expect(await promise).toEqual({ ok: false, error: "too_old" });
+    const bad = probeAgyQuota({
+      spawnImpl: f.spawnImpl,
+      agyVersion: "not-a-version",
+    });
+    expect(await bad.promise).toEqual({ ok: false, error: "too_old" });
     expect(f.calls).toHaveLength(0);
   });
 
@@ -290,6 +295,13 @@ describe("QuotaManager", () => {
     expect(probe).toHaveBeenCalledTimes(3);
     pending[2]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await f;
+    clock += 10_000;
+    await m.refresh(30_000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    const n = m.refresh(5_000);
+    expect(probe).toHaveBeenCalledTimes(4);
+    pending[3]!.resolve({ ok: true, snapshot: snapshot(clock) });
+    await n;
   });
 
   it("tick respects the 1-minute floor after a post-turn probe", async () => {

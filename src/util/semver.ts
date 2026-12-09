@@ -6,11 +6,11 @@ export function parseSemver(version: string): [number, number, number] | null {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-export function compareSemver(a: string, b: string): number {
+export function compareSemver(a: string, b: string): number | null {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   if (!pa || !pb) {
-    return 0;
+    return null;
   }
   for (let i = 0; i < 3; i += 1) {
     if (pa[i]! !== pb[i]!) {

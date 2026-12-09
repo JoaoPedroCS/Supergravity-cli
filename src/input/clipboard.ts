@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { IMAGES_UNSUPPORTED_MESSAGE } from "../acp/agent-info.js";
 import type { PromptImage } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 
@@ -27,8 +28,7 @@ export type ClipboardContent =
   | { kind: "image"; image: PromptImage }
   | { kind: "text"; text: string };
 
-/** Shown when the user tries to attach an image but agy did not advertise image prompts. */
-export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";
+export { IMAGES_UNSUPPORTED_MESSAGE };
 
 const CLIPBOARD_TIMEOUT_MS = 5000;
 /** Largest image we attach; bigger ones are refused instead of sent. */

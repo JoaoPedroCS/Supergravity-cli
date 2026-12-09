@@ -1,12 +1,55 @@
-import type { ClientConnection, ListSessionsResponse } from "@agentclientprotocol/sdk/unstable";
-import { methods } from "@agentclientprotocol/sdk/unstable";
-import type { SessionStore } from "../store/session-store.js";
-import { errorMessage } from "../util/guards.js";
-import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE, type AgentInfo } from "./agent-info.js";
-import type { RawNewSessionResponse } from "./session-config.js";
+import {
+  methods,
+  RequestError,
+  type ClientConnection,
+  type ContentBlock,
+  type ListSessionsResponse,
+  type PromptResponse,
+  type RequestPermissionOutcome,
+  type SetSessionConfigOptionResponse,
+} from "@agentclientprotocol/sdk/unstable";
+import {
+  createSessionState,
+  normalizeStopReason,
+  type SessionStore,
+} from "../store/session-store.js";
+import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
+import { errorMessage, isRecord } from "../util/guards.js";
+import {
+  IMAGES_UNSUPPORTED_MESSAGE,
+  LOGGED_OUT_MESSAGE,
+  LOGOUT_UNSUPPORTED_MESSAGE,
+  type AgentInfo,
+} from "./agent-info.js";
+import {
+  extractSessionMetadata,
+  parseSessionConfig,
+  parseSingleConfigValue,
+  type RawLoadSessionResponse,
+  type RawNewSessionResponse,
+} from "./session-config.js";
+import { normalizeTurnUsage } from "./usage.js";
 
 export const FORK_UNSUPPORTED_MESSAGE = "This agy version can't fork sessions";
 export const ADD_DIR_UNSUPPORTED_MESSAGE = "This agy version can't add folders to a session";
+
+export const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
+  "thinking",
+  "working",
+  "waiting_approval",
+]);
+
+export interface ActiveTurnEntry {
+  closed: boolean;
+  finishOnClose: () => void;
+}
+
+function isRequestCancelledError(error: unknown): boolean {
+  if (error instanceof RequestError && error.code === -32800) {
+    return true;
+  }
+  return isRecord(error) && error.code === -32800;
+}
 
 /** Folders for a session: its live state first, then `sessions.json`, else none. */
 export function storedDirectories(store: SessionStore, sessionId: string): string[] {
@@ -15,6 +58,128 @@ export function storedDirectories(store: SessionStore, sessionId: string): strin
     store.getSessionLocalMeta(sessionId)?.additionalDirectories ??
     []
   );
+}
+
+/**
+ * Execute `session/load` for a new or existing session, applying or suppressing
+ * replayed content updates and committing metadata atomically.
+ */
+export async function loadSessionLifecycle(args: {
+  conn: ClientConnection;
+  store: SessionStore;
+  info: AgentInfo;
+  sessionId: string;
+  cwd: string;
+  replay: "apply" | "suppress";
+  additionalDirectories?: string[];
+  rehydratingSessions: Set<string>;
+  closedSessions: Set<string>;
+  onResponse?: (response: RawLoadSessionResponse) => void;
+}): Promise<void> {
+  const {
+    conn,
+    store,
+    info,
+    sessionId,
+    cwd,
+    replay,
+    rehydratingSessions,
+    closedSessions,
+    onResponse,
+  } = args;
+  const existingBefore = store.getSession(sessionId);
+  const isExisting = existingBefore !== undefined;
+  const suppressReplay = isExisting && replay === "suppress";
+  const additionalDirectories =
+    args.additionalDirectories ??
+    existingBefore?.additionalDirectories ??
+    store.getSessionLocalMeta(sessionId)?.additionalDirectories ??
+    [];
+
+  if (suppressReplay) {
+    rehydratingSessions.add(sessionId);
+  } else if (!isExisting) {
+    store.upsertSession({
+      ...createSessionState(sessionId, cwd),
+      additionalDirectories,
+    });
+  } else {
+    store.resetTranscript(sessionId);
+  }
+
+  try {
+    const response = await conn.agent.request<RawLoadSessionResponse>(
+      methods.agent.session.load,
+      {
+        sessionId,
+        cwd,
+        mcpServers: [],
+        ...(additionalDirectories.length > 0 && info.sessionCapabilities.additionalDirectories
+          ? { additionalDirectories }
+          : {}),
+      },
+    );
+
+    if (closedSessions.has(sessionId)) {
+      return;
+    }
+    const current = store.getSession(sessionId) ?? existingBefore;
+    if (!current) {
+      return;
+    }
+
+    onResponse?.(response);
+    const metadata = extractSessionMetadata(response, current);
+    store.finishLoad(sessionId, metadata, { replayed: suppressReplay });
+  } catch (error) {
+    store.abortLoad(sessionId);
+    if (!isExisting) {
+      store.removeSession(sessionId);
+    }
+    throw error;
+  } finally {
+    rehydratingSessions.delete(sessionId);
+  }
+}
+
+/**
+ * `/reload`: clear the open session's transcript and replay agy's stored history.
+ * Rejects while a turn is in flight. Sends no prompt text.
+ */
+export async function reloadSessionLifecycle(args: {
+  store: SessionStore;
+  sessionId: string;
+  turnActive: boolean;
+  reloadingSessions: Set<string>;
+  closedSessions: Set<string>;
+  loadApply: (sessionId: string, cwd: string) => Promise<void>;
+}): Promise<void> {
+  const { store, sessionId, turnActive, reloadingSessions, closedSessions, loadApply } = args;
+  const session = store.getSession(sessionId);
+  if (!session) {
+    throw new Error("No active session");
+  }
+  if (turnActive) {
+    throw new Error("Wait for the turn to finish before /reload");
+  }
+  if (reloadingSessions.has(sessionId)) {
+    throw new Error("A reload is already running");
+  }
+  const snapshot = {
+    entries: session.entries,
+    activeTurn: session.activeTurn,
+    taskSteps: session.taskSteps,
+  };
+  try {
+    reloadingSessions.add(sessionId);
+    closedSessions.delete(sessionId);
+    await loadApply(sessionId, session.cwd);
+  } catch (error) {
+    store.restoreTranscript(sessionId, snapshot);
+    throw new Error(`${errorMessage(error)}. Try /reload again.`);
+  } finally {
+    reloadingSessions.delete(sessionId);
+  }
 }
 
 /**
@@ -28,7 +193,7 @@ export async function forkSessionLifecycle(args: {
   info: AgentInfo;
   sourceId: string;
   turnActive: boolean;
-  loadApply: (newId: string, cwd: string) => Promise<void>;
+  loadApply: (newId: string, cwd: string, additionalDirectories: string[]) => Promise<void>;
   onResponse?: (response: RawNewSessionResponse) => void;
 }): Promise<string> {
   const { conn, store, info, sourceId, turnActive, loadApply, onResponse } = args;
@@ -53,14 +218,8 @@ export async function forkSessionLifecycle(args: {
   });
   onResponse?.(response);
   const newId = response.sessionId;
-  if (dirs.length > 0) {
-    store.setSessionAdditionalDirectories(newId, dirs);
-  }
-  const sourceTitle =
-    store.getSessionLocalMeta(sourceId)?.title?.trim() || source.title?.trim() || "Untitled session";
-  store.setSessionLocalTitle(newId, `${sourceTitle} (fork)`);
   try {
-    await loadApply(newId, source.cwd);
+    await loadApply(newId, source.cwd, dirs);
   } catch (error) {
     try {
       await conn.agent.request(methods.agent.session.close, { sessionId: newId });
@@ -69,6 +228,12 @@ export async function forkSessionLifecycle(args: {
     }
     throw new Error(`Forked, but loading the copy failed: ${errorMessage(error)}`);
   }
+  if (dirs.length > 0) {
+    store.setSessionAdditionalDirectories(newId, dirs);
+  }
+  const sourceTitle =
+    store.getSessionLocalMeta(sourceId)?.title?.trim() || source.title?.trim() || "Untitled session";
+  store.setSessionLocalTitle(newId, `${sourceTitle} (fork)`);
   return newId;
 }
 
@@ -125,6 +290,225 @@ export async function logoutLifecycle(args: {
   await conn.agent.request(methods.agent.logout, {});
   store.markAllLoggedOut(LOGGED_OUT_MESSAGE);
   return LOGGED_OUT_MESSAGE;
+}
+
+export async function setConfigOptionLifecycle(args: {
+  conn: ClientConnection;
+  store: SessionStore;
+  sessionId: string;
+  configId: string;
+  value: string;
+}): Promise<void> {
+  const { conn, store, sessionId, configId, value } = args;
+  const response = await conn.agent.request<SetSessionConfigOptionResponse | undefined>(
+    methods.agent.session.setConfigOption,
+    { sessionId, configId, value },
+  );
+  if (response && Array.isArray(response.configOptions)) {
+    store.applyConfig(sessionId, parseSessionConfig(response.configOptions));
+    return;
+  }
+  store.applyConfig(sessionId, parseSingleConfigValue(configId, value));
+}
+
+/**
+ * Send one `session/prompt` turn and race it against `closeSession`, keeping
+ * `activeTurns` consistent before synchronous store notifications fire.
+ */
+export async function sendPromptLifecycle(args: {
+  conn: ClientConnection;
+  isConnectionCurrent: () => boolean;
+  store: SessionStore;
+  activeTurns: Map<string, ActiveTurnEntry>;
+  resolvePermission: (sessionId: string, outcome: RequestPermissionOutcome) => void;
+  sessionId: string;
+  text: string;
+  attachments: PromptAttachments;
+  imagePromptsSupported: boolean;
+}): Promise<void> {
+  const {
+    conn,
+    isConnectionCurrent,
+    store,
+    activeTurns,
+    resolvePermission,
+    sessionId,
+    text,
+    attachments,
+    imagePromptsSupported,
+  } = args;
+  const images = attachments.images ?? [];
+  if (images.length > 0 && !imagePromptsSupported) {
+    throw new Error(IMAGES_UNSUPPORTED_MESSAGE);
+  }
+
+  let resolveClosed!: () => void;
+  const closedByCloseSession = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+
+  const turnToken: ActiveTurnEntry = { closed: false, finishOnClose: resolveClosed };
+  activeTurns.set(sessionId, turnToken);
+  store.beginTurn(sessionId, attachments.displayText ?? text);
+
+  const textBlocks: ContentBlock[] =
+    text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];
+  const imageBlocks: ContentBlock[] = images.map((image) => ({
+    type: "image" as const,
+    data: image.data,
+    mimeType: image.mimeType,
+  }));
+  // When the user led with the image, keep that order so text like "/x" is never
+  // the first block of a prompt that was not a command.
+  const prompt: ContentBlock[] = attachments.imagesFirst
+    ? [...imageBlocks, ...textBlocks]
+    : [...textBlocks, ...imageBlocks];
+  const mappedPrompt = conn.agent
+    .request<PromptResponse>(methods.agent.session.prompt, { sessionId, prompt })
+    .then((response) => ({ kind: "response" as const, response }));
+  // Prevent an unhandled rejection if closeSession wins the race and the transport later closes.
+  mappedPrompt.catch(() => {});
+
+  const releaseActiveTurn = (): void => {
+    if (activeTurns.get(sessionId) === turnToken) {
+      activeTurns.delete(sessionId);
+    }
+  };
+
+  try {
+    const result = await Promise.race([
+      mappedPrompt,
+      closedByCloseSession.then(() => ({ kind: "closed" as const })),
+    ]);
+
+    if (result.kind === "closed" || turnToken.closed || !isConnectionCurrent()) {
+      return;
+    }
+    const responseRecord = isRecord(result.response) ? result.response : undefined;
+    const stopReason =
+      typeof responseRecord?.stopReason === "string" ? responseRecord.stopReason : undefined;
+    const normalizedReason = normalizeStopReason(stopReason);
+    if (normalizedReason === "cancelled" || normalizedReason === "error") {
+      resolvePermission(sessionId, { outcome: "cancelled" });
+    }
+    // Clear activeTurns before completeTurn synchronously notifies store listeners (e.g. prompt queue).
+    releaseActiveTurn();
+    store.completeTurn(sessionId, stopReason, normalizeTurnUsage(responseRecord?.usage));
+  } catch (error) {
+    if (turnToken.closed || !isConnectionCurrent()) {
+      return;
+    }
+    if (isRequestCancelledError(error)) {
+      resolvePermission(sessionId, { outcome: "cancelled" });
+      releaseActiveTurn();
+      store.completeTurn(sessionId, "cancelled");
+      return;
+    }
+    // Never drop a pending permission from the store without settling it.
+    resolvePermission(sessionId, { outcome: "cancelled" });
+    releaseActiveTurn();
+    store.setSessionError(sessionId, errorMessage(error));
+    throw error;
+  } finally {
+    releaseActiveTurn();
+  }
+}
+
+/**
+ * Concurrently reload all non-closed sessions after crash recovery, isolating
+ * per-session load errors so one broken session never blocks or fails others.
+ */
+export async function rehydrateSessionsLifecycle(args: {
+  store: SessionStore;
+  closedSessions: Set<string>;
+  sessionRecoveryPromises: Map<string, Promise<void>>;
+  isRecoveryActive: () => boolean;
+  loadSuppress: (session: SessionState) => Promise<void>;
+}): Promise<void> {
+  const { store, closedSessions, sessionRecoveryPromises, isRecoveryActive, loadSuppress } = args;
+  const sessions = store.listSessions().filter((s) => !closedSessions.has(s.sessionId));
+  await Promise.allSettled(
+    sessions.map((session) => {
+      const perSession = (async () => {
+        if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
+          return;
+        }
+        try {
+          await loadSuppress(session);
+        } catch (error) {
+          if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
+            return;
+          }
+          store.setSessionError(session.sessionId, errorMessage(error));
+        }
+      })();
+      sessionRecoveryPromises.set(session.sessionId, perSession);
+      return perSession.finally(() => {
+        if (sessionRecoveryPromises.get(session.sessionId) === perSession) {
+          sessionRecoveryPromises.delete(session.sessionId);
+        }
+      });
+    }),
+  );
+}
+
+export function collectInFlightSessionIds(
+  activeTurns: ReadonlyMap<string, ActiveTurnEntry>,
+  store: SessionStore,
+): Set<string> {
+  const inFlight = new Set<string>(activeTurns.keys());
+  for (const session of store.listSessions()) {
+    if (IN_FLIGHT_STATUSES.has(session.status)) {
+      inFlight.add(session.sessionId);
+    }
+  }
+  return inFlight;
+}
+
+export async function closeSessionLifecycle(args: {
+  sessionId: string;
+  store: SessionStore;
+  activeTurns: Map<string, ActiveTurnEntry>;
+  closedSessions: Set<string>;
+  resolvePermission: (sessionId: string, outcome: RequestPermissionOutcome) => void;
+  waitForTransportReady: () => Promise<void>;
+  requireConnection: () => ClientConnection;
+}): Promise<void> {
+  const {
+    sessionId,
+    store,
+    activeTurns,
+    closedSessions,
+    resolvePermission,
+    waitForTransportReady,
+    requireConnection,
+  } = args;
+  closedSessions.add(sessionId);
+  const turnToken = activeTurns.get(sessionId);
+  const existing = store.getSession(sessionId);
+  const isActive =
+    turnToken !== undefined || (existing !== undefined && IN_FLIGHT_STATUSES.has(existing.status));
+
+  resolvePermission(sessionId, { outcome: "cancelled" });
+  if (turnToken) {
+    turnToken.closed = true;
+    activeTurns.delete(sessionId);
+  }
+
+  try {
+    await waitForTransportReady();
+    const conn = requireConnection();
+    if (isActive) {
+      await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+    }
+    await conn.agent.request(methods.agent.session.close, { sessionId });
+  } finally {
+    turnToken?.finishOnClose();
+    const afterClose = store.getSession(sessionId);
+    if (afterClose && IN_FLIGHT_STATUSES.has(afterClose.status)) {
+      store.completeTurn(sessionId, "cancelled");
+    }
+  }
 }
 
 export interface ListedSession {

@@ -67,3 +67,5 @@ export function parseAccountTier(meta: unknown): AccountTier | null {
 
 export const LOGOUT_UNSUPPORTED_MESSAGE = "This agy version doesn't support logout over ACP";
 export const LOGGED_OUT_MESSAGE = "Logged out of agy. Run agy to log in again, then restart sgy.";
+/** Shown when the user tries to attach an image but agy did not advertise image prompts. */
+export const IMAGES_UNSUPPORTED_MESSAGE = "Images aren't supported by this agy version";

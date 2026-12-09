@@ -6,6 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAgyCommand, type AgyCommandResult } from "../../src/acp/agy-command.js";
+import { checkAgyAvailability } from "../../src/acp/client.js";
 import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
@@ -13,6 +14,7 @@ import {
   isUnderRoot,
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
+import { compareSemver } from "../../src/util/semver.js";
 
 // ---- agy-command ----
 class FakeChild extends EventEmitter {
@@ -150,6 +152,49 @@ describe("runAgyCommand", () => {
     expect(result.kind).toBe("spawn_error");
     expect(child.killCalls).toEqual(["SIGTERM"]);
     child.emit("close", 0, null);
+  });
+
+  it("preserves multi-byte UTF-8 characters split across pipe chunks", async () => {
+    const child = new FakeChild();
+    const { promise } = runAgyCommand(["x"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    const emoji = Buffer.from("🚀ok", "utf8"); // 4-byte emoji + ASCII
+    child.stdout.write(emoji.subarray(0, 2));
+    child.stdout.write(emoji.subarray(2));
+    child.emit("close", 0, null);
+    const result = await promise;
+    expect(result).toMatchObject({ kind: "exit", stdout: "🚀ok" });
+    if (result.kind === "exit") {
+      expect(result.stdout).not.toContain("\uFFFD");
+    }
+  });
+});
+
+describe("semver & checkAgyAvailability policy", () => {
+  it("compareSemver returns null for unparseable versions so version gates fail closed", () => {
+    expect(compareSemver("not-a-version", "1.5.0")).toBeNull();
+    expect(compareSemver("1.5.25", "1.5.0")).toBeGreaterThan(0);
+  });
+
+  it("checkAgyAvailability enforces policy env vars and finite timeout", async () => {
+    vi.useFakeTimers();
+    const captured: Array<{ opts: { env?: NodeJS.ProcessEnv } }> = [];
+    const child = new FakeChild();
+    const spawnImpl = ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+      captured.push({ opts });
+      return child as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+
+    const pending = checkAgyAvailability(spawnImpl);
+    expect(captured[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(captured[0]?.opts.env?.BROWSER).toBe("false");
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    expect(child.killCalls).toContain("SIGTERM");
   });
 });
 
@@ -293,6 +338,23 @@ describe("createRemoteControl", () => {
     expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 99 });
     expect(fn).toHaveBeenCalledTimes(1);
   });
+
+  it("dispose() aborts an in-flight command", async () => {
+    const abort = vi.fn();
+    let resolveCmd!: (r: AgyCommandResult) => void;
+    const run = (() => ({
+      promise: new Promise<AgyCommandResult>((r) => {
+        resolveCmd = r;
+      }),
+      abort,
+    })) as unknown as typeof runAgyCommand;
+    const rc = createRemoteControl({ run });
+    const pending = rc.status();
+    rc.dispose();
+    expect(abort).toHaveBeenCalledTimes(1);
+    resolveCmd({ kind: "spawn_error", error: new Error("aborted") });
+    await expect(pending).rejects.toThrow("aborted");
+  });
 });
 
 // ---- debug-log ----
@@ -362,14 +424,48 @@ describe("debug-log", () => {
     const target = path.join(os.tmpdir(), `af-redact-${Date.now()}.jsonl`);
     const logger = createDebugLogger({ enabled: true, filePath: target });
     const data = "AAAA".repeat(1000);
-    const payload = { prompt: [{ type: "image", mimeType: "image/png", data }] };
+    const payload = {
+      method: "session/prompt",
+      params: { prompt: [{ type: "image", mimeType: "image/png", data }] },
+    };
     logger.log("out", payload);
     logger.close();
     const written = fs.readFileSync(target, "utf8");
     fs.unlinkSync(target);
     expect(written).toContain("[4000 chars base64 omitted]");
     expect(written).not.toContain(data);
-    expect(payload.prompt[0]!.data).toBe(data);
+    expect(payload.params.prompt[0]!.data).toBe(data);
+  });
+
+  it("Review Focus #3: debugLogger buffered writes flush completely on close() with mode 0600 and image redaction", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-buf-"));
+    try {
+      const target = path.join(dir, "debug.jsonl");
+      const writeSyncSpy = vi.spyOn(fs, "writeSync");
+      const logger = createDebugLogger({ enabled: true, filePath: target });
+      for (let i = 0; i < 50; i += 1) {
+        logger.log("in", { jsonrpc: "2.0", method: "session/update", params: { i } });
+      }
+      const imgData = "BBBB".repeat(500);
+      logger.log("out", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "session/prompt",
+        params: { prompt: [{ type: "image", mimeType: "image/png", data: imgData }] },
+      });
+      expect(writeSyncSpy).not.toHaveBeenCalled();
+
+      logger.close();
+      expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+      const content = fs.readFileSync(target, "utf8");
+      const lines = content.trim().split("\n");
+      expect(lines).toHaveLength(51);
+      expect(content).toContain("[2000 chars base64 omitted]");
+      expect(content).not.toContain(imgData);
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

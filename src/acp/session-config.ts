@@ -1,6 +1,6 @@
 import type { LoadSessionResponse, NewSessionResponse } from "@agentclientprotocol/sdk/unstable";
 import { extractModelThoughtLevels } from "../domain/models.js";
-import type { SessionMetadata } from "../types/acp.js";
+import type { PermissionContent, SessionMetadata } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
 
 interface SessionSetupModels {
@@ -166,11 +166,13 @@ export function extractSessionMetadata(
     ...(base?.modelThoughtLevels ? { modelThoughtLevels: base.modelThoughtLevels } : {}),
   };
 
+  const fromConfig = parseSessionConfig(response.configOptions);
+
   if (response.modes) {
-    if (typeof response.modes.currentModeId === "string") {
+    if (fromConfig.modeId === undefined && typeof response.modes.currentModeId === "string") {
       metadata.modeId = response.modes.currentModeId;
     }
-    if (Array.isArray(response.modes.availableModes)) {
+    if (fromConfig.availableModes === undefined && Array.isArray(response.modes.availableModes)) {
       metadata.availableModes = response.modes.availableModes.map((mode) => ({
         id: mode.id,
         name: mode.name,
@@ -181,20 +183,21 @@ export function extractSessionMetadata(
 
   let rawAvailableModels: Array<{ modelId: string }> | null = null;
   if (response.models) {
-    if (typeof response.models.currentModelId === "string") {
+    if (fromConfig.modelId === undefined && typeof response.models.currentModelId === "string") {
       metadata.modelId = response.models.currentModelId;
     }
     if (Array.isArray(response.models.availableModels)) {
       rawAvailableModels = response.models.availableModels;
-      metadata.availableModels = response.models.availableModels.map((model) => ({
-        modelId: model.modelId,
-        name: model.name,
-        description: model.description ?? null,
-      }));
+      if (fromConfig.availableModels === undefined) {
+        metadata.availableModels = response.models.availableModels.map((model) => ({
+          modelId: model.modelId,
+          name: model.name,
+          description: model.description ?? null,
+        }));
+      }
     }
   }
 
-  const fromConfig = parseSessionConfig(response.configOptions);
   Object.assign(metadata, fromConfig);
 
   if (rawAvailableModels && fromConfig.availableModels) {
@@ -205,4 +208,35 @@ export function extractSessionMetadata(
   }
 
   return metadata;
+}
+
+/**
+ * Normalize ACP `toolCall.content` into text blocks and diffs for the permission modal.
+ */
+export function normalizePermissionContent(raw: unknown): PermissionContent[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const result: PermissionContent[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (item.type === "diff" && typeof item.path === "string" && typeof item.newText === "string") {
+      result.push({
+        kind: "diff",
+        path: item.path,
+        oldText: typeof item.oldText === "string" ? item.oldText : null,
+        newText: item.newText,
+      });
+    } else if (
+      item.type === "content" &&
+      isRecord(item.content) &&
+      item.content.type === "text" &&
+      typeof item.content.text === "string"
+    ) {
+      result.push({ kind: "text", text: item.content.text });
+    }
+  }
+  return result;
 }

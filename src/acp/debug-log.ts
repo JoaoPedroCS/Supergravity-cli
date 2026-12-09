@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../store/state-dir.js";
+import { isRecord } from "../util/guards.js";
 
 export type DebugDirection = "in" | "out";
 
@@ -22,7 +23,8 @@ export interface CreateDebugLoggerOptions {
  */
 export function isDebugEnabled(argv: string[], env: NodeJS.ProcessEnv): boolean {
   return (
-    argv.includes("--debug") || env.SUPERGRAVITY_DEBUG === "1" ||
+    argv.includes("--debug") ||
+    env.SUPERGRAVITY_DEBUG === "1" ||
     env.ANTI_FRICTION_DEBUG === "1"
   );
 }
@@ -56,6 +58,10 @@ function imageDataReplacer(_key: string, value: unknown): unknown {
   return value;
 }
 
+function shouldRedactImages(direction: DebugDirection, payload: unknown): boolean {
+  return direction === "out" && isRecord(payload) && payload.method === "session/prompt";
+}
+
 /**
  * Create an opt-in JSONL debug logger. The file is created atomically with mode
  * 0600 and `O_EXCL`, so an existing file or symlink at the path is never reused.
@@ -73,26 +79,81 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
   fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
   let fd: number | null = fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600);
+  let pending: string[] = [];
+  let flushTimer: NodeJS.Immediate | null = null;
+  let writing = false;
+  let closed = false;
+
+  const closeFdSafe = (): void => {
+    if (fd === null) {
+      return;
+    }
+    const targetFd = fd;
+    fd = null;
+    try {
+      fs.closeSync(targetFd);
+    } catch {
+      // Ignore close errors during teardown.
+    }
+  };
+
+  const flushAsync = (): void => {
+    flushTimer = null;
+    if (closed || fd === null || writing || pending.length === 0) {
+      return;
+    }
+    const chunk = pending.join("");
+    pending = [];
+    writing = true;
+    fs.write(fd, chunk, null, "utf8", () => {
+      writing = false;
+      if (closed) {
+        closeFdSafe();
+        return;
+      }
+      if (pending.length > 0) {
+        flushAsync();
+      }
+    });
+  };
 
   return {
     filePath: targetPath,
     log(direction: DebugDirection, payload: unknown): void {
-      if (fd === null) {
+      if (closed || fd === null) {
         return;
       }
-      const line = JSON.stringify({
+      const entry = {
         ts: new Date().toISOString(),
         direction,
         payload,
-      }, imageDataReplacer);
-      fs.writeSync(fd, `${line}\n`, null, "utf8");
+      };
+      const line = shouldRedactImages(direction, payload)
+        ? JSON.stringify(entry, imageDataReplacer)
+        : JSON.stringify(entry);
+      pending.push(`${line}\n`);
+      if (!writing && flushTimer === null) {
+        flushTimer = setImmediate(flushAsync);
+        flushTimer.unref?.();
+      }
     },
     close(): void {
-      if (fd === null) {
+      if (closed || fd === null) {
         return;
       }
-      fs.closeSync(fd);
-      fd = null;
+      closed = true;
+      if (flushTimer !== null) {
+        clearImmediate(flushTimer);
+        flushTimer = null;
+      }
+      if (pending.length > 0) {
+        const chunk = pending.join("");
+        pending = [];
+        fs.writeSync(fd, chunk, null, "utf8");
+      }
+      if (!writing) {
+        closeFdSafe();
+      }
     },
   };
 }
