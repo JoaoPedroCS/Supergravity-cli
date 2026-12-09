@@ -6,7 +6,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Box, Text, useWindowSize } from "ink";
+import { Box, Text } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -16,12 +16,7 @@ import type { LocalConfigStore } from "../store/local-config.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
-import type {
-  ContextUsage,
-  PromptAttachments,
-  PromptImage,
-  SessionState,
-} from "../types/acp.js";
+import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
@@ -32,44 +27,31 @@ import { AskQuestionPicker, type AskQuestionPickerHandle } from "./AskQuestionPi
 import { ChatStream } from "./ChatStream.js";
 import type { CopyTarget } from "./copy-targets.js";
 import { Header } from "./Header.js";
-import { INIT_PROMPT } from "./InitConfirm.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer } from "./Footer.js";
 import { PermissionModal } from "./PermissionModal.js";
-import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
-import { resolveValidSessionColor } from "./session-colors.js";
-import type { SessionPreviewInfo } from "./SessionSwitcher.js";
 import {
-  formatCompactFeedback,
-  isAdvertisedCommand,
-  parseSlashCommand,
-  type ParsedSlashCommand,
-  type PickerKind,
-} from "./slash-commands.js";
+  PromptInput,
+  type PendingDraft,
+  type PromptInputHandle,
+} from "./PromptInput.js";
+import { resolveValidSessionColor } from "./session-colors.js";
 import { mapStatusToMascot, resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
+import { useTerminalSize } from "./text-layout.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
-import {
-  dispatchSessionlessSlash,
-  dispatchSlash,
-  openResumeOverlay,
-  type SessionlessSlashContext,
-} from "./app/slash-dispatch.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
-import {
-  newSessionDefaultsFromConfig,
-  pickCatalogSession,
-  resolveNewSessionPreview,
-} from "./new-session.js";
+import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
-import { usePromptQueue } from "./app/use-prompt-queue.js";
+import type { QueuedPrompt } from "./app/use-prompt-queue.js";
+import { usePromptSubmission } from "./app/use-prompt-submission.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
-import { useQuotaState, useRemoteStatus, useStatsTurns } from "./app/use-store-snapshots.js";
+import { useQuotaState, useRemoteStatus } from "./app/use-store-snapshots.js";
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -120,6 +102,9 @@ export interface AppProps {
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
+const STATUS_NOTICE_DURATION_MS = 2000;
+const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
+const EMPTY_COMMANDS: AvailableCommand[] = [];
 
 function NoSessionBrandTitle(): React.JSX.Element {
   const { accent } = useTheme();
@@ -129,7 +114,6 @@ function NoSessionBrandTitle(): React.JSX.Element {
     </Text>
   );
 }
-const STATUS_NOTICE_DURATION_MS = 2000;
 
 function ErrorBanner({
   message,
@@ -201,42 +185,18 @@ export function App({
 
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
-  const statsTurns = useStatsTurns(statsStore);
 
   useQuotaAfterTurn(activeSession, quotaManager);
 
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
-  // The root layout always spans the full terminal and is recomputed on resize.
-  const { columns, rows } = useWindowSize();
+  const { columns, rows } = useTerminalSize();
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  const [agentsPreviewTheme, setAgentsPreviewTheme] = useState<{
-    modelId: string;
-    effort?: string;
-  } | null>(null);
-  useEffect(() => {
-    if (overlay?.kind !== "sessions") {
-      setAgentsPreviewTheme(null);
-    }
-  }, [overlay?.kind]);
-  const handleHoveredPreviewChange = useCallback(
-    (preview: SessionPreviewInfo) => {
-      setAgentsPreviewTheme((prev) =>
-        prev &&
-        prev.modelId === preview.modelId &&
-        prev.effort === preview.effort
-          ? prev
-          : {
-              modelId: preview.modelId,
-              ...(preview.effort !== undefined ? { effort: preview.effort } : {}),
-            },
-      );
-    },
-    [],
-  );
   const [bannerError, setBannerError] = useState<string | null>(startupWarning ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
+  const nextDraftIdRef = useRef(0);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -248,6 +208,7 @@ export function App({
       }
     };
   }, []);
+
   const showStatusNotice = useCallback((message: string) => {
     if (statusNoticeTimerRef.current) {
       clearTimeout(statusNoticeTimerRef.current);
@@ -262,22 +223,36 @@ export function App({
     timer.unref?.();
     statusNoticeTimerRef.current = timer;
   }, []);
-  const pendingCompactRef = useRef<
-    Map<string, { before: ContextUsage | null }>
-  >(new Map());
+
+  const restoreDraft = useCallback((draft: Omit<PendingDraft, "id">) => {
+    nextDraftIdRef.current += 1;
+    setPendingDraft({ id: nextDraftIdRef.current, ...draft });
+  }, []);
+
+  const restorePrompt = useCallback(
+    (text: string) => {
+      restoreDraft({ text });
+    },
+    [restoreDraft],
+  );
+
+  const clearPendingDraft = useCallback((id: number) => {
+    setPendingDraft((prev) => (prev?.id === id ? null : prev));
+  }, []);
 
   const pendingAskQuestions = useMemo(
     () => findPendingAskQuestions(activeSession),
     [activeSession],
   );
   const pendingPermission = activeSession?.pendingPermission ?? null;
+  const hasOverlay =
+    isBlockingOverlay(overlay) ||
+    pendingPermission !== null ||
+    pendingAskQuestions !== null;
 
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
-    overlayOpen:
-      isBlockingOverlay(overlay) ||
-      pendingPermission !== null ||
-      pendingAskQuestions !== null,
+    overlayOpen: hasOverlay,
     askOpen: pendingAskQuestions !== null,
     promptRef: promptInputRef,
     askRef: askQuestionRef,
@@ -290,7 +265,10 @@ export function App({
   ) : null;
 
   const activeSessionId = activeSession?.sessionId ?? null;
-  const isTurnRunning = activeSession !== null && isSessionTurnRunning(activeSession.status);
+  const activeSessionRef = useRef<SessionState | null>(activeSession);
+  activeSessionRef.current = activeSession;
+  const isTurnRunning =
+    activeSession !== null && isSessionTurnRunning(activeSession.status);
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -310,277 +288,44 @@ export function App({
     quotaManager,
     setBannerError,
   });
-  const newSessionDefaults = useMemo(
-    () => newSessionDefaultsFromConfig(config.localConfig),
-    [
-      config.localConfig.defaultModel,
-      config.localConfig.defaultEffort,
-      config.localConfig.defaultMode,
-    ],
-  );
   const { localConfig } = config;
+  const localConfigRef = useRef(localConfig);
+  localConfigRef.current = localConfig;
+  const newSessionDefaults = useMemo(
+    () => newSessionDefaultsFromConfig(localConfig),
+    [localConfig.defaultModel, localConfig.defaultEffort, localConfig.defaultMode],
+  );
+  const newSessionDefaultsRef = useRef(newSessionDefaults);
+  newSessionDefaultsRef.current = newSessionDefaults;
+
   const actions = useSessionActions({
     client,
     store,
     activeSession,
     setBannerError,
     closeOverlay: closeOverlayKeepBanner,
-    saveDefaultEffortFromPicker: config.saveDefaultEffortFromPicker,
+    updateConfig: config.updateConfig,
   });
 
-  const sendInitPrompt = useCallback(() => {
-    if (!activeSessionId) {
-      return;
-    }
-    if (isTurnRunning) {
-      setBannerError("Wait for the turn to finish before /init");
-      return;
-    }
-    void client.sendPrompt(activeSessionId, INIT_PROMPT).catch((error) => {
-      if (mountedRef.current) {
-        setBannerError(`Failed to send /init: ${errorMessage(error)}`);
-      }
-    });
-  }, [activeSessionId, client, isTurnRunning]);
-
-  /** Sends one prompt verbatim; resolves false when it never reached agy. */
-  const sendPromptNow = useCallback(
-    (
-      sessionId: string,
-      text: string,
-      attachments: PromptAttachments | undefined,
-      restoreOnFail: boolean,
-    ): Promise<boolean> => {
-      const isCompact =
-        (attachments?.images?.length ?? 0) === 0 &&
-        parseSlashCommand(text)?.name === "compact";
-      const pendingCompactEntry = isCompact
-        ? { before: store.getSession(sessionId)?.contextUsage ?? null }
-        : null;
-      if (pendingCompactEntry) {
-        pendingCompactRef.current.set(sessionId, pendingCompactEntry);
-      }
-      const sending = attachments
-        ? client.sendPrompt(sessionId, text, attachments)
-        : client.sendPrompt(sessionId, text);
-      return sending
-        .then((): boolean => {
-          if (
-            !pendingCompactEntry ||
-            !mountedRef.current ||
-            pendingCompactRef.current.get(sessionId) !== pendingCompactEntry
-          ) {
-            return true;
-          }
-          pendingCompactRef.current.delete(sessionId);
-          const latest = store.getSession(sessionId);
-          if (latest && latest.status === "done") {
-            store.appendSystemMessage(
-              sessionId,
-              formatCompactFeedback(
-                pendingCompactEntry.before,
-                latest.contextUsage,
-                launchAutoCompact,
-              ),
-            );
-          }
-          return true;
-        })
-        .catch((error): boolean => {
-          if (!mountedRef.current) return false;
-          if (restoreOnFail) {
-            promptInputRef.current?.restore({
-              text: attachments?.displayText ?? text,
-              ...(attachments?.images ? { images: attachments.images } : {}),
-            });
-            setBannerError(`Failed to send prompt: ${errorMessage(error)}`);
-          } else {
-            setBannerError(`Failed to send queued prompt: ${errorMessage(error)}`);
-          }
-          return false;
-        })
-        .finally(() => {
-          if (
-            pendingCompactEntry &&
-            pendingCompactRef.current.get(sessionId) === pendingCompactEntry
-          ) {
-            pendingCompactRef.current.delete(sessionId);
-          }
-        });
-    },
-    [client, store, launchAutoCompact],
-  );
-
-  const promptQueue = usePromptQueue({
+  const submission = usePromptSubmission({
     store,
-    send: (sessionId, prompt) =>
-      sendPromptNow(sessionId, prompt.text, prompt.attachments, false),
-    cancelTurn: (sessionId) => {
-      pendingCompactRef.current.delete(sessionId);
-      return client.cancelTurn(sessionId).catch(() => {});
-    },
+    client,
+    activeSessionRef,
+    localConfigRef,
+    newSessionDefaultsRef,
+    workspaceRoot,
+    quotaManager,
+    remoteControl,
+    launchAutoCompact,
+    writeClipboardText,
+    setOverlay,
+    setBannerError,
+    toggleQuota: config.toggleQuota,
+    updateConfig: config.updateConfig,
+    showStatusNotice,
+    promptInputRef,
+    onRestoreDraft: restoreDraft,
   });
-
-  const buildSlashContext = useCallback(
-    <S extends SessionState | null>(
-      session: S,
-    ): SessionlessSlashContext & { session: S } => ({
-      session,
-      store,
-      client,
-      ...(quotaManager ? { quotaManager } : {}),
-      ...(remoteControl ? { remoteControl } : {}),
-      workspaceRoot,
-      openOverlay: setOverlay,
-      setBannerError,
-      setQuotaEnabled: config.toggleQuota,
-      toggleChatDetail: () => {
-        const next = localConfig.chatDetail === "focused" ? "detailed" : "focused";
-        config.changeChatDetail(next);
-        return next;
-      },
-      showStatusNotice,
-      ...(writeClipboardText ? { writeClipboardText } : {}),
-      newSessionDefaults,
-      sendInitPrompt,
-    }),
-    [
-      store,
-      client,
-      quotaManager,
-      remoteControl,
-      workspaceRoot,
-      config.toggleQuota,
-      config.changeChatDetail,
-      localConfig.chatDetail,
-      showStatusNotice,
-      writeClipboardText,
-      newSessionDefaults,
-      sendInitPrompt,
-    ],
-  );
-
-  const dispatchUserPrompt = useCallback(
-    (text: string, attachments: PromptAttachments | undefined, force: boolean) => {
-      if (force && !text && !(attachments?.images?.length)) {
-        if (activeSessionId && activeSession) {
-          setBannerError(null);
-          promptQueue.forceSend(activeSessionId);
-        }
-        return;
-      }
-
-      const hasImages = (attachments?.images?.length ?? 0) > 0;
-      // With images, classify by what the user saw (`[Image #1] /etc/hosts` is not a command).
-      const slash = parseSlashCommand(hasImages ? (attachments?.displayText ?? text) : text);
-      // agy 1.5.25 still runs an advertised command from a text block that follows an image
-      // (`[Image #1] /compact`), so that is a slash command with an image too.
-      const textSlash = hasImages ? parseSlashCommand(text) : null;
-      const imageLedCommand =
-        textSlash !== null &&
-        isAdvertisedCommand(textSlash.name, activeSession?.availableCommands ?? []);
-      if ((slash !== null && hasImages) || imageLedCommand) {
-        setBannerError("Images can't be attached to slash commands.");
-        return;
-      }
-      if (slash?.name === "resume") {
-        openResumeOverlay({ openOverlay: setOverlay, setBannerError }, slash.args);
-        return;
-      }
-
-      if (!activeSessionId || !activeSession) {
-        if (slash !== null) {
-          setBannerError(null);
-          const outcome = dispatchSessionlessSlash(buildSlashContext(null), slash);
-          if (outcome === "handled") {
-            return;
-          }
-        }
-        setBannerError("No active session");
-        return;
-      }
-      setBannerError(null);
-
-      if (slash !== null) {
-        const outcome = dispatchSlash(buildSlashContext(activeSession), slash);
-        if (outcome === "handled") {
-          return;
-        }
-        if (outcome === "unknown") {
-          store.appendSystemMessage(
-            activeSessionId,
-            `Unknown command: /${slash.name}`,
-          );
-          return;
-        }
-      }
-
-      const prompt = {
-        text,
-        ...(attachments ? { attachments } : {}),
-      };
-      if (force) {
-        promptQueue.forceSend(activeSessionId, prompt);
-        return;
-      }
-      if (isTurnRunning) {
-        promptQueue.enqueue(activeSessionId, prompt);
-        return;
-      }
-      void sendPromptNow(activeSessionId, text, attachments, true);
-    },
-    [
-      store,
-      activeSession,
-      activeSessionId,
-      isTurnRunning,
-      buildSlashContext,
-      sendPromptNow,
-      promptQueue.enqueue,
-      promptQueue.forceSend,
-    ],
-  );
-
-  const handleSubmitPrompt = useCallback(
-    (text: string, attachments?: PromptAttachments) => {
-      dispatchUserPrompt(text, attachments, false);
-    },
-    [dispatchUserPrompt],
-  );
-
-  const handleForceSend = useCallback(
-    (text: string, attachments?: PromptAttachments) => {
-      dispatchUserPrompt(text, attachments, true);
-    },
-    [dispatchUserPrompt],
-  );
-
-  const handleSubmitEmpty = useCallback(() => {
-    if (activeSessionId) promptQueue.resume(activeSessionId);
-  }, [activeSessionId, promptQueue.resume]);
-
-  const handleRecallQueued = useCallback((): boolean => {
-    if (!activeSessionId) return false;
-    const last = promptQueue.popLast(activeSessionId);
-    if (!last) return false;
-    const restored = promptInputRef.current?.restore({
-      text: last.attachments?.displayText ?? last.text,
-      ...(last.attachments?.images ? { images: last.attachments.images } : {}),
-    });
-    if (!restored) promptQueue.enqueue(activeSessionId, last);
-    return true;
-  }, [activeSessionId, promptQueue.popLast, promptQueue.enqueue]);
-
-  const handleCancelTurn = useCallback(() => {
-    if (!activeSessionId) {
-      return;
-    }
-    promptQueue.clearPendingForceSend(activeSessionId);
-    pendingCompactRef.current.delete(activeSessionId);
-    setBannerError(null);
-    showStatusNotice("Interrupting…");
-    void client.cancelTurn(activeSessionId).catch(() => {});
-  }, [client, activeSessionId, promptQueue.clearPendingForceSend, showStatusNotice]);
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
@@ -588,37 +333,24 @@ export function App({
   }, []);
 
   const handleOpenPicker = useCallback(
-    (kind: PickerKind) => {
-      if (!activeSessionId) {
+    (kind: Parameters<NonNullable<React.ComponentProps<typeof PromptInput>["onOpenPicker"]>>[0]) => {
+      if (!activeSessionRef.current) {
         return;
       }
       setBannerError(null);
       setOverlay({ kind: "picker", picker: kind });
     },
-    [activeSessionId],
+    [],
   );
 
-  const handleOpenHelp = useCallback(() => {
-    const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };
-    setBannerError(null);
-    if (!activeSessionId || !activeSession) {
-      dispatchSessionlessSlash(buildSlashContext(null), slash);
-      return;
-    }
-    dispatchSlash(buildSlashContext(activeSession), slash);
-  }, [activeSession, activeSessionId, buildSlashContext]);
-
-  const activeQueue = (activeSessionId && promptQueue.queues.get(activeSessionId)) || [];
+  const activeQueue =
+    (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
   const bannerRows = bannerError ? 3 : 0;
   const hasMessages =
     activeSession !== null &&
     (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
-  const hasOverlay =
-    isBlockingOverlay(overlay) ||
-    pendingPermission !== null ||
-    pendingAskQuestions !== null;
   const {
     compactHeader,
     showHeaderMascot,
@@ -657,32 +389,21 @@ export function App({
   const activeAccentColor = resolveValidSessionColor(
     activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
   );
-  const effortBorderLabel =
-    headerScrollsWithChat && activeSession?.thoughtLevel
-      ? {
-          text: activeSession.thoughtLevel,
-          ...(() => {
-            const accent = resolveModelTheme(
-              activeSession.modelId,
-              activeSession.thoughtLevel,
-            ).accent;
-            return accent ? { color: accent } : {};
-          })(),
-        }
-      : undefined;
-  // The main prompt is unmounted while the Agents view is open; retry briefly
-  // until it remounts after the overlay closes.
-  const restorePrompt = (text: string): void => {
-    const attempt = (left: number): void => {
-      const input = promptInputRef.current;
-      if (input) {
-        input.restore({ text });
-      } else if (left > 0 && mountedRef.current) {
-        setTimeout(() => attempt(left - 1), 20);
-      }
-    };
-    attempt(10);
-  };
+  const sessionModelId = activeSession?.modelId ?? "";
+  const sessionThoughtLevel = activeSession?.thoughtLevel;
+  const modelAccent = useMemo(
+    () => resolveModelTheme(sessionModelId, sessionThoughtLevel).accent,
+    [sessionModelId, sessionThoughtLevel],
+  );
+  const effortBorderLabel = useMemo(() => {
+    if (!headerScrollsWithChat || !sessionThoughtLevel) {
+      return undefined;
+    }
+    return modelAccent
+      ? { text: sessionThoughtLevel, color: modelAccent }
+      : { text: sessionThoughtLevel };
+  }, [headerScrollsWithChat, sessionThoughtLevel, modelAccent]);
+
   const copyTextWithNotice = useCallback(
     (text: string, notice: string) => {
       const write = writeClipboardText ?? defaultWriteClipboardText;
@@ -707,31 +428,68 @@ export function App({
     },
     [copyTextWithNotice],
   );
-  const overlayHandlers: OverlayHandlers = {
-    onClose: closeOverlay,
-    onSelectModelAndEffort: actions.selectModelAndEffort,
-    onSelectConfig: actions.selectConfig,
-    onSelectColor: actions.selectColor,
-    onSelectEffort: actions.selectEffort,
-    onToggleQuota: config.toggleQuota,
-    onRefreshQuota: config.refreshQuota,
-    onChangeDefaultModel: config.changeDefaultModel,
-    onChangeDefaultMode: config.changeDefaultMode,
-    onChangeDefaultEffort: config.changeDefaultEffort,
-    onChangeStickyHeader: config.changeStickyHeader,
-    onChangeHeaderSize: config.changeHeaderSize,
-    onChangeFileIcons: config.changeFileIcons,
-    onChangeChatDetail: config.changeChatDetail,
-    onChangeAutoCompactOverride: config.changeAutoCompactOverride,
-    onError: setBannerError,
-    onLogoutResult: setBannerError,
-    onRestorePrompt: restorePrompt,
-    onCopyTarget: handleCopyTarget,
-    onConfirmInit: sendInitPrompt,
-    onSessionlessSlash: (slash: ParsedSlashCommand) =>
-      dispatchSessionlessSlash(buildSlashContext(null), slash),
-    onHoveredPreviewChange: handleHoveredPreviewChange,
-  };
+
+  const overlayHandlers = useMemo<OverlayHandlers>(
+    () => ({
+      onClose: closeOverlay,
+      onSelectModelAndEffort: actions.selectModelAndEffort,
+      onSelectConfig: actions.selectConfig,
+      onSelectColor: actions.selectColor,
+      onSelectEffort: actions.selectEffort,
+      onUpdateConfig: config.updateConfig,
+      onRefreshQuota: config.refreshQuota,
+      onError: setBannerError,
+      onLogoutResult: setBannerError,
+      onRestorePrompt: restorePrompt,
+      onCopyTarget: handleCopyTarget,
+      onConfirmInit: submission.sendInitPrompt,
+      onSessionlessSlash: submission.runSessionlessSlash,
+    }),
+    [
+      closeOverlay,
+      actions.selectModelAndEffort,
+      actions.selectConfig,
+      actions.selectColor,
+      actions.selectEffort,
+      config.updateConfig,
+      config.refreshQuota,
+      restorePrompt,
+      handleCopyTarget,
+      submission.sendInitPrompt,
+      submission.runSessionlessSlash,
+    ],
+  );
+
+  const activeTitle = activeSession
+    ? localMeta[activeSession.sessionId]?.title
+    : undefined;
+  const headerElement = useMemo(
+    () =>
+      activeSession ? (
+        <Header
+          session={activeSession}
+          overrideTitle={activeTitle}
+          accentColor={activeAccentColor}
+          showMascot={showHeaderMascot}
+          compact={compactHeader}
+          columns={columns}
+          mouseEnabled={mouseEnabled}
+        />
+      ) : undefined,
+    [
+      activeSession,
+      activeTitle,
+      activeAccentColor,
+      showHeaderMascot,
+      compactHeader,
+      columns,
+      mouseEnabled,
+    ],
+  );
+
+  const sessionsRows = Math.max(0, rows - bannerRows - (footerNotice ? 1 : 0));
+  const imagesSupported = client.supportsImagePrompts?.() ?? false;
+
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
       overlay={open}
@@ -740,7 +498,7 @@ export function App({
       client={client}
       workspaceRoot={workspaceRoot}
       columns={columns}
-      sessionsRows={Math.max(0, rows - bannerRows - (footerNotice ? 1 : 0))}
+      sessionsRows={sessionsRows}
       mascotState={activeMascotState}
       mouseEnabled={mouseEnabled}
       overlayBudgetRows={overlayBudgetRows}
@@ -753,7 +511,7 @@ export function App({
       remoteControl={remoteControl}
       remoteStatus={remoteStatus}
       newSessionDefaults={newSessionDefaults}
-      statsTurns={statsTurns}
+      statsStore={statsStore}
       appVersion={appVersion}
       agyVersion={agyVersion}
       handlers={overlayHandlers}
@@ -761,23 +519,12 @@ export function App({
   );
 
   if (overlay?.kind === "sessions") {
-    const newPreview = resolveNewSessionPreview(
-      newSessionDefaults,
-      store.getAgyNewSessionBaseline(),
-      pickCatalogSession(store, activeSessionId).fallback,
-    );
-    const previewModelId = agentsPreviewTheme?.modelId ?? newPreview.modelId;
-    const previewEffort = agentsPreviewTheme
-      ? agentsPreviewTheme.effort
-      : newPreview.effort;
     return (
-      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
-        <Box flexDirection="column" width={columns} height={rows}>
-          {bannerError ? <ErrorBanner message={bannerError} /> : null}
-          {renderOverlay(overlay)}
-          {exitNoticeLine}
-        </Box>
-      </ThemeProvider>
+      <Box flexDirection="column" width={columns} height={rows}>
+        {bannerError ? <ErrorBanner message={bannerError} /> : null}
+        {renderOverlay(overlay)}
+        {exitNoticeLine}
+      </Box>
     );
   }
 
@@ -804,15 +551,18 @@ export function App({
             ref={promptInputRef}
             disabled={hasOverlay}
             isTurnRunning={false}
-            availableCommands={[]}
+            availableCommands={EMPTY_COMMANDS}
+            columns={columns}
+            pendingDraft={pendingDraft}
+            onPendingDraftConsumed={clearPendingDraft}
             workspaceRoot={workspaceRoot}
             fileIcons={localConfig.fileIcons}
-            onSubmit={handleSubmitPrompt}
-            onCancel={handleCancelTurn}
+            onSubmit={submission.handleSubmitPrompt}
+            onCancel={submission.handleCancelTurn}
             onOpenSwitcher={handleOpenSwitcher}
             onOpenPicker={handleOpenPicker}
-            onOpenHelp={handleOpenHelp}
-            imagesSupported={client.supportsImagePrompts?.() ?? false}
+            onOpenHelp={submission.handleOpenHelp}
+            imagesSupported={imagesSupported}
             onAttachError={setBannerError}
             onCopySelection={handleCopySelection}
             {...(readClipboardContent ? { readClipboardContent } : {})}
@@ -824,120 +574,114 @@ export function App({
     );
   }
 
-  const headerElement = (
-    <Header
-      session={activeSession}
-      overrideTitle={localMeta[activeSession.sessionId]?.title}
-      accentColor={activeAccentColor}
-      showMascot={showHeaderMascot}
-      compact={compactHeader}
-      columns={columns}
-      mouseEnabled={mouseEnabled}
-    />
-  );
-
   return (
     <ThemeProvider
       modelId={activeSession.modelId}
       effort={activeSession.thoughtLevel}
     >
       <Box flexDirection="column" width={columns} height={rows}>
-      {headerScrollsWithChat ? null : headerElement}
+        {headerScrollsWithChat ? null : headerElement}
 
-      {bannerError ? <ErrorBanner message={bannerError} /> : null}
+        {bannerError ? <ErrorBanner message={bannerError} /> : null}
 
-      {hasMessages ? (
-        <ChatStream
-          key={activeSession.sessionId}
-          entries={activeSession.entries}
-          activeTurn={activeSession.activeTurn}
-          hideTrailingChoices={pendingAskQuestions !== null}
-          headerNode={headerScrollsWithChat ? headerElement : undefined}
-          scrollKeysActive={pendingPermission === null}
-          mouseScrollActive={mouseEnabled}
+        {hasMessages ? (
+          <ChatStream
+            key={activeSession.sessionId}
+            entries={activeSession.entries}
+            activeTurn={activeSession.activeTurn}
+            hideTrailingChoices={pendingAskQuestions !== null}
+            headerNode={headerScrollsWithChat ? headerElement : undefined}
+            scrollKeysActive={pendingPermission === null}
+            mouseScrollActive={mouseEnabled}
+            workspaceRoot={workspaceRoot}
+            fileIcons={localConfig.fileIcons}
+            chatDetail={localConfig.chatDetail}
+            onCopySelection={handleCopySelection}
+          />
+        ) : (
+          <Welcome
+            modelId={activeSession.modelId}
+            effort={activeSession.thoughtLevel}
+            columns={columns}
+            mascotState={activeMascotState}
+            showMascot={true}
+            mouseEnabled={mouseEnabled}
+          />
+        )}
+
+        {overlay !== null ? (
+          renderOverlay(overlay)
+        ) : pendingPermission !== null ? (
+          <PermissionModal
+            permission={pendingPermission}
+            maxDetailRows={permissionDetailRows}
+            columns={columns}
+            rows={rows}
+            onSelect={actions.selectPermission}
+            onCancel={actions.cancelPermission}
+          />
+        ) : pendingAskQuestions !== null ? (
+          <AskQuestionPicker
+            ref={askQuestionRef}
+            key={`ask-${activeSession.sessionId}`}
+            questions={pendingAskQuestions}
+            onSubmit={actions.submitAskQuestion}
+            onDismiss={actions.dismissAskQuestion}
+          />
+        ) : null}
+
+        <ActivityDock
+          session={activeSession}
+          maxRows={dockMaxRows - queueRows}
+          {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+        />
+
+        <QueuedPrompts
+          prompts={activeQueue}
+          paused={submission.isQueuePaused(activeSession.sessionId)}
+          maxRows={queueRows}
+        />
+
+        <PromptInput
+          ref={promptInputRef}
+          disabled={hasOverlay}
+          isTurnRunning={isTurnRunning}
+          availableCommands={activeSession.availableCommands}
+          accentColor={activeAccentColor}
+          {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
+          columns={columns}
+          pendingDraft={pendingDraft}
+          onPendingDraftConsumed={clearPendingDraft}
           workspaceRoot={workspaceRoot}
           fileIcons={localConfig.fileIcons}
-          chatDetail={localConfig.chatDetail}
+          onSubmit={submission.handleSubmitPrompt}
+          onForceSend={submission.handleForceSend}
+          onSubmitEmpty={submission.handleSubmitEmpty}
+          onRecallQueued={submission.handleRecallQueued}
+          onCancel={submission.handleCancelTurn}
+          onOpenSwitcher={handleOpenSwitcher}
+          onOpenPicker={handleOpenPicker}
+          onOpenHelp={submission.handleOpenHelp}
+          onCycleMode={actions.cycleMode}
+          imagesSupported={imagesSupported}
+          onAttachError={setBannerError}
           onCopySelection={handleCopySelection}
+          {...(readClipboardContent ? { readClipboardContent } : {})}
+          {...(readClipboardImage ? { readClipboardImage } : {})}
         />
-      ) : (
-        <Welcome
+
+        <Footer
+          modeId={activeSession.modeId}
+          availableModes={activeSession.availableModes}
+          contextUsage={activeSession.contextUsage}
           modelId={activeSession.modelId}
-          effort={activeSession.thoughtLevel}
+          notice={footerNotice}
+          isTurnRunning={isTurnRunning}
+          quotaState={quotaState}
+          remoteActive={remoteStatus?.state === "active"}
+          launchAutoCompact={launchAutoCompact}
           columns={columns}
-          mascotState={activeMascotState}
-          showMascot={true}
-          mouseEnabled={mouseEnabled}
         />
-      )}
-
-      {overlay !== null ? (
-        renderOverlay(overlay)
-      ) : pendingPermission !== null ? (
-        <PermissionModal
-          permission={pendingPermission}
-          maxDetailRows={permissionDetailRows}
-          onSelect={actions.selectPermission}
-          onCancel={actions.cancelPermission}
-        />
-      ) : pendingAskQuestions !== null ? (
-        <AskQuestionPicker
-          ref={askQuestionRef}
-          key={`ask-${activeSession.sessionId}`}
-          questions={pendingAskQuestions}
-          onSubmit={actions.submitAskQuestion}
-          onDismiss={actions.dismissAskQuestion}
-        />
-      ) : null}
-
-      <ActivityDock
-        session={activeSession}
-        maxRows={dockMaxRows - queueRows}
-        {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
-      />
-
-      <QueuedPrompts
-        prompts={activeQueue}
-        paused={promptQueue.isPaused(activeSession.sessionId)}
-        maxRows={queueRows}
-      />
-
-      <PromptInput
-        ref={promptInputRef}
-        disabled={hasOverlay}
-        isTurnRunning={isTurnRunning}
-        availableCommands={activeSession.availableCommands}
-        accentColor={activeAccentColor}
-        {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
-        workspaceRoot={workspaceRoot}
-        fileIcons={localConfig.fileIcons}
-        onSubmit={handleSubmitPrompt}
-        onForceSend={handleForceSend}
-        onSubmitEmpty={handleSubmitEmpty}
-        onRecallQueued={handleRecallQueued}
-        onCancel={handleCancelTurn}
-        onOpenSwitcher={handleOpenSwitcher}
-        onOpenPicker={handleOpenPicker}
-        onOpenHelp={handleOpenHelp}
-        onCycleMode={actions.cycleMode}
-        imagesSupported={client.supportsImagePrompts?.() ?? false}
-        onAttachError={setBannerError}
-        onCopySelection={handleCopySelection}
-        {...(readClipboardContent ? { readClipboardContent } : {})}
-        {...(readClipboardImage ? { readClipboardImage } : {})}
-      />
-
-      <Footer
-        modeId={activeSession.modeId}
-        availableModes={activeSession.availableModes}
-        contextUsage={activeSession.contextUsage}
-        modelId={activeSession.modelId}
-        notice={exitNotice ?? statusNotice}
-        isTurnRunning={isTurnRunning}
-        quotaState={quotaState}
-        remoteActive={remoteStatus?.state === "active"}
-        launchAutoCompact={launchAutoCompact}
-      />
       </Box>
     </ThemeProvider>
   );

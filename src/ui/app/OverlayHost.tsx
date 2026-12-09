@@ -2,16 +2,10 @@ import React from "react";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
-import type { EffortLevel } from "../../domain/models.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import type {
-  ChatDetail,
-  FileIconMode,
-  HeaderSize,
-  LocalConfig,
-} from "../../store/local-config.js";
+import type { LocalConfig, LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
-import type { TurnStatRecord } from "../../store/local-stats.js";
+import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
@@ -27,7 +21,6 @@ import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { SettingsModal } from "../SettingsModal.js";
 import type { NewSessionDefaults } from "../new-session.js";
-import type { SessionPreviewInfo } from "../SessionSwitcher.js";
 import type { Overlay } from "./overlay.js";
 import { SessionsOverlay } from "./SessionsOverlay.js";
 
@@ -38,16 +31,8 @@ export interface OverlayHandlers {
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor: (color: SessionAccentColor | "default") => void;
   onSelectEffort: (level: string, options: { saveAsDefault: boolean }) => void;
-  onToggleQuota: (enabled: boolean) => void;
+  onUpdateConfig: (patch: LocalConfigPatch) => void;
   onRefreshQuota: () => void;
-  onChangeDefaultModel: (modelId: string | undefined) => void;
-  onChangeDefaultMode: (modeId: string) => void;
-  onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
-  onChangeStickyHeader: (sticky: boolean) => void;
-  onChangeHeaderSize?: (size: HeaderSize) => void;
-  onChangeFileIcons: (mode: FileIconMode) => void;
-  onChangeChatDetail: (detail: ChatDetail) => void;
-  onChangeAutoCompactOverride: (override: string | undefined) => void;
   onError: (message: string) => void;
   /** Close the logout confirm and show its outcome as the banner. */
   onLogoutResult: (message: string) => void;
@@ -55,7 +40,6 @@ export interface OverlayHandlers {
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
-  onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
 }
 
 export interface OverlayHostProps {
@@ -81,14 +65,14 @@ export interface OverlayHostProps {
   remoteControl?: RemoteControl | undefined;
   remoteStatus?: RemoteControlStatus | null;
   newSessionDefaults: NewSessionDefaults;
-  statsTurns: readonly TurnStatRecord[];
+  statsStore?: LocalStatsStore | undefined;
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
   handlers: OverlayHandlers;
 }
 
 /** Renders the single open overlay; the caller decides it takes precedence over permission and ask-question modals. */
-export function OverlayHost({
+export const OverlayHost = React.memo(function OverlayHost({
   overlay,
   session,
   store,
@@ -108,7 +92,7 @@ export function OverlayHost({
   remoteControl,
   remoteStatus = null,
   newSessionDefaults,
-  statsTurns,
+  statsStore,
   appVersion,
   agyVersion,
   handlers,
@@ -137,9 +121,6 @@ export function OverlayHost({
           {...(handlers.onSessionlessSlash
             ? { onSessionlessSlash: handlers.onSessionlessSlash }
             : {})}
-          {...(handlers.onHoveredPreviewChange
-            ? { onHoveredPreviewChange: handlers.onHoveredPreviewChange }
-            : {})}
         />
       );
     case "picker": {
@@ -152,8 +133,9 @@ export function OverlayHost({
             key="thought_level"
             session={session}
             savedDefaultEffort={localConfig.defaultEffort}
-            statsTurns={statsTurns}
+            statsStore={statsStore}
             maxHeightRows={overlayBudgetRows}
+            columns={columns}
             onSelect={handlers.onSelectEffort}
             onClose={handlers.onClose}
           />
@@ -166,6 +148,7 @@ export function OverlayHost({
             session={session}
             hasHistory={hasMessages}
             maxHeightRows={overlayBudgetRows}
+            columns={columns}
             onSelect={handlers.onSelectModelAndEffort}
             onClose={handlers.onClose}
           />
@@ -247,23 +230,13 @@ export function OverlayHost({
           quotaState={quotaState}
           remoteControl={remoteControl}
           remoteStatus={remoteStatus}
-          statsTurns={statsTurns}
+          statsStore={statsStore}
           maxHeightRows={overlayBudgetRows}
           columns={columns}
-          onToggleQuota={handlers.onToggleQuota}
+          onUpdateConfig={handlers.onUpdateConfig}
           onRefreshQuota={handlers.onRefreshQuota}
-          onChangeDefaultModel={handlers.onChangeDefaultModel}
-          onChangeDefaultMode={handlers.onChangeDefaultMode}
-          onChangeDefaultEffort={handlers.onChangeDefaultEffort}
-          onChangeStickyHeader={handlers.onChangeStickyHeader}
-          {...(handlers.onChangeHeaderSize
-            ? { onChangeHeaderSize: handlers.onChangeHeaderSize }
-            : {})}
-          onChangeFileIcons={handlers.onChangeFileIcons}
-          onChangeChatDetail={handlers.onChangeChatDetail}
-          onChangeAutoCompactOverride={handlers.onChangeAutoCompactOverride}
           onClose={handlers.onClose}
         />
       );
   }
-}
+});

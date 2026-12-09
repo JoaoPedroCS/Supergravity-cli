@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
-import { Box, Text, useInput, useWindowSize } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
+import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export interface PastSessionSummary {
@@ -45,9 +46,10 @@ export function ResumePicker({
   onClose,
 }: ResumePickerProps): React.JSX.Element {
   const { accent } = useTheme();
-  const windowSize = useWindowSize();
-  const effectiveRows = rows ?? windowSize.rows;
-  const effectiveColumns = columns ?? windowSize.columns;
+  const { rows: effectiveRows, columns: effectiveColumns } = useTerminalSize(
+    columns,
+    rows,
+  );
   // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
   const rowWidth = Math.max(10, effectiveColumns - 6);
   const normalizedFilter = filter?.trim() ?? "";

@@ -26,7 +26,9 @@ export function subagentStripRows(toolCalls: readonly ToolCallRecord[]): number 
 }
 
 export interface SubagentStripProps {
-  toolCalls: readonly ToolCallRecord[];
+  toolCalls?: readonly ToolCallRecord[];
+  running?: readonly ToolCallRecord[];
+  swarm?: readonly ToolCallRecord[];
   maxRows: number;
 }
 
@@ -54,13 +56,15 @@ function renderSwarmAgent(tc: ToolCallRecord, accent: string | undefined): React
 }
 
 /** Swarm checklist section + running subagent rows; hidden when empty. */
-export function SubagentStrip({
+export const SubagentStrip = React.memo(function SubagentStrip({
   toolCalls,
+  running: runningProp,
+  swarm: swarmProp,
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
   const { accent } = useTheme();
-  const running = runningSubagents(toolCalls);
-  const swarm = swarmSubagents(toolCalls);
+  const running = runningProp ?? runningSubagents(toolCalls ?? []);
+  const swarm = swarmProp ?? swarmSubagents(toolCalls ?? []);
   const totalWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
   if (totalWanted === 0 || maxRows < 1) return null;
 
@@ -119,4 +123,4 @@ export function SubagentStrip({
       ) : null}
     </Box>
   );
-}
+});

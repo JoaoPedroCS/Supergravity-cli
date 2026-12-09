@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text, useInput, useWindowSize } from "ink";
+import { Box, Text, useInput } from "ink";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -16,6 +16,7 @@ import {
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export const DEFAULT_GRID_COLS = 20;
@@ -235,12 +236,7 @@ export function ContextPanel({
   columns,
   onClose,
 }: ContextPanelProps): React.JSX.Element {
-  const { columns: windowColumns } = useWindowSize();
-  const rawColumns = columns ?? windowColumns;
-  const safeColumns =
-    Number.isFinite(rawColumns) && rawColumns > 0
-      ? Math.floor(rawColumns)
-      : 80;
+  const safeColumns = useTerminalColumns(columns);
   const isWide = safeColumns >= WIDE_LAYOUT_MIN_COLUMNS;
 
   useInput((_input, key) => {

@@ -48,8 +48,11 @@ export function usePromptQueue({
 }): PromptQueue {
   const [queues, setQueues] = useState<PromptQueues>(() => new Map());
   const queuesRef = useRef<PromptQueues>(queues);
+  const [pausedSessions, setPausedSessions] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pausedRef = useRef<ReadonlySet<string>>(pausedSessions);
   const inFlightRef = useRef(new Set<string>());
-  const pausedRef = useRef(new Set<string>());
   const pendingForceSendRef = useRef<Map<string, QueuedPrompt>>(new Map());
   const mountedRef = useRef(true);
   const sendRef = useRef(send);
@@ -57,16 +60,28 @@ export function usePromptQueue({
   const cancelTurnRef = useRef(cancelTurn);
   cancelTurnRef.current = cancelTurn;
 
-  const commit = useCallback((sessionId: string, items: readonly QueuedPrompt[]) => {
-    const next = new Map(queuesRef.current);
-    if (items.length > 0) next.set(sessionId, items);
-    else {
-      next.delete(sessionId);
-      pausedRef.current.delete(sessionId);
-    }
-    queuesRef.current = next;
-    setQueues(next);
+  const setPaused = useCallback((sessionId: string, paused: boolean) => {
+    if (pausedRef.current.has(sessionId) === paused) return;
+    const next = new Set(pausedRef.current);
+    if (paused) next.add(sessionId);
+    else next.delete(sessionId);
+    pausedRef.current = next;
+    setPausedSessions(next);
   }, []);
+
+  const commit = useCallback(
+    (sessionId: string, items: readonly QueuedPrompt[]) => {
+      const next = new Map(queuesRef.current);
+      if (items.length > 0) next.set(sessionId, items);
+      else {
+        next.delete(sessionId);
+        setPaused(sessionId, false);
+      }
+      queuesRef.current = next;
+      setQueues(next);
+    },
+    [setPaused],
+  );
 
   const flushRef = useRef<() => void>(() => {});
 
@@ -80,14 +95,14 @@ export function usePromptQueue({
           inFlightRef.current.delete(sessionId);
           if (!mountedRef.current) return;
           if (!ok) {
+            setPaused(sessionId, true);
             commit(sessionId, [prompt, ...(queuesRef.current.get(sessionId) ?? [])]);
-            pausedRef.current.add(sessionId);
             return;
           }
           flushRef.current();
         });
     },
-    [commit],
+    [commit, setPaused],
   );
 
   const dispatchNext = useCallback(
@@ -101,6 +116,10 @@ export function usePromptQueue({
   );
 
   const flush = useCallback(() => {
+    if (pendingForceSendRef.current.size === 0 && queuesRef.current.size === 0) {
+      return;
+    }
+
     for (const [sessionId, pending] of [...pendingForceSendRef.current.entries()]) {
       if (inFlightRef.current.has(sessionId)) continue;
       const session = store.getSession(sessionId);
@@ -110,7 +129,7 @@ export function usePromptQueue({
       }
       if (!isSessionBusy(session.status)) {
         pendingForceSendRef.current.delete(sessionId);
-        pausedRef.current.delete(sessionId);
+        setPaused(sessionId, false);
         dispatchPrompt(sessionId, pending);
       }
     }
@@ -126,7 +145,7 @@ export function usePromptQueue({
       }
       if (FLUSH_STATUSES.has(session.status)) dispatchNext(sessionId);
     }
-  }, [store, commit, dispatchNext, dispatchPrompt]);
+  }, [store, commit, dispatchNext, dispatchPrompt, setPaused]);
   flushRef.current = flush;
 
   useEffect(() => {
@@ -162,12 +181,12 @@ export function usePromptQueue({
 
   const isPaused = useCallback(
     (sessionId: string): boolean => {
-      if ((queuesRef.current.get(sessionId)?.length ?? 0) === 0) return false;
-      if (pausedRef.current.has(sessionId)) return true;
+      if ((queues.get(sessionId)?.length ?? 0) === 0) return false;
+      if (pausedSessions.has(sessionId)) return true;
       const status = store.getSession(sessionId)?.status;
       return status !== undefined && !isSessionBusy(status) && !FLUSH_STATUSES.has(status);
     },
-    [store],
+    [queues, pausedSessions, store],
   );
 
   const resume = useCallback(
@@ -176,11 +195,11 @@ export function usePromptQueue({
       if (inFlightRef.current.has(sessionId)) return false;
       const status = store.getSession(sessionId)?.status;
       if (status === undefined || isSessionBusy(status)) return false;
-      pausedRef.current.delete(sessionId);
+      setPaused(sessionId, false);
       dispatchNext(sessionId);
       return true;
     },
-    [store, dispatchNext],
+    [store, dispatchNext, setPaused],
   );
 
   const clearPendingForceSend = useCallback((sessionId: string) => {
@@ -206,7 +225,7 @@ export function usePromptQueue({
         commit(sessionId, [prior, ...(queuesRef.current.get(sessionId) ?? [])]);
       }
 
-      pausedRef.current.delete(sessionId);
+      setPaused(sessionId, false);
       if (!isSessionBusy(session.status) && !inFlightRef.current.has(sessionId)) {
         dispatchPrompt(sessionId, target);
         return true;
@@ -218,7 +237,7 @@ export function usePromptQueue({
       }
       return true;
     },
-    [store, commit, dispatchPrompt],
+    [store, commit, dispatchPrompt, setPaused],
   );
 
   return {

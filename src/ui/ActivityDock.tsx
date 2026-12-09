@@ -1,13 +1,12 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { SessionState } from "../types/acp.js";
+import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { stepProgress } from "../store/task-steps.js";
 import type { AnimationClock } from "./animation-clock.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import {
   runningSubagents,
   SubagentStrip,
-  subagentStripRows,
   swarmSubagents,
 } from "./SubagentStrip.js";
 
@@ -19,28 +18,41 @@ export interface ActivityDockProps {
   clock?: AnimationClock;
 }
 
-function dockContent(session: SessionState): { stepCount: number; subagents: number } {
+function dockContent(session: SessionState): {
+  stepCount: number;
+  running: ToolCallRecord[];
+  swarm: ToolCallRecord[];
+  subagents: number;
+  wanted: number;
+} {
   const steps = session.taskSteps;
+  const stepCount = steps ? steps.length : 0;
+  const calls = session.activeTurn?.toolCalls ?? [];
+  const running = runningSubagents(calls);
+  const swarm = swarmSubagents(calls);
+  const subagents = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
   return {
-    stepCount: steps ? steps.length : 0,
-    subagents: subagentStripRows(session.activeTurn?.toolCalls ?? []),
+    stepCount,
+    running,
+    swarm,
+    subagents,
+    wanted: (stepCount > 0 ? stepCount + 1 : 0) + subagents,
   };
 }
 
 /** Rows the dock wants for `session` (0 when it has nothing to show). */
 export function activityDockRows(session: SessionState): number {
-  const { stepCount, subagents } = dockContent(session);
-  return (stepCount > 0 ? stepCount + 1 : 0) + subagents;
+  return dockContent(session).wanted;
 }
 
-/** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
-export function dockSummary(session: SessionState): string {
-  const calls = session.activeTurn?.toolCalls ?? [];
-  const running = runningSubagents(calls).length;
-  const swarm = swarmSubagents(calls);
+function formatDockSummary(
+  taskSteps: TaskStep[] | null,
+  running: readonly ToolCallRecord[],
+  swarm: readonly ToolCallRecord[],
+): string {
   const parts: string[] = [];
-  if (session.taskSteps && session.taskSteps.length > 0) {
-    const { done, total } = stepProgress(session.taskSteps);
+  if (taskSteps && taskSteps.length > 0) {
+    const { done, total } = stepProgress(taskSteps);
     parts.push(`${done}/${total} steps`);
   }
   if (swarm.length > 0) {
@@ -49,19 +61,30 @@ export function dockSummary(session: SessionState): string {
     ).length;
     parts.push(`swarm ${done}/${swarm.length}`);
   }
-  if (running > 0) parts.push(`${running} ${running === 1 ? "subagent" : "subagents"}`);
+  if (running.length > 0) {
+    parts.push(`${running.length} ${running.length === 1 ? "subagent" : "subagents"}`);
+  }
   return parts.join(" · ");
 }
 
+/** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
+export function dockSummary(session: SessionState): string {
+  const calls = session.activeTurn?.toolCalls ?? [];
+  return formatDockSummary(
+    session.taskSteps,
+    runningSubagents(calls),
+    swarmSubagents(calls),
+  );
+}
+
 /** Pinned above the prompt while a turn runs: checklist, then the subagent strip. */
-export function ActivityDock({
+export const ActivityDock = React.memo(function ActivityDock({
   session,
   maxRows,
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
-  const { stepCount, subagents } = dockContent(session);
-  const wanted = activityDockRows(session);
+  const { stepCount, running, swarm, subagents, wanted } = dockContent(session);
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
   // Collapse to one summary line only when almost no rows are left.
@@ -69,7 +92,7 @@ export function ActivityDock({
     return (
       <Box flexShrink={0}>
         <Text dimColor wrap="truncate-end">
-          {dockSummary(session)}
+          {formatDockSummary(session.taskSteps, running, swarm)}
         </Text>
       </Box>
     );
@@ -92,7 +115,7 @@ export function ActivityDock({
           {...(accentColor ? { accentColor } : {})}
         />
       ) : null}
-      <SubagentStrip toolCalls={session.activeTurn?.toolCalls ?? []} maxRows={stripRows} />
+      <SubagentStrip running={running} swarm={swarm} maxRows={stripRows} />
     </Box>
   );
-}
+});

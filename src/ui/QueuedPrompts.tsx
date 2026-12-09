@@ -18,7 +18,7 @@ function firstLine(prompt: QueuedPrompt): string {
 }
 
 /** Prompts waiting for the active session's turn to end, pinned above the prompt. */
-export function QueuedPrompts({
+export const QueuedPrompts = React.memo(function QueuedPrompts({
   prompts,
   paused,
   maxRows,
@@ -49,4 +49,4 @@ export function QueuedPrompts({
       ) : null}
     </Box>
   );
-}
+});

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput, useWindowSize } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { AccountTier } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import { ModelArt } from "../mascot/ModelArt.js";
@@ -14,6 +14,7 @@ import { usageColor } from "./usage-color.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
+import { useTerminalSize } from "./text-layout.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 
 export interface SessionPreviewInfo {
@@ -201,9 +202,10 @@ export function SessionSwitcher({
   onClose,
 }: SessionSwitcherProps): React.JSX.Element {
   const currentTheme = useTheme();
-  const windowSize = useWindowSize();
-  const effectiveColumns = columns ?? windowSize.columns;
-  const effectiveRows = rows ?? windowSize.rows;
+  const { columns: effectiveColumns, rows: effectiveRows } = useTerminalSize(
+    columns,
+    rows,
+  );
 
   const groups = useMemo(() => groupAgentBadges(badges), [badges]);
   const itemKeys = useMemo(

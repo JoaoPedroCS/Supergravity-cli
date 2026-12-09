@@ -2,12 +2,9 @@ import { useMemo, useState } from "react";
 import type { Key } from "ink";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import type { EffortLevel } from "../../domain/models.js";
 import type {
-  ChatDetail,
-  FileIconMode,
-  HeaderSize,
   LocalConfig,
+  LocalConfigPatch,
 } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { isSgrMouseSequence } from "../terminal.js";
@@ -26,15 +23,7 @@ function sanitizePrintableInput(raw: string): string {
 }
 
 export interface ConfigTabCallbacks {
-  onToggleQuota: (enabled: boolean) => void;
-  onChangeDefaultModel: (modelId: string | undefined) => void;
-  onChangeDefaultMode: (modeId: string) => void;
-  onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
-  onChangeStickyHeader: (sticky: boolean) => void;
-  onChangeHeaderSize?: (size: HeaderSize) => void;
-  onChangeFileIcons?: (mode: FileIconMode) => void;
-  onChangeChatDetail?: (detail: ChatDetail) => void;
-  onChangeAutoCompactOverride: (override: string | undefined) => void;
+  onUpdateConfig: (patch: LocalConfigPatch) => void;
 }
 
 export interface ConfigTabInputContext {
@@ -66,15 +55,7 @@ export function useConfigTab({
   launchAutoCompact,
   contentBudget,
   catalog,
-  onToggleQuota,
-  onChangeDefaultModel,
-  onChangeDefaultMode,
-  onChangeDefaultEffort,
-  onChangeStickyHeader,
-  onChangeHeaderSize,
-  onChangeFileIcons,
-  onChangeChatDetail,
-  onChangeAutoCompactOverride,
+  onUpdateConfig,
 }: ConfigTabCallbacks & {
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
@@ -131,46 +112,52 @@ export function useConfigTab({
   const activateConfigRow = (row: ConfigSettingRow): void => {
     switch (row.id) {
       case "quota":
-        onToggleQuota(!localConfig.quotaEnabled);
+        onUpdateConfig({ quotaEnabled: !localConfig.quotaEnabled });
         break;
       case "model": {
         const cycle = [undefined, ...catalog.models.map((m) => m.modelId)];
         if (cycle.length > 1) {
           const i = cycle.indexOf(localConfig.defaultModel);
-          onChangeDefaultModel(cycle[i >= 0 ? (i + 1) % cycle.length : 1]);
+          onUpdateConfig({
+            defaultModel: cycle[i >= 0 ? (i + 1) % cycle.length : 1],
+          });
         }
         break;
       }
       case "mode": {
         if (catalog.modes.length > 0) {
           const i = catalog.modes.findIndex((m) => m.id === localConfig.defaultMode);
-          onChangeDefaultMode(catalog.modes[(i + 1) % catalog.modes.length]!.id);
+          onUpdateConfig({
+            defaultMode: catalog.modes[(i + 1) % catalog.modes.length]!.id,
+          });
         }
         break;
       }
       case "effort": {
         const currentIdx = EFFORT_CYCLE.indexOf(localConfig.defaultEffort);
         const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % EFFORT_CYCLE.length : 1;
-        onChangeDefaultEffort(EFFORT_CYCLE[nextIdx]);
+        onUpdateConfig({ defaultEffort: EFFORT_CYCLE[nextIdx] });
         break;
       }
       case "header":
-        onChangeStickyHeader(!localConfig.stickyHeader);
+        onUpdateConfig({ stickyHeader: !localConfig.stickyHeader });
         break;
       case "headersize":
-        onChangeHeaderSize?.(
-          localConfig.headerSize === "small" ? "full" : "small",
-        );
+        onUpdateConfig({
+          headerSize: localConfig.headerSize === "small" ? "full" : "small",
+        });
         break;
       case "fileicons": {
         const i = FILE_ICON_CYCLE.indexOf(localConfig.fileIcons);
-        onChangeFileIcons?.(FILE_ICON_CYCLE[(i + 1) % FILE_ICON_CYCLE.length]!);
+        onUpdateConfig({
+          fileIcons: FILE_ICON_CYCLE[(i + 1) % FILE_ICON_CYCLE.length]!,
+        });
         break;
       }
       case "chatdetail":
-        onChangeChatDetail?.(
-          localConfig.chatDetail === "focused" ? "detailed" : "focused",
-        );
+        onUpdateConfig({
+          chatDetail: localConfig.chatDetail === "focused" ? "detailed" : "focused",
+        });
         break;
       case "autocompact":
         setEditBuffer(localConfig.autoCompactOverride ?? "");
@@ -195,7 +182,7 @@ export function useConfigTab({
       if (key.return) {
         const trimmed = editBuffer.trim();
         if (trimmed === "" || trimmed.toLowerCase() === "default") {
-          onChangeAutoCompactOverride(undefined);
+          onUpdateConfig({ autoCompactOverride: undefined });
           setEditingAutoCompact(false);
           setEditError(null);
           return;
@@ -207,7 +194,7 @@ export function useConfigTab({
           );
           return;
         }
-        onChangeAutoCompactOverride(parsed.normalized);
+        onUpdateConfig({ autoCompactOverride: parsed.normalized });
         setEditingAutoCompact(false);
         setEditError(null);
         return;

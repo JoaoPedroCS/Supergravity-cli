@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput, useWindowSize } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { PendingPermission } from "../types/acp.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
+import { useTerminalSize } from "./text-layout.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -9,6 +10,8 @@ export interface PermissionModalProps {
   onCancel: () => void;
   /** Rows available for the scrollable detail area (defaults to half the terminal). */
   maxDetailRows?: number;
+  columns?: number;
+  rows?: number;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns).
@@ -22,6 +25,8 @@ export function PermissionModal({
   onSelect,
   onCancel,
   maxDetailRows,
+  columns: overrideColumns,
+  rows: overrideRows,
 }: PermissionModalProps): React.JSX.Element {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -35,7 +40,7 @@ export function PermissionModal({
       ? ((selectedIndex % options.length) + options.length) % options.length
       : 0;
 
-  const { columns, rows } = useWindowSize();
+  const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
   const detailLines = useMemo(
     () => buildPermissionDetailLines(permission, detailWidth),

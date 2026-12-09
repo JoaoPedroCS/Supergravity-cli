@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput, useStdout } from "ink";
+import { Box, Text, useInput } from "ink";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
   computeEffortMultiplier,
   type EffortMultiplierEstimate,
+  type LocalStatsStore,
   type TurnStatRecord,
 } from "../store/local-stats.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
+import { useStatsTurns } from "./app/use-store-snapshots.js";
 import {
   getDefaultEffortForModel,
   getEffortDescription,
@@ -15,6 +17,7 @@ import {
 } from "./effort-catalog.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import {
   sharedAnimationClock,
@@ -58,8 +61,11 @@ export interface EffortPickerProps {
   savedDefaultEffort?: EffortLevel;
   /** Optional recorded turn stats used to compute the measured effort multiplier. */
   statsTurns?: readonly TurnStatRecord[];
+  /** Stats store subscribed to directly when `statsTurns` is not supplied. */
+  statsStore?: LocalStatsStore | undefined;
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
+  columns?: number;
   onSelect: (level: string, options: { saveAsDefault: boolean }) => void;
   onClose: () => void;
 }
@@ -374,8 +380,8 @@ export function EffortBar({
   compact = false,
   clock = sharedAnimationClock,
 }: EffortBarProps): React.JSX.Element {
-  const { stdout } = useStdout();
   const contextTheme = useTheme();
+  const effectiveMaxWidth = useTerminalColumns(maxWidth);
   const clampedIndex =
     levels.length > 0 ? Math.max(0, Math.min(selectedIndex, levels.length - 1)) : 0;
   const selectedLevel = levels[clampedIndex];
@@ -400,8 +406,6 @@ export function EffortBar({
     const info = getEffortDescription(level.value, modelId);
     return resolveEffortLabel(level, info.label);
   });
-  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
-  const effectiveMaxWidth = maxWidth ?? stdoutColumns;
   const slider = buildEffortSliderLayout(labels, clampedIndex, effectiveMaxWidth, compact);
 
   const renderTrackSegment = (seg: EffortTrackSegment, idx: number): React.JSX.Element => {
@@ -516,10 +520,14 @@ export function EffortPicker({
   session,
   savedDefaultEffort,
   statsTurns,
+  statsStore,
   maxHeightRows,
+  columns,
   onSelect,
   onClose,
 }: EffortPickerProps): React.JSX.Element {
+  const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
+  const effectiveStatsTurns = statsTurns ?? storeTurns;
   const levels = useMemo(
     () => getEffortLevelsForModel(session, session.modelId),
     [session],
@@ -613,26 +621,25 @@ export function EffortPicker({
     selectedLevel !== undefined && selectedLevel.value === session.thoughtLevel;
   const defaultLevel = getDefaultEffortForModel(session.modelId);
   const multiplierEstimate = useMemo(() => {
-    if (!selectedLevel || !statsTurns || statsTurns.length === 0) {
+    if (!selectedLevel || effectiveStatsTurns.length === 0) {
       return null;
     }
     return computeEffortMultiplier(
-      statsTurns,
+      effectiveStatsTurns,
       session.modelId,
       selectedLevel.value,
       defaultLevel,
     );
-  }, [statsTurns, session.modelId, selectedLevel, defaultLevel]);
+  }, [effectiveStatsTurns, session.modelId, selectedLevel, defaultLevel]);
   const { accent } = useTheme();
-  const { stdout } = useStdout();
+  const safeColumns = useTerminalColumns(columns);
   const layout = resolveEffortPickerLayout({
     isFixedEffort,
     hasMultiplier: multiplierEstimate !== null,
     hasSavedDefault: Boolean(savedDefaultEffort),
     maxHeightRows,
   });
-  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
-  const barMaxWidth = Math.max(12, stdoutColumns - (layout.showBorder ? 4 : 2));
+  const barMaxWidth = Math.max(12, safeColumns - (layout.showBorder ? 4 : 2));
 
   return (
     <Box

@@ -1,6 +1,5 @@
 import React from "react";
-import { Box, Text, useStdout } from "ink";
-import stringWidth from "string-width";
+import { Box, Text } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { AvailableMode, ContextUsage } from "../types/acp.js";
 import {
@@ -9,6 +8,7 @@ import {
   type ParsedAutoCompactOverride,
 } from "../store/auto-compact.js";
 import { formatStatusLineQuota } from "./quota-format.js";
+import { cellWidth, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { formatModelWindow, formatTokenCount } from "./token-format.js";
 import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
@@ -120,16 +120,6 @@ export interface FooterPlan {
   showUsage: boolean;
 }
 
-function truncateCells(text: string, cells: number): string {
-  if (cells <= 1) return "…";
-  let out = "";
-  for (const ch of Array.from(text)) {
-    if (stringWidth(out + ch) > cells - 1) break;
-    out += ch;
-  }
-  return `${out}…`;
-}
-
 /**
  * Decide which footer segments fit on one row. Drop order: cycle hint,
  * remote, usage. Default hints then drop before the mode is cut; a notice
@@ -148,10 +138,10 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
   };
   const fits = (): boolean => {
     const left =
-      (plan.showMode ? stringWidth(plan.modeText) : 0) +
-      (plan.showCycle ? stringWidth(CYCLE_TEXT) : 0) +
+      (plan.showMode ? cellWidth(plan.modeText) : 0) +
+      (plan.showCycle ? cellWidth(CYCLE_TEXT) : 0) +
       (plan.showHint
-        ? stringWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
+        ? cellWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
         : 0);
     const right = [
       plan.showRemote ? remoteText : null,
@@ -160,7 +150,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     ]
       .filter((t): t is string => t !== null)
       .join(SEP);
-    return left + 2 + stringWidth(right) <= columns - 2;
+    return left + 2 + cellWidth(right) <= columns - 2;
   };
   const drops: Array<() => void> = [
     () => (plan.showCycle = false),
@@ -175,7 +165,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     drop();
   }
   if (fits()) return plan;
-  const cells = columns - 4 - stringWidth(ctxText);
+  const cells = Math.max(1, columns - 4 - cellWidth(ctxText));
   if (hintIsNotice) {
     plan.showMode = false;
     if (!fits()) plan.hintText = truncateCells(hintText, cells);
@@ -197,10 +187,11 @@ export interface FooterProps {
   quotaState?: QuotaViewState | null;
   remoteActive?: boolean;
   launchAutoCompact: ParsedAutoCompactOverride | null;
+  columns?: number;
 }
 
 /** The single bottom row: mode and hint on the left, remote, quota and Ctx on the right. */
-export function Footer({
+export const Footer = React.memo(function Footer({
   modeId,
   availableModes,
   contextUsage,
@@ -210,10 +201,10 @@ export function Footer({
   quotaState = null,
   remoteActive = false,
   launchAutoCompact,
+  columns: overrideColumns,
 }: FooterProps): React.JSX.Element {
   const theme = useTheme();
-  const { stdout } = useStdout();
-  const columns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const columns = useTerminalColumns(overrideColumns);
   const display = formatModeDisplay(modeId, availableModes, {
     customColor: theme.accent,
     colorMode: theme.colorMode,
@@ -275,4 +266,4 @@ export function Footer({
       </Text>
     </Box>
   );
-}
+});

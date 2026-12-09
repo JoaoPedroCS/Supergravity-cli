@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput, useStdout } from "ink";
+import { Box, Text, useInput } from "ink";
 import { isOrchestratorModel, isValidEffortLevel } from "../domain/models.js";
 import type {
   AvailableModel,
@@ -22,6 +22,7 @@ import {
   collapseWhitespace,
   resolvePickerChromeLayout,
 } from "./slash-menu-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_MODELS = 6;
@@ -34,6 +35,7 @@ export interface ModelPickerProps {
   maxVisibleModels?: number;
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
+  columns?: number;
   onSelect: (modelId: string, effort?: string) => void;
   onClose: () => void;
 }
@@ -465,6 +467,7 @@ export function ModelPicker({
   title,
   maxVisibleModels = DEFAULT_MAX_VISIBLE_MODELS,
   maxHeightRows,
+  columns,
   onSelect,
   onClose,
 }: ModelPickerProps): React.JSX.Element {
@@ -490,9 +493,8 @@ export function ModelPicker({
     maxHeightRows: listBudgetRows,
     hasFooter: true,
   });
-  const { stdout } = useStdout();
-  const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
-  const effortBarMaxWidth = Math.max(12, stdoutColumns - 8 - (listLayout.showBorder ? 4 : 2));
+  const safeColumns = useTerminalColumns(columns);
+  const effortBarMaxWidth = Math.max(12, safeColumns - 8 - (listLayout.showBorder ? 4 : 2));
   const subLayout = resolveOrchestratorSubViewLayout({
     presetCount: orchestratorPresets.length,
     fallbackMaxVisible: safeMaxVisibleModels,

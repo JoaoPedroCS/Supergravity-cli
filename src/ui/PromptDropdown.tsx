@@ -51,7 +51,7 @@ function countRenderedGroupHeaders(slice: readonly DropdownItem[]): number {
  * windowing (`↑ N more` / `↓ N more`), two-column or single-column layout, and
  * adaptive `maxHeightRows` shrinking for short terminals.
  */
-export function PromptDropdown({
+export const PromptDropdown = React.memo(function PromptDropdown({
   items,
   selectedIndex,
   windowStart,
@@ -238,4 +238,4 @@ export function PromptDropdown({
       {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
     </Box>
   );
-}
+});

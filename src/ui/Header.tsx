@@ -105,7 +105,7 @@ export function computeFullHeaderRows(
 /**
  * Render the top header with the mascot (when it fits) and active session metadata.
  */
-export function Header({
+export const Header = React.memo(function Header({
   session,
   overrideTitle,
   accentColor,
@@ -229,4 +229,4 @@ export function Header({
       </Box>
     </Box>
   );
-}
+});

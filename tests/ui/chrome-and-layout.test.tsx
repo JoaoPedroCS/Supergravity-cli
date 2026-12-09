@@ -21,6 +21,10 @@ import {
 import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { PromptInput } from "../../src/ui/PromptInput.js";
+import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
+import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
+import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -2363,4 +2367,153 @@ test("model-art.generated.ts stays compact (<30 KB), sprites.generated.ts is del
   const linesB = getModelBigArtLines("neon", "truecolor", 0);
   expect(linesA).toBe(linesB);
   expect(linesA.length).toBe(MODEL_BIG_ROWS);
+});
+
+test("truncateCells truncates long strings in linear time with exact cell width", () => {
+  const start = performance.now();
+  const out = truncateCells("word ".repeat(2_000), 40);
+  expect(performance.now() - start).toBeLessThan(15);
+  expect(out.endsWith("…")).toBe(true);
+  expect(stringWidth(out)).toBeLessThanOrEqual(40);
+  expect(truncateCells("你好世界", 5)).toBe("你好…");
+  expect(truncateCells("你好", 4)).toBe("你好");
+});
+
+test("wrapCells wraps text by terminal cell width including wide Unicode characters", () => {
+  expect(wrapCells("hello world foo", 11)).toEqual(["hello world", "foo"]);
+  expect(wrapCells("a 你好世界", 5)).toEqual(["a", "你好", "世界"]);
+  expect(wrapCells("", 20)).toEqual([""]);
+});
+
+test("PromptInput consumes pendingDraft once without overwriting non-empty input", async () => {
+  const onConsumed = vi.fn();
+  const baseProps = {
+    disabled: false,
+    isTurnRunning: false,
+    availableCommands: [],
+    columns: 80,
+    onSubmit: vi.fn(),
+    onCancel: vi.fn(),
+    onOpenSwitcher: vi.fn(),
+    onOpenPicker: vi.fn(),
+    onPendingDraftConsumed: onConsumed,
+  };
+  let inst!: ReturnType<typeof render>;
+  await act(async () => {
+    inst = render(
+      <ThemeProvider modelId="">
+        <PromptInput {...baseProps} pendingDraft={{ id: 1, text: "restored draft" }} />
+      </ThemeProvider>,
+    );
+  });
+  expect(inst.lastFrame() ?? "").toContain("restored draft");
+  expect(onConsumed).toHaveBeenCalledWith(1);
+
+  await act(async () => {
+    inst.rerender(
+      <ThemeProvider modelId="">
+        <PromptInput {...baseProps} pendingDraft={{ id: 2, text: "should not overwrite" }} />
+      </ThemeProvider>,
+    );
+  });
+  expect(inst.lastFrame() ?? "").toContain("restored draft");
+  expect(inst.lastFrame() ?? "").not.toContain("should not overwrite");
+  expect(onConsumed).toHaveBeenCalledWith(2);
+
+  await act(async () => {
+    inst.unmount();
+  });
+});
+
+test("streaming chunks do not re-render memoized PromptInput when active chrome props stay unchanged", async () => {
+  const { server, store, client } = createConnectedClient();
+  await client.start();
+  const sessionId = await client.createSession("/workspace/app");
+  store.setActiveSession(sessionId);
+
+  let promptRenders = 0;
+  const noop = () => {};
+  const EMPTY_COMMANDS: SessionState["availableCommands"] = [];
+
+  function StreamingHarness(): React.JSX.Element {
+    const subscribeActive = React.useCallback(
+      (listener: () => void) => store.subscribeActive(listener),
+      [],
+    );
+    const getSnapshot = React.useCallback(() => store.getActiveSession(), []);
+    const activeSession = React.useSyncExternalStore(
+      subscribeActive,
+      getSnapshot,
+      getSnapshot,
+    );
+    const config = useLocalConfig({
+      localConfigStore: undefined,
+      quotaManager: undefined,
+      setBannerError: noop,
+    });
+    const actions = useSessionActions({
+      client,
+      store,
+      activeSession,
+      setBannerError: noop,
+      closeOverlay: noop,
+      updateConfig: config.updateConfig,
+    });
+    const isTurnRunning =
+      activeSession !== null &&
+      (activeSession.status === "thinking" || activeSession.status === "working");
+
+    return (
+      <ThemeProvider modelId={activeSession?.modelId ?? ""} effort={activeSession?.thoughtLevel}>
+        <React.Profiler
+          id="prompt-input"
+          onRender={() => {
+            promptRenders += 1;
+          }}
+        >
+          <PromptInput
+            disabled={false}
+            isTurnRunning={isTurnRunning}
+            availableCommands={activeSession?.availableCommands ?? EMPTY_COMMANDS}
+            columns={100}
+            workspaceRoot="/workspace/app"
+            fileIcons={config.localConfig.fileIcons}
+            onSubmit={noop}
+            onCancel={noop}
+            onOpenSwitcher={noop}
+            onOpenPicker={noop}
+            onCycleMode={actions.cycleMode}
+          />
+        </React.Profiler>
+      </ThemeProvider>
+    );
+  }
+
+  let inst!: ReturnType<typeof render>;
+  await act(async () => {
+    inst = render(<StreamingHarness />);
+  });
+  try {
+    await act(async () => {
+      store.beginTurn(sessionId, "hi");
+    });
+    promptRenders = 0;
+
+    for (let i = 0; i < 30; i += 1) {
+      await act(async () => {
+        store.applySessionUpdate(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `chunk-${i} ` },
+        });
+      });
+    }
+
+    expect(promptRenders).toBeLessThanOrEqual(2);
+  } finally {
+    await act(async () => {
+      inst.unmount();
+    });
+    await client.stop();
+    expect(server.invariantErrors).toEqual([]);
+  }
 });

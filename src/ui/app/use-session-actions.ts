@@ -1,4 +1,6 @@
 import { useCallback, useRef } from "react";
+import { isValidEffortLevel } from "../../domain/models.js";
+import type { LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
@@ -12,7 +14,7 @@ export interface SessionActionsDeps {
   setBannerError: (message: string | null) => void;
   /** Closes the open overlay (pickers close themselves after a selection). */
   closeOverlay: () => void;
-  saveDefaultEffortFromPicker: (level: string) => void;
+  updateConfig: (patch: LocalConfigPatch) => void;
 }
 
 /** Picker selections, permission and ask-question answers, and mode cycling for the active session. */
@@ -22,171 +24,184 @@ export function useSessionActions({
   activeSession,
   setBannerError,
   closeOverlay,
-  saveDefaultEffortFromPicker,
+  updateConfig,
 }: SessionActionsDeps) {
-  const activeSessionId = activeSession?.sessionId ?? null;
+  const activeSessionRef = useRef<SessionState | null>(activeSession);
+  activeSessionRef.current = activeSession;
 
   const selectModelAndEffort = useCallback(
     async (modelId: string, effort?: string) => {
       setBannerError(null);
       closeOverlay();
-      if (!activeSessionId || !activeSession) {
+      const session = activeSessionRef.current;
+      if (!session) {
         return;
       }
+      const sessionId = session.sessionId;
       // A failed switch is reported in the banner only: the session keeps its
       // state, so a pending permission stays on screen and can still be answered.
-      if (modelId !== activeSession.modelId) {
+      if (modelId !== session.modelId) {
         try {
-          await client.setModel(activeSessionId, modelId);
+          await client.setModel(sessionId, modelId);
         } catch (error) {
           setBannerError(`Failed to change model: ${errorMessage(error)}`);
           return;
         }
         if (effort && effort.length > 0) {
           try {
-            await client.setConfigOption(activeSessionId, "thought_level", effort);
+            await client.setConfigOption(sessionId, "thought_level", effort);
           } catch (error) {
             setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
           }
         }
         return;
       }
-      if (effort && effort.length > 0 && effort !== activeSession.thoughtLevel) {
+      if (effort && effort.length > 0 && effort !== session.thoughtLevel) {
         try {
-          await client.setConfigOption(activeSessionId, "thought_level", effort);
+          await client.setConfigOption(sessionId, "thought_level", effort);
         } catch (error) {
           setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
         }
       }
     },
-    [client, activeSessionId, activeSession, setBannerError, closeOverlay],
+    [client, setBannerError, closeOverlay],
   );
 
   const selectConfig = useCallback(
     (configId: string, value: string) => {
       setBannerError(null);
       closeOverlay();
-      if (!activeSessionId) {
+      const sessionId = activeSessionRef.current?.sessionId;
+      if (!sessionId) {
         return;
       }
       void client
-        .setConfigOption(activeSessionId, configId, value)
+        .setConfigOption(sessionId, configId, value)
         .catch((error) => {
           setBannerError(`Failed to change ${configId}: ${errorMessage(error)}`);
         });
     },
-    [client, activeSessionId, setBannerError, closeOverlay],
+    [client, setBannerError, closeOverlay],
   );
 
   const selectEffort = useCallback(
     (level: string, options: { saveAsDefault: boolean }) => {
       setBannerError(null);
       closeOverlay();
-      if (!activeSessionId) {
+      const sessionId = activeSessionRef.current?.sessionId;
+      if (!sessionId) {
         return;
       }
       void client
-        .setConfigOption(activeSessionId, "thought_level", level)
+        .setConfigOption(sessionId, "thought_level", level)
         .catch((error) => {
           setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
         });
-      if (options.saveAsDefault) {
-        saveDefaultEffortFromPicker(level);
+      if (options.saveAsDefault && isValidEffortLevel(level)) {
+        updateConfig({ defaultEffort: level });
       }
     },
-    [client, activeSessionId, setBannerError, closeOverlay, saveDefaultEffortFromPicker],
+    [client, setBannerError, closeOverlay, updateConfig],
   );
 
   const selectColor = useCallback(
     (color: SessionAccentColor | "default") => {
       setBannerError(null);
       closeOverlay();
-      if (!activeSessionId) {
+      const sessionId = activeSessionRef.current?.sessionId;
+      if (!sessionId) {
         return;
       }
       try {
         store.setSessionLocalColor(
-          activeSessionId,
+          sessionId,
           color === "default" ? undefined : color,
         );
       } catch (error) {
         setBannerError(`Failed to save session color: ${errorMessage(error)}`);
       }
     },
-    [store, activeSessionId, setBannerError, closeOverlay],
+    [store, setBannerError, closeOverlay],
   );
 
-  const modeCyclingRef = useRef(false);
+  const modeCyclingRef = useRef<Set<string>>(new Set());
   const cycleMode = useCallback(() => {
+    const session = activeSessionRef.current;
+    if (!session) {
+      return;
+    }
+    const sessionId = session.sessionId;
     if (
-      !activeSessionId ||
-      !activeSession ||
-      activeSession.availableModes.length <= 1 ||
-      modeCyclingRef.current
+      session.availableModes.length <= 1 ||
+      modeCyclingRef.current.has(sessionId)
     ) {
       return;
     }
-    const modes = activeSession.availableModes;
-    const currentIdx = modes.findIndex((m) => m.id === activeSession.modeId);
+    const modes = session.availableModes;
+    const currentIdx = modes.findIndex((m) => m.id === session.modeId);
     const nextMode = modes[(currentIdx + 1) % modes.length];
     if (!nextMode) {
       return;
     }
-    modeCyclingRef.current = true;
+    modeCyclingRef.current.add(sessionId);
     client
-      .setConfigOption(activeSessionId, "mode", nextMode.id)
+      .setConfigOption(sessionId, "mode", nextMode.id)
       .catch((error) => {
         setBannerError(`Failed to change mode: ${errorMessage(error)}`);
       })
       .finally(() => {
-        modeCyclingRef.current = false;
+        modeCyclingRef.current.delete(sessionId);
       });
-  }, [client, activeSessionId, activeSession, setBannerError]);
+  }, [client, setBannerError]);
 
   const selectPermission = useCallback(
     (optionId: string) => {
-      if (!activeSessionId) {
+      const sessionId = activeSessionRef.current?.sessionId;
+      if (!sessionId) {
         return;
       }
       setBannerError(null);
-      client.resolvePermission(activeSessionId, {
+      client.resolvePermission(sessionId, {
         outcome: "selected",
         optionId,
       });
     },
-    [client, activeSessionId, setBannerError],
+    [client, setBannerError],
   );
 
   const cancelPermission = useCallback(() => {
-    if (!activeSessionId) {
+    const sessionId = activeSessionRef.current?.sessionId;
+    if (!sessionId) {
       return;
     }
     setBannerError(null);
-    client.resolvePermission(activeSessionId, { outcome: "cancelled" });
-    void client.cancelTurn(activeSessionId).catch(() => {});
-  }, [client, activeSessionId, setBannerError]);
+    client.resolvePermission(sessionId, { outcome: "cancelled" });
+    void client.cancelTurn(sessionId).catch(() => {});
+  }, [client, setBannerError]);
 
   const submitAskQuestion = useCallback(
     (answerText: string) => {
-      if (!activeSessionId) {
+      const sessionId = activeSessionRef.current?.sessionId;
+      if (!sessionId) {
         return;
       }
       setBannerError(null);
-      store.markAskQuestionAnswered(activeSessionId);
-      void client.sendPrompt(activeSessionId, answerText).catch((error) => {
+      store.markAskQuestionAnswered(sessionId);
+      void client.sendPrompt(sessionId, answerText).catch((error) => {
         setBannerError(`Failed to send answer: ${errorMessage(error)}`);
       });
     },
-    [client, store, activeSessionId, setBannerError],
+    [client, store, setBannerError],
   );
 
   const dismissAskQuestion = useCallback(() => {
-    if (!activeSessionId) {
+    const sessionId = activeSessionRef.current?.sessionId;
+    if (!sessionId) {
       return;
     }
     setBannerError(null);
-    store.restoreAskQuestionChoices(activeSessionId);
-  }, [store, activeSessionId, setBannerError]);
+    store.restoreAskQuestionChoices(sessionId);
+  }, [store, setBannerError]);
 
   return {
     selectModelAndEffort,

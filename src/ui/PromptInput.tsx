@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste, useStdin, useWindowSize } from "ink";
+import { Box, Text, useInput, usePaste, useStdin } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
@@ -50,6 +50,7 @@ import {
 } from "./prompt-editing.js";
 import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
 import { isSgrMouseSequence } from "./terminal.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export { normalizeNewlines } from "./prompt-editing.js";
@@ -75,6 +76,12 @@ export interface PromptInputHandle {
   copySelection(): boolean;
 }
 
+export interface PendingDraft {
+  id: number;
+  text: string;
+  images?: PromptImage[];
+}
+
 export interface PromptInputProps {
   ref?: React.Ref<PromptInputHandle>;
   disabled?: boolean;
@@ -84,8 +91,11 @@ export interface PromptInputProps {
   accentColor?: string;
   /** Label drawn in the top border (the effort, when the header is not sticky). */
   borderLabel?: { text: string; color?: string };
-  /** Optional terminal column override (defaults to `useWindowSize().columns`). */
+  /** Optional terminal column override (defaults to `useTerminalColumns()`). */
   columns?: number;
+  /** Declarative draft to restore into an empty input (e.g. failed Agents-view submit). */
+  pendingDraft?: PendingDraft | null;
+  onPendingDraftConsumed?: (id: number) => void;
   /**
    * Called with the prompt text. When images are attached, their `[Image #N]` chips are
    * stripped from `text` and passed as `attachments` (with the chip text for the transcript).
@@ -189,13 +199,15 @@ function wrapIndex(index: number, length: number): number {
  * Alt+Enter insert a line break; pastes use bracketed paste), `/` slash-command autocomplete,
  * local `/model` `/mode` `/thought` pickers, `←` session switcher shortcut, and `Esc` cancel.
  */
-export function PromptInput({
+export const PromptInput = React.memo(function PromptInput({
   disabled = false,
   isTurnRunning,
   availableCommands,
   accentColor,
   borderLabel,
   columns,
+  pendingDraft = null,
+  onPendingDraftConsumed,
   onSubmit,
   onForceSend,
   onSubmitEmpty,
@@ -221,8 +233,7 @@ export function PromptInput({
   const effectiveBorderColor = disabled
     ? "gray"
     : (resolveValidSessionColor(accentColor) ?? accent);
-  const { columns: windowColumns } = useWindowSize();
-  const terminalColumns = columns ?? windowColumns;
+  const terminalColumns = useTerminalColumns(columns);
   const { stdin } = useStdin();
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
@@ -238,6 +249,7 @@ export function PromptInput({
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
+  const consumedDraftIdRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -278,6 +290,18 @@ export function PromptInput({
     }
     commitState(next);
   };
+
+  useEffect(() => {
+    if (!pendingDraft || consumedDraftIdRef.current === pendingDraft.id) {
+      return;
+    }
+    consumedDraftIdRef.current = pendingDraft.id;
+    const current = stateRef.current;
+    if (current.value.length === 0 && current.images.length === 0) {
+      resetInput(draftToState(pendingDraft.text, pendingDraft.images ?? []));
+    }
+    onPendingDraftConsumed?.(pendingDraft.id);
+  }, [pendingDraft, onPendingDraftConsumed]);
 
   useImperativeHandle(
     ref,
@@ -901,4 +925,4 @@ export function PromptInput({
       </Box>
     </Box>
   );
-}
+});

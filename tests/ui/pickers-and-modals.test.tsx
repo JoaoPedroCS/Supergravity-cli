@@ -1235,13 +1235,8 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     quotaState: makeQuotaState(),
     statsTurns: makeStatsTurns(),
     columns: 100,
-    onToggleQuota: vi.fn(),
+    onUpdateConfig: vi.fn(),
     onRefreshQuota: vi.fn(),
-    onChangeDefaultModel: vi.fn(),
-    onChangeDefaultMode: vi.fn(),
-    onChangeDefaultEffort: vi.fn(),
-    onChangeStickyHeader: vi.fn(),
-    onChangeAutoCompactOverride: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
   };
@@ -1419,14 +1414,16 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(props.onChangeDefaultModel).toHaveBeenCalledWith("gemini-2.5-pro");
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({
+      defaultModel: "gemini-2.5-pro",
+    });
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(props.onChangeDefaultMode).toHaveBeenCalledWith("default");
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ defaultMode: "default" });
   });
 
   it("toggles Quota polling, cycles Default effort, and toggles Session header on Config tab", async () => {
@@ -1459,7 +1456,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(props.onToggleQuota).toHaveBeenCalledWith(false);
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
 
     // 2. Move down to Default effort and press Enter -> cycles low -> medium
     await act(async () => {
@@ -1468,7 +1465,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(props.onChangeDefaultEffort).toHaveBeenCalledWith("medium");
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ defaultEffort: "medium" });
 
     // 3. Move down to Session header and toggle -> stickyHeader false
     await act(async () => {
@@ -1477,7 +1474,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write(" ");
     });
-    expect(props.onChangeStickyHeader).toHaveBeenCalledWith(false);
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ stickyHeader: false });
 
     // Rerender with stickyHeader: false shows "scroll with chat"
     await act(async () => {
@@ -1498,11 +1495,11 @@ describe("<SettingsModal />", () => {
     expect(instance.lastFrame() ?? "").toContain("scroll with chat");
   });
 
-  it("lists Header size (full / small) on Config tab and toggles it via onChangeHeaderSize", async () => {
-    const onChangeHeaderSize = vi.fn();
+  it("lists Header size (full / small) on Config tab and toggles it via onUpdateConfig", async () => {
+    const onUpdateConfig = vi.fn();
     const props = makeProps({
       initialTab: "config",
-      onChangeHeaderSize,
+      onUpdateConfig,
       localConfig: {
         fileIcons: "unicode",
         chatDetail: "detailed",
@@ -1529,7 +1526,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeHeaderSize).toHaveBeenCalledWith("small");
+    expect(onUpdateConfig).toHaveBeenCalledWith({ headerSize: "small" });
 
     // Rerender with headerSize: "small" and press Enter -> toggles to "full"
     await act(async () => {
@@ -1547,11 +1544,11 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeHeaderSize).toHaveBeenCalledWith("full");
+    expect(onUpdateConfig).toHaveBeenCalledWith({ headerSize: "full" });
   });
 
   it("edits Auto-compact threshold inline, validates input, rejects invalid values, and clears on empty or 'default'", async () => {
-    const onChangeAutoCompactOverride = vi.fn();
+    const onUpdateConfig = vi.fn();
     const onClose = vi.fn();
     const props = makeProps({
       initialTab: "config",
@@ -1563,7 +1560,7 @@ describe("<SettingsModal />", () => {
         stickyHeader: true,
         headerSize: "full",
       },
-      onChangeAutoCompactOverride,
+      onUpdateConfig,
       onClose,
     });
 
@@ -1591,7 +1588,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeAutoCompactOverride).not.toHaveBeenCalled();
+    expect(onUpdateConfig).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
 
     // Clear "off" with 3 backspaces, try "150%" -> still invalid
@@ -1604,7 +1601,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeAutoCompactOverride).not.toHaveBeenCalled();
+    expect(onUpdateConfig).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
 
     // Backspace "150%" (4 chars), enter valid "600K" -> saves "600K" and closes editor
@@ -1617,20 +1614,20 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith("600K");
+    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "600K" });
 
     // Rerender with empty override, open editor and submit "" -> undefined
-    onChangeAutoCompactOverride.mockClear();
+    onUpdateConfig.mockClear();
     await act(async () => {
       instance.stdin.write("\r");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith(undefined);
+    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: undefined });
 
     // Open editor again and type "default" -> undefined
-    onChangeAutoCompactOverride.mockClear();
+    onUpdateConfig.mockClear();
     await act(async () => {
       instance.stdin.write("\r");
     });
@@ -1640,7 +1637,7 @@ describe("<SettingsModal />", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onChangeAutoCompactOverride).toHaveBeenCalledWith(undefined);
+    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: undefined });
 
     // Open editor and press Esc -> cancels editor without closing modal
     await act(async () => {
@@ -1659,7 +1656,7 @@ describe("<SettingsModal />", () => {
       await flushEsc();
     });
     expect(onClose).not.toHaveBeenCalled();
-    expect(onChangeAutoCompactOverride).toHaveBeenCalledTimes(1); // still from "default" above
+    expect(onUpdateConfig).toHaveBeenCalledTimes(1); // still from "default" above
   });
 
   it("renders Usage tab with Gemini & Claude/GPT % used, session tokens, auto-compact %, and refreshes on r", async () => {

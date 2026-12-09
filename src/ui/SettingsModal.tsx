@@ -1,22 +1,22 @@
 import type { RemoteControl, RemoteControlStatus } from "../acp/remote-control.js";
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput, useWindowSize } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
-import type { EffortLevel } from "../domain/models.js";
 import type {
-  ChatDetail,
-  FileIconMode,
-  HeaderSize,
   LocalConfig,
+  LocalConfigPatch,
 } from "../store/local-config.js";
 import {
   summarizeStats,
+  type LocalStatsStore,
   type StatsRange,
   type TurnStatRecord,
 } from "../store/local-stats.js";
 import type { SessionState } from "../types/acp.js";
+import { useStatsTurns } from "./app/use-store-snapshots.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
@@ -40,19 +40,12 @@ export interface SettingsModalProps {
   quotaState: QuotaViewState | null;
   remoteControl?: RemoteControl | undefined;
   remoteStatus?: RemoteControlStatus | null;
-  statsTurns: readonly TurnStatRecord[];
+  statsTurns?: readonly TurnStatRecord[];
+  statsStore?: LocalStatsStore | undefined;
   maxHeightRows?: number;
   columns?: number;
-  onToggleQuota: (enabled: boolean) => void;
+  onUpdateConfig: (patch: LocalConfigPatch) => void;
   onRefreshQuota: () => void;
-  onChangeDefaultModel: (modelId: string | undefined) => void;
-  onChangeDefaultMode: (modeId: string) => void;
-  onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
-  onChangeStickyHeader: (sticky: boolean) => void;
-  onChangeHeaderSize?: (size: HeaderSize) => void;
-  onChangeFileIcons?: (mode: FileIconMode) => void;
-  onChangeChatDetail?: (detail: ChatDetail) => void;
-  onChangeAutoCompactOverride: (override: string | undefined) => void;
   onClose: () => void;
 }
 
@@ -113,26 +106,16 @@ export function SettingsModal({
   remoteControl,
   remoteStatus = null,
   statsTurns,
+  statsStore,
   maxHeightRows,
   columns,
-  onToggleQuota,
+  onUpdateConfig,
   onRefreshQuota,
-  onChangeDefaultModel,
-  onChangeDefaultMode,
-  onChangeDefaultEffort,
-  onChangeStickyHeader,
-  onChangeHeaderSize,
-  onChangeFileIcons,
-  onChangeChatDetail,
-  onChangeAutoCompactOverride,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
-  const { columns: windowColumns } = useWindowSize();
-  const rawColumns = columns ?? windowColumns;
-  const safeColumns =
-    Number.isFinite(rawColumns) && rawColumns > 0
-      ? Math.floor(rawColumns)
-      : 80;
+  const safeColumns = useTerminalColumns(columns);
+  const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
+  const effectiveStatsTurns = statsTurns ?? storeTurns;
 
   const layout = resolveOuterLayout(maxHeightRows);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -149,8 +132,8 @@ export function SettingsModal({
   }, [initialTab]);
 
   const summary = useMemo(
-    () => summarizeStats(statsTurns, statsRange),
-    [statsTurns, statsRange],
+    () => summarizeStats(effectiveStatsTurns, statsRange),
+    [effectiveStatsTurns, statsRange],
   );
 
   const catalog = useMemo(
@@ -165,15 +148,7 @@ export function SettingsModal({
     launchAutoCompact,
     contentBudget: layout.contentBudget,
     catalog,
-    onToggleQuota,
-    onChangeDefaultModel,
-    onChangeDefaultMode,
-    onChangeDefaultEffort,
-    onChangeStickyHeader,
-    ...(onChangeHeaderSize ? { onChangeHeaderSize } : {}),
-    ...(onChangeFileIcons ? { onChangeFileIcons } : {}),
-    ...(onChangeChatDetail ? { onChangeChatDetail } : {}),
-    onChangeAutoCompactOverride,
+    onUpdateConfig,
   });
 
   const switchTab = (delta: -1 | 1): void => {
@@ -324,7 +299,7 @@ export function SettingsModal({
             />
           ) : (
             <StatsTabView
-              statsTurns={statsTurns}
+              statsTurns={effectiveStatsTurns}
               summary={summary}
               statsRange={statsRange}
               safeColumns={safeColumns}

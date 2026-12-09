@@ -3,7 +3,8 @@ import { cleanup, render } from "ink-testing-library";
 import { EventEmitter } from "node:events";
 import React from "react";
 import { act, createRef, type RefObject } from "react";
-import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
+import { describe, expect, it, test, vi, afterEach, beforeEach } from "vitest";
+import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import {
@@ -501,4 +502,8 @@ describe("useCtrlCExit draft guard", () => {
       expect(instance.lastFrame()).toContain("Press Ctrl+C again to exit");
     });
   });
+});
+
+test("INK_RENDER_OPTIONS enables Ink incrementalRendering", () => {
+  expect(INK_RENDER_OPTIONS.incrementalRendering).toBe(true);
 });

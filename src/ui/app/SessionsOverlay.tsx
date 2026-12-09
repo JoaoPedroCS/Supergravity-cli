@@ -23,6 +23,7 @@ import {
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
+import { ThemeProvider } from "../theme.js";
 import {
   buildDefaultsTemplateSession,
   pickCatalogSession,
@@ -53,8 +54,6 @@ export interface SessionsOverlayProps {
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
   onRestorePrompt?: (text: string) => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
-  /** Called when the hovered session preview changes in the Agents view. */
-  onHoveredPreviewChange?: (preview: SessionPreviewInfo) => void;
 }
 
 /**
@@ -80,7 +79,6 @@ export function SessionsOverlay({
   onError,
   onRestorePrompt,
   onSessionlessSlash,
-  onHoveredPreviewChange,
 }: SessionsOverlayProps): React.JSX.Element {
   const subscribeBadges = useCallback(
     (listener: () => void) => store.subscribeBadges(listener),
@@ -238,6 +236,21 @@ export function SessionsOverlay({
     return map;
   }, [badges, store, localMeta]);
 
+  const [hoveredPreview, setHoveredPreview] = useState<{
+    modelId: string;
+    effort?: string;
+  } | null>(null);
+  const handleHoveredPreviewChange = useCallback((info: SessionPreviewInfo) => {
+    setHoveredPreview((prev) =>
+      prev && prev.modelId === info.modelId && prev.effort === info.effort
+        ? prev
+        : {
+            modelId: info.modelId,
+            ...(info.effort !== undefined ? { effort: info.effort } : {}),
+          },
+    );
+  }, []);
+
   const preview = resolveNewSessionPreview(
     newSessionDefaults ?? {},
     store.getAgyNewSessionBaseline(),
@@ -252,6 +265,8 @@ export function SessionsOverlay({
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
     (m) => m.id === defaultModeId,
   )?.name;
+  const previewModelId = hoveredPreview?.modelId ?? defaultModelId;
+  const previewEffort = hoveredPreview ? hoveredPreview.effort : defaultEffort;
 
   const defaultSessionPreview = useMemo<SessionPreviewInfo>(
     () => ({
@@ -317,78 +332,85 @@ export function SessionsOverlay({
 
   if (focus === "resume") {
     return (
-      <ResumePicker
-        pastSessions={pastSessions}
-        localMeta={localMeta}
-        filter={resumeFilter}
-        loading={loadingPast}
-        rows={rows}
-        columns={columns}
-        onResume={handleResumeSession}
-        onClose={onClose}
-      />
+      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
+        <ResumePicker
+          pastSessions={pastSessions}
+          localMeta={localMeta}
+          filter={resumeFilter}
+          loading={loadingPast}
+          rows={rows}
+          columns={columns}
+          onResume={handleResumeSession}
+          onClose={onClose}
+        />
+      </ThemeProvider>
     );
   }
 
   if (creatingNewSession && effectiveTemplate) {
     return (
-      <ModelPicker
-        session={effectiveTemplate}
-        hasHistory={false}
-        title="New session — Select model & effort"
-        maxHeightRows={rows}
-        onSelect={(selectedModelId, selectedEffort) => {
-          setCreatingNewSession(false);
-          onClose();
-          void createAndActivateSession(
-            client,
-            store,
-            workspaceRoot,
-            {
-              ...newSessionDefaults,
-              modelId: selectedModelId,
-              ...(selectedEffort ? { effort: selectedEffort } : {}),
-            },
-            onError,
-          ).catch((error) => {
-            onError(`Failed to create session: ${errorMessage(error)}`);
-          });
-        }}
-        onClose={() => setCreatingNewSession(false)}
-      />
+      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
+        <ModelPicker
+          session={effectiveTemplate}
+          hasHistory={false}
+          title="New session — Select model & effort"
+          maxHeightRows={rows}
+          columns={columns}
+          onSelect={(selectedModelId, selectedEffort) => {
+            setCreatingNewSession(false);
+            onClose();
+            void createAndActivateSession(
+              client,
+              store,
+              workspaceRoot,
+              {
+                ...newSessionDefaults,
+                modelId: selectedModelId,
+                ...(selectedEffort ? { effort: selectedEffort } : {}),
+              },
+              onError,
+            ).catch((error) => {
+              onError(`Failed to create session: ${errorMessage(error)}`);
+            });
+          }}
+          onClose={() => setCreatingNewSession(false)}
+        />
+      </ThemeProvider>
     );
   }
 
   return (
-    <SessionSwitcher
-      badges={badges}
-      stepProgress={stepProgressMap}
-      activeSessionId={activeSessionId}
-      localMeta={localMeta}
-      mascotState={mascotState}
-      mouseEnabled={mouseEnabled}
-      columns={columns}
-      rows={rows}
-      workspaceRoot={workspaceRoot}
-      agyVersion={agyVersion}
-      accountTier={accountTier ?? null}
-      modelId={defaultModelId}
-      effort={defaultEffort}
-      quotaState={quotaState ?? null}
-      draft={agentsDraft.draft}
-      draftHint={agentsDraft.hint}
-      onDraftChange={agentsDraft.setDraft}
-      onSubmitPrompt={(text) => void agentsDraft.submit(text)}
-      onSelectSession={handleSelectSession}
-      onNewSession={handleNewSession}
-      onCancelSession={handleCancelSession}
-      onCloseSession={handleCloseSession}
-      initialSelectedKey={lastSelectedKeyRef.current}
-      onSelectedKeyChange={handleSelectedKeyChange}
-      sessionPreviews={sessionPreviews}
-      defaultSessionPreview={defaultSessionPreview}
-      {...(onHoveredPreviewChange ? { onHoveredPreviewChange } : {})}
-      onClose={onClose}
-    />
+    <ThemeProvider modelId={previewModelId} effort={previewEffort}>
+      <SessionSwitcher
+        badges={badges}
+        stepProgress={stepProgressMap}
+        activeSessionId={activeSessionId}
+        localMeta={localMeta}
+        mascotState={mascotState}
+        mouseEnabled={mouseEnabled}
+        columns={columns}
+        rows={rows}
+        workspaceRoot={workspaceRoot}
+        agyVersion={agyVersion}
+        accountTier={accountTier ?? null}
+        modelId={defaultModelId}
+        effort={defaultEffort}
+        quotaState={quotaState ?? null}
+        draft={agentsDraft.draft}
+        draftHint={agentsDraft.hint}
+        onDraftChange={agentsDraft.setDraft}
+        onSubmitPrompt={(text) => void agentsDraft.submit(text)}
+        onSelectSession={handleSelectSession}
+        onNewSession={handleNewSession}
+        onCancelSession={handleCancelSession}
+        onCloseSession={handleCloseSession}
+        initialSelectedKey={lastSelectedKeyRef.current}
+        onSelectedKeyChange={handleSelectedKeyChange}
+        sessionPreviews={sessionPreviews}
+        defaultSessionPreview={defaultSessionPreview}
+        onHoveredPreviewChange={handleHoveredPreviewChange}
+        onClose={onClose}
+      />
+    </ThemeProvider>
   );
 }
