@@ -129,16 +129,29 @@ export function summarizeStats(
   let thoughtTokens = 0;
   let rangedTurnCount = 0;
 
+  let cachedDayStart = NaN;
+  let cachedDayEnd = NaN;
+  let cachedDayIdx = 0;
+  let cachedDateKey = "";
+
   for (const turn of turns) {
-    if (rangeStartDay !== null && (turn.ts < yearStartTs || turn.ts >= todayEndTs)) {
+    const ts = turn.ts;
+    if (rangeStartDay !== null && (ts < yearStartTs || ts >= todayEndTs)) {
       continue;
     }
 
-    const d = new Date(turn.ts);
-    const y = d.getFullYear();
-    const m = d.getMonth();
-    const day = d.getDate();
-    const dayIdx = Date.UTC(y, m, day) / MS_PER_DAY;
+    if (!(ts >= cachedDayStart && ts < cachedDayEnd)) {
+      const d = new Date(ts);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const day = d.getDate();
+      cachedDayIdx = Date.UTC(y, m, day) / MS_PER_DAY;
+      cachedDayStart = new Date(y, m, day, 0, 0, 0, 0).getTime();
+      cachedDayEnd = new Date(y, m, day + 1, 0, 0, 0, 0).getTime();
+      cachedDateKey = formatDateParts(y, m, day);
+    }
+
+    const dayIdx = cachedDayIdx;
     const turnTotal = resolveTurnTokens(turn);
 
     if (dayIdx >= yearStartDay && dayIdx <= todayDay) {
@@ -148,7 +161,7 @@ export function summarizeStats(
         existingDay.turns += 1;
       } else {
         heatmapBuckets.set(dayIdx, {
-          dateKey: formatDateParts(y, m, day),
+          dateKey: cachedDateKey,
           tokens: turnTotal,
           turns: 1,
         });

@@ -130,9 +130,9 @@ function selectClipboardCandidates(
   if (candidates.length === 0) candidates.push(wayland, x11);
   const cachedBackend = clipboardBackends.get(backendCacheKey(env));
   if (cachedBackend) {
-    const cached = candidates.find(([cmd]) => cmd === (cachedBackend === "wayland" ? "wl-paste" : "xclip") || cmd === (cachedBackend === "wayland" ? "wl-copy" : "xclip"));
-    if (cached) {
-      return [cached, ...candidates.filter((candidate) => candidate !== cached)];
+    const preferred = cachedBackend === "wayland" ? wayland : x11;
+    if (candidates.includes(preferred)) {
+      return [preferred, ...candidates.filter((candidate) => candidate !== preferred)];
     }
   }
   return candidates;

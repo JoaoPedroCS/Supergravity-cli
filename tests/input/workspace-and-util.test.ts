@@ -346,6 +346,25 @@ describe("fuzzyFilter", () => {
       "abcx",
     ]);
   });
+
+  it("limits ranked results without changing order or empty-query behavior", () => {
+    const items = [
+      { name: "src/alpha" },
+      { name: "tests/src" },
+      { name: "scripts" },
+      { name: "packages" },
+      { name: "source" },
+    ];
+    const ranked = fuzzyFilter(items, "s", (item) => item.name);
+
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 3)).toEqual(
+      ranked.slice(0, 3),
+    );
+    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2)).toEqual(
+      items.slice(0, 2),
+    );
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 0)).toEqual([]);
+  });
 });
 
 // ---- semver ----

@@ -99,15 +99,20 @@ export function filterWorkspaceEntries(
   if (normalizedQuery.length === 0) {
     return entries.slice(0, limit === undefined ? entries.length : Math.max(0, limit));
   }
+  const drillDown = normalizedQuery.endsWith("/");
   const matched = fuzzyFilter(
     entries,
     normalizedQuery,
     (entry) => (entry.isDir ? `${entry.path}/` : entry.path),
-    (entry) => `${entry.lowerPath ?? entry.path.toLowerCase()}${entry.isDir ? "/" : ""}`,
+    (entry) => {
+      const lower = entry.lowerPath ?? entry.path.toLowerCase();
+      return entry.isDir ? `${lower}/` : lower;
+    },
+    drillDown ? undefined : limit,
   );
 
   let ordered = matched;
-  if (normalizedQuery.endsWith("/")) {
+  if (drillDown) {
     const directChildren: WorkspaceEntry[] = [];
     const deeperDescendants: WorkspaceEntry[] = [];
     const others: WorkspaceEntry[] = [];

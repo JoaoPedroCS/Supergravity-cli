@@ -59,46 +59,46 @@ export function useWindowedList({
     });
   }, [initialIndex, resetKey]);
 
-  useInput((_input, key) => {
-    if (!enabled) {
-      return;
-    }
-    if (key.escape) {
-      onCancel();
-      return;
-    }
-    if (count === 0) {
-      return;
-    }
-    if (key.upArrow || key.downArrow) {
-      setNav((prev) => {
-        const current =
-          count > 0
-            ? Math.min(Math.max(prev.selectedIndex, 0), count - 1)
-            : 0;
-        const next = (current + (key.upArrow ? -1 : 1) + count) % count;
-        const currentWindow = adjustScrollWindow(
-          prev.windowStart,
-          current,
-          count,
-          visibleCount,
-        );
-        return {
-          selectedIndex: next,
-          windowStart: adjustScrollWindow(
-            currentWindow,
-            next,
+  useInput(
+    (_input, key) => {
+      if (key.escape) {
+        onCancel();
+        return;
+      }
+      if (count === 0) {
+        return;
+      }
+      if (key.upArrow || key.downArrow) {
+        setNav((prev) => {
+          const current =
+            count > 0
+              ? Math.min(Math.max(prev.selectedIndex, 0), count - 1)
+              : 0;
+          const next = (current + (key.upArrow ? -1 : 1) + count) % count;
+          const currentWindow = adjustScrollWindow(
+            prev.windowStart,
+            current,
             count,
             visibleCount,
-          ),
-        };
-      });
-      return;
-    }
-    if (key.return) {
-      onSelect(selected);
-    }
-  });
+          );
+          return {
+            selectedIndex: next,
+            windowStart: adjustScrollWindow(
+              currentWindow,
+              next,
+              count,
+              visibleCount,
+            ),
+          };
+        });
+        return;
+      }
+      if (key.return) {
+        onSelect(selected);
+      }
+    },
+    { isActive: enabled },
+  );
 
   return {
     selectedIndex: selected,

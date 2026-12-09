@@ -280,11 +280,14 @@ export function AskQuestionPicker({
   };
 
   const currentQuestion = questions[questionIndex];
-  useInput((_input, key) => {
-    if (!currentQuestion && key.escape) {
-      onDismiss();
-    }
-  });
+  useInput(
+    (_input, key) => {
+      if (key.escape) {
+        onDismiss();
+      }
+    },
+    { isActive: !currentQuestion },
+  );
   if (!currentQuestion) {
     return (
       <PickerFrame title="Question" condensed={rows <= 16}>

@@ -22,7 +22,7 @@ import {
   ContextPanel,
   contextPanelUsageColor,
 } from "../../src/ui/ContextPanel.js";
-import { buildPermissionDetailLines } from "../../src/ui/permission-details.js";
+import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
@@ -99,6 +99,25 @@ describe("PermissionModal", () => {
 
     expect(wrappedText).toEqual(["界", "界 "]);
     expect(wrappedText.join("")).toBe(approvedText);
+  });
+
+  it("diffLines computes minimal diffs with removals before additions and reconstructs both sides", () => {
+    const oldLines = Array.from({ length: 40 }, (_, i) => `row-${i}`);
+    const newLines = [...oldLines];
+    newLines[5] = "row-5-edited";
+    newLines.splice(15, 1);
+    newLines.splice(28, 0, "inserted-a", "inserted-b");
+    const ops = diffLines(oldLines.join("\n"), newLines.join("\n"));
+
+    expect(ops.filter((o) => o.op !== "+").map((o) => o.line)).toEqual(oldLines);
+    expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(newLines);
+    const editIdx = ops.findIndex((o) => o.line === "row-5");
+    expect(ops[editIdx]).toEqual({ op: "-", line: "row-5" });
+    expect(ops[editIdx + 1]).toEqual({ op: "+", line: "row-5-edited" });
+    expect(diffLines(null, "a\nb")).toEqual([
+      { op: "+", line: "a" },
+      { op: "+", line: "b" },
+    ]);
   });
 
   it("renders toolCall.content diffs and scrolls with PgDn/PgUp", async () => {

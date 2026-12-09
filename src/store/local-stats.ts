@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStatsPath } from "./state-dir.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
-import { TOKEN_FIELDS, turnTotalTokens } from "../acp/usage.js";
+import { turnTotalTokens } from "../acp/usage.js";
 import type { TurnCompletedEvent } from "./session-store.js";
 import { withEnsuredDir, writeFileAtomic } from "./atomic-file.js";
 
@@ -54,33 +54,37 @@ export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
     return null;
   }
 
-  const tokens: Record<(typeof TOKEN_FIELDS)[number], number | undefined> = {
-    inputTokens: undefined,
-    outputTokens: undefined,
-    cachedReadTokens: undefined,
-    cachedWriteTokens: undefined,
-    thoughtTokens: undefined,
-    totalTokens: undefined,
-  };
-  let hasAtLeastOneTokenField = false;
-  for (const key of TOKEN_FIELDS) {
-    const value = raw[key];
-    if (value === undefined) {
-      continue;
-    }
-    if (!isFiniteNonNegative(value)) {
-      return null;
-    }
-    tokens[key] = value;
-    hasAtLeastOneTokenField = true;
+  const rawInput = raw.inputTokens;
+  const rawOutput = raw.outputTokens;
+  const rawCachedRead = raw.cachedReadTokens;
+  const rawCachedWrite = raw.cachedWriteTokens;
+  const rawThought = raw.thoughtTokens;
+  const rawTotal = raw.totalTokens;
+
+  if (
+    rawInput === undefined &&
+    rawOutput === undefined &&
+    rawCachedRead === undefined &&
+    rawCachedWrite === undefined &&
+    rawThought === undefined &&
+    rawTotal === undefined
+  ) {
+    return null;
   }
-  if (!hasAtLeastOneTokenField) {
+  if (
+    (rawInput !== undefined && !isFiniteNonNegative(rawInput)) ||
+    (rawOutput !== undefined && !isFiniteNonNegative(rawOutput)) ||
+    (rawCachedRead !== undefined && !isFiniteNonNegative(rawCachedRead)) ||
+    (rawCachedWrite !== undefined && !isFiniteNonNegative(rawCachedWrite)) ||
+    (rawThought !== undefined && !isFiniteNonNegative(rawThought)) ||
+    (rawTotal !== undefined && !isFiniteNonNegative(rawTotal))
+  ) {
     return null;
   }
 
-  const inputTokens = tokens.inputTokens ?? 0;
-  const outputTokens = tokens.outputTokens ?? 0;
-  const thoughtTokens = tokens.thoughtTokens ?? 0;
+  const inputTokens = rawInput ?? 0;
+  const outputTokens = rawOutput ?? 0;
+  const thoughtTokens = rawThought ?? 0;
   return {
     ts,
     sessionId,
@@ -88,10 +92,10 @@ export function sanitizeTurnRecord(raw: unknown): TurnStatRecord | null {
     effort,
     inputTokens,
     outputTokens,
-    cachedReadTokens: tokens.cachedReadTokens ?? 0,
-    cachedWriteTokens: tokens.cachedWriteTokens ?? 0,
+    cachedReadTokens: rawCachedRead ?? 0,
+    cachedWriteTokens: rawCachedWrite ?? 0,
     thoughtTokens,
-    totalTokens: tokens.totalTokens ?? inputTokens + outputTokens + thoughtTokens,
+    totalTokens: rawTotal ?? inputTokens + outputTokens + thoughtTokens,
   };
 }
 
@@ -115,8 +119,16 @@ export function toTurnStatRecord(event: TurnCompletedEvent): TurnStatRecord {
 
 function parseJsonLines(raw: string): TurnStatRecord[] {
   const turns: TurnStatRecord[] = [];
-  for (const line of raw.split("\n")) {
-    if (line.trim().length === 0) {
+  let start = 0;
+  const len = raw.length;
+  while (start < len) {
+    let end = raw.indexOf("\n", start);
+    if (end === -1) {
+      end = len;
+    }
+    const line = raw.slice(start, end).trim();
+    start = end + 1;
+    if (line.length === 0) {
       continue;
     }
     let parsed: unknown;

@@ -17,14 +17,20 @@ function isWordBoundary(candidate: string, index: number): boolean {
   return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
 }
 
-function isSubsequence(queryLower: string, candidateLower: string): boolean {
-  let qi = 0;
-  for (let ci = 0; ci < candidateLower.length && qi < queryLower.length; ci += 1) {
-    if (candidateLower[ci] === queryLower[qi]) {
-      qi += 1;
+function isSubsequenceFrom(
+  queryLower: string,
+  candidateLower: string,
+  firstMatch: number,
+): boolean {
+  let pos = firstMatch + 1;
+  for (let qi = 1; qi < queryLower.length; qi += 1) {
+    const found = candidateLower.indexOf(queryLower[qi]!, pos);
+    if (found === -1) {
+      return false;
     }
+    pos = found + 1;
   }
-  return qi === queryLower.length;
+  return true;
 }
 
 function scoreLowered(
@@ -33,24 +39,36 @@ function scoreLowered(
   candidateLower: string,
   rows: ScoreRows,
 ): number | null {
-  if (queryLower.length === 0) {
+  const m = queryLower.length;
+  if (m === 0) {
     return 0;
   }
-  if (
-    queryLower.length > candidateLower.length ||
-    !isSubsequence(queryLower, candidateLower)
-  ) {
+  const n = candidateLower.length;
+  if (m > n) {
     return null;
   }
-  if (queryLower === candidateLower) {
-    return 10_000;
+  const q0 = queryLower[0]!;
+  let firstIdx = candidateLower.indexOf(q0);
+  if (firstIdx === -1) {
+    return null;
   }
-  if (candidateLower.startsWith(queryLower)) {
-    return 5_000;
+  if (firstIdx === 0 && candidateLower.startsWith(queryLower)) {
+    return m === n ? 10_000 : 5_000;
+  }
+  if (m === 1) {
+    let best = 10 + (isWordBoundary(candidate, firstIdx) ? 20 : 0) - firstIdx;
+    while ((firstIdx = candidateLower.indexOf(q0, firstIdx + 1)) !== -1) {
+      const s = 10 + (isWordBoundary(candidate, firstIdx) ? 20 : 0) - firstIdx;
+      if (s > best) {
+        best = s;
+      }
+    }
+    return best - (n - 1) * 0.1;
+  }
+  if (!isSubsequenceFrom(queryLower, candidateLower, firstIdx)) {
+    return null;
   }
 
-  const m = queryLower.length;
-  const n = candidateLower.length;
   let prev = rows.first;
   let curr = rows.second;
 
@@ -117,33 +135,97 @@ export function fuzzyScore(query: string, candidate: string): number | null {
   );
 }
 
+interface ScoredEntry<T> {
+  item: T;
+  score: number;
+  index: number;
+}
+
+/** True when `a` ranks worse than `b` (min-heap puts the worst top-K item at index 0). */
+function isWorse<T>(a: ScoredEntry<T>, b: ScoredEntry<T>): boolean {
+  return a.score !== b.score ? a.score < b.score : a.index > b.index;
+}
+
+function siftUp<T>(heap: ScoredEntry<T>[], idx: number): void {
+  let i = idx;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (!isWorse(heap[i]!, heap[parent]!)) {
+      break;
+    }
+    const tmp = heap[i]!;
+    heap[i] = heap[parent]!;
+    heap[parent] = tmp;
+    i = parent;
+  }
+}
+
+function siftDown<T>(heap: ScoredEntry<T>[], idx: number): void {
+  const len = heap.length;
+  let i = idx;
+  while (true) {
+    const left = (i << 1) + 1;
+    const right = left + 1;
+    let worst = i;
+    if (left < len && isWorse(heap[left]!, heap[worst]!)) {
+      worst = left;
+    }
+    if (right < len && isWorse(heap[right]!, heap[worst]!)) {
+      worst = right;
+    }
+    if (worst === i) {
+      break;
+    }
+    const tmp = heap[i]!;
+    heap[i] = heap[worst]!;
+    heap[worst] = tmp;
+    i = worst;
+  }
+}
+
 /**
  * Filter and rank `items` by `fuzzyScore(query, getText(item))` descending,
  * preserving original order on ties and when `query` is empty.
  * `getLowerText` may supply a pre-lowercased key for repeated searches.
+ * When `limit` is provided, only the top `limit` ranked items are returned.
  */
 export function fuzzyFilter<T>(
   items: readonly T[],
   query: string,
   getText: (item: T) => string,
   getLowerText?: (item: T) => string,
+  limit?: number,
 ): T[] {
+  const maxItems = limit === undefined ? undefined : Math.max(0, limit);
+  if (maxItems === 0) {
+    return [];
+  }
   if (query.length === 0) {
-    return items.slice();
+    return maxItems === undefined ? items.slice() : items.slice(0, maxItems);
   }
   const queryLower = query.toLowerCase();
-  const scored: Array<{ item: T; score: number; index: number }> = [];
+  const scored: ScoredEntry<T>[] = [];
+  const bounded = maxItems !== undefined && maxItems < items.length;
   let rows = createRows(0);
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
     const candidate = getText(item);
     const candidateLower = getLowerText?.(item) ?? candidate.toLowerCase();
-    if (candidateLower.length > rows.first.length) {
+    if (queryLower.length > 1 && candidateLower.length > rows.first.length) {
       rows = createRows(candidateLower.length);
     }
     const score = scoreLowered(queryLower, candidate, candidateLower, rows);
-    if (score !== null) {
+    if (score === null) {
+      continue;
+    }
+    if (!bounded) {
       scored.push({ item, score, index: i });
+    } else if (scored.length < maxItems!) {
+      scored.push({ item, score, index: i });
+      siftUp(scored, scored.length - 1);
+    } else if (score > scored[0]!.score) {
+      scored[0] = { item, score, index: i };
+      siftDown(scored, 0);
     }
   }
   scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));

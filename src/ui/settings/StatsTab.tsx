@@ -83,14 +83,17 @@ export function StatsTabView({
   const rangeLabel = RANGE_LABELS[statsRange];
   const showDayLabels = heatmapWidth >= 32;
   const prefixW = showDayLabels ? 4 : 0;
+  const fullMode = contentBudget === null || contentBudget >= 17;
   const fullGrid = useMemo(
     () =>
-      buildHeatmapGrid(
-        summary.heatmap,
-        Math.max(1, heatmapWidth - prefixW),
-        7,
-      ),
-    [summary.heatmap, heatmapWidth, prefixW],
+      fullMode
+        ? buildHeatmapGrid(
+            summary.heatmap,
+            Math.max(1, heatmapWidth - prefixW),
+            7,
+          )
+        : [],
+    [fullMode, summary.heatmap, heatmapWidth, prefixW],
   );
   const stripPrefix =
     contentBudget !== null && contentBudget > 5
@@ -98,12 +101,14 @@ export function StatsTabView({
       : `1y (${rangeLabel}): `;
   const stripCells = useMemo(
     () =>
-      buildHeatmapGrid(
-        summary.heatmap,
-        Math.max(1, heatmapWidth - stripPrefix.length),
-        1,
-      )[0] ?? "",
-    [summary.heatmap, heatmapWidth, stripPrefix],
+      !fullMode
+        ? (buildHeatmapGrid(
+            summary.heatmap,
+            Math.max(1, heatmapWidth - stripPrefix.length),
+            1,
+          )[0] ?? "")
+        : "",
+    [fullMode, summary.heatmap, heatmapWidth, stripPrefix],
   );
 
   if (contentBudget !== null && contentBudget <= 0) {
@@ -150,7 +155,6 @@ export function StatsTabView({
   const favoriteLine = `Favorite: ${summary.favoriteModelId ?? "—"} · Streaks: ${summary.currentStreakDays}d current / ${summary.longestStreakDays}d longest`;
   const breakdownLine = `Breakdown: ${formatTokenCount(summary.inputTokens)} in · ${formatTokenCount(summary.outputTokens)} out · ${formatTokenCount(cachedTotal)} cached · ${formatTokenCount(summary.thoughtTokens)} thought`;
 
-  const fullMode = contentBudget === null || contentBudget >= 17;
   if (fullMode) {
     const dayLabels = ["Sun ", "    ", "Tue ", "    ", "Thu ", "    ", "Sat "];
     const maxModelRows =
