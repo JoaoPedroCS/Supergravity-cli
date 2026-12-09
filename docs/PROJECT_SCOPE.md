@@ -34,6 +34,7 @@ A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1
   - It is followed by `available_commands_update` and `usage_update`.
   - `available_commands_update` sends flat `{ name, description }` entries with no source field.
 - **`session/prompt` response:** carries `stopReason` and `usage` (input, output, cachedRead, cachedWrite, thought and total tokens).
+  - `/compact` compacts server-side, but during the compaction turn `agy` emits `usage_update` for the summarization call itself (often ≥ pre-compaction usage) and only emits the reduced post-compaction count on the next turn.
 - **Parallel turns:** they stream in parallel in one shared process.
 - **`ask_question`:** it is not ACP elicitation.
   1. agy sends a `tool_call` named `ask_question` with `args.questions`.
@@ -111,13 +112,15 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript. When the header scrolls with the chat, the effort is shown as a label on the prompt's top border instead.
   - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name> · Effort: <level>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
+  - `Supergravity` uses the consistent default foreground color across models, while `Model` and `Effort` values use the active model theme accent.
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
-  - Dragging across the chat viewport highlights text and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
+  - Dragging across the chat viewport anchors to content rows across scrolling, excludes empty left-margin spaces on right-aligned user bubbles, highlights text, and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
   - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />` with a braille spinner (`⠋`–`⠏`), falling back to `· Thinking…` when inactive or static.
   - User messages are right-aligned inside a bounded rounded bubble (up to 80% of the viewport width, clamped on narrow terminals) using the model or session accent border color.
+  - Sent/completed `HH:MM` local timestamps are shown under live user messages and completed assistant messages (omitted on replayed history without timestamps, in-flight turns, and system notices).
 - **Chat detail:** `chatDetail` is toggled by `/focus` or `/config`.
-  - `focused`: hides completed thoughts, shows `<ThinkingIndicator />` while streaming, and draws one-line tool pills.
+  - `focused`: Claude Code-style compact focus mode — shows live `<ThinkingIndicator />` and only the currently active tool call while running, then collapses finished tool activity into a single summary line above the final output (hiding completed thoughts).
   - `detailed` (default): also shows the raw command and the first 3 output lines.
 - **Links:** Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. Control characters are stripped from URLs, and `file://` paths are shown relative to the workspace.
 - **Theme (`theme.ts`):**
@@ -164,9 +167,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Editing:**
   - The prompt defaults to the placeholder `"/commands to see available commands"` and takes text, `/` commands, `@` mentions and images.
   - Pressing `?` on an empty input (with no images) opens `/help` without inserting `?`.
-  - `\`+Enter or Alt+Enter adds a line break.
+  - `Shift+Enter`, `Alt+Enter`, or `\`+Enter adds a line break.
   - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt.
   - Readline & selection shortcuts: `Ctrl+A`/`Ctrl+E` (line start/end), `Ctrl+U`/`Ctrl+K` (kill to line start/end), `Ctrl+W`/`Alt+Backspace`/`Ctrl+Backspace` (delete previous word), `Ctrl+Left`/`Ctrl+Right` and `Alt+B`/`Alt+F` (word jump), `Shift+Arrow` selection (`Ctrl+Shift+Left/Right` by word, replace on typing/Backspace/Delete, `Ctrl+Shift+C` copy, `Esc` clear).
+  - Mouse click-to-position cursor and drag-to-select + auto-copy work inside the prompt input bar (disabled with `--no-mouse` or when an overlay is open).
   - Pastes use bracketed paste, with newlines normalized.
   - Forward Delete deletes at the cursor.
   - ← on an empty input (with no selection) opens the Agents view.
@@ -218,7 +222,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
     - Turns from another agy window appear only after restarting Supergravity (see the baseline).
   - `/logout`: only when agy advertises `auth.logout`. It asks `y/N`, then sends ACP `logout`. Every session becomes `error`, and prompts are blocked with a hint to log in and restart.
   - `/remote-control [start|status|stop]`: runs the first-party `agy remote-control` (30 s timeout, 64 KiB cap that fails on overflow). No prompt text is sent.
-- **`/compact`** (from agy) is forwarded unchanged. When it ends with `end_turn`, a local `[system]` line follows: `Conversation compacted · context X% → Y%`.
+- **`/compact`** (from agy) is forwarded unchanged. When it ends with `end_turn`, a local `[system]` line follows: `Conversation compacted · context X% → Y%` when `after.used < before.used`, or `Conversation compacted · context updates on next turn` otherwise.
 
 ### Pickers and modals
 - **General:**
