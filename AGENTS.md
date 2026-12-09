@@ -49,10 +49,10 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
     - `use-layout-budget.ts`: row budgeting.
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
-  - `ChatStream.tsx`, `Header.tsx`, `StatusLine.tsx`, `ModeBar.tsx`, `ActivityDock.tsx`.
+  - `ChatStream.tsx`, `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
-  - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer.
+  - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
 - **`src/domain/models.ts`:** model and effort rules.
 - **`src/util/`:** guards, semver, fuzzy match.
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.

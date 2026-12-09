@@ -132,6 +132,21 @@ The suite went from 80 files and about 860 tests to 20 files and about 410 tests
 | S7 | `--process-per-session` did nothing, and the auth-error regex matched inside words. | `5d66317` |
 | S8 | Dead exports removed. | `a5187f4`, `c263f05` |
 
+## Batch 10: defaults, footer and color polish (`e19ba1a`..`f4636a8`)
+| # | Fix | Commit |
+|---|---|---|
+| B1 | The effort comparison in the effort picker showed with no usable ratio. | `e19ba1a` |
+| B2 | The Agents draft bar previewed the current session's model, not the new-session default. | `aaec09b` |
+| B3 | Settings replayed during `session/load` were persisted as the session's own. | `fc1fd18` |
+| B4 | The footer lost transient notices at narrow widths (about 30 columns). | `282d86f` |
+| B5 | A NaN context percent was colored as a warning. | `dbf9fd3` |
+| B6 | Ctrl+Shift+C cleared the prompt instead of copying the selection. | `c041a73` |
+| B7 | Raw Esc matchers missed the kitty CSI-u form. | `7849ef4` |
+| B8 | Effort showed twice while the header was fixed. | `8528c5a` |
+| B9 | A saved default model that agy no longer offers was ignored without a warning at startup. | `89180d8` |
+| B10 | A failed session load left the loading flag set. | `3b91e93` |
+| B11 | The Agents preview theme used a different catalog than the draft bar. | `c8328db` |
+
 ## Live checks against agy 1.5.25 (2026-12-07)
 | # | Bug or check | Commit |
 |---|---|---|

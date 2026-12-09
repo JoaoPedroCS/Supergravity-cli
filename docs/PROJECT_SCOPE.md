@@ -78,9 +78,12 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
 - **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s.
 - **Ctrl+C:**
-  - The 1st press clears a non-empty input, images included. Clearing doesn't count toward exiting.
+  - With a prompt selection, Ctrl+C (legacy `\x03`) copies it and never clears the draft or arms exit.
+  - Otherwise the 1st press clears a non-empty input, images included. Clearing doesn't count toward exiting.
   - On an empty input the 1st press shows "Press Ctrl+C again to exit" for 2 s. A 2nd press within that window exits with 130.
   - With an overlay open, Ctrl+C never clears the draft. An AskQuestion "Other" field is cleared first.
+  - The kitty keyboard protocol is enabled in auto mode (`disambiguateEscapeCodes`), so Ctrl+Shift+C arrives as its own key (CSI `99;6u`). It copies the prompt selection and is a no-op without one. Raw Esc matchers also accept CSI `27u`.
+  - Limit: on terminals without the kitty protocol, Ctrl+Shift+C is the same as Ctrl+C, so with no app selection it clears the draft. A terminal's own Shift+mouse selection is copied only if the terminal handles Ctrl+Shift+C itself.
 - **Debug log:**
   - It is turned on with `--debug` or `SUPERGRAVITY_DEBUG=1`. `ANTI_FRICTION_DEBUG=1` is still read as a fallback.
   - It is written to `$XDG_STATE_HOME/supergravity/` (default `~/.local/state/supergravity/`): a 0700 directory, with each file created 0600 with `O_EXCL` and never reused.
@@ -91,7 +94,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically.
   - `config.json`: `quotaEnabled`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
-  - `sessions.json`: local renames, colors and extra directories. Saves read, merge, then write, so concurrent instances keep each other's changes.
+  - `sessions.json`: local renames, colors, extra directories and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
   - `stats.jsonl`: append-only, one record per ACP turn response.
     - Malformed or truncated lines are skipped, and an append after a truncated line starts on a new line.
@@ -103,8 +106,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The root is terminal columns × rows. The prompt box and footer never shrink; only the chat viewport does.
   - Resize is debounced 50 ms, then the screen is cleared and redrawn.
 - **Header:**
-  - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript.
-  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
+  - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript. When the header scrolls with the chat, the effort is shown as a label on the prompt's top border instead.
+  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name> · Effort: <level>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Dragging across the chat viewport highlights text and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
@@ -137,10 +140,9 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **`Ctx:` measures against `min(model window, auto-compact window)`:**
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
-  - The footer, `/context`, `/usage` and `/compact` feedback all share this calculation, and severity colors still trigger at ≥80% / ≥95% of the auto-compact window.
+  - The footer, `/context`, `/usage` and `/compact` feedback all share this calculation, and the footer colors `Ctx:` by step of the auto-compact window: ≤25% plain, ≤50% yellow, below 90% orange, ≥90% red. `/context` keeps the 80% / 95% severity colors.
 - **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. The footer is always 1 row, so the bottom chrome is 4 rows (prompt 3 + footer 1). Segments drop in order cycle hint, remote, usage, then the default hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. A transient notice is never dropped: if it does not fit with the mode, the mode is hidden and the notice is truncated with `…` next to Ctx. Effort is not in the footer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
-  - It is hidden while an overlay is open, so bottom chrome is 5 rows, or 4 with an overlay.
 
 ### Quota (`% used`)
 - **Source:** only `agy usage --json` (agy 1.5.22+).
@@ -150,7 +152,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Display:** always `% used` (100 − remaining), for the Gemini pool and the third-party (Claude) pool.
   - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a `% used` summary.
   - The footer shows only the active model's pool, as `<Pool> <N>%` (`(wk)` for weekly), with no glyph.
-    - Yellow at 80% or more, red at 95% or more, dim when older than 10 min.
+    - Colored by a fixed blue → green → yellow → red gradient (`usage-color.ts`; 4 steps in 16-color terminals), dim when older than 10 min.
+    - The same gradient colors the Agents strip and the `/usage` bars. `/usage` headers are neutral.
   - Unused buckets show `0% used (not started)`. Invalid fractions are rejected.
 - **agy older than 1.5.22:** classified `too_old`. Usage says to run `agy update`, polling stops, and the footer shows nothing.
 
@@ -224,7 +227,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **`/effort` (`<EffortPicker />`):**
   - Shows only the levels the model supports, with sourced descriptions and default markers.
   - The `<EffortBar />` slider shows filled `●` dots in the accent color and lowercase labels up to `xhigh`. `high` and `xhigh` shimmer.
-  - `Enter` applies to this session. `s` also saves `defaultEffort`, which is applied at startup when the model supports it.
+  - `Enter` applies to this session. `s` also saves `defaultEffort`.
   - With 5 or more recorded turns on the same base model at both the selected level and the default level, it shows `≈N× vs <default> · your last K turns`.
   - For fixed-effort models (Orchestrator), it points to `/model`.
 - **`/permissions-mode` (aliases `/permissions`, `/mode`), `/color`:** `<ConfigPicker />`.
@@ -263,14 +266,14 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The title comes from agy, else the first ~40 characters of the first prompt, else a dim "Current chat". UUIDs are never shown.
   - `/rename` and `/color` are stored only in `sessions.json`.
 - **Agents view (`←`):**
-  - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (falling back to the default new-session preview when `+ New session` is focused or no sessions are open).
+  - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (the default new-session preview is the saved default model if agy still offers it, else agy's own new-session model recorded from the last `session/new`, never the current session's model; it is used when `+ New session` is focused or no sessions are open).
   - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
   - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
   - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · Session X% · Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**
-  - Saved in `config.json` (`/config`: Default model, mode, effort) and applied by every new-session path, including startup. A mode agy doesn't advertise is skipped silently; a missing model warns.
+  - Saved in `config.json` (`/config`: Default model, Default mode (Enter cycles), Default effort) and applied by every new-session path: startup, `/new`, the Agents draft and Agents `+ New session`. The default mode is `auto`, applied only if agy advertises it; an unadvertised mode is skipped silently. A saved model agy no longer offers shows one warning banner (also at startup).
   - New sessions apply the configured defaults via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
 - **Closing sessions:**
   - The 1st Ctrl+X sends `session/cancel`.
@@ -327,6 +330,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 | Chips are removed from the text sent to agy | Zero prompt overhead | The model can't tell where each image was referenced |
 | A typed no-arg command (e.g. `/compact`) is sent on the first Enter | Avoids pressing Enter twice | — |
 | File icons default to Unicode | No tofu without a Nerd Font | Nerd Font users must opt in |
+| The default mode for new sessions is `auto` (user-confirmed) | Matches what the user runs day to day | Applied only if agy advertises it; otherwise skipped silently |
 | `@` mentions are plain `@path` text | Verified to work with zero wrapper text | — |
 
 ## Deferred
