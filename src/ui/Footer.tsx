@@ -1,0 +1,255 @@
+import React from "react";
+import { Box, Text, useStdout } from "ink";
+import stringWidth from "string-width";
+import type { QuotaViewState } from "../acp/quota.js";
+import type { AvailableMode, ContextUsage } from "../types/acp.js";
+import {
+  computeAutoCompactPercent,
+  resolveAutoCompactWindow,
+  type ParsedAutoCompactOverride,
+} from "../store/auto-compact.js";
+import { formatStatusLineQuota } from "./quota-format.js";
+import { formatModelWindow, formatTokenCount, severityColor } from "./token-format.js";
+import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
+import { usageColor } from "./usage-color.js";
+
+const REMOTE_TEXT = "⇄ remote";
+const SHORTCUT_TEXT = "? for shortcuts";
+const INTERRUPT_TEXT = "Esc to interrupt";
+const CYCLE_TEXT = " (shift+tab to cycle)";
+const SEP = " · ";
+
+export interface ModeDisplay {
+  prefix: string;
+  label: string;
+  color?: string;
+  dim?: boolean;
+}
+
+interface BuiltinModeStyle {
+  prefix: string;
+  label: string;
+  truecolor?: string;
+  ansi16?: string;
+  dim?: boolean;
+}
+
+const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map([
+  ["accept-edits", { prefix: "▸▸", label: "accept-edits", truecolor: "green", ansi16: "green" }],
+  ["auto", { prefix: "▸▸", label: "auto", truecolor: "#f59e0b", ansi16: "yellow" }],
+  ["plan", { prefix: "▸▸", label: "plan", truecolor: AGY_DEFAULT_BLUE, ansi16: "blue" }],
+  ["default", { prefix: "▸", label: "default", dim: true }],
+]);
+
+export function formatModeDisplay(
+  modeId: string,
+  availableModes: readonly AvailableMode[],
+  options?: { customColor?: string; colorMode?: ColorMode },
+): ModeDisplay {
+  const colorMode = options?.colorMode ?? "truecolor";
+  const builtin = BUILTIN_MODES.get(modeId);
+  if (builtin) {
+    if (builtin.dim) {
+      return { prefix: builtin.prefix, label: builtin.label, dim: true };
+    }
+    const color =
+      colorMode === "none"
+        ? undefined
+        : colorMode === "ansi16"
+          ? builtin.ansi16
+          : builtin.truecolor;
+    return { prefix: builtin.prefix, label: builtin.label, color };
+  }
+  const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
+  const color =
+    colorMode === "none"
+      ? undefined
+      : options && "customColor" in options
+        ? options.customColor
+        : "cyan";
+  return { prefix: "▸▸", label: name, color };
+}
+
+export interface StatusLineContextDisplay {
+  text: string;
+  color: "red" | "yellow" | undefined;
+}
+
+/**
+ * Format context usage in compact token units (`Ctx: 42k / 1M` or `Ctx: 42k`)
+ * while preserving auto-compact percentage thresholds for severity coloring.
+ */
+export function formatStatusLineContext(
+  contextUsage: ContextUsage | null,
+  launchAutoCompact: ParsedAutoCompactOverride | null,
+): StatusLineContextDisplay {
+  if (!contextUsage) {
+    return { text: "Ctx: —", color: undefined };
+  }
+  const { windowTokens } = resolveAutoCompactWindow(contextUsage.size, launchAutoCompact);
+  const pct = computeAutoCompactPercent(contextUsage.used, windowTokens);
+  const usedText = formatTokenCount(contextUsage.used);
+  const text =
+    windowTokens > 0
+      ? `Ctx: ${usedText} / ${formatModelWindow(windowTokens)}`
+      : `Ctx: ${usedText}`;
+  return { text, color: severityColor(pct) };
+}
+
+export interface FooterPlanInput {
+  columns: number;
+  modeText: string;
+  canCycle: boolean;
+  hintText: string;
+  remoteText: string | null;
+  usageText: string | null;
+  ctxText: string;
+}
+
+export interface FooterPlan {
+  modeText: string;
+  showCycle: boolean;
+  showHint: boolean;
+  showRemote: boolean;
+  showUsage: boolean;
+}
+
+function truncateCells(text: string, cells: number): string {
+  if (cells <= 1) return "…";
+  let out = "";
+  for (const ch of Array.from(text)) {
+    if (stringWidth(out + ch) > cells - 1) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
+
+/**
+ * Decide which footer segments fit on one row. Drop order: cycle hint,
+ * remote, usage, hint. Mode and Ctx always stay; the mode is cut last.
+ */
+export function planFooter(input: FooterPlanInput): FooterPlan {
+  const { columns, modeText, hintText, remoteText, usageText, ctxText } = input;
+  const plan: FooterPlan = {
+    modeText,
+    showCycle: input.canCycle,
+    showHint: true,
+    showRemote: remoteText !== null,
+    showUsage: usageText !== null,
+  };
+  const fits = (): boolean => {
+    const left =
+      stringWidth(plan.modeText) +
+      (plan.showCycle ? stringWidth(CYCLE_TEXT) : 0) +
+      (plan.showHint ? stringWidth(SEP + hintText) : 0);
+    const right = [
+      plan.showRemote ? remoteText : null,
+      plan.showUsage ? usageText : null,
+      ctxText,
+    ]
+      .filter((t): t is string => t !== null)
+      .join(SEP);
+    return left + 2 + stringWidth(right) <= columns - 2;
+  };
+  const drops: Array<() => void> = [
+    () => (plan.showCycle = false),
+    () => (plan.showRemote = false),
+    () => (plan.showUsage = false),
+    () => (plan.showHint = false),
+  ];
+  for (const drop of drops) {
+    if (fits()) return plan;
+    drop();
+  }
+  if (!fits()) {
+    plan.modeText = truncateCells(modeText, columns - 4 - stringWidth(ctxText));
+  }
+  return plan;
+}
+
+export interface FooterProps {
+  modeId: string;
+  availableModes: readonly AvailableMode[];
+  contextUsage: ContextUsage | null;
+  /** Active model id, used to pick the quota pool to show. */
+  modelId?: string;
+  /** Transient notice (e.g. "Press Ctrl+C again to exit"); replaces the hint. */
+  notice?: string | null;
+  isTurnRunning?: boolean;
+  quotaState?: QuotaViewState | null;
+  remoteActive?: boolean;
+  launchAutoCompact: ParsedAutoCompactOverride | null;
+}
+
+/** The single bottom row: mode and hint on the left, remote, quota and Ctx on the right. */
+export function Footer({
+  modeId,
+  availableModes,
+  contextUsage,
+  modelId,
+  notice = null,
+  isTurnRunning = false,
+  quotaState = null,
+  remoteActive = false,
+  launchAutoCompact,
+}: FooterProps): React.JSX.Element {
+  const theme = useTheme();
+  const { stdout } = useStdout();
+  const columns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const display = formatModeDisplay(modeId, availableModes, {
+    customColor: theme.accent,
+    colorMode: theme.colorMode,
+  });
+  const { text: ctxText, color: ctxColor } = formatStatusLineContext(
+    contextUsage,
+    launchAutoCompact,
+  );
+  const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
+  const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
+  const plan = planFooter({
+    columns,
+    modeText: `${display.prefix} ${display.label}`,
+    canCycle: availableModes.length > 1,
+    hintText,
+    remoteText: remoteActive ? REMOTE_TEXT : null,
+    usageText: quota?.text ?? null,
+    ctxText,
+  });
+
+  return (
+    <Box
+      flexDirection="row"
+      flexShrink={0}
+      height={1}
+      justifyContent="space-between"
+      paddingX={1}
+    >
+      <Text wrap="truncate">
+        <Text color={display.color} dimColor={display.dim} bold={!display.dim}>
+          {plan.modeText}
+        </Text>
+        {plan.showCycle ? <Text dimColor>{CYCLE_TEXT}</Text> : null}
+        {plan.showHint ? <Text dimColor>{`${SEP}${hintText}`}</Text> : null}
+      </Text>
+      <Text wrap="truncate">
+        {plan.showRemote ? (
+          <>
+            <Text color="green">{REMOTE_TEXT}</Text>
+            <Text dimColor>{SEP}</Text>
+          </>
+        ) : null}
+        {plan.showUsage && quota ? (
+          <>
+            <Text color={usageColor(quota.percent, theme.colorMode)} dimColor={quota.dim}>
+              {quota.text}
+            </Text>
+            <Text dimColor>{SEP}</Text>
+          </>
+        ) : null}
+        <Text color={ctxColor} dimColor={ctxColor === undefined}>
+          {ctxText}
+        </Text>
+      </Text>
+    </Box>
+  );
+}

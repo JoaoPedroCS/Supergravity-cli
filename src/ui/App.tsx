@@ -35,7 +35,7 @@ import { INIT_PROMPT } from "./InitConfirm.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
-import { ModeBar } from "./ModeBar.js";
+import { Footer } from "./Footer.js";
 import { PermissionModal } from "./PermissionModal.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
@@ -47,7 +47,6 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "./slash-commands.js";
-import { StatusLine } from "./StatusLine.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
@@ -924,15 +923,9 @@ export function App({
         {...(readClipboardImage ? { readClipboardImage } : {})}
       />
 
-      {hasOverlay ? null : (
-        <ModeBar
-          modeId={activeSession.modeId}
-          availableModes={activeSession.availableModes}
-          thoughtLevel={activeSession.thoughtLevel}
-        />
-      )}
-
-      <StatusLine
+      <Footer
+        modeId={activeSession.modeId}
+        availableModes={activeSession.availableModes}
         contextUsage={activeSession.contextUsage}
         modelId={activeSession.modelId}
         notice={exitNotice ?? statusNotice}

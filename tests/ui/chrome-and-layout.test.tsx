@@ -1,6 +1,7 @@
 import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { PassThrough } from "node:stream";
+import stringWidth from "string-width";
 import React from "react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,10 +40,9 @@ import {
 import { ModelArt, resolveModelTileSpec } from "../../src/mascot/ModelArt.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
-import { formatModeDisplay, ModeBar } from "../../src/ui/ModeBar.js";
+import { formatModeDisplay, formatStatusLineContext, Footer, planFooter } from "../../src/ui/Footer.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
-import { formatStatusLineContext, StatusLine } from "../../src/ui/StatusLine.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import {
@@ -303,7 +303,7 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     for (const input of grid()) {
       cases += 1;
       const b = useLayoutBudget(input);
-      const bottom = input.hasOverlay ? 4 : 5;
+      const bottom = 4;
       const fullHeader = computeFullHeaderRows(
         input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
         input.hasError,
@@ -457,16 +457,15 @@ describe("fixed chrome layout (#31c)", () => {
 
     const n = lines.length;
     const statusLine = lines[n - 1] ?? "";
-    const modeBar = lines[n - 2] ?? "";
-    const promptBottom = lines[n - 3] ?? "";
-    const promptMiddle = lines[n - 4] ?? "";
-    const promptTop = lines[n - 5] ?? "";
+    const promptBottom = lines[n - 2] ?? "";
+    const promptMiddle = lines[n - 3] ?? "";
+    const promptTop = lines[n - 4] ?? "";
     expect(statusLine).not.toContain("Turn:");
     expect(statusLine).toContain("Ctx:");
     expect(statusLine).toContain("? for shortcuts");
     expect(statusLine).not.toContain("← sessions");
-    expect(modeBar).toContain("▸ default");
-    expect(modeBar).not.toContain("default permissions");
+    expect(statusLine).toContain("▸ default");
+    expect(statusLine).not.toContain("default permissions");
     expect(promptTop).toMatch(/^╭─+╮$/);
     expect(promptMiddle).toContain("> ");
     expect(promptMiddle).toContain("/commands to see available commands");
@@ -810,9 +809,9 @@ describe("ActivityDock subagent strip", () => {
       headerScrollsWithChat: true,
       dockWantedRows: wanted,
     });
-    // 16 total rows - 5 bottom chrome = 11 chatFreeRows; DOCK_MIN_CHAT_ROWS = 3 => dockMaxRows <= 8
-    expect(budget.dockMaxRows).toBeLessThanOrEqual(8);
-    expect(16 - 5 - budget.dockMaxRows).toBeGreaterThanOrEqual(3);
+    // 16 total rows - 4 bottom chrome = 12 chatFreeRows; DOCK_MIN_CHAT_ROWS = 3 => dockMaxRows <= 9
+    expect(budget.dockMaxRows).toBeLessThanOrEqual(9);
+    expect(16 - 4 - budget.dockMaxRows).toBeGreaterThanOrEqual(3);
 
     let inst!: ReturnType<typeof render>;
     await act(async () => {
@@ -1499,12 +1498,14 @@ describe("quota-format", () => {
   });
 });
 
-describe("StatusLine narrow width", () => {
+describe("Footer narrow width", () => {
   afterEach(() => cleanup());
 
-  it("drops the quota segment before Ctx on a narrow terminal and falls back to '?'", () => {
+  it("drops quota and the shortcuts hint but keeps Ctx on a narrow terminal", () => {
     const make = (): React.JSX.Element => (
-      <StatusLine
+      <Footer
+        modeId="default"
+        availableModes={[]}
         modelId="gemini-4"
         contextUsage={{ used: 1000, size: 2000 }}
         launchAutoCompact={null}
@@ -1518,14 +1519,15 @@ describe("StatusLine narrow width", () => {
     });
     const frame = narrow.lastFrame() ?? "";
     expect(frame).toContain("Ctx: 1k / 2K");
-    expect(frame).toContain("?");
-    expect(frame).not.toContain("? for shortcuts");
+    expect(frame).not.toContain("shortcuts");
     expect(frame).not.toContain("Gem");
   });
 
-  it("drops remote before quota when narrow while keeping '? for shortcuts' when wide", () => {
+  it("drops remote before quota and the hint when narrow", () => {
     const make = (): React.JSX.Element => (
-      <StatusLine
+      <Footer
+        modeId="default"
+        availableModes={[]}
         modelId="gemini-4"
         contextUsage={{ used: 42_000, size: 1_048_576 }}
         launchAutoCompact={parseAutoCompactOverride("1M")}
@@ -1550,8 +1552,7 @@ describe("StatusLine narrow width", () => {
     });
     const tightFrame = wide.lastFrame() ?? "";
     expect(tightFrame).toContain("Ctx: 42k / 1M");
-    expect(tightFrame).toContain("?");
-    expect(tightFrame).not.toContain("? for shortcuts");
+    expect(tightFrame).toContain("? for shortcuts");
     expect(tightFrame).not.toContain("⇄ remote");
     expect(tightFrame).toContain("Gem");
   });
@@ -1560,7 +1561,9 @@ describe("StatusLine narrow width", () => {
     vi.useFakeTimers();
     try {
       const inst = render(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={{ used: 42_000, size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("1M")}
         />,
@@ -1585,7 +1588,9 @@ describe("StatusLine narrow width", () => {
     let custom!: ReturnType<typeof render>;
     act(() => {
       custom = render(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={{ used: 300_000, size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("600K")}
         />,
@@ -1598,7 +1603,9 @@ describe("StatusLine narrow width", () => {
     let pct!: ReturnType<typeof render>;
     act(() => {
       pct = render(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("80%")}
         />,
@@ -1611,7 +1618,9 @@ describe("StatusLine narrow width", () => {
     let noWindow!: ReturnType<typeof render>;
     act(() => {
       noWindow = render(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={{ used: 42_000, size: 0 }}
           launchAutoCompact={null}
         />,
@@ -1636,7 +1645,9 @@ describe("StatusLine narrow width", () => {
     let running!: ReturnType<typeof render>;
     act(() => {
       running = render(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={null}
           launchAutoCompact={null}
           isTurnRunning={true}
@@ -1647,7 +1658,9 @@ describe("StatusLine narrow width", () => {
 
     act(() => {
       running.rerender(
-        <StatusLine
+        <Footer
+        modeId="default"
+        availableModes={[]}
           contextUsage={null}
           launchAutoCompact={null}
           isTurnRunning={true}
@@ -1659,6 +1672,85 @@ describe("StatusLine narrow width", () => {
     expect(running.lastFrame()).not.toContain("Esc to interrupt");
   });
 });
+
+describe("planFooter", () => {
+  const base = {
+    modeText: "▸▸ accept-edits",
+    canCycle: true,
+    hintText: "? for shortcuts",
+    remoteText: null,
+    usageText: "Gem 42%",
+    ctxText: "Ctx: 12k / 400K",
+  };
+
+  it("drops the cycle hint, then usage, then the hint as the width shrinks, keeping mode and Ctx", () => {
+    expect(planFooter({ ...base, columns: 120 })).toEqual({
+      modeText: "▸▸ accept-edits",
+      showCycle: true,
+      showHint: true,
+      showRemote: false,
+      showUsage: true,
+    });
+    expect(planFooter({ ...base, columns: 80 })).toMatchObject({
+      showCycle: false,
+      showHint: true,
+      showUsage: true,
+    });
+    expect(planFooter({ ...base, columns: 60 })).toMatchObject({
+      showCycle: false,
+      showUsage: false,
+      showHint: true,
+    });
+    expect(planFooter({ ...base, columns: 30 })).toEqual({
+      modeText: "▸▸ accept-…",
+      showCycle: false,
+      showHint: false,
+      showRemote: false,
+      showUsage: false,
+    });
+  });
+
+  it("drops remote before usage", () => {
+    const plan = planFooter({ ...base, remoteText: "⇄ remote", columns: 70 });
+    expect(plan.showRemote).toBe(false);
+    expect(plan.showUsage).toBe(true);
+  });
+});
+
+describe("Footer in the real App at 30 columns", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("stays one row with the mode prefix and Ctx after a Ctrl+C notice", async () => {
+    const { server, store, client } = createConnectedClient();
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns: 30, rows: 20 },
+    );
+    await act(async () => {
+      tty.stdin.write("\u0003");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+    const last = lines.at(-1) ?? "";
+    expect(last).toContain("Ctx:");
+    expect(last.trimStart().startsWith("▸")).toBe(true);
+    expect(stringWidth(last)).toBeLessThanOrEqual(30);
+    expect(lines.at(-2)).toMatch(/^╰/);
+    await tty.unmount();
+    await client.stop();
+    expect(server.invariantErrors).toEqual([]);
+  });
+});
+
 
 describe("model-art.generated", () => {
   const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -2090,7 +2182,7 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
   });
 });
 
-describe("formatModeDisplay and <ModeBar />", () => {
+describe("formatModeDisplay and <Footer />", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -2179,7 +2271,7 @@ describe("formatModeDisplay and <ModeBar />", () => {
     });
   });
 
-  it("renders agy-aligned labels for default, accept-edits, auto, and plan in <ModeBar />", async () => {
+  it("renders agy-aligned labels for default, accept-edits, auto, and plan in <Footer />", async () => {
     const modes = [
       { id: "default", name: "Default" },
       { id: "accept-edits", name: "Accept Edits" },
@@ -2196,7 +2288,7 @@ describe("formatModeDisplay and <ModeBar />", () => {
       await act(async () => {
         inst = render(
           <ThemeProvider modelId="gemini-4-neon">
-            <ModeBar modeId={modeId} availableModes={modes} />
+            <Footer modeId={modeId} availableModes={modes} contextUsage={null} launchAutoCompact={null} />
           </ThemeProvider>,
         );
       });

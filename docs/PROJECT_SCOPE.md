@@ -141,7 +141,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
   - The status line, `/context`, `/usage` and `/compact` feedback all share this calculation, and severity colors still trigger at ≥80% / ≥95% of the auto-compact window.
-- **Mode bar:** `<ModeBar />` sits under the prompt with agy-aligned labels and colors (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)` when width permits, and `· effort: <level>` shimmer.
+- **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. Segments drop in order cycle hint, remote, usage, hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. Effort is not in the footer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
   - It is hidden while an overlay is open, so bottom chrome is 5 rows, or 4 with an overlay.
 

@@ -7,7 +7,7 @@ import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, MascotState, SessionBadge } from "../types/acp.js";
 import { formatWorkspaceFolderName } from "./Header.js";
-import { formatModeDisplay } from "./ModeBar.js";
+import { formatModeDisplay } from "./Footer.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { formatAgentsGeminiQuotaLine } from "./quota-format.js";
 import { usageColor } from "./usage-color.js";

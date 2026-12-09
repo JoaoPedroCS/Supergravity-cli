@@ -3,10 +3,8 @@ import { wrapText } from "../permission-details.js";
 import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
-/** PromptInput (3) + ModeBar (1) + StatusLine (1). */
-const BOTTOM_CHROME_ROWS = 5;
-// The ModeBar is hidden while an overlay is open to give pickers a spare row.
-const BOTTOM_CHROME_ROWS_OVERLAY = BOTTOM_CHROME_ROWS - 1;
+/** PromptInput (3) + Footer (1). */
+const BOTTOM_CHROME_ROWS = 4;
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Minimum rows reserved for overlay pickers before falling back to compact header. */
@@ -92,9 +90,7 @@ export function useLayoutBudget({
 }: LayoutBudgetInput): LayoutBudget {
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
-  const bottomChromeRows = hasOverlay
-    ? BOTTOM_CHROME_ROWS_OVERLAY
-    : BOTTOM_CHROME_ROWS;
+  const bottomChromeRows = BOTTOM_CHROME_ROWS;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   // Switch to a compact text-only header when requested by headerSize or whenever
   // the full header would leave fewer than MIN_CHAT_ROWS or squeeze an overlay.
