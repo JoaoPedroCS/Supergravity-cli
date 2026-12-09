@@ -59,7 +59,11 @@ import {
 } from "./app/slash-dispatch.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
-import { newSessionDefaultsFromConfig, resolveNewSessionPreview } from "./new-session.js";
+import {
+  newSessionDefaultsFromConfig,
+  pickCatalogSession,
+  resolveNewSessionPreview,
+} from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { usePromptQueue } from "./app/use-prompt-queue.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
@@ -763,7 +767,7 @@ export function App({
     const newPreview = resolveNewSessionPreview(
       newSessionDefaults,
       store.getAgyNewSessionBaseline(),
-      activeSession ?? null,
+      pickCatalogSession(store, activeSessionId).fallback,
     );
     const previewModelId = agentsPreviewTheme?.modelId ?? newPreview.modelId;
     const previewEffort = agentsPreviewTheme

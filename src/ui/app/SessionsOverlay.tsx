@@ -25,6 +25,7 @@ import { ModelPicker } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import {
   buildDefaultsTemplateSession,
+  pickCatalogSession,
   createAndActivateSession,
   type NewSessionDefaults,
   resolveNewSessionPreview,
@@ -168,15 +169,10 @@ export function SessionsOverlay({
   const handleSelectedKeyChange = useCallback((key: string) => {
     lastSelectedKeyRef.current = key;
   }, []);
-  const activeTemplateCandidate = activeSessionId
-    ? (store.getSession(activeSessionId) ?? null)
-    : null;
-  const templateSource =
-    (activeTemplateCandidate && activeTemplateCandidate.availableModels.length > 0
-      ? activeTemplateCandidate
-      : null) ??
-    store.listSessions().find((s) => s.availableModels.length > 0) ??
-    null;
+  const { source: templateSource, fallback: fallbackSession } = pickCatalogSession(
+    store,
+    activeSessionId,
+  );
   const template = templateSource
     ? buildDefaultsTemplateSession(templateSource, newSessionDefaults)
     : null;
@@ -242,7 +238,6 @@ export function SessionsOverlay({
     return map;
   }, [badges, store, localMeta]);
 
-  const fallbackSession = templateSource ?? store.listSessions()[0] ?? null;
   const preview = resolveNewSessionPreview(
     newSessionDefaults ?? {},
     store.getAgyNewSessionBaseline(),

@@ -247,6 +247,23 @@ export async function createAndActivateSession(
   return sessionId;
 }
 
+/**
+ * The session whose model catalog describes a new session: the active one, else
+ * the first with models, else any session. Shared by the Agents draft bar and its theme.
+ */
+export function pickCatalogSession(
+  store: Pick<SessionStore, "getSession" | "listSessions">,
+  activeSessionId: string | null,
+): { source: SessionState | null; fallback: SessionState | null } {
+  const active = activeSessionId ? (store.getSession(activeSessionId) ?? null) : null;
+  const sessions = store.listSessions();
+  const source =
+    (active && active.availableModels.length > 0 ? active : null) ??
+    sessions.find((s) => s.availableModels.length > 0) ??
+    null;
+  return { source, fallback: source ?? sessions[0] ?? null };
+}
+
 /** Session snapshot for `ModelPicker` that shows the current defaults as selected. */
 export function buildDefaultsTemplateSession(
   source: SessionState,
