@@ -1232,4 +1232,39 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(listed.some((s) => s.sessionId === sessionId)).toBe(true);
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("shows next-turn context update on /compact when agy emits pre-compaction summarization usage", async () => {
+    let turn = 0;
+    const { server, store, sessionId, instance } = await mountRealApp({
+      availableCommands: [{ name: "compact", description: "Compact" }],
+      onSessionPrompt: (msg, child) => {
+        turn += 1;
+        const used = turn === 1 ? 216_000 : turn === 2 ? 220_000 : 80_000;
+        child.notify("session/update", {
+          sessionId: msg.params?.sessionId,
+          update: {
+            sessionUpdate: "usage_update",
+            used,
+            size: 1_048_576,
+          },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+
+    await typeAndSubmit(instance, "turn 1");
+    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+
+    await typeAndSubmit(instance, "/compact");
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").toContain(
+        "Conversation compacted · context updates on next turn",
+      ),
+    );
+    expect(instance.lastFrame() ?? "").not.toContain("54% → 55%");
+
+    await typeAndSubmit(instance, "turn 3");
+    await vi.waitFor(() => expect(store.getActiveSession()?.contextUsage?.used).toBe(80_000));
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

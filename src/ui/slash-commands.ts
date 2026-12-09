@@ -200,7 +200,10 @@ export function formatCompactFeedback(
   const hasBefore = before !== null && before.size > 0;
   const hasAfter = after !== null && after.size > 0;
   if (hasBefore && hasAfter) {
-    return `Conversation compacted · context ${percentOf(before)}% → ${percentOf(after)}%`;
+    if (after.used < before.used) {
+      return `Conversation compacted · context ${percentOf(before)}% → ${percentOf(after)}%`;
+    }
+    return "Conversation compacted · context updates on next turn";
   }
   if (hasAfter) {
     return `Conversation compacted · context ${percentOf(after)}%`;

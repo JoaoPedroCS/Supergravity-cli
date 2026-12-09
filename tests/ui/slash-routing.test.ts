@@ -230,6 +230,32 @@ describe("formatCompactFeedback and /compact help hint", () => {
     ).toBe("Conversation compacted · context 50% → 10%");
   });
 
+  it("reports next-turn update instead of an increased or unchanged percentage when agy reports summarization usage", () => {
+    expect(
+      formatCompactFeedback(
+        { used: 216_000, size: 1_048_576 },
+        { used: 220_000, size: 1_048_576 },
+        null,
+      ),
+    ).toBe("Conversation compacted · context updates on next turn");
+
+    expect(
+      formatCompactFeedback(
+        { used: 216_000, size: 1_048_576 },
+        { used: 216_000, size: 1_048_576 },
+        null,
+      ),
+    ).toBe("Conversation compacted · context updates on next turn");
+
+    expect(
+      formatCompactFeedback(
+        { used: 0, size: 1_048_576 },
+        { used: 14_500, size: 1_048_576 },
+        null,
+      ),
+    ).toBe("Conversation compacted · context updates on next turn");
+  });
+
   it("groups formatHelpText into Supergravity, agy, and Skills", () => {
     const help = formatHelpText([
       { name: "compact", description: "Compact context" },
