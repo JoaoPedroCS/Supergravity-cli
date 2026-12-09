@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
@@ -7,31 +7,18 @@ import {
   writeClipboardText as defaultWriteClipboardText,
   type ClipboardContent,
 } from "../input/clipboard.js";
-import { imageFromPastedText } from "../input/image-path.js";
 import {
-  buildSlashSuggestions,
-  LOCAL_SLASH_COMMANDS,
-  SLASH_GROUP_LABELS,
-  type PickerKind,
-  type SlashSuggestion,
-} from "./slash-commands.js";
+  imageFromPastedTextAsync,
+  isCandidateImagePath,
+} from "../input/image-path.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import {
-  adjustScrollWindow,
-  formatSlashCommandLabel,
-  MAX_VISIBLE_SUGGESTIONS,
-} from "./slash-menu-layout.js";
-import {
-  filterWorkspaceEntries,
-  findActiveMention,
-  formatMentionInsertion,
   listWorkspaceEntries as listWorkspaceFiles,
-  type ActiveMention,
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
-import { iconForPath } from "./file-icons.js";
-import { PromptDropdown, type DropdownItem } from "./PromptDropdown.js";
+import { PromptDropdown } from "./PromptDropdown.js";
+import { usePromptDropdown } from "./use-prompt-dropdown.js";
 import {
   EMPTY_STATE,
   attachImage,
@@ -49,8 +36,8 @@ import {
   type InputState,
 } from "./prompt-editing.js";
 import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
-import { isSgrMouseSequence } from "./terminal.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { extractPrintableInput } from "./terminal.js";
+import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export { normalizeNewlines } from "./prompt-editing.js";
@@ -110,7 +97,6 @@ export interface PromptInputProps {
   onRecallQueued?: () => boolean;
   onCancel: () => void;
   onOpenSwitcher: () => void;
-  onOpenPicker: (kind: PickerKind) => void;
   /** Called when `?` is pressed on an empty prompt. */
   onOpenHelp?: () => void;
   /** Placeholder shown when the prompt is empty. */
@@ -135,69 +121,17 @@ export interface PromptInputProps {
   fileIcons?: FileIconMode;
   /** Workspace file lister (injectable for tests). */
   listWorkspaceEntries?: (root: string) => Promise<WorkspaceEntry[]>;
-}
-
-const LOCAL_PICKER_MAP = new Map<string, PickerKind>(
-  LOCAL_SLASH_COMMANDS.filter((cmd) => cmd.pickerKind !== undefined).map((cmd) => [
-    `/${cmd.name}`,
-    cmd.pickerKind!,
-  ]),
-);
-
-const HIDDEN_LOCAL_PICKER_MAP = new Map<string, PickerKind>(
-  LOCAL_SLASH_COMMANDS.filter(
-    (cmd) => cmd.pickerKind !== undefined && cmd.hiddenFromAutocomplete === true,
-  ).map((cmd) => [`/${cmd.name}`, cmd.pickerKind!]),
-);
-
-const MAX_MENTION_RESULTS = 50;
-
-function getSlashSuggestions(
-  value: string,
-  availableCommands: AvailableCommand[],
-): SlashSuggestion[] {
-  if (!value.startsWith("/") || /\s/.test(value)) {
-    return [];
-  }
-  return buildSlashSuggestions(value.slice(1), availableCommands);
-}
-
-interface ActiveMentionMatches {
-  mention: ActiveMention;
-  matches: WorkspaceEntry[];
-}
-
-function getActiveMentionMatches(
-  value: string,
-  cursor: number,
-  workspaceRoot: string | undefined,
-  entries: readonly WorkspaceEntry[],
-): ActiveMentionMatches | null {
-  if (workspaceRoot === undefined) {
-    return null;
-  }
-  const mention = findActiveMention(value, cursor);
-  if (!mention) {
-    return null;
-  }
-  return {
-    mention,
-    matches: filterWorkspaceEntries(entries, mention.query, MAX_MENTION_RESULTS),
-  };
-}
-
-function completionFor(suggestion: SlashSuggestion): string {
-  return suggestion.pickerKind ? `/${suggestion.name}` : `/${suggestion.name} `;
-}
-
-function wrapIndex(index: number, length: number): number {
-  return ((index % length) + length) % length;
+  /** Asynchronous path-image loader (injectable for tests). */
+  loadPastedImage?: (
+    text: string,
+    options: { imagesSupported: boolean },
+  ) => Promise<PromptImage | null>;
 }
 
 /**
  * Render the bottom prompt input bar with multi-line cursor editing (`\` + Enter or
  * Alt+Enter insert a line break; pastes use bracketed paste), `/` slash-command autocomplete,
- * local `/model` `/mode` `/thought` pickers, `←` session switcher shortcut, and `Esc` cancel.
+ * `←` session switcher shortcut, and `Esc` cancel.
  */
 export const PromptInput = React.memo(function PromptInput({
   disabled = false,
@@ -214,7 +148,6 @@ export const PromptInput = React.memo(function PromptInput({
   onRecallQueued,
   onCancel,
   onOpenSwitcher,
-  onOpenPicker,
   onOpenHelp,
   placeholder = "/commands to see available commands",
   onCycleMode,
@@ -227,25 +160,19 @@ export const PromptInput = React.memo(function PromptInput({
   workspaceRoot,
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
+  loadPastedImage = imageFromPastedTextAsync,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const { accent } = useTheme();
   const effectiveBorderColor = disabled
     ? "gray"
     : (resolveValidSessionColor(accentColor) ?? accent);
-  const terminalColumns = useTerminalColumns(columns);
+  const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns);
   const { stdin } = useStdin();
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
   const stateRef = useRef<InputState>(state);
   const desiredColRef = useRef<number | null>(null);
-  const [dropdownDismissed, setDropdownDismissed] = useState(false);
-  const dropdownDismissedRef = useRef(false);
-  const suggestionNavigatedRef = useRef(false);
-  const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
-  const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
-  const loadedRootRef = useRef<string | null>(null);
-  const fetchGenRef = useRef(0);
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
@@ -258,23 +185,16 @@ export const PromptInput = React.memo(function PromptInput({
     };
   }, []);
 
-  useEffect(() => {
-    fetchGenRef.current += 1;
-    loadedRootRef.current = null;
-    workspaceEntriesRef.current = [];
-    setWorkspaceEntries([]);
-  }, [workspaceRoot]);
-
   const commitState = (next: InputState, preserveDesiredCol = false): void => {
     if (!preserveDesiredCol) {
       desiredColRef.current = null;
     }
     if (next.value !== stateRef.current.value) {
-      suggestionNavigatedRef.current = false;
-      if (dropdownDismissedRef.current) {
-        dropdownDismissedRef.current = false;
-        setDropdownDismissed(false);
-      }
+      next = {
+        ...next,
+        dropdownDismissed: false,
+        suggestionNavigated: false,
+      };
     }
     stateRef.current = next;
     setState(next);
@@ -283,13 +203,19 @@ export const PromptInput = React.memo(function PromptInput({
   const resetInput = (next: InputState): void => {
     clipboardGenRef.current += 1;
     desiredColRef.current = null;
-    suggestionNavigatedRef.current = false;
-    if (dropdownDismissedRef.current) {
-      dropdownDismissedRef.current = false;
-      setDropdownDismissed(false);
-    }
-    commitState(next);
+    commitState({ ...next, dropdownDismissed: false, suggestionNavigated: false });
   };
+
+  const dropdown = usePromptDropdown({
+    state,
+    availableCommands,
+    workspaceRoot,
+    listWorkspaceEntries,
+    fileIcons,
+    commitState,
+    resetInput,
+    onSubmit,
+  });
 
   useEffect(() => {
     if (!pendingDraft || consumedDraftIdRef.current === pendingDraft.id) {
@@ -377,72 +303,30 @@ export const PromptInput = React.memo(function PromptInput({
     if (text.length === 0) {
       return;
     }
-    let image: PromptImage | null = null;
-    try {
-      image = imageFromPastedText(text, { imagesSupported });
-    } catch (error) {
-      onAttachError?.(error instanceof Error ? error.message : String(error));
-    }
-    if (image) {
-      commitState(attachImage(stateRef.current, image));
+    if (!isCandidateImagePath(text)) {
+      commitState(insertAt(stateRef.current, text));
       return;
     }
-    commitState(insertAt(stateRef.current, text));
-  };
-
-  const suggestions = useMemo(
-    () => getSlashSuggestions(state.value, availableCommands),
-    [state.value, availableCommands],
-  );
-  const mentionState = useMemo(
-    () =>
-      suggestions.length > 0
-        ? null
-        : getActiveMentionMatches(state.value, state.cursor, workspaceRoot, workspaceEntries),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, workspaceEntries],
-  );
-
-  useEffect(() => {
-    if (
-      !mentionState ||
-      dropdownDismissed ||
-      workspaceRoot === undefined ||
-      loadedRootRef.current === workspaceRoot
-    ) {
-      return;
-    }
-    loadedRootRef.current = workspaceRoot;
-    const gen = ++fetchGenRef.current;
-    void listWorkspaceEntries(workspaceRoot).then(
-      (entries) => {
-        if (!mountedRef.current || gen !== fetchGenRef.current) {
+    const gen = clipboardGenRef.current;
+    void loadPastedImage(text, { imagesSupported }).then(
+      (image) => {
+        if (!mountedRef.current || gen !== clipboardGenRef.current) {
           return;
         }
-        workspaceEntriesRef.current = entries;
-        setWorkspaceEntries(entries);
+        if (image) {
+          commitState(attachImage(stateRef.current, image));
+        } else {
+          commitState(insertAt(stateRef.current, text));
+        }
       },
-      () => {
-        // listWorkspaceEntries is expected never to throw, but ignore rejections safely.
+      (error: unknown) => {
+        if (!mountedRef.current || gen !== clipboardGenRef.current) {
+          return;
+        }
+        onAttachError?.(error instanceof Error ? error.message : String(error));
+        commitState(insertAt(stateRef.current, text));
       },
     );
-  }, [mentionState, dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
-
-  const applyMentionCompletion = (
-    current: InputState,
-    mention: ActiveMention,
-    entry: WorkspaceEntry,
-  ): void => {
-    const insertion = formatMentionInsertion(entry);
-    const nextValue =
-      current.value.slice(0, mention.start) + insertion + current.value.slice(mention.end);
-    commitState({
-      ...current,
-      value: nextValue,
-      cursor: mention.start + insertion.length,
-      selectionAnchor: null,
-      suggestionIndex: 0,
-      windowStart: 0,
-    });
   };
 
   const dispatchWithAttachments = (
@@ -477,7 +361,11 @@ export const PromptInput = React.memo(function PromptInput({
     if (!sel) {
       return false;
     }
-    const selected = expandChips(stateRef.current.value.slice(sel.start, sel.end));
+    const current = stateRef.current;
+    const selected =
+      current.images.length > 0
+        ? expandChips(current.value.slice(sel.start, sel.end))
+        : current.value.slice(sel.start, sel.end);
     if (onCopySelection) {
       onCopySelection(selected);
       return true;
@@ -516,24 +404,8 @@ export const PromptInput = React.memo(function PromptInput({
   useInput(
     (input, key) => {
       const current = stateRef.current;
-      const currentSuggestions = dropdownDismissedRef.current
-        ? []
-        : getSlashSuggestions(current.value, availableCommands);
-      const currentMention =
-        dropdownDismissedRef.current || currentSuggestions.length > 0
-          ? null
-          : getActiveMentionMatches(
-              current.value,
-              current.cursor,
-              workspaceRoot,
-              workspaceEntriesRef.current,
-            );
-      const currentMentionMatches = currentMention?.matches ?? [];
-
       if (key.escape) {
-        if (currentSuggestions.length > 0 || currentMentionMatches.length > 0) {
-          dropdownDismissedRef.current = true;
-          setDropdownDismissed(true);
+        if (dropdown.handleEscape(current)) {
           return;
         }
         if (!isTurnRunning && getSelectionRange(current) !== null) {
@@ -571,6 +443,7 @@ export const PromptInput = React.memo(function PromptInput({
       ) {
         // "\" + Enter: replace the backslash with a line break.
         commitState({
+          ...current,
           value:
             current.value.slice(0, current.cursor - 1) +
             "\n" +
@@ -579,71 +452,12 @@ export const PromptInput = React.memo(function PromptInput({
           selectionAnchor: null,
           suggestionIndex: 0,
           windowStart: 0,
-          images: current.images,
         });
         return;
       }
 
       if (key.return) {
-        // Hidden local picker aliases (e.g. /mode) are omitted from the dropdown, so
-        // typing the exact alias + Enter opens its picker unless the user arrow-navigated.
-        if (!suggestionNavigatedRef.current) {
-          const hiddenPicker = HIDDEN_LOCAL_PICKER_MAP.get(current.value.trim().toLowerCase());
-          if (hiddenPicker) {
-            resetInput(EMPTY_STATE);
-            onOpenPicker(hiddenPicker);
-            return;
-          }
-        }
-
-        // Enter on a highlighted suggestion acts on the selection instead of
-        // sending partial typed text: picker commands open immediately, no-arg
-        // commands execute right away, and arg commands insert `/<name> `.
-        const highlighted =
-          currentSuggestions.length > 0
-            ? currentSuggestions[
-                wrapIndex(current.suggestionIndex, currentSuggestions.length)
-              ]
-            : undefined;
-        if (highlighted) {
-          if (highlighted.pickerKind) {
-            resetInput(EMPTY_STATE);
-            onOpenPicker(highlighted.pickerKind);
-            return;
-          }
-          if (!highlighted.hint) {
-            resetInput(EMPTY_STATE);
-            onSubmit(`/${highlighted.name}`);
-            return;
-          }
-          const completed = completionFor(highlighted);
-          resetInput({
-            value: completed,
-            cursor: completed.length,
-            selectionAnchor: null,
-            suggestionIndex: 0,
-            windowStart: 0,
-            images: [],
-          });
-          return;
-        }
-
-        // Fall back to exact local picker commands when no slash dropdown is active (e.g. after Esc).
-        const localPicker = LOCAL_PICKER_MAP.get(current.value.trim().toLowerCase());
-        if (localPicker) {
-          resetInput(EMPTY_STATE);
-          onOpenPicker(localPicker);
-          return;
-        }
-
-        if (currentMention && currentMentionMatches.length > 0) {
-          const chosen =
-            currentMentionMatches[
-              wrapIndex(current.suggestionIndex, currentMentionMatches.length)
-            ];
-          if (chosen) {
-            applyMentionCompletion(current, currentMention.mention, chosen);
-          }
+        if (dropdown.handleEnter(current)) {
           return;
         }
 
@@ -664,54 +478,13 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if (key.tab) {
-        if (currentSuggestions.length > 0) {
-          const chosen =
-            currentSuggestions[
-              wrapIndex(current.suggestionIndex, currentSuggestions.length)
-            ];
-          if (chosen) {
-            const completed = completionFor(chosen);
-            resetInput({
-              value: completed,
-              cursor: completed.length,
-              selectionAnchor: null,
-              suggestionIndex: 0,
-              windowStart: 0,
-              images: [],
-            });
-          }
-        } else if (currentMention && currentMentionMatches.length > 0) {
-          const chosen =
-            currentMentionMatches[
-              wrapIndex(current.suggestionIndex, currentMentionMatches.length)
-            ];
-          if (chosen) {
-            applyMentionCompletion(current, currentMention.mention, chosen);
-          }
-        }
+        dropdown.handleTab(current);
         return;
       }
 
       if (key.upArrow || key.downArrow) {
         const direction = key.upArrow ? -1 : 1;
-        const activeCount =
-          currentSuggestions.length > 0
-            ? currentSuggestions.length
-            : currentMentionMatches.length;
-        if (!key.shift && activeCount > 0) {
-          suggestionNavigatedRef.current = true;
-          const nextIndex = wrapIndex(current.suggestionIndex + direction, activeCount);
-          const nextWindowStart = adjustScrollWindow(
-            current.windowStart,
-            nextIndex,
-            activeCount,
-            MAX_VISIBLE_SUGGESTIONS,
-          );
-          commitState({
-            ...current,
-            suggestionIndex: nextIndex,
-            windowStart: nextWindowStart,
-          });
+        if (dropdown.handleArrow(current, direction, key.shift)) {
           return;
         }
         if (
@@ -733,7 +506,12 @@ export const PromptInput = React.memo(function PromptInput({
           {
             desiredCol: desiredColRef.current ?? undefined,
             firstLinePrefixCols: 0,
-            charWidth: (ch) => (chipId(ch) !== null ? expandChips(ch).length : 1),
+            ...(current.images.length > 0
+              ? {
+                  charWidth: (ch: string) =>
+                    chipId(ch) !== null ? expandChips(ch).length : 1,
+                }
+              : {}),
           },
         );
         if (moved !== null) {
@@ -785,22 +563,20 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if (
-        key.ctrl ||
-        key.meta ||
-        !input ||
-        input.startsWith("\u001b") ||
-        isSgrMouseSequence(input)
-      ) {
+      if (key.ctrl || key.meta || !input) {
         return;
       }
 
       // Terminals without bracketed paste deliver a paste as one raw chunk.
-      if (input.length > 1) {
-        insertPastedText(input);
+      const printableInput = extractPrintableInput(input);
+      if (!printableInput) {
         return;
       }
-      commitState(insertAt(current, sanitizeInput(input)));
+      if (input.length > 1) {
+        insertPastedText(printableInput);
+        return;
+      }
+      commitState(insertAt(current, sanitizeInput(printableInput)));
     },
     { isActive: !disabled },
   );
@@ -817,50 +593,24 @@ export const PromptInput = React.memo(function PromptInput({
     { isActive: !disabled },
   );
 
-  const activeSuggestions = dropdownDismissed ? [] : suggestions;
-  const activeMentions =
-    dropdownDismissed || activeSuggestions.length > 0 ? [] : (mentionState?.matches ?? []);
-  const activeCount =
-    activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
-  const clampedSuggestionIndex =
-    activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
-  const effectiveWindowStart = adjustScrollWindow(
-    state.windowStart,
-    clampedSuggestionIndex,
-    activeCount,
-    MAX_VISIBLE_SUGGESTIONS,
-  );
-  const dropdownItems: DropdownItem[] = useMemo(() => {
-    if (activeSuggestions.length > 0) {
-      return activeSuggestions.map((cmd) => ({
-        id: cmd.name,
-        label: formatSlashCommandLabel(cmd),
-        description: cmd.description,
-        group: SLASH_GROUP_LABELS[cmd.group],
-        singleLineDescription: cmd.group === "skills",
-      }));
-    }
-    return activeMentions.map((entry) => {
-      const icon = iconForPath(entry.path, fileIcons, entry.isDir);
-      const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
-      return {
-        id: displayPath,
-        label: icon.length > 0 ? `${icon} ${displayPath}` : displayPath,
-      };
-    });
-  }, [activeSuggestions, activeMentions, fileIcons]);
-
   const selection = getSelectionRange(state);
-  const beforeCursor = expandChips(state.value.slice(0, state.cursor));
+  const hasImages = state.images.length > 0;
+  const beforeCursor = hasImages
+    ? expandChips(state.value.slice(0, state.cursor))
+    : state.value.slice(0, state.cursor);
   const charAtCursor = state.value[state.cursor];
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
   const cursorChar =
-    charAtCursor === undefined || charAtCursor === "\n" ? " " : expandChips(charAtCursor);
-  const afterCursor = expandChips(
+    charAtCursor === undefined || charAtCursor === "\n"
+      ? " "
+      : hasImages
+        ? expandChips(charAtCursor)
+        : charAtCursor;
+  const afterCursorValue =
     charAtCursor === "\n"
       ? state.value.slice(state.cursor)
-      : state.value.slice(state.cursor + 1),
-  );
+      : state.value.slice(state.cursor + 1);
+  const afterCursor = hasImages ? expandChips(afterCursorValue) : afterCursorValue;
 
   const labelText = borderLabel?.text ?? "";
   const showBorderLabel =
@@ -871,10 +621,11 @@ export const PromptInput = React.memo(function PromptInput({
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
       <PromptDropdown
-        items={dropdownItems}
-        selectedIndex={clampedSuggestionIndex}
-        windowStart={effectiveWindowStart}
+        items={dropdown.items}
+        selectedIndex={dropdown.selectedIndex}
+        windowStart={dropdown.windowStart}
         columns={terminalColumns}
+        maxHeightRows={Math.max(1, terminalRows - 3)}
         accentColor={effectiveBorderColor}
       />
 
@@ -905,11 +656,17 @@ export const PromptInput = React.memo(function PromptInput({
         <Text>
           {selection ? (
             <>
-              {expandChips(state.value.slice(0, selection.start))}
+              {hasImages
+                ? expandChips(state.value.slice(0, selection.start))
+                : state.value.slice(0, selection.start)}
               <Text inverse={!disabled}>
-                {expandChips(state.value.slice(selection.start, selection.end))}
+                {hasImages
+                  ? expandChips(state.value.slice(selection.start, selection.end))
+                  : state.value.slice(selection.start, selection.end)}
               </Text>
-              {expandChips(state.value.slice(selection.end))}
+              {hasImages
+                ? expandChips(state.value.slice(selection.end))
+                : state.value.slice(selection.end)}
             </>
           ) : (
             <>

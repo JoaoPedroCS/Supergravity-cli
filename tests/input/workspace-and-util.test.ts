@@ -179,9 +179,54 @@ describe("filterWorkspaceEntries", () => {
       { path: "my dir/a b.ts", isDir: false },
     ]);
   });
+
+  it("filters 10,000 paths in a single fast pass for empty and multi-character queries", () => {
+    const entries = Array.from({ length: 10_000 }, (_, i) => ({
+      path: `src/module-${i % 50}/sub-${i % 20}/file-${i}.ts`,
+      isDir: false,
+    }));
+    const start = performance.now();
+    const empty = filterWorkspaceEntries(entries, "", 50);
+    const filtered = filterWorkspaceEntries(entries, "mod12/f1", 50);
+    expect(performance.now() - start).toBeLessThan(15);
+    expect(empty).toHaveLength(50);
+    expect(filtered.length).toBeGreaterThan(0);
+  });
 });
 
 describe("listWorkspaceEntries", () => {
+  it("uses maxEntries as part of the workspace cache key", async () => {
+    const dir = makeTempDir("sgy-ws-cache-limit-");
+    for (let i = 0; i < 5; i += 1) {
+      writeFile(dir, `file-${i}.txt`);
+    }
+
+    await expect(listWorkspaceEntries(dir, { maxEntries: 2 })).resolves.toHaveLength(2);
+    await expect(listWorkspaceEntries(dir, { maxEntries: 10 })).resolves.toHaveLength(5);
+  });
+
+  it("uses the resolved workspace root as part of the cache key", async () => {
+    const first = makeTempDir("sgy-ws-root-cache-a-");
+    const second = makeTempDir("sgy-ws-root-cache-b-");
+    writeFile(first, "first.txt");
+    writeFile(second, "second.txt");
+
+    await listWorkspaceEntries(first, { maxEntries: 10 });
+    await expect(listWorkspaceEntries(second, { maxEntries: 10 })).resolves.toContainEqual(
+      expect.objectContaining({ path: "second.txt", isDir: false }),
+    );
+  });
+
+  it("does not cache a timed-out partial listing", async () => {
+    const dir = makeTempDir("sgy-ws-timeout-");
+    writeFile(dir, "present.txt");
+
+    await expect(listWorkspaceEntries(dir, { timeoutMs: 0 })).resolves.toEqual([]);
+    await expect(listWorkspaceEntries(dir, { timeoutMs: 5_000 })).resolves.toContainEqual(
+      expect.objectContaining({ path: "present.txt", isDir: false }),
+    );
+  });
+
   it("respects .gitignore, skips .git and node_modules, and includes parent dirs in a git repo", async () => {
     const repo = makeTempDir("sgy-ws-git-");
     execFileSync("git", ["init", "-q"], { cwd: repo });
@@ -193,10 +238,18 @@ describe("listWorkspaceEntries", () => {
     writeFile(repo, "node_modules/pkg/index.js", "");
 
     const entries = await listWorkspaceEntries(repo);
-    expect(entries).toContainEqual({ path: "src", isDir: true });
-    expect(entries).toContainEqual({ path: "src/ui", isDir: true });
-    expect(entries).toContainEqual({ path: "src/ui/App.tsx", isDir: false });
-    expect(entries).toContainEqual({ path: "src/cli.ts", isDir: false });
+    expect(entries).toContainEqual(expect.objectContaining({ path: "src", isDir: true }));
+    expect(entries).toContainEqual(expect.objectContaining({ path: "src/ui", isDir: true }));
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        path: "src/ui/App.tsx",
+        isDir: false,
+        lowerPath: "src/ui/app.tsx",
+      }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({ path: "src/cli.ts", isDir: false }),
+    );
 
     const paths = entries.map((e) => e.path);
     expect(paths.some((p) => p.startsWith("dist"))).toBe(false);
@@ -212,8 +265,10 @@ describe("listWorkspaceEntries", () => {
     writeFile(dir, "node_modules/dep/index.js", "");
 
     const entries = await listWorkspaceEntries(dir);
-    expect(entries).toContainEqual({ path: "docs", isDir: true });
-    expect(entries).toContainEqual({ path: "docs/guide.md", isDir: false });
+    expect(entries).toContainEqual(expect.objectContaining({ path: "docs", isDir: true }));
+    expect(entries).toContainEqual(
+      expect.objectContaining({ path: "docs/guide.md", isDir: false }),
+    );
 
     const paths = entries.map((e) => e.path);
     expect(paths.some((p) => p.includes(".git"))).toBe(false);

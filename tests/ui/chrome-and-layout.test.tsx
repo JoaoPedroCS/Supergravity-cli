@@ -2397,7 +2397,6 @@ test("PromptInput consumes pendingDraft once without overwriting non-empty input
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
     onOpenSwitcher: vi.fn(),
-    onOpenPicker: vi.fn(),
     onPendingDraftConsumed: onConsumed,
   };
   let inst!: ReturnType<typeof render>;
@@ -2483,7 +2482,6 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
             onSubmit={noop}
             onCancel={noop}
             onOpenSwitcher={noop}
-            onOpenPicker={noop}
             onCycleMode={actions.cycleMode}
           />
         </React.Profiler>

@@ -16,6 +16,7 @@ const SKIPPED_SEGMENTS = new Set([".git", "node_modules"]);
 export interface WorkspaceEntry {
   path: string;
   isDir: boolean;
+  lowerPath?: string;
 }
 
 /** Byte/code-unit range of an active `@token` mention including `@`. */
@@ -95,8 +96,14 @@ export function filterWorkspaceEntries(
   limit?: number,
 ): WorkspaceEntry[] {
   const normalizedQuery = query.startsWith('"') ? query.slice(1) : query;
-  const matched = fuzzyFilter(entries, normalizedQuery, (entry) =>
-    entry.isDir ? `${entry.path}/` : entry.path,
+  if (normalizedQuery.length === 0) {
+    return entries.slice(0, limit === undefined ? entries.length : Math.max(0, limit));
+  }
+  const matched = fuzzyFilter(
+    entries,
+    normalizedQuery,
+    (entry) => (entry.isDir ? `${entry.path}/` : entry.path),
+    (entry) => `${entry.lowerPath ?? entry.path.toLowerCase()}${entry.isDir ? "/" : ""}`,
   );
 
   let ordered = matched;
@@ -133,7 +140,20 @@ function shouldSkipRelPath(relPath: string): boolean {
   if (relPath.length === 0) {
     return true;
   }
-  return relPath.split("/").some((segment) => SKIPPED_SEGMENTS.has(segment));
+  let segmentStart = 0;
+  for (let i = 0; i <= relPath.length; i += 1) {
+    if (i === relPath.length || relPath[i] === "/") {
+      if (SKIPPED_SEGMENTS.has(relPath.slice(segmentStart, i))) {
+        return true;
+      }
+      segmentStart = i + 1;
+    }
+  }
+  return false;
+}
+
+function makeEntry(entryPath: string, isDir: boolean): WorkspaceEntry {
+  return { path: entryPath, isDir, lowerPath: entryPath.toLowerCase() };
 }
 
 function buildEntriesFromFiles(filePaths: readonly string[], maxEntries: number): WorkspaceEntry[] {
@@ -164,11 +184,15 @@ function buildEntriesFromFiles(filePaths: readonly string[], maxEntries: number)
   }
 
   const entries: WorkspaceEntry[] = [
-    ...Array.from(dirSet, (dirPath) => ({ path: dirPath, isDir: true })),
-    ...Array.from(fileSet, (filePath) => ({ path: filePath, isDir: false })),
+    ...Array.from(dirSet, (dirPath) => makeEntry(dirPath, true)),
+    ...Array.from(fileSet, (filePath) => makeEntry(filePath, false)),
   ];
-  entries.sort((a, b) => a.path.localeCompare(b.path));
+  entries.sort(compareEntryPaths);
   return entries.slice(0, maxEntries);
+}
+
+function compareEntryPaths(a: WorkspaceEntry, b: WorkspaceEntry): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
 
 async function listViaGit(
@@ -176,6 +200,9 @@ async function listViaGit(
   maxEntries: number,
   timeoutMs: number,
 ): Promise<WorkspaceEntry[] | null> {
+  if (timeoutMs <= 0) {
+    return null;
+  }
   try {
     const { stdout } = await execFileAsync(
       "git",
@@ -192,45 +219,70 @@ async function listViaGit(
 async function listViaReaddir(
   workspaceRoot: string,
   maxEntries: number,
+  timeoutMs: number,
 ): Promise<WorkspaceEntry[]> {
   const entries: WorkspaceEntry[] = [];
   const queue: string[] = [""];
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let head = 0;
 
-  while (queue.length > 0 && entries.length < maxEntries) {
-    const relDir = queue.shift()!;
-    const absDir = relDir.length === 0 ? workspaceRoot : path.join(workspaceRoot, relDir);
-    let dirents;
-    try {
-      dirents = await fs.readdir(absDir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+  while (head < queue.length && entries.length < maxEntries && Date.now() < deadline) {
+    const batch = queue.slice(head, head + 16);
+    head += batch.length;
+    const remainingMs = Math.max(0, deadline - Date.now());
+    const listings = await Promise.all(
+      batch.map(async (relDir) => {
+        const absDir =
+          relDir.length === 0 ? workspaceRoot : path.join(workspaceRoot, relDir);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), remainingMs);
+        });
+        const listing = fs
+          .readdir(absDir, { withFileTypes: true })
+          .then((dirents) => dirents)
+          .catch(() => undefined);
+        const result = await Promise.race([listing, timeout]);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        return result === undefined ? null : { relDir, dirents: result };
+      }),
+    );
 
-    for (const dirent of dirents) {
-      if (entries.length >= maxEntries) {
-        break;
-      }
-      if (SKIPPED_SEGMENTS.has(dirent.name)) {
+    for (const listing of listings) {
+      if (!listing || Date.now() > deadline) {
         continue;
       }
-      const relPath = relDir.length === 0 ? dirent.name : `${relDir}/${dirent.name}`;
-      if (dirent.isDirectory()) {
-        entries.push({ path: relPath, isDir: true });
-        queue.push(relPath);
-      } else if (dirent.isFile() || dirent.isSymbolicLink()) {
-        entries.push({ path: relPath, isDir: false });
+      for (const dirent of listing.dirents) {
+        if (entries.length >= maxEntries) {
+          break;
+        }
+        if (SKIPPED_SEGMENTS.has(dirent.name)) {
+          continue;
+        }
+        const relPath =
+          listing.relDir.length === 0
+            ? dirent.name
+            : `${listing.relDir}/${dirent.name}`;
+        if (dirent.isDirectory()) {
+          entries.push(makeEntry(relPath, true));
+          queue.push(relPath);
+        } else if (dirent.isFile() || dirent.isSymbolicLink()) {
+          entries.push(makeEntry(relPath, false));
+        }
       }
     }
   }
 
-  entries.sort((a, b) => a.path.localeCompare(b.path));
-  return entries;
+  entries.sort(compareEntryPaths);
+  return entries.slice(0, maxEntries);
 }
 
 /**
  * List workspace files and parent directories for `@` mention autocomplete.
  * Uses `git ls-files` in git repos and falls back to bounded `fs.readdir`,
- * skipping `.git` and `node_modules`. Never throws; caches per root for 5 s.
+ * skipping `.git` and `node_modules`. Never throws; caches each root and limit for 5 s.
  */
 export async function listWorkspaceEntries(
   workspaceRoot: string,
@@ -241,20 +293,33 @@ export async function listWorkspaceEntries(
   }
   const maxEntries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const cacheKey = path.resolve(workspaceRoot);
+  const cacheKey = `${path.resolve(workspaceRoot)}\0${maxEntries}`;
   const now = Date.now();
   const cached = workspaceCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
-    return cached.entries.slice(0, maxEntries);
+    return cached.entries.slice();
   }
 
   try {
-    const gitEntries = await listViaGit(workspaceRoot, maxEntries, timeoutMs);
-    const entries = gitEntries ?? (await listViaReaddir(workspaceRoot, maxEntries));
-    workspaceCache.set(cacheKey, {
-      entries,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const gitEntries = await listViaGit(
+      workspaceRoot,
+      maxEntries,
+      Math.max(0, deadline - Date.now()),
+    );
+    const entries =
+      gitEntries ??
+      (await listViaReaddir(
+        workspaceRoot,
+        maxEntries,
+        Math.max(0, deadline - Date.now()),
+      ));
+    if (Date.now() < deadline) {
+      workspaceCache.set(cacheKey, {
+        entries,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+    }
     return entries;
   } catch {
     return [];

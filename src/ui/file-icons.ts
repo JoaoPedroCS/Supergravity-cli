@@ -44,10 +44,10 @@ export function iconForPath(
   if (mode === "off") {
     return "";
   }
+  const extension = path.extname(filePath).toLowerCase();
   const pair = isDir
     ? FOLDER
-    : (Object.hasOwn(BY_EXTENSION, path.extname(filePath).toLowerCase())
-        ? BY_EXTENSION[path.extname(filePath).toLowerCase()]
-        : undefined) ?? GENERIC;
+    : (Object.hasOwn(BY_EXTENSION, extension) ? BY_EXTENSION[extension] : undefined) ??
+      GENERIC;
   return mode === "nerd" ? pair.nerd : pair.unicode;
 }

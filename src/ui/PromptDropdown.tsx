@@ -7,9 +7,8 @@ import {
   formatSingleLineDescription,
   MAX_VISIBLE_SUGGESTIONS,
   padRight,
-  truncateText,
-  wrapDescriptionText,
 } from "./slash-menu-layout.js";
+import { truncateCells, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export interface DropdownItem {
@@ -98,6 +97,13 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     ? Math.max(1, Math.floor(maxVisible))
     : MAX_VISIBLE_SUGGESTIONS;
   const clampedSelected = Math.max(0, Math.min(selectedIndex, items.length - 1));
+  const selectedItem = items[clampedSelected]!;
+  const selectedDescriptionRows =
+    hasDescriptions &&
+    selectedItem.description &&
+    !isSingleLineItem(selectedItem)
+      ? wrapCells(selectedItem.description, widths.descColWidth)
+      : null;
 
   let effectiveCap = Math.min(fallbackCap, items.length);
   let effectiveWindowStart = adjustScrollWindow(
@@ -120,13 +126,8 @@ export const PromptDropdown = React.memo(function PromptDropdown({
       for (let i = 0; i < slice.length; i += 1) {
         const item = slice[i]!;
         const isSelected = ws + i === clampedSelected;
-        if (
-          hasDescriptions &&
-          isSelected &&
-          item.description &&
-          !isSingleLineItem(item)
-        ) {
-          itemRows += wrapDescriptionText(item.description, widths.descColWidth).length;
+        if (hasDescriptions && isSelected && selectedDescriptionRows) {
+          itemRows += selectedDescriptionRows.length;
         } else {
           itemRows += 1;
         }
@@ -178,7 +179,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         const prefix = isSelected ? "❯ " : "  ";
 
         if (!hasDescriptions) {
-          const singleLabel = truncateText(
+          const singleLabel = truncateCells(
             item.label,
             Math.max(1, widths.availableRowWidth - 2),
           );
@@ -194,15 +195,15 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         }
 
         const paddedLabel = padRight(
-          truncateText(item.label, widths.nameColWidth),
+          truncateCells(item.label, widths.nameColWidth),
           widths.nameColWidth,
         );
         const desc = item.description ?? "";
         const descLines =
           desc.length === 0
             ? [""]
-            : isSelected && !isSingleLineItem(item)
-              ? wrapDescriptionText(desc, widths.descColWidth)
+            : isSelected && selectedDescriptionRows
+                ? selectedDescriptionRows
               : [formatSingleLineDescription(desc, widths.descColWidth)];
 
         return (

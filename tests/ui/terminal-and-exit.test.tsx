@@ -448,7 +448,6 @@ describe("useCtrlCExit draft guard", () => {
               onSubmit={vi.fn()}
               onCancel={vi.fn()}
               onOpenSwitcher={vi.fn()}
-              onOpenPicker={vi.fn()}
               imagesSupported
               onCopySelection={(text) => copied.push(text)}
             />

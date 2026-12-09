@@ -37,6 +37,58 @@ export interface SlashSuggestion {
   group: SlashCommandGroup;
 }
 
+interface SlashSuggestionCatalog {
+  local: SlashSuggestion[];
+  agy: SlashSuggestion[];
+  skills: SlashSuggestion[];
+}
+
+const slashSuggestionCatalogs = new WeakMap<
+  readonly AvailableCommand[],
+  SlashSuggestionCatalog
+>();
+
+function getSlashSuggestionCatalog(
+  availableCommands: readonly AvailableCommand[],
+): SlashSuggestionCatalog {
+  const cached = slashSuggestionCatalogs.get(availableCommands);
+  if (cached) {
+    return cached;
+  }
+  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter(
+    (cmd) => cmd.hiddenFromAutocomplete !== true,
+  ).map((cmd) => ({
+    ...cmd,
+    group: "supergravity",
+  }));
+  const seen = new Set<string>(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
+  const agy: SlashSuggestion[] = [];
+  const skills: SlashSuggestion[] = [];
+
+  for (const cmd of availableCommands) {
+    const key = cmd.name.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const group = classifyAgentCommand(cmd.name);
+    const entry: SlashSuggestion = {
+      name: cmd.name,
+      description: cmd.description,
+      hint: cmd.input?.hint,
+      group,
+    };
+    if (group === "agy") {
+      agy.push(entry);
+    } else {
+      skills.push(entry);
+    }
+  }
+  const catalog = { local, agy, skills };
+  slashSuggestionCatalogs.set(availableCommands, catalog);
+  return catalog;
+}
+
 /**
  * Classify an agent-advertised slash command into built-in `agy` vs `skills`.
  * Unknown commands default to `skills` so future agent skills are never dropped.
@@ -117,6 +169,18 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
 ];
 
+export function isHiddenLocalSlashCommand(text: string): boolean {
+  const commandName = text.trim().slice(1).toLowerCase();
+  return (
+    text.trim().startsWith("/") &&
+    !/\s/.test(commandName) &&
+    LOCAL_SLASH_COMMANDS.some(
+      (command) =>
+        command.name === commandName && command.hiddenFromAutocomplete === true,
+    )
+  );
+}
+
 /**
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
@@ -153,35 +217,7 @@ export function buildSlashSuggestions(
   query: string,
   availableCommands: readonly AvailableCommand[],
 ): SlashSuggestion[] {
-  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter(
-    (cmd) => cmd.hiddenFromAutocomplete !== true,
-  ).map((cmd) => ({
-    ...cmd,
-    group: "supergravity",
-  }));
-  const seen = new Set<string>(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
-  const agy: SlashSuggestion[] = [];
-  const skills: SlashSuggestion[] = [];
-
-  for (const cmd of availableCommands) {
-    const key = cmd.name.toLowerCase();
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    const group = classifyAgentCommand(cmd.name);
-    const entry: SlashSuggestion = {
-      name: cmd.name,
-      description: cmd.description,
-      hint: cmd.input?.hint,
-      group,
-    };
-    if (group === "agy") {
-      agy.push(entry);
-    } else {
-      skills.push(entry);
-    }
-  }
+  const { local, agy, skills } = getSlashSuggestionCatalog(availableCommands);
 
   const matches = [
     ...fuzzyFilter(local, query, (c) => c.name),

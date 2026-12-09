@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +35,7 @@ export function detectImageMimeType(
  */
 export function parsePastedPath(
   text: string,
-  { cwd = process.cwd(), home = os.homedir() }: { cwd?: string; home?: string } = {},
+  options: { cwd?: string; home?: string } = {},
 ): string | null {
   let candidate = text.trim();
   if (candidate.length === 0 || candidate.includes("\n")) {
@@ -55,15 +56,67 @@ export function parsePastedPath(
     }
   }
   if (candidate.startsWith("~/")) {
-    return path.join(home, candidate.slice(2));
+    return path.join(options.home ?? os.homedir(), candidate.slice(2));
   }
   if (path.isAbsolute(candidate)) {
     return candidate;
   }
   if (candidate.startsWith("./") || candidate.startsWith("../")) {
-    return path.resolve(cwd, candidate);
+    return path.resolve(options.cwd ?? process.cwd(), candidate);
   }
+
   return null;
+}
+
+export function isCandidateImagePath(text: string): boolean {
+  const filePath = parsePastedPath(text);
+  return filePath !== null && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+/** Asynchronous counterpart used by prompt pastes so disk reads never block keystrokes. */
+export async function imageFromPastedTextAsync(
+  text: string,
+  options: { cwd?: string; home?: string; imagesSupported?: boolean } = {},
+): Promise<PromptImage | null> {
+  const filePath = parsePastedPath(text, options);
+  if (filePath === null || !IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
+    return null;
+  }
+  let stat: fs.Stats;
+  try {
+    stat = await fsPromises.stat(filePath);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) {
+    return null;
+  }
+  if (options.imagesSupported === false) {
+    throw new ClipboardImageError(IMAGES_UNSUPPORTED_MESSAGE);
+  }
+  if (stat.size > MAX_IMAGE_BYTES) {
+    throw new ClipboardImageError(
+      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
+      "too_large",
+    );
+  }
+  let buf: Buffer;
+  try {
+    buf = await fsPromises.readFile(filePath);
+  } catch (error) {
+    throw new ClipboardImageError(
+      `Could not read ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`,
+      "failed",
+    );
+  }
+  const detected = detectImageMimeType(buf);
+  if (detected === null) {
+    throw new ClipboardImageError(
+      `Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`,
+      "failed",
+    );
+  }
+  return { data: buf.toString("base64"), mimeType: detected };
 }
 
 /**
@@ -95,7 +148,10 @@ export function imageFromPastedText(
     throw new ClipboardImageError(IMAGES_UNSUPPORTED_MESSAGE);
   }
   if (stat.size > MAX_IMAGE_BYTES) {
-    throw new ClipboardImageError(`${path.basename(filePath)} is too large to attach (max 20 MB)`);
+    throw new ClipboardImageError(
+      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
+      "too_large",
+    );
   }
   let buf: Buffer;
   try {

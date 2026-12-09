@@ -23,9 +23,7 @@ import {
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
 import {
-  dispatchSessionlessSlash,
   dispatchSlash,
-  openResumeOverlay,
   type SessionlessSlashContext,
 } from "./slash-dispatch.js";
 import { usePromptQueue, type PromptQueues } from "./use-prompt-queue.js";
@@ -268,15 +266,10 @@ export function usePromptSubmission({
         setBannerError("Images can't be attached to slash commands.");
         return;
       }
-      if (slash?.name === "resume") {
-        openResumeOverlay({ openOverlay: setOverlay, setBannerError }, slash.args);
-        return;
-      }
-
       if (!sessionId || !session) {
         if (slash !== null) {
           setBannerError(null);
-          const outcome = dispatchSessionlessSlash(buildSlashContext(null), slash);
+          const outcome = dispatchSlash(buildSlashContext(null), slash);
           if (outcome === "handled") {
             return;
           }
@@ -377,16 +370,14 @@ export function usePromptSubmission({
     const slash: ParsedSlashCommand = { name: "help", args: "", raw: "/help" };
     setBannerError(null);
     const session = activeSessionRef.current;
-    if (!session) {
-      dispatchSessionlessSlash(buildSlashContext(null), slash);
-      return;
-    }
     dispatchSlash(buildSlashContext(session), slash);
   }, [activeSessionRef, setBannerError, buildSlashContext]);
 
   const runSessionlessSlash = useCallback(
-    (slash: ParsedSlashCommand) =>
-      dispatchSessionlessSlash(buildSlashContext(null), slash),
+    (slash: ParsedSlashCommand) => {
+      const outcome = dispatchSlash(buildSlashContext(null), slash);
+      return outcome === "forward" ? "unknown" : outcome;
+    },
     [buildSlashContext],
   );
 

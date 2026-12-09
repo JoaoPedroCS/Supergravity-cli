@@ -14,7 +14,21 @@ export type WriteCommandRunner = (
 ) => Promise<void>;
 
 /** A clipboard read failed in a way the user should see. */
-export class ClipboardImageError extends Error {
+export type ClipboardErrorCode = "too_large" | "no_tool" | "no_content" | "failed";
+
+export class ClipboardError extends Error {
+  override name = "ClipboardError";
+
+  constructor(
+    message: string,
+    readonly code: ClipboardErrorCode = "failed",
+  ) {
+    super(message);
+  }
+}
+
+/** @deprecated Use ClipboardError. */
+export class ClipboardImageError extends ClipboardError {
   override name = "ClipboardImageError";
 }
 
@@ -41,6 +55,11 @@ const WL_PASTE_TEXT: [string, string[]] = ["wl-paste", ["--no-newline"]];
 const XCLIP_TEXT: [string, string[]] = ["xclip", ["-selection", "clipboard", "-o"]];
 const WL_COPY: [string, string[]] = ["wl-copy", []];
 const XCLIP_WRITE: [string, string[]] = ["xclip", ["-selection", "clipboard"]];
+const clipboardBackends = new Map<string, "wayland" | "x11">();
+
+export function clearClipboardBackendCache(): void {
+  clipboardBackends.clear();
+}
 
 const defaultRunner: CommandRunner = (cmd, args) =>
   new Promise((resolve, reject) => {
@@ -109,7 +128,22 @@ function selectClipboardCandidates(
   if (env.WAYLAND_DISPLAY) candidates.push(wayland);
   if (env.DISPLAY) candidates.push(x11);
   if (candidates.length === 0) candidates.push(wayland, x11);
+  const cachedBackend = clipboardBackends.get(backendCacheKey(env));
+  if (cachedBackend) {
+    const cached = candidates.find(([cmd]) => cmd === (cachedBackend === "wayland" ? "wl-paste" : "xclip") || cmd === (cachedBackend === "wayland" ? "wl-copy" : "xclip"));
+    if (cached) {
+      return [cached, ...candidates.filter((candidate) => candidate !== cached)];
+    }
+  }
   return candidates;
+}
+
+function backendCacheKey(env: NodeJS.ProcessEnv): string {
+  return `${env.WAYLAND_DISPLAY ?? ""}\0${env.DISPLAY ?? ""}`;
+}
+
+function rememberBackend(env: NodeJS.ProcessEnv, cmd: string): void {
+  clipboardBackends.set(backendCacheKey(env), cmd === "wl-paste" || cmd === "wl-copy" ? "wayland" : "x11");
 }
 
 /**
@@ -131,19 +165,26 @@ export async function readClipboardImage({
         continue;
       }
       if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        throw new ClipboardImageError("The clipboard image is too large (max 20 MB)");
+        throw new ClipboardImageError("The clipboard image is too large (max 20 MB)", "too_large");
       }
-      throw new ClipboardImageError("No image in the clipboard");
+      if ((error as NodeJS.ErrnoException | null)?.code === "EACCES" || (error as NodeJS.ErrnoException | null)?.code === "EIO") {
+        throw new ClipboardImageError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
+      }
+      throw new ClipboardImageError("No image in the clipboard", "no_content");
     }
+    rememberBackend(env, cmd);
     if (bytes.length > MAX_IMAGE_BYTES) {
-      throw new ClipboardImageError("The clipboard image is too large (max 20 MB)");
+      throw new ClipboardImageError("The clipboard image is too large (max 20 MB)", "too_large");
     }
     if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-      throw new ClipboardImageError("No image in the clipboard");
+      throw new ClipboardImageError("No image in the clipboard", "no_content");
     }
     return { data: bytes.toString("base64"), mimeType: "image/png" };
   }
-  throw new ClipboardImageError("Install wl-clipboard (wl-paste) or xclip to paste images");
+  throw new ClipboardImageError(
+    "Install wl-clipboard (wl-paste) or xclip to paste images",
+    "no_tool",
+  );
 }
 
 /**
@@ -165,17 +206,24 @@ export async function readClipboardText({
         continue;
       }
       if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        throw new ClipboardImageError("Clipboard content is too large");
+        throw new ClipboardImageError("Clipboard content is too large", "too_large");
       }
-      throw new ClipboardImageError("Clipboard is empty");
+      if ((error as NodeJS.ErrnoException | null)?.code === "EACCES" || (error as NodeJS.ErrnoException | null)?.code === "EIO") {
+        throw new ClipboardImageError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
+      }
+      throw new ClipboardImageError("Clipboard is empty", "no_content");
     }
+    rememberBackend(env, cmd);
     const text = bytes.toString("utf8");
     if (text.length === 0) {
-      throw new ClipboardImageError("Clipboard is empty");
+      throw new ClipboardImageError("Clipboard is empty", "no_content");
     }
     return text;
   }
-  throw new ClipboardImageError("Install wl-clipboard (wl-paste) or xclip to paste from clipboard");
+  throw new ClipboardImageError(
+    "Install wl-clipboard (wl-paste) or xclip to paste from clipboard",
+    "no_tool",
+  );
 }
 
 /**
@@ -191,7 +239,7 @@ export async function readClipboardContent(
   } catch (imageError) {
     if (
       imageError instanceof ClipboardImageError &&
-      imageError.message.includes("too large")
+      imageError.code === "too_large"
     ) {
       throw imageError;
     }
@@ -213,6 +261,7 @@ export async function writeClipboardText(
   for (const [cmd, args] of candidates) {
     try {
       await run(cmd, args, text);
+      rememberBackend(env, cmd);
       return;
     } catch (error) {
       if (isMissingCommand(error)) {

@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
@@ -9,6 +8,7 @@ import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
+import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import type { AcpClientLike } from "../App.js";
 import { extractCopyTargets } from "../copy-targets.js";
 import {
@@ -62,28 +62,6 @@ export type SessionlessSlashContext = Omit<SlashContext, "session"> & {
 };
 
 export type SessionlessSlashHandler = (ctx: SessionlessSlashContext, args: string) => void;
-
-export interface SlashCommandEntry {
-  handler: SlashHandler;
-  needsSession: boolean;
-}
-
-export const SESSIONLESS_LOCAL_COMMANDS: ReadonlySet<string> = new Set([
-  "resume",
-  "usage",
-  "quota",
-  "config",
-  "help",
-  "commands",
-  "logout",
-  "remote-control",
-  "new",
-  "clear",
-]);
-
-export function isSessionlessSlashCommand(name: string): boolean {
-  return SESSIONLESS_LOCAL_COMMANDS.has(name);
-}
 
 type ResumeContext = Pick<SlashContext, "openOverlay" | "setBannerError">;
 
@@ -248,13 +226,7 @@ const addDirHandler: SlashHandler = (ctx, args) => {
     return;
   }
   const abs = resolveAddDirPath(raw, session.cwd || ctx.workspaceRoot);
-  let isDirectory = false;
-  try {
-    isDirectory = fs.statSync(abs).isDirectory();
-  } catch {
-    isDirectory = false;
-  }
-  if (!isDirectory) {
+  if (!isDirectorySync(abs)) {
     store.appendSystemMessage(session.sessionId, `Not a directory: ${raw}`);
     return;
   }
@@ -370,7 +342,7 @@ const initHandler: SlashHandler = (ctx) => {
   }
   const hasAgentsFile = ctx.agentsFileExists
     ? ctx.agentsFileExists()
-    : fs.existsSync(path.join(ctx.workspaceRoot, "AGENTS.md"));
+    : fileExistsSync(path.join(ctx.workspaceRoot, "AGENTS.md"));
   if (hasAgentsFile) {
     ctx.openOverlay({ kind: "init_confirm" });
     return;
@@ -413,6 +385,14 @@ const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = 
   "remote-control": remoteControlHandler,
 };
 
+export const SESSIONLESS_LOCAL_COMMANDS: ReadonlySet<string> = new Set(
+  Object.keys(SESSIONLESS_HANDLERS),
+);
+
+export function isSessionlessSlashCommand(name: string): boolean {
+  return SESSIONLESS_LOCAL_COMMANDS.has(name);
+}
+
 /** One entry per local command; `/compact` is not local and is forwarded to agy. */
 export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...pickerHandlers,
@@ -441,50 +421,33 @@ const COMMANDS_WITH_ARGS_FORWARDED = new Set([
  * (`"forward"`) only when agy advertised it, otherwise it is `"unknown"`.
  */
 export function dispatchSlash(
-  ctx: SlashContext,
+  ctx: SessionlessSlashContext,
   slash: ParsedSlashCommand,
-): "handled" | "forward" | "unknown" {
+): "handled" | "forward" | "needs_session" | "unknown" {
+  if (Object.hasOwn(SESSIONLESS_HANDLERS, slash.name)) {
+    SESSIONLESS_HANDLERS[slash.name]!(ctx, slash.args);
+    return "handled";
+  }
   const handler = Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)
     ? LOCAL_SLASH_HANDLERS[slash.name]
     : undefined;
+  if (handler && ctx.session === null) {
+    return "needs_session";
+  }
   // A picker command with arguments (`/model x`) or `/plan <task>` is forwarded when agy
   // advertises it, rather than running the local no-arg shortcut.
   const forwardWithArgs =
     slash.args.trim() !== "" && COMMANDS_WITH_ARGS_FORWARDED.has(slash.name);
   if (handler && !forwardWithArgs) {
-    handler(ctx, slash.args);
+    handler({ ...ctx, session: ctx.session! }, slash.args);
     return "handled";
+  }
+  if (ctx.session === null) {
+    return AGY_BUILTIN_COMMANDS.has(slash.name.toLowerCase())
+      ? "needs_session"
+      : "unknown";
   }
   return isAdvertisedCommand(slash.name, ctx.session.availableCommands)
     ? "forward"
     : "unknown";
-}
-
-/**
- * Dispatch a slash command when there may be no active session (e.g. on the Agents screen).
- * Sessionless local commands run immediately; session-scoped local or built-in agy commands
- * return `"needs_session"` when `ctx.session` is `null`.
- */
-export function dispatchSessionlessSlash(
-  ctx: SessionlessSlashContext,
-  slash: ParsedSlashCommand,
-): "handled" | "needs_session" | "unknown" {
-  if (Object.hasOwn(SESSIONLESS_HANDLERS, slash.name)) {
-    SESSIONLESS_HANDLERS[slash.name]!(ctx, slash.args);
-    return "handled";
-  }
-  if (Object.hasOwn(LOCAL_SLASH_HANDLERS, slash.name)) {
-    if (ctx.session === null) {
-      return "needs_session";
-    }
-    LOCAL_SLASH_HANDLERS[slash.name]!({ ...ctx, session: ctx.session }, slash.args);
-    return "handled";
-  }
-  if (
-    ctx.session === null &&
-    AGY_BUILTIN_COMMANDS.has(slash.name.toLowerCase())
-  ) {
-    return "needs_session";
-  }
-  return "unknown";
 }

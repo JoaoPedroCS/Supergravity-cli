@@ -5,7 +5,6 @@ import type { SessionState } from "../../src/types/acp.js";
 import type { NewSessionDefaults } from "../../src/ui/new-session.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
 import {
-  dispatchSessionlessSlash,
   dispatchSlash,
   isSessionlessSlashCommand,
   LOCAL_SLASH_HANDLERS,
@@ -329,7 +328,7 @@ describe("classifyAgentCommand & buildSlashSuggestions", () => {
   });
 });
 
-describe("dispatchSessionlessSlash", () => {
+describe("dispatchSlash without an active session", () => {
   function makeSessionlessCtx(): {
     ctx: SessionlessSlashContext;
     opened: Overlay[];
@@ -361,15 +360,15 @@ describe("dispatchSessionlessSlash", () => {
     expect(isSessionlessSlashCommand("usage")).toBe(true);
     expect(isSessionlessSlashCommand("fork")).toBe(false);
 
-    expect(dispatchSessionlessSlash(ctx, parse("/usage"))).toBe("handled");
-    expect(dispatchSessionlessSlash(ctx, parse("/quota"))).toBe("handled");
-    expect(dispatchSessionlessSlash(ctx, parse("/quota off"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/usage"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/quota"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/quota off"))).toBe("handled");
     expect(ctx.setQuotaEnabled).toHaveBeenCalledWith(false);
-    expect(dispatchSessionlessSlash(ctx, parse("/config"))).toBe("handled");
-    expect(dispatchSessionlessSlash(ctx, parse("/resume"))).toBe("handled");
-    expect(dispatchSessionlessSlash(ctx, parse("/help"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/config"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/resume"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/help"))).toBe("handled");
     expect(ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([]));
-    expect(dispatchSessionlessSlash(ctx, parse("/commands"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/commands"))).toBe("handled");
     expect(ctx.showStatusNotice).toHaveBeenLastCalledWith(formatHelpText([]));
 
     expect(opened).toEqual([
@@ -383,9 +382,9 @@ describe("dispatchSessionlessSlash", () => {
 
   it("returns needs_session for session-scoped commands and unknown for unrecognized ones", () => {
     const { ctx, opened } = makeSessionlessCtx();
-    expect(dispatchSessionlessSlash(ctx, parse("/fork"))).toBe("needs_session");
-    expect(dispatchSessionlessSlash(ctx, parse("/compact"))).toBe("needs_session");
-    expect(dispatchSessionlessSlash(ctx, parse("/doesnotexist"))).toBe("unknown");
+    expect(dispatchSlash(ctx, parse("/fork"))).toBe("needs_session");
+    expect(dispatchSlash(ctx, parse("/compact"))).toBe("needs_session");
+    expect(dispatchSlash(ctx, parse("/doesnotexist"))).toBe("unknown");
     expect(opened).toEqual([]);
   });
 });
@@ -551,7 +550,7 @@ describe("/new vs /clear session lifecycle", () => {
       } as NewSessionDefaults,
     });
 
-    expect(dispatchSessionlessSlash(ctx, parse("/clear"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/clear"))).toBe("handled");
 
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
     expect(client.createSession).toHaveBeenCalledWith("/w");

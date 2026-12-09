@@ -4,7 +4,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, afterEach, beforeEach, vi } from "vitest";
 import {
+  clearClipboardBackendCache,
   defaultWriteRunner,
+  ClipboardError,
   ClipboardImageError,
   MAX_IMAGE_BYTES,
   ClipboardWriteError,
@@ -19,6 +21,7 @@ import {
 import {
   detectImageMimeType,
   imageFromPastedText,
+  imageFromPastedTextAsync,
   parsePastedPath,
 } from "../../src/input/image-path.js";
 import { type TranscriptEntry } from "../../src/types/acp.js";
@@ -46,7 +49,46 @@ function recordingRunner(
   return { run, calls };
 }
 
+afterEach(() => {
+  clearClipboardBackendCache();
+});
+
 describe("readClipboardImage", () => {
+  it("reports typed codes for missing tools and unsupported clipboard content", async () => {
+    const missing = recordingRunner(() => enoent());
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: missing.run }),
+    ).rejects.toMatchObject({ code: "no_tool" });
+
+    const text = recordingRunner(() => Buffer.from("plain text"));
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: text.run }),
+    ).rejects.toMatchObject({ code: "no_content" });
+
+    const failed = recordingRunner(() => new Error("reader failed"));
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run }),
+    ).rejects.toBeInstanceOf(ClipboardError);
+
+    const ioFailed = recordingRunner(() =>
+      Object.assign(new Error("reader failed"), { code: "EIO" }),
+    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "io-failure" }, run: ioFailed.run }),
+    ).rejects.toMatchObject({ code: "failed" });
+  });
+
+  it("reuses the discovered clipboard backend for later reads in the same environment", async () => {
+    const env = { WAYLAND_DISPLAY: "cached-wayland", DISPLAY: ":9" };
+    const first = recordingRunner(() => PNG_BYTES);
+    await readClipboardImage({ env, run: first.run });
+    const second = recordingRunner((_cmd, args) =>
+      args.includes("image/png") ? Buffer.from("no image") : Buffer.from("text"),
+    );
+    await readClipboardText({ env, run: second.run });
+    expect(second.calls.map(([cmd]) => cmd)).toEqual(["wl-paste"]);
+  });
+
   it("refuses clipboard images over 20 MB, including when the reader hits maxBuffer", async () => {
     const huge = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
     const big = recordingRunner(() => huge);
@@ -56,9 +98,9 @@ describe("readClipboardImage", () => {
     const overflow = recordingRunner(() =>
       Object.assign(new Error("maxBuffer"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }),
     );
-    await expect(readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: overflow.run })).rejects.toThrow(
-      /too large \(max 20 MB\)/,
-    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: overflow.run }),
+    ).rejects.toMatchObject({ code: "too_large" });
   });
 
   it("reads a PNG with wl-paste on Wayland", async () => {
@@ -300,6 +342,16 @@ describe("imageFromPastedText", () => {
     const spaced = path.join(dir, "my shot.png");
     fs.writeFileSync(spaced, PNG_FILE_BYTES);
     expect(imageFromPastedText(pathToFileURL(spaced).href)?.mimeType).toBe("image/png");
+  });
+
+  it("loads pasted image paths asynchronously and returns null for non-image text", async () => {
+    const file = path.join(dir, "async.png");
+    fs.writeFileSync(file, PNG_FILE_BYTES);
+    await expect(imageFromPastedTextAsync(file)).resolves.toEqual({
+      data: PNG_FILE_BYTES.toString("base64"),
+      mimeType: "image/png",
+    });
+    await expect(imageFromPastedTextAsync("not an image path")).resolves.toBeNull();
   });
 
   it("returns null for missing files, directories and other extensions", () => {

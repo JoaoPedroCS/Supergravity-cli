@@ -350,17 +350,6 @@ export function App({
     setOverlay({ kind: "sessions", focus: "open" });
   }, []);
 
-  const handleOpenPicker = useCallback(
-    (kind: Parameters<NonNullable<React.ComponentProps<typeof PromptInput>["onOpenPicker"]>>[0]) => {
-      if (!activeSessionRef.current) {
-        return;
-      }
-      setBannerError(null);
-      setOverlay({ kind: "picker", picker: kind });
-    },
-    [],
-  );
-
   const activeQueue =
     (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
   const bannerRows = bannerError ? 3 : 0;
@@ -578,7 +567,6 @@ export function App({
             onSubmit={submission.handleSubmitPrompt}
             onCancel={submission.handleCancelTurn}
             onOpenSwitcher={handleOpenSwitcher}
-            onOpenPicker={handleOpenPicker}
             onOpenHelp={submission.handleOpenHelp}
             imagesSupported={imagesSupported}
             onAttachError={setBannerError}
@@ -682,7 +670,6 @@ export function App({
           onRecallQueued={submission.handleRecallQueued}
           onCancel={submission.handleCancelTurn}
           onOpenSwitcher={handleOpenSwitcher}
-          onOpenPicker={handleOpenPicker}
           onOpenHelp={submission.handleOpenHelp}
           onCycleMode={actions.cycleMode}
           imagesSupported={imagesSupported}

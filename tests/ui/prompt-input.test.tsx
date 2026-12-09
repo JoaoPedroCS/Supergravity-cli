@@ -7,6 +7,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClipboardContent } from "../../src/input/clipboard.js";
 import { ClipboardImageError } from "../../src/input/clipboard.js";
+import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
@@ -33,6 +34,7 @@ import {
   nextWordBoundary,
   prevWordBoundary,
 } from "../../src/ui/prompt-editing.js";
+import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 
 // ---- slash menu, editing and submit ----
 function promptSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -99,9 +101,8 @@ describe("PromptInput", () => {
     },
   ];
 
-  it("opens local pickers for /model, /mode, and /thought without calling onSubmit", async () => {
+  it("routes local picker slash commands through onSubmit", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -112,32 +113,25 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
 
-    for (const [cmd, expectedKind] of [
-      ["/model", "model"],
-      ["/mode", "mode"],
-      ["/thought", "thought_level"],
-      ["/effort", "thought_level"],
-    ] as const) {
+    for (const cmd of ["/model", "/mode", "/thought", "/effort"]) {
       await act(async () => {
         instance.stdin.write(cmd);
       });
       await act(async () => {
         instance.stdin.write("\r");
       });
-      expect(onOpenPicker).toHaveBeenCalledWith(expectedKind);
+      expect(onSubmit).toHaveBeenLastCalledWith(cmd);
     }
 
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledTimes(4);
   });
 
-  it("submits agent slash commands like /goal fix bug verbatim", async () => {
+  it("submits a slash command immediately when pasted with Enter", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -148,7 +142,31 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("/model");
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("/model");
+    expect(instance.lastFrame() ?? "").not.toContain("> /model");
+  });
+
+  it("submits agent slash commands like /goal fix bug verbatim", async () => {
+    const onSubmit = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PromptInput, {
+          isTurnRunning: false,
+          availableCommands: sampleCommands,
+          onSubmit,
+          onCancel: vi.fn(),
+          onOpenSwitcher: vi.fn(),
         }),
       );
     });
@@ -162,12 +180,10 @@ describe("PromptInput", () => {
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/goal fix bug");
-    expect(onOpenPicker).not.toHaveBeenCalled();
   });
 
   it("runs a highlighted no-arg command immediately on Enter without sending partial text", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -178,7 +194,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -195,7 +210,6 @@ describe("PromptInput", () => {
     });
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/new");
-    expect(onOpenPicker).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").not.toContain("> /new");
 
     // Partial no-arg agent command: "/comp" + Enter runs "/compact" immediately, never "/comp".
@@ -209,9 +223,8 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenLastCalledWith("/compact");
   });
 
-  it("opens a highlighted picker command immediately on Enter and clears input", async () => {
+  it("submits a highlighted picker command immediately on Enter and clears input", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -222,12 +235,11 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
 
-    // "/perm" highlights /permissions-mode; Down moves to /permissions; Enter opens the mode picker immediately.
+    // "/perm" highlights /permissions-mode; Down moves to /permissions.
     await act(async () => {
       instance.stdin.write("/perm");
     });
@@ -238,22 +250,18 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onOpenPicker).toHaveBeenCalledTimes(1);
-    expect(onOpenPicker).toHaveBeenCalledWith("mode");
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith("/permissions");
     expect(instance.lastFrame() ?? "").not.toContain("> /perm");
 
     // Pressing Enter again does not submit anything since input was cleared.
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(onOpenPicker).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
   it("inserts '/<command> ' on Enter for commands with arguments and keeps cursor in input", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -264,7 +272,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -278,7 +285,6 @@ describe("PromptInput", () => {
     });
 
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(onOpenPicker).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("> /goal");
 
     // Typing arguments and pressing Enter submits the full command.
@@ -305,7 +311,6 @@ describe("PromptInput", () => {
 
   it("never submits typed text while the slash menu is open even when a turn is running", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -316,7 +321,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -332,7 +336,7 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("/compact");
     onSubmit.mockClear();
 
-    // Clearing and navigating "/" -> Down -> Down (/model) still opens picker during a turn.
+    // Clearing and navigating "/" -> Down -> Down (/model) routes the local command normally.
     for (let i = 0; i < 5; i++) {
       await act(async () => {
         instance.stdin.write("\u007f");
@@ -350,13 +354,11 @@ describe("PromptInput", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onOpenPicker).toHaveBeenCalledWith("model");
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith("/model");
   });
 
   it("completes highlighted suggestions with Tab without submitting", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -367,12 +369,11 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
 
-    // Tab on /perm + Down completes "/permissions" into input without opening picker yet.
+    // Tab on /perm + Down completes "/permissions" into input.
     await act(async () => {
       instance.stdin.write("/perm");
     });
@@ -383,20 +384,18 @@ describe("PromptInput", () => {
       instance.stdin.write("\t");
     });
 
-    expect(onOpenPicker).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("> /permissions ");
 
-    // Next Enter opens the mode picker.
+    // Next Enter dispatches the local command.
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onOpenPicker).toHaveBeenCalledWith("mode");
+    expect(onSubmit).toHaveBeenCalledWith("/permissions");
   });
 
   it("Enter selects the arrow-highlighted lower suggestion even when input exactly matches a picker command", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -410,7 +409,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -426,14 +424,12 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onOpenPicker).not.toHaveBeenCalled();
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/model-x");
   });
 
   it("Tab completes the arrow-highlighted lower suggestion instead of index 0", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -444,7 +440,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -460,14 +455,12 @@ describe("PromptInput", () => {
       instance.stdin.write("\t");
     });
 
-    expect(onOpenPicker).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(stripAnsi(instance.lastFrame() ?? "")).toContain("> /permissions-mode ");
   });
 
-  it("opens mode picker on /mode + Enter while hiding /mode from the /mo dropdown", async () => {
+  it("routes /mode through onSubmit while hiding it from the /mo dropdown", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -478,7 +471,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -500,14 +492,11 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onOpenPicker).toHaveBeenCalledTimes(1);
-    expect(onOpenPicker).toHaveBeenCalledWith("mode");
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith("/mode");
   });
 
-  it("Enter after Esc dismisses the dropdown still opens exact LOCAL_PICKER_MAP command", async () => {
+  it("Enter after Esc submits the exact local slash command", async () => {
     const onSubmit = vi.fn();
-    const onOpenPicker = vi.fn();
 
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -518,7 +507,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker,
         }),
       );
     });
@@ -534,9 +522,7 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onOpenPicker).toHaveBeenCalledTimes(1);
-    expect(onOpenPicker).toHaveBeenCalledWith("model");
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith("/model");
   });
 
   it("submits a fully typed argument-less agent command on the first Enter", async () => {
@@ -550,7 +536,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -574,7 +559,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -617,7 +601,6 @@ describe("PromptInput", () => {
           onSubmit,
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -644,7 +627,6 @@ describe("PromptInput", () => {
           onSubmit: vi.fn(),
           onCancel,
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -663,7 +645,6 @@ describe("PromptInput", () => {
           onSubmit: vi.fn(),
           onCancel,
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -803,7 +784,6 @@ describe("PromptDropdown", () => {
           onSubmit: vi.fn(),
           onCancel: vi.fn(),
           onOpenSwitcher: vi.fn(),
-          onOpenPicker: vi.fn(),
         }),
       );
     });
@@ -858,7 +838,6 @@ async function renderPrompt(overrides?: Partial<React.ComponentProps<typeof Prom
         onSubmit,
         onCancel,
         onOpenSwitcher: vi.fn(),
-        onOpenPicker: vi.fn(),
         ...overrides,
       }),
     );
@@ -1038,7 +1017,6 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}) {
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
     onOpenSwitcher: vi.fn(),
-    onOpenPicker: vi.fn(),
     imagesSupported: true,
     onAttachError: vi.fn(),
     ...overrides,
@@ -1056,6 +1034,64 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}) {
 }
 
 describe("PromptInput image attachments (Ctrl+V)", () => {
+  it("discards an async pasted-image result when Ctrl+C clears the draft", async () => {
+    let resolveImage!: (image: PromptImage) => void;
+    const loadPastedImage = vi.fn(
+      () =>
+        new Promise<PromptImage>((resolve) => {
+          resolveImage = resolve;
+        }),
+    );
+    const ref = React.createRef<PromptInputHandle>();
+    const askRef = React.createRef<AskQuestionPickerHandle>();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      function PromptWithCtrlC(): React.JSX.Element {
+        useCtrlCExit({
+          exitWindowMs: 1_000,
+          overlayOpen: false,
+          askOpen: false,
+          promptRef: ref,
+          askRef,
+        });
+        return (
+          <PromptInput
+            ref={ref}
+            isTurnRunning={false}
+            availableCommands={[]}
+            onSubmit={vi.fn()}
+            onCancel={vi.fn()}
+            onOpenSwitcher={vi.fn()}
+            imagesSupported
+            loadPastedImage={loadPastedImage}
+          />
+        );
+      }
+      instance = render(<PromptWithCtrlC />);
+    });
+
+    await act(async () => {
+      instance.stdin.write("draft ");
+    });
+    await act(async () => {
+      instance.stdin.write("/images/photo.png");
+    });
+    expect(loadPastedImage).toHaveBeenCalledWith(
+      "/images/photo.png",
+      expect.objectContaining({ imagesSupported: true }),
+    );
+
+    await act(async () => {
+      instance.stdin.write("\u0003");
+    });
+    await act(async () => {
+      resolveImage(PNG_A);
+    });
+
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+    expect(instance.lastFrame()).toContain("/commands to see available commands");
+  });
+
   it("pastes a clipboard image as an [Image #N] chip and sends it with the stripped text", async () => {
     const images = [PNG_A, PNG_B];
     const readClipboardImage = vi.fn(async () => images.shift()!);
@@ -1293,6 +1329,7 @@ describe("PromptInput pasted image paths", () => {
 
     await type("see ");
     await type(paste(`'${shot}'`));
+    await flushAsync(35);
     expect(instance.lastFrame()).toContain("see [Image #1]");
     expect(instance.lastFrame()).not.toContain(dir);
 
@@ -1309,6 +1346,7 @@ describe("PromptInput pasted image paths", () => {
       imagesSupported: false,
     });
     await type(paste(shot));
+    await flushAsync();
     expect(props.onAttachError).toHaveBeenCalledWith("Images aren't supported by this agy version");
     expect(instance.lastFrame()).toContain("my shot.png");
     expect(instance.lastFrame()).not.toContain("[Image");

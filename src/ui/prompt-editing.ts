@@ -12,6 +12,8 @@ export interface InputState {
   selectionAnchor: number | null;
   suggestionIndex: number;
   windowStart: number;
+  dropdownDismissed: boolean;
+  suggestionNavigated: boolean;
   /** Images whose `[Image #N]` chips live in `value`. */
   images: readonly ImageAttachment[];
 }
@@ -27,6 +29,8 @@ export const EMPTY_STATE: InputState = {
   selectionAnchor: null,
   suggestionIndex: 0,
   windowStart: 0,
+  dropdownDismissed: false,
+  suggestionNavigated: false,
   images: [],
 };
 
