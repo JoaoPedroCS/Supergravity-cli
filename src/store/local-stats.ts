@@ -604,6 +604,9 @@ export function computeEffortMultiplier(
   }
 
   const ratio = targetMean / defaultMean;
+  if (!Number.isFinite(ratio) || !(ratio > 0)) {
+    return null;
+  }
   const ratioText = ratio.toFixed(1).replace(/\.0$/, "");
   const targetTurns = recentTarget.length;
 

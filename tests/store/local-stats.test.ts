@@ -500,6 +500,27 @@ describe("local-stats", () => {
         formatted: "≈1.6× vs medium · your last 20 turns",
       });
     });
+
+    it("returns null when the selected level averages 0 tokens", () => {
+      const turns: TurnStatRecord[] = [
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({ ts: 1000 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 1000 }),
+        ),
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeRecord({
+            ts: 2000 + i,
+            modelId: "gemini-4-neon",
+            effort: "high",
+            inputTokens: 0,
+            outputTokens: 0,
+            thoughtTokens: 0,
+            totalTokens: 0,
+          }),
+        ),
+      ];
+
+      expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium")).toBeNull();
+    });
   });
 });
 
