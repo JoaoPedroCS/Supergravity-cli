@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import fs from "node:fs";
@@ -2081,6 +2082,92 @@ describe("<Header /> ModelArt integration", () => {
     );
     const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
     expect(plain).toContain("Current chat");
+  });
+
+  it("keeps Supergravity title consistent across models while applying model accent to Model and Effort", () => {
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    try {
+    const extractPrefix = (frame: string, label: string): string => {
+      const idx = frame.indexOf(label);
+      expect(idx).toBeGreaterThan(-1);
+      const before = frame.slice(Math.max(0, idx - 32), idx);
+      const matches = [...before.matchAll(/\x1b\[[0-9;]*m/g)];
+      return matches.length > 0 ? matches[matches.length - 1]![0] : "";
+    };
+
+    const neonSession = {
+      ...createSessionState("s-neon", "/workspace/app"),
+      modelId: "gemini-4-neon",
+      thoughtLevel: "high",
+      availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    };
+    const argonSession = {
+      ...createSessionState("s-argon", "/workspace/app"),
+      modelId: "gemini-4-argon",
+      thoughtLevel: "high",
+      availableModels: [{ modelId: "gemini-4-argon", name: "Gemini 4 Argon" }],
+    };
+
+    for (const compact of [false, true]) {
+      const neonFrame =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
+            <Header session={neonSession} compact={compact} columns={100} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      const argonFrame =
+        render(
+          <ThemeProvider modelId="gemini-4-argon" effort="high" colorMode="truecolor">
+            <Header session={argonSession} compact={compact} columns={100} />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+
+      const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
+      const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
+      expect(neonTitlePrefix).toBe(argonTitlePrefix);
+      expect(neonTitlePrefix).not.toContain("38;2;");
+
+      const neonModelPrefix = extractPrefix(neonFrame, "Gemini 4 Neon");
+      const neonEffortPrefix = extractPrefix(neonFrame, "high");
+      const argonModelPrefix = extractPrefix(argonFrame, "Gemini 4 Argon");
+      const argonEffortPrefix = extractPrefix(argonFrame, "high");
+      expect(neonModelPrefix).toContain("38;2;");
+      expect(neonEffortPrefix).toBe(neonModelPrefix);
+      expect(argonModelPrefix).toContain("38;2;");
+      expect(argonEffortPrefix).toBe(argonModelPrefix);
+      expect(neonModelPrefix).not.toBe(argonModelPrefix);
+    }
+
+    const orchSession = {
+      ...createSessionState("s-orch", "/workspace/app"),
+      modelId: "gemini-pro-orchestrator",
+      thoughtLevel: "",
+      availableModels: [{ modelId: "gemini-pro-orchestrator", name: "Orchestrator" }],
+    };
+    const orchFrame =
+      render(
+        <ThemeProvider modelId="gemini-pro-orchestrator" colorMode="truecolor">
+          <Header session={orchSession} compact={false} columns={100} />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(extractPrefix(orchFrame, "Orchestrator")).toContain("38;2;");
+    expect(orchFrame.replace(/\x1b\[[0-9;]*m/g, "")).not.toContain("Effort:");
+
+    const noneFrame =
+      render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="none">
+          <Header session={neonSession} compact={false} columns={100} />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(noneFrame).not.toContain("38;2;");
+    expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain("Supergravity");
+    expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain(
+      "Model: Gemini 4 Neon · Effort: high",
+    );
+    } finally {
+      chalk.level = prevLevel;
+    }
   });
 });
 

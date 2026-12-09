@@ -59,9 +59,7 @@ function HeaderTitleRow({
     <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
       <Box flexShrink={1}>
         <Text wrap="truncate">
-          <Text bold color={accent}>
-            Supergravity
-          </Text>
+          <Text bold>Supergravity</Text>
           <Text dimColor> · </Text>
           <SessionLabel
             text={displayTitle.text}
@@ -114,6 +112,7 @@ export const Header = React.memo(function Header({
   columns,
   mouseEnabled,
 }: HeaderProps): React.JSX.Element {
+  const { accent } = useTheme();
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
@@ -131,7 +130,7 @@ export const Header = React.memo(function Header({
   const effortSegment = session.thoughtLevel ? (
     <>
       <Text dimColor> · Effort: </Text>
-      <Text>{session.thoughtLevel}</Text>
+      <Text color={accent}>{session.thoughtLevel}</Text>
     </>
   ) : null;
 
@@ -169,7 +168,7 @@ export const Header = React.memo(function Header({
           ) : (
             <Text wrap="truncate">
               <Text dimColor>Model: </Text>
-              <Text>{modelName}</Text>
+              <Text color={accent}>{modelName}</Text>
               {effortSegment}
               <Text dimColor> · </Text>
               <Text>{folderName}</Text>
@@ -210,7 +209,7 @@ export const Header = React.memo(function Header({
 
         <Text wrap="truncate">
           <Text dimColor>Model: </Text>
-          <Text>{modelName}</Text>
+          <Text color={accent}>{modelName}</Text>
           {effortSegment}
         </Text>
 
