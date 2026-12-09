@@ -13,7 +13,7 @@ const DEFAULT_MAX_RECENT_REPLIES = 5;
 const FENCED_CODE_BLOCK_RE = /```([^\n`]*)\r?\n([\s\S]*?)```/g;
 
 function formatPreview(text: string): string {
-  return collapseWhitespace(text);
+  return collapseWhitespace(text).slice(0, 256);
 }
 
 /**

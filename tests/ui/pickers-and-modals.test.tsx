@@ -7,11 +7,14 @@ import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import type { LocalConfig } from "../../src/store/local-config.js";
 import type { TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
+import type { TranscriptEntry } from "../../src/types/acp.js";
 import { App } from "../../src/ui/App.js";
 import { applySessionSettings } from "../../src/ui/new-session.js";
+import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { pressEsc, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
+import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -21,6 +24,12 @@ import {
   type SettingsModalProps,
   type SettingsTab,
 } from "../../src/ui/SettingsModal.js";
+import {
+  groupRuns,
+  PickerFrame,
+  resolveModelDisplayName,
+  ScrollIndicators,
+} from "../../src/ui/use-windowed-list.js";
 
 // ---- permission-modal ----
 function makePermission(overrides: Partial<PendingPermission> = {}): PendingPermission {
@@ -304,6 +313,38 @@ describe("AskQuestionPicker", () => {
     expect(onSubmit).toHaveBeenCalledWith("Purple");
   });
 
+  it("ignores SGR mouse sequences and control characters in Other input", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question: "Pick", options: ["Red"] }],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("[<0;10;5M");
+    });
+    await act(async () => {
+      instance.stdin.write("yes");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("yes");
+  });
+
   it("calls onDismiss when Esc is pressed", async () => {
     const questions: AskQuestionItem[] = [
       {
@@ -332,6 +373,95 @@ describe("AskQuestionPicker", () => {
 
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("shared picker primitives", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("bounds copy previews to 256 characters without truncating copied text", () => {
+    const entry: TranscriptEntry = {
+      id: "a1",
+      role: "assistant",
+      text: "x".repeat(50_000),
+      toolCalls: [],
+      blocks: [],
+    };
+
+    const targets = extractCopyTargets([entry]);
+
+    expect(targets[0]!.preview.length).toBeLessThanOrEqual(256);
+    expect(targets[0]!.text).toHaveLength(50_000);
+  });
+
+  it("renders and handles the shared confirmation prompt", async () => {
+    expect(
+      groupRuns(
+        [
+          { key: "a", value: 1 },
+          { key: "a", value: 2 },
+          { key: "b", value: 3 },
+          { key: "a", value: 4 },
+        ],
+        (item) => item.key,
+      ),
+    ).toEqual([
+      { key: "a", items: [{ key: "a", value: 1 }, { key: "a", value: 2 }] },
+      { key: "b", items: [{ key: "b", value: 3 }] },
+      { key: "a", items: [{ key: "a", value: 4 }] },
+    ]);
+    expect(resolveModelDisplayName("m1", [{ modelId: "m1", name: "Model One" }])).toBe(
+      "Model One",
+    );
+    expect(resolveModelDisplayName("unknown", [])).toBe("unknown");
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfirmPrompt, {
+          title: "Log out of agy?",
+          detail: "y Log out · n/Esc Cancel",
+          confirmHint: "y",
+          onConfirm,
+          onCancel,
+        }),
+      );
+    });
+
+    expect(instance.lastFrame()).toContain("Log out of agy?");
+    await act(async () => {
+      instance.stdin.write("y");
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it("renders a compact picker frame with combined scroll indicators", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          PickerFrame,
+          {
+            title: "Choose an option",
+            subtitle: "Current setting",
+            hint: "Enter Select",
+            condensed: true,
+          },
+          React.createElement(ScrollIndicators, { above: 2, below: 3 }),
+        ),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Choose an option");
+    expect(frame).toContain("Current setting");
+    expect(frame).toContain("↑ 2 more · ↓ 3 more");
   });
 });
 

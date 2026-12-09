@@ -1,12 +1,13 @@
-import React, { useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import React, { useMemo } from "react";
+import { Box, Text } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
-import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
+import { truncateText } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
+import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
 export interface PastSessionSummary {
@@ -31,8 +32,8 @@ export interface ResumePickerProps {
   onClose(): void;
 }
 
-// Border (2) + title (1) + spacer (1) + spacer (1) + note (1) + footer (1).
-const CHROME_ROWS = 7;
+// Border (2) + title (1) + spacers (2) + note/footer (2) + indicators (1).
+const CHROME_ROWS = 8;
 
 /** Dedicated `/resume` picker listing past sessions as `title · cwd`. */
 export function ResumePicker({
@@ -59,6 +60,7 @@ export function ResumePicker({
     return pastSessions
       .map((session) => ({
         session,
+        color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
         display: resolveSessionDisplayTitle({
           sessionId: session.sessionId,
           title: session.title,
@@ -71,44 +73,18 @@ export function ResumePicker({
       );
   }, [pastSessions, localMeta, needle]);
 
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [windowStart, setWindowStart] = useState(0);
   const maxVisible = Math.max(1, effectiveRows - CHROME_ROWS);
-  const clamped =
-    items.length > 0
-      ? Math.min(Math.max(selectedIndex, 0), items.length - 1)
-      : 0;
-  const start = adjustScrollWindow(
-    windowStart,
-    clamped,
-    items.length,
+  const nav = useWindowedList({
+    itemCount: items.length,
     maxVisible,
-  );
-
-  useInput((_input, key) => {
-    if (key.escape) {
-      onClose();
-      return;
-    }
-    if (items.length === 0) {
-      return;
-    }
-    if (key.upArrow || key.downArrow) {
-      const delta = key.upArrow ? -1 : 1;
-      const next = (clamped + delta + items.length) % items.length;
-      setSelectedIndex(next);
-      setWindowStart(adjustScrollWindow(start, next, items.length, maxVisible));
-      return;
-    }
-    if (key.return) {
-      const current = items[clamped];
-      if (current) {
-        onResume(current.session.sessionId, current.session.cwd);
-      }
-    }
+    initialIndex: 0,
+    onSelect: (index) => {
+      const current = items[index];
+      if (current) onResume(current.session.sessionId, current.session.cwd);
+    },
+    onCancel: onClose,
   });
-
-  const visible = items.slice(start, start + maxVisible);
+  const visible = items.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
     <Box
@@ -142,13 +118,9 @@ export function ResumePicker({
                 : "No past sessions"}
           </Text>
         ) : (
-          visible.map(({ session, display }, idx) => {
-            const isSelected = start + idx === clamped;
-            const pillPadding = resolveValidSessionColor(
-              localMeta?.[session.sessionId]?.color,
-            )
-              ? 2
-              : 0;
+          visible.map(({ session, display, color }, idx) => {
+            const isSelected = nav.windowStart + idx === nav.selectedIndex;
+            const pillPadding = color ? 2 : 0;
             // " " gap + "· " prefix take 3 columns when a cwd is shown.
             const titleBudget = Math.max(
               6,
@@ -170,9 +142,7 @@ export function ResumePicker({
                 </Text>
                 <SessionLabel
                   text={titleText}
-                  color={resolveValidSessionColor(
-                    localMeta?.[session.sessionId]?.color,
-                  )}
+                  color={color}
                   isPlaceholder={display.isPlaceholder}
                   selected={isSelected}
                 />
@@ -185,6 +155,9 @@ export function ResumePicker({
             );
           })
         )}
+        {items.length > 0 ? (
+          <ScrollIndicators above={nav.above} below={nav.below} />
+        ) : null}
       </Box>
       <Box flexShrink={0} marginTop={1} flexDirection="column">
         <Text dimColor wrap="truncate">

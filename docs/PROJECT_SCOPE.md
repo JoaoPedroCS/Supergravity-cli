@@ -203,6 +203,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/rename <name>`: a local title.
   - `/resume [text]`: the resume picker.
   - `/copy`: copies the last reply, or picks a code block or a recent reply, via `wl-copy`/`xclip`.
+    - Picker previews are limited to 256 characters; copied content remains complete.
   - `/init`: sends an explicit prompt to write or update `AGENTS.md`. It asks `y/N` first if `AGENTS.md` exists.
   - `/fork`: `session/fork`, titled `<title> (fork)`, then `session/load` to fill the transcript.
     - It needs advertised `fork`. It is blocked mid-turn, and a closed source stays closed.
@@ -236,6 +237,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Esc, or closing the session, answers `cancelled`.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.
+  - SGR mouse reports and control characters are ignored in "Other".
   - It submits only the chosen text, one line per question, and marks the call `answered`.
   - Esc shows the numbered text again and returns the session to `idle`.
 - **`/context` (`<ContextPanel />`):**

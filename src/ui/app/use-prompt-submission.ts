@@ -12,7 +12,7 @@ import type {
 } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
-import { INIT_PROMPT } from "../InitConfirm.js";
+import { INIT_PROMPT } from "../ConfirmPrompt.js";
 import type { NewSessionDefaults } from "../new-session.js";
 import type { PendingDraft, PromptInputHandle } from "../PromptInput.js";
 import {

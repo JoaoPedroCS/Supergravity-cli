@@ -1,6 +1,16 @@
 import React, { useImperativeHandle, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
+import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
+import { PickerFrame } from "./use-windowed-list.js";
+import { useTerminalSize } from "./text-layout.js";
+
+function printableOtherInput(input: string): string {
+  if (isSgrMouseSequence(input)) {
+    return "";
+  }
+  return extractPrintableInput(input).replace(/\[<\d+;\d+;\d+[Mm]/g, "");
+}
 
 export interface AskQuestionPickerHandle {
   /** Clear the typed "Other" text; returns true when there was text to clear. */
@@ -31,6 +41,7 @@ export function AskQuestionPicker({
   );
   const [otherText, setOtherTextState] = useState("");
   const otherTextRef = useRef("");
+  const { rows } = useTerminalSize();
   const setOtherText = (update: string | ((prev: string) => string)): void => {
     const next =
       typeof update === "function" ? update(otherTextRef.current) : update;
@@ -83,6 +94,7 @@ export function AskQuestionPicker({
       return;
     }
 
+    const printableInput = printableOtherInput(input);
     if (isEditingOther) {
       if (key.return) {
         if (isMultiSelect) {
@@ -121,8 +133,8 @@ export function AskQuestionPicker({
         return;
       }
 
-      if (input && !key.ctrl && !key.meta) {
-        setOtherText((prev) => prev + input);
+      if (printableInput && !key.ctrl && !key.meta) {
+        setOtherText((prev) => prev + printableInput);
       }
       return;
     }
@@ -190,22 +202,17 @@ export function AskQuestionPicker({
       return;
     }
 
-    if (cursorIndex === otherIndex && input && !key.ctrl && !key.meta) {
+    if (cursorIndex === otherIndex && printableInput && !key.ctrl && !key.meta) {
       setIsEditingOther(true);
-      setOtherText((prev) => prev + input);
+      setOtherText((prev) => prev + printableInput);
     }
   });
 
   if (!currentQuestion) {
     return (
-      <Box
-        flexDirection="column"
-        borderStyle="round"
-        borderColor="magenta"
-        paddingX={1}
-      >
+      <PickerFrame title="Question" condensed={rows <= 16}>
         <Text dimColor>No questions available. Press Esc to dismiss.</Text>
-      </Box>
+      </PickerFrame>
     );
   }
 
@@ -214,27 +221,17 @@ export function AskQuestionPicker({
     : "↑/↓ Navigate · Enter Select · Esc Dismiss";
 
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor="magenta"
-      paddingX={1}
-      paddingY={0}
+    <PickerFrame
+      title={
+        questions.length > 1
+          ? `Question ${questionIndex + 1} of ${questions.length}`
+          : "Question"
+      }
+      subtitle={currentQuestion.question}
+      hint={hint}
+      condensed={rows <= 16}
     >
-      <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Text bold color="magenta">
-          {questions.length > 1
-            ? `Question ${questionIndex + 1} of ${questions.length}`
-            : "Question"}
-        </Text>
-        <Text dimColor>{hint}</Text>
-      </Box>
-
-      <Box marginTop={1}>
-        <Text bold>{currentQuestion.question}</Text>
-      </Box>
-
-      <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" marginTop={rows <= 16 ? 0 : 1}>
         {options.map((opt, index) => {
           const isFocused = index === cursorIndex;
           const isChecked = selectedIndices.has(index);
@@ -261,6 +258,6 @@ export function AskQuestionPicker({
           </Text>
         </Box>
       </Box>
-    </Box>
+    </PickerFrame>
   );
 }

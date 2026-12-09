@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import React, { useMemo } from "react";
+import { Box, Text } from "ink";
 import type { SessionState } from "../types/acp.js";
 import {
   resolveValidSessionColor,
@@ -7,23 +7,19 @@ import {
   type SessionAccentColor,
 } from "./session-colors.js";
 import {
-  adjustScrollWindow,
-  collapseWhitespace,
-  resolvePickerChromeLayout,
-} from "./slash-menu-layout.js";
+  PickerFrame,
+  ScrollIndicators,
+  useWindowedList,
+} from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
 
 export const DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS = 8;
 
 export interface ConfigPickerProps {
-  /** Mode and color are the only kinds left here; model and thinking level open their own pickers. */
   kind: "mode" | "color";
   session: SessionState;
-  /** Currently active session accent color override (used when `kind === "color"`). */
   currentColor?: string;
-  /** Maximum option rows visible at once before scrolling (defaults to 8). */
   maxVisibleOptions?: number;
-  /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor?: (color: SessionAccentColor | "default") => void;
@@ -42,40 +38,31 @@ function getPickerMeta(
   session: SessionState,
   currentColor?: string,
 ): { title: string; currentValue: string; options: PickerOption[] } {
-  switch (kind) {
-    case "mode":
-      return {
-        title: "Select Mode",
-        currentValue: session.modeId,
-        options: session.availableModes.map((m) => ({
-          id: m.id,
-          label: m.name,
-          description: m.description,
-        })),
-      };
-    case "color":
-      return {
-        title: "Select session color",
-        currentValue: resolveValidSessionColor(currentColor) ?? "default",
-        options: [
-          {
-            id: "default",
-            label: "default",
-            description: "Reset to default",
-          },
-          ...SESSION_ACCENT_COLORS.map((color) => ({
-            id: color,
-            label: color,
-            swatchColor: color,
-          })),
-        ],
-      };
+  if (kind === "mode") {
+    return {
+      title: "Select Mode",
+      currentValue: session.modeId,
+      options: session.availableModes.map((mode) => ({
+        id: mode.id,
+        label: mode.name,
+        description: mode.description,
+      })),
+    };
   }
+  return {
+    title: "Select session color",
+    currentValue: resolveValidSessionColor(currentColor) ?? "default",
+    options: [
+      { id: "default", label: "default", description: "Reset to default" },
+      ...SESSION_ACCENT_COLORS.map((color) => ({
+        id: color,
+        label: color,
+        swatchColor: color,
+      })),
+    ],
+  };
 }
 
-/**
- * Render a keyboard-driven overlay picker for the ACP session mode or the local session color.
- */
 export function ConfigPicker({
   kind,
   session,
@@ -90,187 +77,74 @@ export function ConfigPicker({
     () => getPickerMeta(kind, session, currentColor),
     [kind, session, currentColor],
   );
-
-  const safeMaxVisibleOptions = Number.isFinite(maxVisibleOptions)
+  const fallbackVisible = Number.isFinite(maxVisibleOptions)
     ? Math.max(1, Math.floor(maxVisibleOptions))
     : DEFAULT_MAX_VISIBLE_CONFIG_OPTIONS;
-  const layout = resolvePickerChromeLayout({
-    itemCount: options.length,
-    fallbackMaxVisible: safeMaxVisibleOptions,
-    maxHeightRows,
-    hasFooter: false,
-  });
-  const effectiveMaxVisible = layout.maxVisibleItems;
-
-  const initialIndex = useMemo(() => {
-    const idx = options.findIndex((opt) => opt.id === currentValue);
-    return idx >= 0 ? idx : 0;
-  }, [options, currentValue]);
-
-  const [nav, setNav] = useState<{ selectedIndex: number; windowStart: number }>(() => ({
-    selectedIndex: initialIndex,
-    windowStart: adjustScrollWindow(0, initialIndex, options.length, effectiveMaxVisible),
-  }));
-
-  useEffect(() => {
-    setNav({
-      selectedIndex: initialIndex,
-      windowStart: adjustScrollWindow(0, initialIndex, options.length, effectiveMaxVisible),
-    });
-  }, [kind, initialIndex]);
-
-  const clampedIndex =
-    options.length > 0
-      ? ((nav.selectedIndex % options.length) + options.length) % options.length
-      : 0;
-  const effectiveWindowStart = adjustScrollWindow(
-    nav.windowStart,
-    clampedIndex,
-    options.length,
-    effectiveMaxVisible,
+  const condensed = Number.isFinite(maxHeightRows) && maxHeightRows! <= 16;
+  const budget = Number.isFinite(maxHeightRows)
+    ? Math.max(1, Math.floor(maxHeightRows!))
+    : undefined;
+  const chromeRows = condensed ? 2 : 6;
+  const maxVisible = Math.min(
+    fallbackVisible,
+    budget === undefined ? fallbackVisible : Math.max(1, budget - chromeRows),
   );
-  const visibleOptions = options.slice(
-    effectiveWindowStart,
-    effectiveWindowStart + effectiveMaxVisible,
-  );
-  const aboveCount = effectiveWindowStart;
-  const belowCount = Math.max(
+  const initialIndex = Math.max(
     0,
-    options.length - (effectiveWindowStart + visibleOptions.length),
+    options.findIndex((option) => option.id === currentValue),
   );
-
-  useInput((_input, key) => {
-    if (key.escape) {
-      onClose();
-      return;
-    }
-
-    if (options.length === 0) {
-      return;
-    }
-
-    if (key.upArrow || key.downArrow) {
-      const delta = key.upArrow ? -1 : 1;
-      setNav((prev) => {
-        const clampedPrev = ((prev.selectedIndex % options.length) + options.length) % options.length;
-        const nextIndex = (clampedPrev + delta + options.length) % options.length;
-        const currentStart = adjustScrollWindow(
-          prev.windowStart,
-          clampedPrev,
-          options.length,
-          effectiveMaxVisible,
-        );
-        return {
-          selectedIndex: nextIndex,
-          windowStart: adjustScrollWindow(
-            currentStart,
-            nextIndex,
-            options.length,
-            effectiveMaxVisible,
-          ),
-        };
-      });
-      return;
-    }
-
-    if (key.return) {
-      const chosen = options[clampedIndex];
-      if (!chosen) {
-        return;
-      }
+  const { accent } = useTheme();
+  const nav = useWindowedList({
+    itemCount: options.length,
+    maxVisible,
+    initialIndex,
+    onSelect: (index) => {
+      const chosen = options[index];
+      if (!chosen) return;
       if (kind === "color") {
         onSelectColor?.(chosen.id as SessionAccentColor | "default");
       } else {
         onSelectConfig(kind, chosen.id);
       }
-    }
+    },
+    onCancel: onClose,
   });
-
-  const { accent } = useTheme();
-  const combinedIndicatorText = [
-    aboveCount > 0 ? `↑ ${aboveCount} more` : null,
-    belowCount > 0 ? `↓ ${belowCount} more` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const visible = options.slice(nav.windowStart, nav.windowStart + maxVisible);
 
   return (
-    <Box
-      flexShrink={0}
-      flexDirection="column"
-      {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: accent }
-        : {})}
-      paddingX={1}
-      paddingY={0}
+    <PickerFrame
+      title={title}
+      hint="↑/↓ Navigate · Enter Select · Esc Close"
+      condensed={condensed}
     >
-      {layout.showTitle ? (
-        <Box flexDirection="row" justifyContent="space-between" gap={2}>
-          <Box flexShrink={0}>
-            <Text bold color={accent}>
-              {title}
-            </Text>
-          </Box>
-          <Box flexShrink={1}>
-            <Text dimColor wrap="truncate">
-              ↑/↓ Navigate · Enter Select · Esc Close
-            </Text>
-          </Box>
-        </Box>
-      ) : null}
-
       {options.length === 0 ? (
-        <Text dimColor wrap="truncate">
-          No options available.
-        </Text>
+        <Text dimColor wrap="truncate">No options available.</Text>
       ) : (
-        <Box flexDirection="column" marginTop={layout.showListSpacer ? 1 : 0}>
-          {layout.showIndicators && !layout.combineIndicators && aboveCount > 0 ? (
-            <Text dimColor wrap="truncate">{`↑ ${aboveCount} more`}</Text>
-          ) : null}
-          {visibleOptions.map((opt, index) => {
-            const actualIndex = effectiveWindowStart + index;
-            const isSelected = actualIndex === clampedIndex;
-            const isCurrent = opt.id === currentValue;
-            const label = collapseWhitespace(opt.label) || opt.id;
-            const desc = opt.description ? collapseWhitespace(opt.description) : "";
+        <Box flexDirection="column">
+          {visible.map((option, offset) => {
+            const index = nav.windowStart + offset;
+            const selected = index === nav.selectedIndex;
+            const current = option.id === currentValue;
             return (
-              <Box key={opt.id} flexDirection="row" gap={1}>
-                <Box flexShrink={0}>
-                  <Text color={isSelected ? accent : undefined} bold={isSelected}>
-                    {isSelected ? "❯" : " "} {label}
+              <Box key={option.id} flexDirection="row" gap={1}>
+                <Text color={selected ? accent : undefined} bold={selected}>
+                  {selected ? "❯" : " "} {option.label}
+                </Text>
+                {option.swatchColor ? (
+                  <Text color={option.swatchColor}>●</Text>
+                ) : null}
+                {current ? <Text color="green">(current)</Text> : null}
+                {option.description ? (
+                  <Text dimColor wrap="truncate">
+                    — {option.description}
                   </Text>
-                </Box>
-                {opt.swatchColor ? (
-                  <Box flexShrink={0}>
-                    <Text color={opt.swatchColor}>●</Text>
-                  </Box>
-                ) : null}
-                {isCurrent ? (
-                  <Box flexShrink={0}>
-                    <Text color="green">(current)</Text>
-                  </Box>
-                ) : null}
-                {desc ? (
-                  <Box flexShrink={1} overflow="hidden">
-                    <Text dimColor wrap="truncate">
-                      — {desc}
-                    </Text>
-                  </Box>
                 ) : null}
               </Box>
             );
           })}
-          {layout.showIndicators && !layout.combineIndicators && belowCount > 0 ? (
-            <Text dimColor wrap="truncate">{`↓ ${belowCount} more`}</Text>
-          ) : null}
-          {layout.showIndicators && layout.combineIndicators && combinedIndicatorText ? (
-            <Text dimColor wrap="truncate">
-              {combinedIndicatorText}
-            </Text>
-          ) : null}
+          <ScrollIndicators above={nav.above} below={nav.below} />
         </Box>
       )}
-    </Box>
+    </PickerFrame>
   );
 }

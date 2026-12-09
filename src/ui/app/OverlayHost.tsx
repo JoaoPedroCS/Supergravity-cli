@@ -35,14 +35,9 @@ const LazyEffortPicker = React.lazy(() =>
     default: EffortPicker,
   })),
 );
-const LazyInitConfirm = React.lazy(() =>
-  import("../InitConfirm.js").then(({ InitConfirm }) => ({
-    default: InitConfirm,
-  })),
-);
-const LazyLogoutConfirm = React.lazy(() =>
-  import("../LogoutConfirm.js").then(({ LogoutConfirm }) => ({
-    default: LogoutConfirm,
+const LazyConfirmPrompt = React.lazy(() =>
+  import("../ConfirmPrompt.js").then(({ ConfirmPrompt }) => ({
+    default: ConfirmPrompt,
   })),
 );
 const LazyModelPicker = React.lazy(() =>
@@ -206,24 +201,38 @@ function OverlayHostContent({
     }
     case "logout":
       return (
-        <LazyLogoutConfirm
+        <LazyConfirmPrompt
           key="logout"
+          title="Log out of agy? y/N"
+          detail="y Log out · n/Esc Cancel"
+          confirmHint="y"
           onConfirm={() => {
+            handlers.onClose();
             if (!client.logout) {
-              return Promise.reject(new Error(LOGOUT_UNSUPPORTED_MESSAGE));
+              handlers.onLogoutResult(LOGOUT_UNSUPPORTED_MESSAGE);
+              return;
             }
-            return client.logout();
+            void client
+              .logout()
+              .then(handlers.onLogoutResult)
+              .catch((error: unknown) =>
+                handlers.onLogoutResult(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              );
           }}
-          onClose={handlers.onClose}
-          onResult={handlers.onLogoutResult}
+          onCancel={handlers.onClose}
         />
       );
     case "init_confirm":
       return (
-        <LazyInitConfirm
+        <LazyConfirmPrompt
           key="init_confirm"
+          title="AGENTS.md already exists. Update it with /init? y/N"
+          detail="y Update · n/Esc Cancel"
+          confirmHint="y"
           onConfirm={handlers.onConfirmInit}
-          onClose={handlers.onClose}
+          onCancel={handlers.onClose}
         />
       );
     case "copy":

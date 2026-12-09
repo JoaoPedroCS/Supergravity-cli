@@ -12,7 +12,7 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
-import { INIT_PROMPT } from "../../src/ui/InitConfirm.js";
+import { INIT_PROMPT } from "../../src/ui/ConfirmPrompt.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
