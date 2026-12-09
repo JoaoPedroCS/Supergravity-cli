@@ -1,13 +1,16 @@
 import type { PendingPermission, PermissionContent } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
+import { cellWidth } from "./text-layout.js";
 
 /** One terminal row of the permission modal's scrollable detail area. */
-export interface DetailLine {
+export interface PermissionDetailLine {
   text: string;
   color?: string;
   bold?: boolean;
   dim?: boolean;
 }
+
+export type DetailLine = PermissionDetailLine;
 
 type DiffOp = { op: " " | "-" | "+"; line: string };
 
@@ -196,6 +199,24 @@ function contentToLines(content: PermissionContent[]): DetailLine[] {
  * Concatenating the pieces gives back the original text exactly.
  */
 export function wrapText(text: string, width: number): string[] {
+  if (width <= 0 || cellWidth(text) <= width) {
+    return [text];
+  }
+  if (/^[\x00-\x7f]*$/.test(text)) {
+    const pieces: string[] = [];
+    let start = 0;
+    while (text.length - start > width) {
+      let end = start + width;
+      const lastSpace = text.lastIndexOf(" ", end - 1);
+      if (lastSpace >= start + Math.floor(width / 2)) {
+        end = lastSpace + 1;
+      }
+      pieces.push(text.slice(start, end));
+      start = end;
+    }
+    pieces.push(text.slice(start));
+    return pieces;
+  }
   const chars = Array.from(text);
   if (width <= 0 || chars.length <= width) {
     return [text];

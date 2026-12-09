@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import type {
   StatsRange,
@@ -77,14 +77,38 @@ export function StatsTabView({
   showBorder: boolean;
   contentBudget: number | null;
 }): React.JSX.Element {
-  if (contentBudget !== null && contentBudget <= 0) {
-    return <Box />;
-  }
-
   const { accent } = useTheme();
   const heatmapWidth = Math.max(1, safeColumns - (showBorder ? 4 : 2));
   const innerCols = Math.max(20, heatmapWidth);
   const rangeLabel = RANGE_LABELS[statsRange];
+  const showDayLabels = heatmapWidth >= 32;
+  const prefixW = showDayLabels ? 4 : 0;
+  const fullGrid = useMemo(
+    () =>
+      buildHeatmapGrid(
+        summary.heatmap,
+        Math.max(1, heatmapWidth - prefixW),
+        7,
+      ),
+    [summary.heatmap, heatmapWidth, prefixW],
+  );
+  const stripPrefix =
+    contentBudget !== null && contentBudget > 5
+      ? "Activity (1y): "
+      : `1y (${rangeLabel}): `;
+  const stripCells = useMemo(
+    () =>
+      buildHeatmapGrid(
+        summary.heatmap,
+        Math.max(1, heatmapWidth - stripPrefix.length),
+        1,
+      )[0] ?? "",
+    [summary.heatmap, heatmapWidth, stripPrefix],
+  );
+
+  if (contentBudget !== null && contentBudget <= 0) {
+    return <Box />;
+  }
 
   if (statsTurns.length === 0) {
     const emptyRows: React.JSX.Element[] = [
@@ -128,13 +152,6 @@ export function StatsTabView({
 
   const fullMode = contentBudget === null || contentBudget >= 17;
   if (fullMode) {
-    const showDayLabels = heatmapWidth >= 32;
-    const prefixW = showDayLabels ? 4 : 0;
-    const gridRows = buildHeatmapGrid(
-      summary.heatmap,
-      Math.max(1, heatmapWidth - prefixW),
-      7,
-    );
     const dayLabels = ["Sun ", "    ", "Tue ", "    ", "Thu ", "    ", "Sat "];
     const maxModelRows =
       contentBudget === null ? 4 : Math.max(1, contentBudget - 15);
@@ -154,7 +171,7 @@ export function StatsTabView({
         </Box>
 
         <Box flexDirection="column" overflow="hidden">
-          {gridRows.map((rowCells, idx) => (
+          {fullGrid.map((rowCells, idx) => (
             <HeatmapLine
               key={idx}
               midColor={accent}
@@ -187,15 +204,6 @@ export function StatsTabView({
   }
 
   // Condensed Stats view for tight budgets (contentBudget < 17)
-  const stripPrefix =
-    contentBudget > 5 ? "Activity (1y): " : `1y (${rangeLabel}): `;
-  const stripCells =
-    buildHeatmapGrid(
-      summary.heatmap,
-      Math.max(1, heatmapWidth - stripPrefix.length),
-      1,
-    )[0] ?? "";
-
   if (contentBudget <= 3) {
     const topModel = summary.perModel[0];
     const compactRows: React.JSX.Element[] = [

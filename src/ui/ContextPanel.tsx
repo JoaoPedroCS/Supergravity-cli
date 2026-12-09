@@ -12,12 +12,13 @@ import {
   formatExactTokens,
   formatLastTurnLine,
   formatSessionTotalsLine,
-  severityColor,
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { contextLevelColor } from "./usage-color.js";
+import { groupRuns } from "./use-windowed-list.js";
 
 export const DEFAULT_GRID_COLS = 20;
 export const DEFAULT_GRID_ROWS = 3;
@@ -44,6 +45,14 @@ interface ContextPanelLayout {
 }
 
 export type GridCell = "used" | "threshold" | "free";
+
+export function contextPanelUsageColor(
+  percent: number,
+  colorMode: ReturnType<typeof useTheme>["colorMode"],
+): string | undefined {
+  const level = percent >= 95 ? 3 : percent >= 80 ? 1 : 0;
+  return contextLevelColor(level, colorMode);
+}
 
 const GRID_GLYPHS: Record<GridCell, string> = {
   used: "█",
@@ -190,19 +199,16 @@ function resolveContextPanelLayout(options: {
 function OccupancyGridRow({
   line,
   usedColor,
+  colorMode,
 }: {
   line: readonly GridCell[];
   usedColor: string | undefined;
+  colorMode: ReturnType<typeof useTheme>["colorMode"];
 }): React.JSX.Element {
-  const segments: Array<{ kind: GridCell; text: string }> = [];
-  for (const cell of line) {
-    const prev = segments[segments.length - 1];
-    if (prev && prev.kind === cell) {
-      prev.text += GRID_GLYPHS[cell];
-    } else {
-      segments.push({ kind: cell, text: GRID_GLYPHS[cell] });
-    }
-  }
+  const segments = groupRuns(line, (cell) => cell).map(({ key, items }) => ({
+    kind: key,
+    text: GRID_GLYPHS[key].repeat(items.length),
+  }));
 
   return (
     <Box flexDirection="row" flexShrink={0}>
@@ -213,7 +219,7 @@ function OccupancyGridRow({
             seg.kind === "used"
               ? usedColor
               : seg.kind === "threshold"
-                ? "yellow"
+                ? contextLevelColor(1, colorMode)
                 : undefined
           }
           dimColor={seg.kind === "free"}
@@ -236,7 +242,7 @@ export function ContextPanel({
   columns,
   onClose,
 }: ContextPanelProps): React.JSX.Element {
-  const safeColumns = useTerminalColumns(columns);
+  const { columns: safeColumns } = useTerminalSize(columns);
   const isWide = safeColumns >= WIDE_LAYOUT_MIN_COLUMNS;
 
   useInput((_input, key) => {
@@ -266,7 +272,7 @@ export function ContextPanel({
     maxHeightRows,
   });
 
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   let gridLines: GridCell[][] = [];
   let usedLine = "";
   let freeLine = "";
@@ -297,7 +303,7 @@ export function ContextPanel({
     usedLine = `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} tokens (${usedPct}%)`;
     freeLine = `Free: ${formatExactTokens(free)} tokens (${freePct}%)`;
     autoCompactLine = formatAutoCompactLine(autoPct, autoCompact, size);
-    autoCompactColor = severityColor(autoPct);
+    autoCompactColor = contextPanelUsageColor(autoPct, colorMode);
     usedColor = autoCompactColor ?? accent;
     compactSummaryLine = layout.showAutoCompact
       ? `Used: ${formatExactTokens(used)} / ${formatExactTokens(size)} (${usedPct}%) · Free: ${formatExactTokens(free)} (${freePct}%)`
@@ -347,14 +353,22 @@ export function ContextPanel({
           <>
             {layout.inlineGridWithUsed ? (
               <Box flexDirection="row" gap={2} overflow="hidden">
-                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} />
+                <OccupancyGridRow
+                  line={gridLines[0] ?? []}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                />
                 <Box flexShrink={1} overflow="hidden">
                   <Text wrap="truncate">{compactSummaryLine}</Text>
                 </Box>
               </Box>
             ) : (
               <>
-                <OccupancyGridRow line={gridLines[0] ?? []} usedColor={usedColor} />
+                <OccupancyGridRow
+                  line={gridLines[0] ?? []}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                />
                 <Text wrap="truncate">{compactSummaryLine}</Text>
               </>
             )}
@@ -368,7 +382,12 @@ export function ContextPanel({
           <Box flexDirection="row" gap={2} overflow="hidden">
             <Box flexDirection="column" flexShrink={0}>
               {gridLines.map((line, idx) => (
-                <OccupancyGridRow key={idx} line={line} usedColor={usedColor} />
+                <OccupancyGridRow
+                  key={idx}
+                  line={line}
+                  usedColor={usedColor}
+                  colorMode={colorMode}
+                />
               ))}
             </Box>
             <Box flexDirection="column" flexShrink={1} overflow="hidden">
@@ -382,7 +401,12 @@ export function ContextPanel({
         ) : (
           <Box flexDirection="column" overflow="hidden">
             {gridLines.map((line, idx) => (
-              <OccupancyGridRow key={idx} line={line} usedColor={usedColor} />
+              <OccupancyGridRow
+                key={idx}
+                line={line}
+                usedColor={usedColor}
+                colorMode={colorMode}
+              />
             ))}
             <Text wrap="truncate">{usedLine}</Text>
             <Text wrap="truncate">{freeLine}</Text>

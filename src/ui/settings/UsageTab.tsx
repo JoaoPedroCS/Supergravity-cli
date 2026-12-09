@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../../acp/agent-info.js";
-import type { QuotaErrorKind, QuotaViewState } from "../../acp/quota.js";
+import type { QuotaViewState } from "../../acp/quota.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -11,7 +11,9 @@ import type { SessionState } from "../../types/acp.js";
 import { useTheme, type ColorMode } from "../theme.js";
 import { usageColor } from "../usage-color.js";
 import {
+  formatBucketLabel,
   formatQuotaBar,
+  formatQuotaError,
   formatResetTime,
   formatUpdatedAgo,
 } from "../quota-format.js";
@@ -20,18 +22,6 @@ import {
   formatContextPercent,
   formatTokenCount,
 } from "../token-format.js";
-
-const QUOTA_ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
-  auth: "Sign in by running `agy` in a terminal",
-  timeout: "Timed out reading quota from agy",
-  error: "Couldn't read quota from agy",
-};
-
-function formatBucketLabel(windowName: string, fallbackName?: string): string {
-  if (windowName === "5h") return "5h";
-  if (windowName === "weekly") return "Weekly";
-  return fallbackName ?? windowName;
-}
 
 function formatBucketSummary(
   bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number],
@@ -232,7 +222,7 @@ export function UsageTabView({
       if (quotaState.error) {
         quotaNodes.push(
           <Text key="q-err" color="yellow" wrap="truncate">
-            {`Last refresh failed: ${QUOTA_ERROR_MESSAGES[quotaState.error]}`}
+            {`Last refresh failed: ${formatQuotaError(quotaState.error)}`}
           </Text>,
         );
       }
@@ -246,7 +236,7 @@ export function UsageTabView({
   } else if (quotaState.error) {
     quotaNodes.push(
       <Text key="q-err" color="yellow" wrap="truncate">
-        {QUOTA_ERROR_MESSAGES[quotaState.error]}
+        {formatQuotaError(quotaState.error)}
       </Text>,
     );
   } else {

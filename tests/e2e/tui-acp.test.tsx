@@ -693,7 +693,12 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // /effort Enter session-only vs s saves defaultEffort
     await typeAndSubmit(instance, "/effort");
-    await writeKeys(instance, ["\u001b[C", "\r"]);
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Effort — Gemini 4 Neon"),
+    );
+    await writeKeys(instance, ["\u001b[C"]);
+    await writeKeys(instance, ["\r"]);
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.thoughtLevel).toBe("high"));
     expect(cfgStore.get().defaultEffort).toBeUndefined();
 
@@ -705,6 +710,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     store.beginTurn(sessionId!, "hi");
     store.completeTurn(sessionId!, "end_turn");
     await typeAndSubmit(instance, "/model");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Select Model"),
+    );
     await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
     expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
     await writeKeys(instance, ["\r"]);
@@ -715,7 +724,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
 
     await typeAndSubmit(instance, "/effort");
-    expect(instance.lastFrame() ?? "").toContain("Effort can't be changed for");
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("Effort can't be changed for"),
+    );
     await pressEsc(instance.stdin);
   });
 

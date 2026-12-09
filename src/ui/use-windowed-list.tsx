@@ -8,6 +8,8 @@ export interface WindowedListOptions {
   itemCount: number;
   maxVisible: number;
   initialIndex: number;
+  enabled?: boolean;
+  resetKey?: unknown;
   onSelect: (index: number) => void;
   onCancel: () => void;
 }
@@ -23,6 +25,8 @@ export function useWindowedList({
   itemCount,
   maxVisible,
   initialIndex,
+  enabled = true,
+  resetKey,
   onSelect,
   onCancel,
 }: WindowedListOptions): WindowedListState {
@@ -53,9 +57,12 @@ export function useWindowedList({
       selectedIndex: next,
       windowStart: adjustScrollWindow(0, next, count, visibleCount),
     });
-  }, [initialIndex]);
+  }, [initialIndex, resetKey]);
 
   useInput((_input, key) => {
+    if (!enabled) {
+      return;
+    }
     if (key.escape) {
       onCancel();
       return;
@@ -106,6 +113,8 @@ export interface PickerFrameProps {
   subtitle?: string;
   hint?: string;
   condensed?: boolean;
+  showTitle?: boolean;
+  showSpacer?: boolean;
   children?: React.ReactNode;
 }
 
@@ -114,10 +123,12 @@ export function PickerFrame({
   subtitle,
   hint,
   condensed = false,
+  showTitle = true,
+  showSpacer = true,
   children,
 }: PickerFrameProps): React.JSX.Element {
   const { accent } = useTheme();
-  const chromeRows = [
+  const chromeRows = showTitle ? [
     <Box key="title" flexDirection="row" justifyContent="space-between" gap={2}>
       <Text bold color={accent} wrap="truncate">
         {title}
@@ -135,7 +146,7 @@ export function PickerFrame({
           </Text>,
         ]
       : []),
-  ];
+  ] : [];
   return (
     <Box
       flexShrink={0}
@@ -145,7 +156,7 @@ export function PickerFrame({
       paddingY={0}
     >
       {chromeRows.slice(0, condensed && !subtitle ? 1 : 2)}
-      <Box flexDirection="column" marginTop={condensed ? 0 : 1}>
+      <Box flexDirection="column" marginTop={showSpacer && !condensed ? 1 : 0}>
         {children}
       </Box>
     </Box>

@@ -35,13 +35,6 @@ export function formatCachedTokens(cachedRead: number, cachedWrite: number): str
     : `${formatExactTokens(cachedTotal)} cached`;
 }
 
-/** The single usage-severity rule: >= 95% red, >= 80% yellow. */
-export function severityColor(percent: number): "red" | "yellow" | undefined {
-  if (percent >= 95) return "red";
-  if (percent >= 80) return "yellow";
-  return undefined;
-}
-
 export function formatLastTurnLine(turnUsage: TurnUsage | null): string {
   if (!turnUsage) {
     return "Last turn: No completed turns yet";

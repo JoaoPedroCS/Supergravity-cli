@@ -1,11 +1,13 @@
 import { cleanup, render } from "ink-testing-library";
+import { render as inkRender } from "ink";
 import React from "react";
 import { act } from "react";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import type { LocalConfig } from "../../src/store/local-config.js";
-import type { TurnStatRecord } from "../../src/store/local-stats.js";
+import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
 import { App } from "../../src/ui/App.js";
@@ -16,6 +18,10 @@ import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
+import {
+  ContextPanel,
+  contextPanelUsageColor,
+} from "../../src/ui/ContextPanel.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
@@ -29,6 +35,7 @@ import {
   PickerFrame,
   resolveModelDisplayName,
   ScrollIndicators,
+  useWindowedList,
 } from "../../src/ui/use-windowed-list.js";
 
 // ---- permission-modal ----
@@ -118,6 +125,22 @@ describe("PermissionModal", () => {
       instance.stdin.write("\u001b[5~");
     });
     expect(instance.lastFrame() ?? "").toMatch(/▼ \d+ more lines/);
+  });
+
+  it("uses the precomputed detail lines supplied by the app", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ rawInput: { command: "unprepared command" } }),
+          detailLines: [{ text: "Prepared permission detail" }],
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("Prepared permission detail");
+    expect(instance.lastFrame() ?? "").not.toContain("unprepared command");
   });
 });
 
@@ -519,6 +542,45 @@ describe("shared picker primitives", () => {
     expect(frame).toContain("Choose an option");
     expect(frame).toContain("Current setting");
     expect(frame).toContain("↑ 2 more · ↓ 3 more");
+  });
+
+  it("does not handle navigation while a windowed list is inactive", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    function List({ enabled }: { enabled: boolean }): React.JSX.Element {
+      const state = useWindowedList({
+        itemCount: 3,
+        maxVisible: 2,
+        initialIndex: 0,
+        enabled,
+        onSelect,
+        onCancel,
+      });
+      void state;
+      return React.createElement(React.Fragment);
+    }
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(List, { enabled: false }));
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+      instance.stdin.write("\r");
+      instance.stdin.write("\u001b");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    await act(async () => {
+      instance.rerender(React.createElement(List, { enabled: true }));
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledWith(1);
   });
 });
 
@@ -969,8 +1031,7 @@ describe("ModelPicker", () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     const confirmFrame = instance.lastFrame() ?? "";
-    expect(confirmFrame).toContain("Switch Model?");
-    expect(confirmFrame).toContain("Orchestrator (Carbon)");
+    expect(confirmFrame).toContain("Switch to Orchestrator (Carbon)?");
     expect(confirmFrame.toLowerCase()).toContain("uncached");
 
     // 'n' returns to preset sub-view with Carbon still selected (not top-level list)
@@ -1567,6 +1628,96 @@ describe("<SettingsModal />", () => {
       await flushEsc();
     });
     expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads stats only after switching to the Stats tab", async () => {
+    const turns = makeStatsTurns();
+    const getTurns = vi.fn(() => turns);
+    const statsStore: LocalStatsStore = {
+      getTurns,
+      recordTurn: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+    };
+    const props = makeProps({
+      initialTab: "config",
+      statsTurns: undefined,
+      statsStore,
+    });
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    expect(getTurns).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+      instance.stdin.write("\u001b[C");
+    });
+
+    expect(instance.lastFrame() ?? "").toContain("Favorite:");
+    expect(getTurns).toHaveBeenCalled();
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("does not emit hardcoded red ContextPanel colors under NO_COLOR", async () => {
+    const previousNoColor = process.env.NO_COLOR;
+    process.env.NO_COLOR = "1";
+    try {
+      expect(contextPanelUsageColor(96, "none")).toBeUndefined();
+      expect(contextPanelUsageColor(79, "truecolor")).toBeUndefined();
+      expect(contextPanelUsageColor(80, "truecolor")).toBe("#fde047");
+      expect(contextPanelUsageColor(95, "truecolor")).toBe("#f87171");
+      const stdout = Object.assign(new PassThrough(), {
+        isTTY: true,
+        columns: 80,
+        rows: 24,
+      });
+      const stdin = Object.assign(new PassThrough(), {
+        isTTY: true,
+        setRawMode: () => stdin,
+        ref: () => stdin,
+        unref: () => stdin,
+      });
+      let rawOutput = "";
+      stdout.on("data", (chunk: Buffer) => {
+        rawOutput += chunk.toString();
+      });
+      let instance!: ReturnType<typeof inkRender>;
+      await act(async () => {
+        instance = inkRender(
+          React.createElement(ContextPanel, {
+            session: settingsSession({
+              contextUsage: { used: 384_000, size: 400_000 },
+            }),
+            launchAutoCompact: null,
+            columns: 80,
+            onClose: vi.fn(),
+          }),
+          {
+            stdout: stdout as unknown as NodeJS.WriteStream,
+            stdin: stdin as unknown as NodeJS.ReadStream,
+            debug: true,
+            exitOnCtrlC: false,
+            patchConsole: false,
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      expect(rawOutput).not.toMatch(/\u001b\[(?:31|91|38;2;239;68;68)m/);
+      await act(async () => {
+        instance.unmount();
+      });
+    } finally {
+      if (previousNoColor === undefined) {
+        delete process.env.NO_COLOR;
+      } else {
+        process.env.NO_COLOR = previousNoColor;
+      }
+    }
   });
 
   it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {

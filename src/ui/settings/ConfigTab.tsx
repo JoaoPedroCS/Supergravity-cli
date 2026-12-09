@@ -191,6 +191,7 @@ export function ConfigTabView({
   const { showTopLine, listBudget, windowCap } = listLayout;
 
   let visibleRows: readonly ConfigSettingRow[] = rows;
+  let visibleStart = 0;
   let aboveCount = 0;
   let belowCount = 0;
 
@@ -202,6 +203,7 @@ export function ConfigTabView({
     } else if (listBudget === 1) {
       const idx = Math.max(0, Math.min(selectedIndex, rows.length - 1));
       visibleRows = [rows[idx]!];
+      visibleStart = idx;
     } else {
       const clampedStart = adjustScrollWindow(
         windowStart,
@@ -210,6 +212,7 @@ export function ConfigTabView({
         windowCap,
       );
       visibleRows = rows.slice(clampedStart, clampedStart + windowCap);
+      visibleStart = clampedStart;
       aboveCount = clampedStart;
       belowCount = Math.max(0, rows.length - (clampedStart + visibleRows.length));
     }
@@ -268,8 +271,8 @@ export function ConfigTabView({
         </Text>
       ) : (
         <Box flexDirection="column" overflow="hidden">
-          {visibleRows.map((item) => {
-            const actualIndex = rows.indexOf(item);
+          {visibleRows.map((item, idx) => {
+            const actualIndex = visibleStart + idx;
             const isSelected = actualIndex === selectedIndex;
             const showNote =
               item.id === "autocompact" ||

@@ -263,6 +263,16 @@ export function App({
     [activeSession],
   );
   const pendingPermission = activeSession?.pendingPermission ?? null;
+  const permissionDetailLines = useMemo(
+    () =>
+      pendingPermission === null
+        ? []
+        : buildPermissionDetailLines(
+            pendingPermission,
+            Math.max(10, columns - 4),
+          ),
+    [pendingPermission, columns],
+  );
   const hasOverlay =
     isBlockingOverlay(overlay) ||
     pendingPermission !== null ||
@@ -380,10 +390,7 @@ export function App({
       : 0,
     ...(pendingPermission !== null && overlay === null
       ? {
-          permissionDetailLineCount: buildPermissionDetailLines(
-            pendingPermission,
-            Math.max(10, columns - 4),
-          ).length,
+          permissionDetailLineCount: permissionDetailLines.length,
         }
       : {}),
   });
@@ -621,6 +628,7 @@ export function App({
           <React.Suspense fallback={null}>
             <LazyPermissionModal
               permission={pendingPermission}
+              detailLines={permissionDetailLines}
               maxDetailRows={permissionDetailRows}
               columns={columns}
               rows={rows}

@@ -6,8 +6,8 @@ import type {
   LocalConfig,
   LocalConfigPatch,
 } from "../../store/local-config.js";
-import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { isSgrMouseSequence } from "../terminal.js";
+import { useWindowedList } from "../use-windowed-list.js";
 import {
   buildConfigRows,
   type ConfigCatalog,
@@ -24,6 +24,7 @@ function sanitizePrintableInput(raw: string): string {
 
 export interface ConfigTabCallbacks {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onClose: () => void;
 }
 
 export interface ConfigTabInputContext {
@@ -56,19 +57,19 @@ export function useConfigTab({
   contentBudget,
   catalog,
   onUpdateConfig,
+  onClose,
+  isActive = true,
 }: ConfigTabCallbacks & {
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
   catalog: ConfigCatalog;
+  isActive?: boolean;
 }): ConfigTabState {
-  const [configNav, setConfigNav] = useState<{ index: number; windowStart: number }>({
-    index: 0,
-    windowStart: 0,
-  });
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [editingAutoCompact, setEditingAutoCompact] = useState(false);
+  const [resetGeneration, setResetGeneration] = useState(0);
   const [editBuffer, setEditBuffer] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -86,12 +87,6 @@ export function useConfigTab({
     );
   }, [allConfigRows, searchQuery]);
 
-  const clampedConfigIndex =
-    filteredConfigRows.length > 0
-      ? ((configNav.index % filteredConfigRows.length) + filteredConfigRows.length) %
-        filteredConfigRows.length
-      : 0;
-
   const listLayout = resolveConfigListLayout({
     rowCount: filteredConfigRows.length,
     editingAutoCompact,
@@ -103,6 +98,7 @@ export function useConfigTab({
   const configWindowCap = listLayout.windowCap;
 
   const reset = (): void => {
+    setResetGeneration((generation) => generation + 1);
     setSearchQuery("");
     setSearchFocused(false);
     setEditingAutoCompact(false);
@@ -170,7 +166,7 @@ export function useConfigTab({
   const handleInput = (
     input: string,
     key: Key,
-    { switchTab, onClose }: ConfigTabInputContext,
+    { switchTab }: ConfigTabInputContext,
   ): void => {
     // 1. Inline Auto-compact threshold editor precedence
     if (editingAutoCompact) {
@@ -229,15 +225,6 @@ export function useConfigTab({
 
     // 2. Config tab interaction & search precedence
     if (key.escape) {
-      if (searchQuery.length > 0) {
-        setSearchQuery("");
-        setSearchFocused(false);
-        setConfigNav({ index: 0, windowStart: 0 });
-      } else if (searchFocused) {
-        setSearchFocused(false);
-      } else {
-        onClose();
-      }
       return;
     }
 
@@ -246,34 +233,16 @@ export function useConfigTab({
       return;
     }
 
-    if (key.upArrow || key.downArrow) {
-      if (filteredConfigRows.length === 0) return;
-      const delta = key.upArrow ? -1 : 1;
-      const len = filteredConfigRows.length;
-      setConfigNav((prev) => {
-        const clampedPrev = ((prev.index % len) + len) % len;
-        const nextIndex = (clampedPrev + delta + len) % len;
-        const currentStart = adjustScrollWindow(
-          prev.windowStart,
-          clampedPrev,
-          len,
-          configWindowCap,
-        );
-        return {
-          index: nextIndex,
-          windowStart: adjustScrollWindow(
-            currentStart,
-            nextIndex,
-            len,
-            configWindowCap,
-          ),
-        };
-      });
+    if ((key.upArrow || key.downArrow) && !editingAutoCompact) {
       return;
     }
 
-    if (key.return || (input === " " && searchQuery.length === 0)) {
-      const selected = filteredConfigRows[clampedConfigIndex];
+    if (key.return && !editingAutoCompact) {
+      return;
+    }
+
+    if (input === " " && searchQuery.length === 0) {
+      const selected = filteredConfigRows[windowed.selectedIndex];
       if (selected) {
         activateConfigRow(selected);
       }
@@ -283,7 +252,6 @@ export function useConfigTab({
     if (key.backspace) {
       if (searchQuery.length > 0) {
         setSearchQuery((prev) => prev.slice(0, -1));
-        setConfigNav({ index: 0, windowStart: 0 });
       } else {
         setSearchFocused(false);
       }
@@ -316,13 +284,34 @@ export function useConfigTab({
     }
     setSearchFocused(true);
     setSearchQuery((prev) => prev + clean);
-    setConfigNav({ index: 0, windowStart: 0 });
   };
+
+  const windowed = useWindowedList({
+    itemCount: filteredConfigRows.length,
+    maxVisible: configWindowCap,
+    initialIndex: 0,
+    enabled: isActive && !editingAutoCompact,
+    resetKey: `${searchQuery}:${resetGeneration}`,
+    onSelect: (index) => {
+      const row = filteredConfigRows[index];
+      if (row) activateConfigRow(row);
+    },
+    onCancel: () => {
+      if (searchQuery.length > 0) {
+        setSearchQuery("");
+        setSearchFocused(false);
+      } else if (searchFocused) {
+        setSearchFocused(false);
+      } else {
+        onClose();
+      }
+    },
+  });
 
   return {
     rows: filteredConfigRows,
-    selectedIndex: clampedConfigIndex,
-    windowStart: configNav.windowStart,
+    selectedIndex: windowed.selectedIndex,
+    windowStart: windowed.windowStart,
     searchQuery,
     searchFocused,
     editingAutoCompact,

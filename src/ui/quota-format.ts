@@ -40,13 +40,17 @@ export function formatUpdatedAgo(fetchedAt: number, now: number = Date.now()): s
   return minutes < 1 ? "updated just now" : `updated ${minutes} min ago`;
 }
 
-function bucketLabel(bucket: QuotaBucket): string {
-  if (bucket.window === "5h") return "5h";
-  if (bucket.window === "weekly") return "Weekly";
-  return bucket.name ?? bucket.window;
+export function formatBucketLabel(windowName: string, fallbackName?: string): string {
+  if (windowName === "5h") return "5h";
+  if (windowName === "weekly") return "Weekly";
+  return fallbackName ?? windowName;
 }
 
-function errorMessage(error: QuotaErrorKind): string {
+function bucketLabel(bucket: QuotaBucket): string {
+  return formatBucketLabel(bucket.window, bucket.name);
+}
+
+export function formatQuotaError(error: QuotaErrorKind): string {
   return error === "too_old" ? QUOTA_TOO_OLD_MESSAGE : ERROR_MESSAGES[error];
 }
 
@@ -67,11 +71,11 @@ export function formatQuotaReport(
       }
     }
     lines.push(formatUpdatedAgo(state.snapshot.fetchedAt, now));
-    if (state.error) lines.push(`Last refresh failed: ${errorMessage(state.error)}`);
+    if (state.error) lines.push(`Last refresh failed: ${formatQuotaError(state.error)}`);
     return lines.join("\n");
   }
   if (state.loading) return "Checking account quota...";
-  if (state.error) return errorMessage(state.error);
+  if (state.error) return formatQuotaError(state.error);
   return "Quota not loaded yet. Run /quota refresh.";
 }
 

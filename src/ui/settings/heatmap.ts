@@ -29,14 +29,11 @@ export function buildHeatmapGrid(
     }
   }
 
-  const today = new Date(now);
-  const todayNoon = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate(),
-    12,
-  );
-  const todayDow = todayNoon.getDay();
+  const dateCursor = new Date(now);
+  dateCursor.setHours(12, 0, 0, 0);
+  const todayNoon = dateCursor.getTime();
+  const todayDay = dateCursor.getDate();
+  const todayDow = dateCursor.getDay();
   const safeWeeks = Math.max(1, Math.min(53, Math.floor(maxWeeks)));
   const totalDaysBeforeToday = (safeWeeks - 1) * 7 + todayDow;
 
@@ -48,13 +45,9 @@ export function buildHeatmapGrid(
       for (let dow = 0; dow < 7; dow += 1) {
         const offset = -totalDaysBeforeToday + col * 7 + dow;
         if (offset > 0) continue;
-        const d = new Date(
-          todayNoon.getFullYear(),
-          todayNoon.getMonth(),
-          todayNoon.getDate() + offset,
-          12,
-        );
-        sum += byDate.get(formatLocalDateKey(d.getTime())) ?? 0;
+        dateCursor.setTime(todayNoon);
+        dateCursor.setDate(todayDay + offset);
+        sum += byDate.get(formatLocalDateKey(dateCursor.getTime())) ?? 0;
       }
       weekTotals.push(sum);
       if (sum > maxWeekTokens) {
@@ -75,13 +68,9 @@ export function buildHeatmapGrid(
         line += " ";
         continue;
       }
-      const d = new Date(
-        todayNoon.getFullYear(),
-        todayNoon.getMonth(),
-        todayNoon.getDate() + offset,
-        12,
-      );
-      const tokens = byDate.get(formatLocalDateKey(d.getTime())) ?? 0;
+      dateCursor.setTime(todayNoon);
+      dateCursor.setDate(todayDay + offset);
+      const tokens = byDate.get(formatLocalDateKey(dateCursor.getTime())) ?? 0;
       line += intensityGlyph(tokens, maxDayTokens);
     }
     rows.push(line);

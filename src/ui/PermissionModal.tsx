@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PendingPermission } from "../types/acp.js";
-import { buildPermissionDetailLines } from "./permission-details.js";
+import {
+  buildPermissionDetailLines,
+  type PermissionDetailLine,
+} from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
   onSelect: (optionId: string) => void;
   onCancel: () => void;
+  detailLines?: readonly PermissionDetailLine[];
   /** Rows available for the scrollable detail area (defaults to half the terminal). */
   maxDetailRows?: number;
   columns?: number;
@@ -24,6 +28,7 @@ export function PermissionModal({
   permission,
   onSelect,
   onCancel,
+  detailLines: preparedDetailLines,
   maxDetailRows,
   columns: overrideColumns,
   rows: overrideRows,
@@ -43,8 +48,10 @@ export function PermissionModal({
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
   const detailLines = useMemo(
-    () => buildPermissionDetailLines(permission, detailWidth),
-    [permission, detailWidth],
+    () =>
+      preparedDetailLines ??
+      buildPermissionDetailLines(permission, detailWidth),
+    [preparedDetailLines, permission, detailWidth],
   );
   const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
   const overflows = detailLines.length > viewportRows;

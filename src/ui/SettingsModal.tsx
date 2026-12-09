@@ -16,7 +16,7 @@ import {
 } from "../store/local-stats.js";
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
-import { useTerminalColumns } from "./text-layout.js";
+import { useTerminalSize } from "./text-layout.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
@@ -67,6 +67,39 @@ const TAB_LABELS: Record<SettingsTab, string> = {
 
 const STATS_RANGES: readonly StatsRange[] = ["all", "7d", "30d"];
 
+function StatsTabContainer({
+  statsTurns,
+  statsStore,
+  statsRange,
+  safeColumns,
+  showBorder,
+  contentBudget,
+}: {
+  statsTurns?: readonly TurnStatRecord[];
+  statsStore?: LocalStatsStore;
+  statsRange: StatsRange;
+  safeColumns: number;
+  showBorder: boolean;
+  contentBudget: number | null;
+}): React.JSX.Element {
+  const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
+  const effectiveStatsTurns = statsTurns ?? storeTurns;
+  const summary = useMemo(
+    () => summarizeStats(effectiveStatsTurns, statsRange),
+    [effectiveStatsTurns, statsRange],
+  );
+  return (
+    <StatsTabView
+      statsTurns={effectiveStatsTurns}
+      summary={summary}
+      statsRange={statsRange}
+      safeColumns={safeColumns}
+      showBorder={showBorder}
+      contentBudget={contentBudget}
+    />
+  );
+}
+
 const EMPTY_USAGE_SESSION: SessionState = {
   sessionId: "",
   cwd: "",
@@ -113,9 +146,7 @@ export function SettingsModal({
   onRefreshQuota,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
-  const safeColumns = useTerminalColumns(columns);
-  const storeTurns = useStatsTurns(statsTurns ? undefined : statsStore);
-  const effectiveStatsTurns = statsTurns ?? storeTurns;
+  const { columns: safeColumns } = useTerminalSize(columns);
 
   const layout = resolveOuterLayout(maxHeightRows);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -131,11 +162,6 @@ export function SettingsModal({
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  const summary = useMemo(
-    () => summarizeStats(effectiveStatsTurns, statsRange),
-    [effectiveStatsTurns, statsRange],
-  );
-
   const catalog = useMemo(
     () => ({
       models: session?.availableModels ?? [],
@@ -149,6 +175,8 @@ export function SettingsModal({
     contentBudget: layout.contentBudget,
     catalog,
     onUpdateConfig,
+    onClose,
+    isActive: activeTab === "config",
   });
 
   const switchTab = (delta: -1 | 1): void => {
@@ -298,9 +326,9 @@ export function SettingsModal({
               innerColumns={safeColumns - 2 - (layout.showBorder ? 2 : 0)}
             />
           ) : (
-            <StatsTabView
-              statsTurns={effectiveStatsTurns}
-              summary={summary}
+            <StatsTabContainer
+              statsTurns={statsTurns}
+              statsStore={statsStore}
               statsRange={statsRange}
               safeColumns={safeColumns}
               showBorder={layout.showBorder}
