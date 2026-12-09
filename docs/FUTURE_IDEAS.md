@@ -14,12 +14,11 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
   - Explore building our own web interface for remote control (replacing/supplementing `agy`'s current remote control UI) hosted from the user's PC and accessible from mobile devices, with a strong focus on authentication, transport security, and safe command exposure.
 - **Prompt history cycling (`ArrowUp`/`ArrowDown`):**
   - Explore cycling through previously sent prompts with `ArrowUp`/`ArrowDown` when on the top/bottom boundary (or empty prompt) inside a session, evaluating feasibility and UX without complicating multiline/soft-wrap cursor navigation or adding unnecessary weight.
-- **Fixed colors for `/usage` screen:**
-  - Use fixed, semantic colors on the `/usage` (and quota) screen instead of deriving colors from the active model's theme, since red-themed models (e.g. Neon) make normal usage bars/headers look like warnings or errors.
 - **Custom live subagent runner + plugin (Claude Code-style bottom dock):**
   - Since `agy acp` marks `invoke_subagent` as `completed` immediately on background launch and does not stream live child progress/tokens over ACP, build our own subagent tool/runner (e.g. MCP tool + model-facing skill/plugin) that executes subagents and streams live status, elapsed time, and token counts to Supergravity's bottom `SubagentStrip`.
-- **Chat tool-call & checklist color hierarchy + active spinner:**
-  - Refine colors across `ChatStream.tsx` and `TaskChecklist.tsx` so completed file edits, shell commands, reads/searches, subagent calls, and completed checklist items don't all share the same bright green clutter.
-  - Ensure the active `in_progress` checklist step shows a clear spinning/loading indicator.
-- **Declutter Agents View status & `(active)` labels:**
-  - In `SessionSwitcher.tsx`, remove redundant `[Working]` and `[Idle]` badges on rows already grouped under `Working` / `Idle` headers (keeping useful info like `3/7`, approval prompts, or errors), and replace the confusing `(active)` tag with a clearer, minimal indicator.
+- **Richer `/color` palette:**
+  - Replace the 7 ANSI accents in `src/ui/session-colors.ts` with about 12 curated truecolor accents (coral, peach, amber, lime, mint, teal, sky, indigo, lavender, pink, rose, sand) with ANSI16 fallbacks, keeping old saved values valid.
+- **Setting to hide hints:**
+  - A `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
+- **Restore the last Agents view sessions on `←`:**
+  - Remember, per workspace root, the sessions open in the Agents view (not closed with Ctrl+X), in a 0600 atomic file. On a fresh launch, `←` brings them back as rows at once, and each one is loaded with `session/load` only when it is opened, with its original model, effort and mode. Like Claude Code. Never reload a closed session, and never delete agy history.

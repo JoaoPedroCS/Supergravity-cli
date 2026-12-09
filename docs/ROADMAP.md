@@ -1,6 +1,6 @@
 # Supergravity — Roadmap
 
-**Status:** no batch is scheduled. Pick new work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md). When you pick up an idea, add it here as a batch.
+**Status:** Batch 10 (defaults, footer and color polish) is planned in [BATCH_10_PLAN.md](./BATCH_10_PLAN.md). Pick other work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md). When you pick up an idea, add it here as a batch.
 
 ## Shipped
 Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
