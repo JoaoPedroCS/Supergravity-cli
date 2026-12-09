@@ -444,7 +444,7 @@ export function App({
       },
       showStatusNotice,
       ...(writeClipboardText ? { writeClipboardText } : {}),
-      newSessionDefaults: newSessionDefaults,
+      newSessionDefaults,
       sendInitPrompt,
     }),
     [

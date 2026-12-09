@@ -2,10 +2,6 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import React from "react";
-import {
-  createSessionWithDefaults,
-  newSessionDefaultsFromConfig,
-} from "./ui/new-session.js";
 import { render, type Instance, type RenderOptions } from "ink";
 import { AcpClient, checkAgyAvailability } from "./acp/client.js";
 import { formatStartupError } from "./acp/startup-errors.js";
@@ -35,6 +31,10 @@ import {
 } from "./store/local-stats.js";
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import { App, type AcpClientLike } from "./ui/App.js";
+import {
+  createSessionWithDefaults,
+  newSessionDefaultsFromConfig,
+} from "./ui/new-session.js";
 import {
   DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,

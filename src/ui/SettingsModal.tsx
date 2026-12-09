@@ -266,7 +266,7 @@ export function SettingsModal({
                 {idx > 0 ? <Text dimColor> | </Text> : null}
                 <Text
                   bold={isActive}
-                                    underline={isActive}
+                  underline={isActive}
                   dimColor={!isActive}
                 >
                   {TAB_LABELS[tab]}

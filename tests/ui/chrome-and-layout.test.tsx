@@ -965,7 +965,8 @@ const UNPINNED: LocalConfig = {
   stickyHeader: false,
   headerSize: "full",
   fileIcons: "unicode",
-  chatDetail: "detailed", defaultMode: "auto",
+  chatDetail: "detailed",
+  defaultMode: "auto",
 };
 const localConfigStore: LocalConfigStore = {
   get: () => UNPINNED,

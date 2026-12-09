@@ -58,7 +58,8 @@ const cfg = (quotaEnabled: boolean): LocalConfig => ({
   stickyHeader: true,
   headerSize: "full",
   fileIcons: "unicode",
-  chatDetail: "detailed", defaultMode: "auto",
+  chatDetail: "detailed",
+  defaultMode: "auto",
 });
 
 /** A config store whose only meaningful operations are get and setQuotaEnabled. */

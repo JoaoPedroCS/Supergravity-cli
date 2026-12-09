@@ -1218,7 +1218,8 @@ function makeStatsTurns(): TurnStatRecord[] {
 function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalProps {
   const defaultConfig: LocalConfig = {
     fileIcons: "unicode",
-    chatDetail: "detailed", defaultMode: "auto",
+    chatDetail: "detailed",
+    defaultMode: "auto",
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
@@ -1316,7 +1317,8 @@ describe("<SettingsModal />", () => {
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed", defaultMode: "auto",
+        chatDetail: "detailed",
+        defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1432,7 +1434,8 @@ describe("<SettingsModal />", () => {
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed", defaultMode: "auto",
+        chatDetail: "detailed",
+        defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1486,7 +1489,8 @@ describe("<SettingsModal />", () => {
             stickyHeader: false,
             headerSize: "full",
             fileIcons: "unicode",
-            chatDetail: "detailed", defaultMode: "auto",
+            chatDetail: "detailed",
+            defaultMode: "auto",
           },
         }),
       );
@@ -1501,7 +1505,8 @@ describe("<SettingsModal />", () => {
       onChangeHeaderSize,
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed", defaultMode: "auto",
+        chatDetail: "detailed",
+        defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1552,7 +1557,8 @@ describe("<SettingsModal />", () => {
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed", defaultMode: "auto",
+        chatDetail: "detailed",
+        defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1661,7 +1667,8 @@ describe("<SettingsModal />", () => {
       initialTab: "usage",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed", defaultMode: "auto",
+        chatDetail: "detailed",
+        defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
