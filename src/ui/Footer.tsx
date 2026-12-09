@@ -101,6 +101,8 @@ export interface FooterPlanInput {
   modeText: string;
   canCycle: boolean;
   hintText: string;
+  /** True when `hintText` is a transient notice, which is never dropped. */
+  hintIsNotice: boolean;
   remoteText: string | null;
   usageText: string | null;
   ctxText: string;
@@ -108,6 +110,10 @@ export interface FooterPlanInput {
 
 export interface FooterPlan {
   modeText: string;
+  /** False when the mode is hidden so a notice can show. */
+  showMode: boolean;
+  /** The hint, truncated when a notice is cut. */
+  hintText: string;
   showCycle: boolean;
   showHint: boolean;
   showRemote: boolean;
@@ -126,12 +132,15 @@ function truncateCells(text: string, cells: number): string {
 
 /**
  * Decide which footer segments fit on one row. Drop order: cycle hint,
- * remote, usage, hint. Mode and Ctx always stay; the mode is cut last.
+ * remote, usage. Default hints then drop before the mode is cut; a notice
+ * is never dropped and instead replaces the mode. Ctx always stays.
  */
 export function planFooter(input: FooterPlanInput): FooterPlan {
-  const { columns, modeText, hintText, remoteText, usageText, ctxText } = input;
+  const { columns, modeText, hintText, hintIsNotice, remoteText, usageText, ctxText } = input;
   const plan: FooterPlan = {
     modeText,
+    showMode: true,
+    hintText,
     showCycle: input.canCycle,
     showHint: true,
     showRemote: remoteText !== null,
@@ -139,9 +148,11 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
   };
   const fits = (): boolean => {
     const left =
-      stringWidth(plan.modeText) +
+      (plan.showMode ? stringWidth(plan.modeText) : 0) +
       (plan.showCycle ? stringWidth(CYCLE_TEXT) : 0) +
-      (plan.showHint ? stringWidth(SEP + hintText) : 0);
+      (plan.showHint
+        ? stringWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
+        : 0);
     const right = [
       plan.showRemote ? remoteText : null,
       plan.showUsage ? usageText : null,
@@ -155,14 +166,21 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     () => (plan.showCycle = false),
     () => (plan.showRemote = false),
     () => (plan.showUsage = false),
-    () => (plan.showHint = false),
+    () => {
+      if (!hintIsNotice) plan.showHint = false;
+    },
   ];
   for (const drop of drops) {
     if (fits()) return plan;
     drop();
   }
-  if (!fits()) {
-    plan.modeText = truncateCells(modeText, columns - 4 - stringWidth(ctxText));
+  if (fits()) return plan;
+  const cells = columns - 4 - stringWidth(ctxText);
+  if (hintIsNotice) {
+    plan.showMode = false;
+    if (!fits()) plan.hintText = truncateCells(hintText, cells);
+  } else {
+    plan.modeText = truncateCells(modeText, cells);
   }
   return plan;
 }
@@ -211,6 +229,7 @@ export function Footer({
     modeText: `${display.prefix} ${display.label}`,
     canCycle: availableModes.length > 1,
     hintText,
+    hintIsNotice: notice !== null,
     remoteText: remoteActive ? REMOTE_TEXT : null,
     usageText: quota?.text ?? null,
     ctxText,
@@ -225,11 +244,15 @@ export function Footer({
       paddingX={1}
     >
       <Text wrap="truncate">
-        <Text color={display.color} dimColor={display.dim} bold={!display.dim}>
-          {plan.modeText}
-        </Text>
+        {plan.showMode ? (
+          <Text color={display.color} dimColor={display.dim} bold={!display.dim}>
+            {plan.modeText}
+          </Text>
+        ) : null}
         {plan.showCycle ? <Text dimColor>{CYCLE_TEXT}</Text> : null}
-        {plan.showHint ? <Text dimColor>{`${SEP}${hintText}`}</Text> : null}
+        {plan.showHint ? (
+          <Text dimColor>{`${plan.showMode ? SEP : ""}${plan.hintText}`}</Text>
+        ) : null}
       </Text>
       <Text wrap="truncate">
         {plan.showRemote ? (

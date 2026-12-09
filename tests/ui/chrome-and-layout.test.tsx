@@ -473,7 +473,7 @@ describe("fixed chrome layout (#31c)", () => {
   });
 });
 
-describe("StatusLine rotating hint (#43)", () => {
+describe("Footer rotating hint (#43)", () => {
   afterEach(async () => {
     vi.useRealTimers();
     await act(async () => {
@@ -1562,8 +1562,8 @@ describe("Footer narrow width", () => {
     try {
       const inst = render(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={{ used: 42_000, size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("1M")}
         />,
@@ -1589,8 +1589,8 @@ describe("Footer narrow width", () => {
     act(() => {
       custom = render(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={{ used: 300_000, size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("600K")}
         />,
@@ -1604,8 +1604,8 @@ describe("Footer narrow width", () => {
     act(() => {
       pct = render(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
           launchAutoCompact={parseAutoCompactOverride("80%")}
         />,
@@ -1619,8 +1619,8 @@ describe("Footer narrow width", () => {
     act(() => {
       noWindow = render(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={{ used: 42_000, size: 0 }}
           launchAutoCompact={null}
         />,
@@ -1646,8 +1646,8 @@ describe("Footer narrow width", () => {
     act(() => {
       running = render(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={null}
           launchAutoCompact={null}
           isTurnRunning={true}
@@ -1659,8 +1659,8 @@ describe("Footer narrow width", () => {
     act(() => {
       running.rerender(
         <Footer
-        modeId="default"
-        availableModes={[]}
+          modeId="default"
+          availableModes={[]}
           contextUsage={null}
           launchAutoCompact={null}
           isTurnRunning={true}
@@ -1678,6 +1678,7 @@ describe("planFooter", () => {
     modeText: "▸▸ accept-edits",
     canCycle: true,
     hintText: "? for shortcuts",
+    hintIsNotice: false,
     remoteText: null,
     usageText: "Gem 42%",
     ctxText: "Ctx: 12k / 400K",
@@ -1686,6 +1687,8 @@ describe("planFooter", () => {
   it("drops the cycle hint, then usage, then the hint as the width shrinks, keeping mode and Ctx", () => {
     expect(planFooter({ ...base, columns: 120 })).toEqual({
       modeText: "▸▸ accept-edits",
+      showMode: true,
+      hintText: "? for shortcuts",
       showCycle: true,
       showHint: true,
       showRemote: false,
@@ -1703,11 +1706,25 @@ describe("planFooter", () => {
     });
     expect(planFooter({ ...base, columns: 30 })).toEqual({
       modeText: "▸▸ accept-…",
+      showMode: true,
+      hintText: "? for shortcuts",
       showCycle: false,
       showHint: false,
       showRemote: false,
       showUsage: false,
     });
+  });
+
+  it("never drops a notice: it replaces the mode, truncated only if needed", () => {
+    const notice = "Press Ctrl+C again to exit";
+    const plan = planFooter({ ...base, hintText: notice, hintIsNotice: true, columns: 50 });
+    expect(plan).toMatchObject({ showMode: false, showHint: true, hintText: notice });
+    expect(plan.showUsage).toBe(false);
+    const tight = planFooter({ ...base, hintText: notice, hintIsNotice: true, columns: 30 });
+    expect(tight.showMode).toBe(false);
+    expect(tight.showHint).toBe(true);
+    expect(tight.hintText.endsWith("…")).toBe(true);
+    expect(stringWidth(tight.hintText)).toBeLessThanOrEqual(30 - 4 - stringWidth(base.ctxText));
   });
 
   it("drops remote before usage", () => {
@@ -1724,7 +1741,7 @@ describe("Footer in the real App at 30 columns", () => {
     });
   });
 
-  it("stays one row with the mode prefix and Ctx after a Ctrl+C notice", async () => {
+  it("stays one row with the notice and Ctx after a Ctrl+C", async () => {
     const { server, store, client } = createConnectedClient();
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
@@ -1742,7 +1759,7 @@ describe("Footer in the real App at 30 columns", () => {
     const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
     const last = lines.at(-1) ?? "";
     expect(last).toContain("Ctx:");
-    expect(last.trimStart().startsWith("▸")).toBe(true);
+    expect(last).toContain("Press Ctrl+C");
     expect(stringWidth(last)).toBeLessThanOrEqual(30);
     expect(lines.at(-2)).toMatch(/^╰/);
     await tty.unmount();
@@ -1750,7 +1767,6 @@ describe("Footer in the real App at 30 columns", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 });
-
 
 describe("model-art.generated", () => {
   const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");

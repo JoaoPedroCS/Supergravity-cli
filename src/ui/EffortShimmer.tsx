@@ -1,21 +1,4 @@
-import React from "react";
-import { Text } from "ink";
-import {
-  sharedAnimationClock,
-  useAnimationTick,
-  type AnimationClock,
-} from "./animation-clock.js";
-
 export type ShimmerStrength = "none" | "high" | "xhigh";
-
-export interface ShimmerTextProps {
-  text: string;
-  strength: ShimmerStrength;
-  palette: readonly string[];
-  fallbackColor?: string;
-  bold?: boolean;
-  clock?: AnimationClock;
-}
 
 /**
  * Map an effort level string to its shimmer intensity.
@@ -73,42 +56,4 @@ export function shimmerColorAt(
 
   // xhigh: faster wave across the full palette contrast range
   return palette[pingPongIndex(tick * 2 + position, palette.length)];
-}
-
-/**
- * Render `text` with a per-character animated shimmer when `strength` is active and colors/clock are enabled.
- */
-export function ShimmerText({
-  text,
-  strength,
-  palette,
-  fallbackColor,
-  bold,
-  clock = sharedAnimationClock,
-}: ShimmerTextProps): React.JSX.Element {
-  const active = strength !== "none" && palette.length > 1;
-  const tick = useAnimationTick(active, clock);
-
-  if (!active || !clock.isEnabled()) {
-    return (
-      <Text color={fallbackColor} bold={bold}>
-        {text}
-      </Text>
-    );
-  }
-
-  const chars = Array.from(text);
-  return (
-    <Text>
-      {chars.map((ch, idx) => (
-        <Text
-          key={idx}
-          color={shimmerColorAt(palette, tick, idx, strength) ?? fallbackColor}
-          bold={bold}
-        >
-          {ch}
-        </Text>
-      ))}
-    </Text>
-  );
 }

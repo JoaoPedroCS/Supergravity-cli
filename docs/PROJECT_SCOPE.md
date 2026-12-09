@@ -100,7 +100,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Layout
 - **Sizing:**
-  - The root is terminal columns × rows. The prompt box and status line never shrink; only the chat viewport does.
+  - The root is terminal columns × rows. The prompt box and footer never shrink; only the chat viewport does.
   - Resize is debounced 50 ms, then the screen is cleared and redrawn.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript.
@@ -133,15 +133,12 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - An explicit `/color` wins on prompt borders and session pills.
 - **Animation:** one shared, auto-stopping `AnimationClock` drives every animation. Animations are static under `NO_COLOR` and without a TTY.
 
-### Status line and mode bar
-- **Left:** a transient notice, or `Esc to interrupt` while a turn is running.
-- **Right:** `⇄ remote` while remote control is active, `Ctx: <used> / <window>` in compact token units (or `Ctx: —` when null), and `? for shortcuts`.
-  - Narrow terminals shorten `? for shortcuts` to `?`, then drop `⇄ remote` before the quota.
+### Footer
 - **`Ctx:` measures against `min(model window, auto-compact window)`:**
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
-  - The status line, `/context`, `/usage` and `/compact` feedback all share this calculation, and severity colors still trigger at ≥80% / ≥95% of the auto-compact window.
-- **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. Segments drop in order cycle hint, remote, usage, hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. Effort is not in the footer.
+  - The footer, `/context`, `/usage` and `/compact` feedback all share this calculation, and severity colors still trigger at ≥80% / ≥95% of the auto-compact window.
+- **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. The footer is always 1 row, so the bottom chrome is 4 rows (prompt 3 + footer 1). Segments drop in order cycle hint, remote, usage, then the default hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. A transient notice is never dropped: if it does not fit with the mode, the mode is hidden and the notice is truncated with `…` next to Ctx. Effort is not in the footer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
   - It is hidden while an overlay is open, so bottom chrome is 5 rows, or 4 with an overlay.
 
@@ -152,10 +149,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/quota off` or the Config tab turns it off. `/quota on` probes at once.
 - **Display:** always `% used` (100 − remaining), for the Gemini pool and the third-party (Claude) pool.
   - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a `% used` summary.
-  - The status line shows only the active model's pool, as `<Pool> <N>%` (`(wk)` for weekly), with no glyph.
+  - The footer shows only the active model's pool, as `<Pool> <N>%` (`(wk)` for weekly), with no glyph.
     - Yellow at 80% or more, red at 95% or more, dim when older than 10 min.
   - Unused buckets show `0% used (not started)`. Invalid fractions are rejected.
-- **agy older than 1.5.22:** classified `too_old`. Usage says to run `agy update`, polling stops, and the status line shows nothing.
+- **agy older than 1.5.22:** classified `too_old`. Usage says to run `agy update`, polling stops, and the footer shows nothing.
 
 ### Input
 - **Editing:**

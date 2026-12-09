@@ -41,7 +41,7 @@ export interface LayoutBudgetInput {
   rows: number;
   columns?: number;
   hasMessages: boolean;
-  /** Any overlay, permission modal or ask-question picker is replacing the ModeBar. */
+  /** Any overlay, permission modal or ask-question picker is open. */
   hasOverlay: boolean;
   /** The session header carries an error line. */
   hasError: boolean;
