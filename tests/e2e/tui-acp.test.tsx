@@ -228,6 +228,18 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
   });
 
+  it("shows effort once while the header is still fixed with sticky header off", async () => {
+    const localConfigStore = savedConfig((c) => c.setStickyHeader(false));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    await flushMicrotasks();
+    const effort = store.getSession(sessionId!)?.thoughtLevel;
+    expect(effort).toBeTruthy();
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Effort:");
+    expect(frame.split(effort!).length - 1).toBe(1);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("a default model agy no longer offers warns once", async () => {
     const localConfigStore = savedConfig((c) => c.setDefaultModel("gone-model"));
     const { server, instance } = await mountRealApp({}, { localConfigStore });

@@ -654,7 +654,7 @@ export function App({
     activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
   );
   const effortBorderLabel =
-    !localConfig.stickyHeader && activeSession?.thoughtLevel
+    headerScrollsWithChat && activeSession?.thoughtLevel
       ? {
           text: activeSession.thoughtLevel,
           ...(() => {
