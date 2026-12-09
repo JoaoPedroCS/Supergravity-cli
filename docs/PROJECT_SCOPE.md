@@ -135,7 +135,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Status line and mode bar
 - **Left:** a transient notice, or `Esc to interrupt` while a turn is running.
-- **Right:** `⇄ remote` while remote control is active, the quota ring, `Ctx: <used> / <window>` in compact token units (or `Ctx: —` when null), and `? for shortcuts`.
+- **Right:** `⇄ remote` while remote control is active, `Ctx: <used> / <window>` in compact token units (or `Ctx: —` when null), and `? for shortcuts`.
   - Narrow terminals shorten `? for shortcuts` to `?`, then drop `⇄ remote` before the quota.
 - **`Ctx:` measures against `min(model window, auto-compact window)`:**
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
@@ -151,8 +151,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Polled every 5 min in the background, with a 1-min floor after a turn.
   - `/quota off` or the Config tab turns it off. `/quota on` probes at once.
 - **Display:** always `% used` (100 − remaining), for the Gemini pool and the third-party (Claude) pool.
-  - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a ring summary.
-  - The status line shows only the active model's pool, as a ring (`○ ◔ ◑ ◕ ●`) plus `% used`.
+  - The Usage tab shows a `█░` bar per bucket (10–40 cells) plus `% used · resets in …`. Compact layouts show a `% used` summary.
+  - The status line shows only the active model's pool, as `<Pool> <N>%` (`(wk)` for weekly), with no glyph.
     - Yellow at 80% or more, red at 95% or more, dim when older than 10 min.
   - Unused buckets show `0% used (not started)`. Invalid fractions are rejected.
 - **agy older than 1.5.22:** classified `too_old`. Usage says to run `agy update`, polling stops, and the status line shows nothing.
@@ -269,7 +269,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (falling back to the default new-session preview when `+ New session` is focused or no sessions are open).
   - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
   - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
-  - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · <ring> Session X% · <ring> Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
+  - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · Session X% · Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**

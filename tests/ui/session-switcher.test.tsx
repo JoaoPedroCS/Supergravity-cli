@@ -1338,7 +1338,7 @@ describe("SessionSwitcher", () => {
     it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats 5h Session and weekly Weekly buckets", () => {
       const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
       expect(line).toEqual({
-        text: "Gemini · ◔ Session 20% · ◑ Weekly 50%",
+        text: "Gemini · Session 20% · Weekly 50%",
         dim: false,
       });
     });
@@ -1399,7 +1399,7 @@ describe("SessionSwitcher", () => {
       expect(draftBorderTopIdx).toBeGreaterThan(AGENTS_HEADER_ROWS);
 
       const lineAboveDraft = lines[draftBorderTopIdx - 1] ?? "";
-      expect(lineAboveDraft).toContain("Gemini · ◔ Session 20% · ◑ Weekly 50%");
+      expect(lineAboveDraft).toContain("Gemini · Session 20% · Weekly 50%");
 
       // Not inside the top header box
       const headerText = lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n");

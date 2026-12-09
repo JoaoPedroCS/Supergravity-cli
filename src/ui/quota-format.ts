@@ -106,15 +106,6 @@ export function formatQuotaBar(
   return { filled: "█".repeat(filled), empty: "░".repeat(cells - filled) };
 }
 
-export function formatQuotaRing(usedPercent: number): "○" | "◔" | "◑" | "◕" | "●" {
-  const pct = Math.min(100, Math.max(0, usedPercent));
-  if (pct <= 0) return "○";
-  if (pct <= 37) return "◔";
-  if (pct <= 62) return "◑";
-  if (pct <= 94) return "◕";
-  return "●";
-}
-
 export function formatStatusLineQuota(
   state: QuotaViewState | null | undefined,
   options: { modelId?: string; now?: number } = {},
@@ -147,7 +138,7 @@ export function formatStatusLineQuota(
   if (!picked || !group) return null;
   const pct = picked.bucket.usedPercent;
   const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
-    text: `${formatQuotaRing(pct)} ${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
+    text: `${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
   const color = severityColor(pct);
@@ -171,7 +162,7 @@ export function formatQuotaSummaryLine(
     const pct = picked.bucket.usedPercent;
     worst = Math.max(worst, pct);
     parts.push(
-      `${formatQuotaRing(pct)} ${shortGroupName(group.name)} ${pct}% used${picked.weekly ? " (wk)" : ""}`,
+      `${shortGroupName(group.name)} ${pct}% used${picked.weekly ? " (wk)" : ""}`,
     );
   }
   if (parts.length === 0) return null;
@@ -207,11 +198,11 @@ export function formatAgentsGeminiQuotaLine(
   const percents: number[] = [];
   if (sessionBucket) {
     percents.push(sessionBucket.usedPercent);
-    parts.push(`${formatQuotaRing(sessionBucket.usedPercent)} Session ${sessionBucket.usedPercent}%`);
+    parts.push(`Session ${sessionBucket.usedPercent}%`);
   }
   if (weeklyBucket) {
     percents.push(weeklyBucket.usedPercent);
-    parts.push(`${formatQuotaRing(weeklyBucket.usedPercent)} Weekly ${weeklyBucket.usedPercent}%`);
+    parts.push(`Weekly ${weeklyBucket.usedPercent}%`);
   }
   if (parts.length === 0) return null;
 

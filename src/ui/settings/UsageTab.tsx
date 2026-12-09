@@ -11,7 +11,6 @@ import type { SessionState } from "../../types/acp.js";
 import { useTheme } from "../theme.js";
 import {
   formatQuotaBar,
-  formatQuotaRing,
   formatResetTime,
   formatUpdatedAgo,
 } from "../quota-format.js";
@@ -40,7 +39,7 @@ function formatBucketSummary(
 ): string {
   const label = formatBucketLabel(bucket.window, bucket.name);
   const sep = withColon ? ": " : " ";
-  return `${formatQuotaRing(bucket.usedPercent)} ${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
+  return `${label}${sep}${bucket.usedPercent}% used (${formatResetTime(bucket.resetTime)})`;
 }
 
 const BAR_LABEL_WIDTH = 6;

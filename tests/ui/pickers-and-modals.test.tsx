@@ -1631,6 +1631,7 @@ describe("<SettingsModal />", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Gemini Models");
+    expect(frame).not.toMatch(/[○◔◑◕●]/);
     expect(frame).toMatch(/█+░+\s+12% used/);
     expect(frame).toMatch(/█+░+\s+35% used · not started/);
     expect(frame).toContain("12% used");

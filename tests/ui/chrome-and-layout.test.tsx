@@ -50,7 +50,6 @@ import {
   formatQuotaReport,
   formatResetTime,
   formatQuotaBar,
-  formatQuotaRing,
   formatStatusLineQuota,
   formatQuotaSummaryLine,
   formatAgentsGeminiQuotaLine,
@@ -1308,7 +1307,7 @@ describe("formatQuotaSummaryLine", () => {
     ];
     const line = formatQuotaSummaryLine(state, NOW);
     expect(line).toEqual({
-      text: "◑ Gem 42% used · ◕ Claude 85% used",
+      text: "Gem 42% used · Claude 85% used",
       color: "yellow",
       dim: false,
     });
@@ -1323,7 +1322,7 @@ describe("formatQuotaSummaryLine", () => {
       },
     ];
     const line = formatQuotaSummaryLine(state, NOW);
-    expect(line?.text).toBe("● Gem 96% used (wk)");
+    expect(line?.text).toBe("Gem 96% used (wk)");
     expect(line?.color).toBe("red");
     expect(line?.dim).toBe(true);
   });
@@ -1336,7 +1335,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
     ];
     expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
-      text: "Gemini · ◕ Session 82%",
+      text: "Gemini · Session 82%",
       color: "yellow",
       dim: false,
     });
@@ -1350,7 +1349,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       },
     ];
     expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
-      text: "Gemini · ◔ Session 12% · ● Weekly 96%",
+      text: "Gemini · Session 12% · Weekly 96%",
       color: "red",
       dim: true,
     });
@@ -1421,7 +1420,7 @@ describe("quota-format", () => {
         now: NOW,
       }),
     ).toEqual({
-      text: "◔ Gem 2%",
+      text: "Gem 2%",
       dim: false,
     });
     expect(
@@ -1429,23 +1428,23 @@ describe("quota-format", () => {
         modelId: "gemini-pro-orchestrator-neon",
         now: NOW,
       })?.text,
-    ).toBe("◔ Gem 2%");
+    ).toBe("Gem 2%");
     expect(
       formatStatusLineQuota(makeState(), {
         modelId: "claude-opus-5-5-medium",
         now: NOW,
       }),
-    ).toEqual({ text: "○ Claude 0%", dim: false });
+    ).toEqual({ text: "Claude 0%", dim: false });
   });
 
   it("formatStatusLineQuota falls back to the highest-used pool", () => {
-    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("◔ Gem 2%");
+    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("Gem 2%");
     expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
-      "◔ Gem 2%",
+      "Gem 2%",
     );
     const s = makeState();
     s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
-    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("◑ Claude 50%");
+    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("Claude 50%");
     expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
   });
 
@@ -1453,7 +1452,7 @@ describe("quota-format", () => {
     const weekly = makeState();
     weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
     expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
-      text: "◕ Gem 85% (wk)",
+      text: "Gem 85% (wk)",
       color: "yellow",
       dim: false,
     });
@@ -1463,7 +1462,7 @@ describe("quota-format", () => {
       now: NOW,
     });
     expect(red?.color).toBe("red");
-    expect(red?.text).toBe("● Claude 95%");
+    expect(red?.text).toBe("Claude 95%");
     expect(
       formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), {
         now: NOW,
