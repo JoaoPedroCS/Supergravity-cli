@@ -110,6 +110,8 @@ export interface AppProps {
   appVersion?: string;
   /** Detected agy CLI version string displayed in the Settings Status tab. */
   agyVersion?: string;
+  /** Shown as the error banner at launch (e.g. a saved default that agy no longer offers). */
+  startupWarning?: string;
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -163,6 +165,7 @@ export function App({
   statsStore,
   appVersion,
   agyVersion,
+  startupWarning,
 }: AppProps): React.JSX.Element {
   const subscribeActive = useCallback(
     (listener: () => void) => store.subscribeActive(listener),
@@ -227,7 +230,7 @@ export function App({
     },
     [],
   );
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState<string | null>(startupWarning ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);

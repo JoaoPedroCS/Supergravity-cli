@@ -313,7 +313,7 @@ export async function main(
 
   try {
     await client.start();
-    const { sessionId } = await createSessionWithDefaults(
+    const { sessionId, warnings } = await createSessionWithDefaults(
       client,
       store,
       workspaceRoot,
@@ -335,6 +335,7 @@ export async function main(
         launchAutoCompact,
         statsStore,
         appVersion,
+        ...(warnings[0] ? { startupWarning: warnings[0] } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 

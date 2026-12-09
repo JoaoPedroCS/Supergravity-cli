@@ -250,6 +250,21 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(proc.getStdout()).toContain(ENABLE_AUTOWRAP);
   });
 
+  it("warns at startup when the saved default model is no longer offered", async () => {
+    const { stateHome, recordFile, env } = makeEnv();
+    fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateHome, "supergravity", "config.json"),
+      JSON.stringify({ defaultModel: "gone-model" }),
+    );
+    const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+    await vi.waitFor(() => expect(proc.getStdout()).toContain("isn't available"), {
+      timeout: 5000,
+    });
+    proc.child.kill("SIGTERM");
+    await proc.exited;
+  });
+
   it(
     "supports --no-mouse and escalates SIGTERM to SIGKILL on a hung agy child during shutdown",
     { timeout: 10_000 },
