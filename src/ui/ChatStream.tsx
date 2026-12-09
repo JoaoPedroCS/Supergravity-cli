@@ -4,7 +4,7 @@ import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
 import {
-  extractVisibleLinesFromViewport,
+  extractVisibleRowsFromViewport,
   getSelectionOverlaySlices,
   useChatMouseSelection,
 } from "./chat-selection.js";
@@ -157,7 +157,7 @@ export const ChatStream = memo(function ChatStream({
     enabled: scrollKeysActive && mouseScrollActive,
     stdin,
     viewportRef,
-    getVisibleLines: () => extractVisibleLinesFromViewport(viewportRef.current),
+    getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
     scrollOffset: offsetTop,
     onSelectCopy: onCopySelection,
     cacheKey: selectionCacheKey,

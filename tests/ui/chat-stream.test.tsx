@@ -25,6 +25,7 @@ import {
   getSelectionOverlaySlices,
   normalizeSelection,
   useChatMouseSelection,
+  type ViewportLine,
 } from "../../src/ui/chat-selection.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { TaskChecklist, resolveTaskStepStyle } from "../../src/ui/TaskChecklist.js";
@@ -2076,6 +2077,124 @@ describe("chat-selection and mouse drag selection", () => {
     const lines = copied.split("\n");
     expect(lines.length).toBeGreaterThanOrEqual(4);
     expect(lines[0]).toMatch(/^Line /);
+  });
+
+  it("respects ViewportLine minCol bounds in extractSelectedText and getSelectionOverlaySlices", () => {
+    const rows: ViewportLine[] = [
+      { text: "                      First wrapped line", minCol: 22 },
+      { text: "                      second line", minCol: 22 },
+    ];
+
+    const multi = { startRow: 0, startCol: 22, endRow: 1, endCol: 32 };
+    expect(extractSelectedText(rows, multi)).toBe("First wrapped line\nsecond line");
+    expect(getSelectionOverlaySlices(rows, multi)).toEqual([
+      { row: 0, col: 22, text: "First wrapped line" },
+      { row: 1, col: 22, text: "second line" },
+    ]);
+
+    const fromMargin = { startRow: 0, startCol: 5, endRow: 0, endCol: 26 };
+    expect(extractSelectedText(rows, fromMargin)).toBe("First");
+    expect(getSelectionOverlaySlices(rows, fromMargin)).toEqual([
+      { row: 0, col: 22, text: "First" },
+    ]);
+
+    const marginOnly = { startRow: 0, startCol: 2, endRow: 0, endCol: 15 };
+    expect(extractSelectedText(rows, marginOnly)).toBe("");
+    expect(getSelectionOverlaySlices(rows, marginOnly)).toEqual([]);
+  });
+
+  it("excludes empty left margin when selecting right-aligned user bubbles and mixed assistant/user drags", async () => {
+    const onCopy = vi.fn();
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "mix-a",
+        role: "assistant",
+        text: "Assistant reply line",
+        toolCalls: [],
+      }),
+      {
+        id: "mix-u",
+        role: "user",
+        text: "User first wrapped line and user second line",
+        blocks: [{ kind: "text", text: "User first wrapped line and user second line" }],
+        toolCalls: [],
+      },
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 10, width: 50 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    const plainLines = (instance.lastFrame() ?? "")
+      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
+      .split("\n");
+    const firstUserRow = plainLines.findIndex((l) => l.includes("User first"));
+    const secondUserRow = firstUserRow + 1;
+    const assistantRow = plainLines.findIndex((l) => l.includes("Assistant reply line"));
+    expect(firstUserRow).toBeGreaterThan(assistantRow);
+
+    // Drag across both wrapped lines of the right-aligned user bubble (starting from col 0 in left margin).
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;1;${firstUserRow + 1}M`);
+      instance.stdin.write(`\u001b[<32;49;${secondUserRow + 1}M`);
+      await tick();
+    });
+    const frameDuringDrag = instance.lastFrame() ?? "";
+    const dragRowWithInverse = frameDuringDrag.split("\n")[secondUserRow] ?? "";
+    // No inverse (\u001b[7m) should appear before the bubble's left border '│'.
+    const borderIdx = dragRowWithInverse.indexOf("│");
+    const inverseIdx = dragRowWithInverse.indexOf("\u001b[7m");
+    expect(borderIdx).toBeGreaterThan(0);
+    if (inverseIdx !== -1) {
+      expect(inverseIdx).toBeGreaterThan(borderIdx);
+    }
+
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;49;${secondUserRow + 1}m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copiedBubble = onCopy.mock.calls[0]?.[0] as string;
+    const copiedBubbleLines = copiedBubble.split("\n");
+    expect(copiedBubbleLines).toHaveLength(2);
+    expect(copiedBubbleLines[0]?.startsWith("User first")).toBe(true);
+    expect(copiedBubbleLines[1]?.startsWith(" ")).toBe(false);
+
+    // Dragging solely inside the empty left margin of the user bubble copies nothing.
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;2;${firstUserRow + 1}M`);
+      instance.stdin.write(`\u001b[<32;8;${firstUserRow + 1}M`);
+      instance.stdin.write(`\u001b[<0;8;${firstUserRow + 1}m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(1);
+
+    // Mixed drag from indented assistant line into wrapped user bubble preserves assistant indentation
+    // while stripping user bubble left margin.
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;1;${assistantRow + 1}M`);
+      instance.stdin.write(`\u001b[<32;49;${secondUserRow + 1}M`);
+      instance.stdin.write(`\u001b[<0;49;${secondUserRow + 1}m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledTimes(2);
+    const mixedCopied = (onCopy.mock.calls[1]?.[0] as string).split("\n");
+    expect(mixedCopied[0]).toBe("◆ Assistant reply line");
+    expect(mixedCopied[mixedCopied.length - 1]?.startsWith(" ")).toBe(false);
   });
 });
 

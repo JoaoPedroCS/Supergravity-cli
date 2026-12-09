@@ -17,11 +17,18 @@ export interface SelectionRange {
   endCol: number;
 }
 
+export interface ViewportLine {
+  text: string;
+  minCol?: number;
+}
+
+export type SelectionLine = string | ViewportLine;
+
 export interface UseChatMouseSelectionOptions {
   enabled: boolean;
   stdin: NodeJS.EventEmitter | undefined;
   viewportRef: RefObject<DOMElement | null>;
-  getVisibleLines: () => readonly string[];
+  getVisibleLines: () => readonly SelectionLine[];
   scrollOffset?: number;
   onSelectCopy?: (text: string) => void;
   /** Changing this value invalidates the cached drag-press viewport snapshot. */
@@ -30,7 +37,7 @@ export interface UseChatMouseSelectionOptions {
 
 export interface ChatMouseSelectionResult {
   selection: SelectionRange | null;
-  visibleLines: readonly string[];
+  visibleLines: readonly SelectionLine[];
 }
 
 const ANSI_SGR_RE = /\u001b\[[0-9;]*m/g;
@@ -82,13 +89,23 @@ export function normalizeSelection(a: SelectionPoint, b: SelectionPoint): Select
   return { startRow: b.row, startCol: b.col, endRow: a.row, endCol: a.col };
 }
 
+function resolveSelectionLine(entry: SelectionLine | undefined): { text: string; minCol: number } {
+  if (typeof entry === "string" || entry === undefined) {
+    return { text: stripSelectionAnsi(entry ?? ""), minCol: 0 };
+  }
+  return {
+    text: stripSelectionAnsi(entry.text),
+    minCol: Math.max(0, entry.minCol ?? 0),
+  };
+}
+
 /**
  * Extract plain text across `lines` for a normalized `SelectionRange`, stripping
  * ANSI escapes, trimming trailing whitespace per row, and trimming leading/trailing
  * empty lines.
  */
 export function extractSelectedText(
-  lines: readonly string[],
+  lines: readonly SelectionLine[],
   range: SelectionRange,
 ): string {
   if (lines.length === 0) {
@@ -102,17 +119,17 @@ export function extractSelectedText(
 
   const out: string[] = [];
   for (let row = startRow; row <= endRow; row += 1) {
-    const plain = stripSelectionAnsi(lines[row] ?? "");
+    const { text: plain, minCol } = resolveSelectionLine(lines[row]);
     let slice: string;
     if (startRow === endRow) {
-      const from = Math.max(0, range.startCol);
+      const from = Math.max(minCol, range.startCol);
       slice = range.endCol < from ? "" : plain.slice(from, range.endCol + 1);
     } else if (row === startRow) {
-      slice = plain.slice(Math.max(0, range.startCol));
+      slice = plain.slice(Math.max(minCol, range.startCol));
     } else if (row === endRow) {
-      slice = range.endCol < 0 ? "" : plain.slice(0, range.endCol + 1);
+      slice = range.endCol < minCol ? "" : plain.slice(minCol, range.endCol + 1);
     } else {
-      slice = plain;
+      slice = plain.slice(minCol);
     }
     out.push(slice.trimEnd());
   }
@@ -137,7 +154,7 @@ export interface SelectionOverlaySlice {
  * selection drag is active.
  */
 export function getSelectionOverlaySlices(
-  lines: readonly string[],
+  lines: readonly SelectionLine[],
   range: SelectionRange,
 ): SelectionOverlaySlice[] {
   if (lines.length === 0) {
@@ -147,8 +164,8 @@ export function getSelectionOverlaySlices(
   const endRow = Math.max(0, Math.min(range.endRow, lines.length - 1));
   const slices: SelectionOverlaySlice[] = [];
   for (let row = startRow; row <= endRow; row += 1) {
-    const line = stripSelectionAnsi(lines[row] ?? "");
-    const startCol = row === startRow ? Math.max(0, range.startCol) : 0;
+    const { text: line, minCol } = resolveSelectionLine(lines[row]);
+    const startCol = Math.max(minCol, row === startRow ? Math.max(0, range.startCol) : 0);
     const endCol = row === endRow ? Math.min(line.length - 1, range.endCol) : line.length - 1;
     if (endCol < startCol) {
       continue;
@@ -200,6 +217,8 @@ function paintNodeToGrid(
   offsetY: number,
   clip: ClipRect,
   grid: string[][],
+  rowMinCols: number[],
+  rightAligned: boolean,
 ): void {
   const yoga = node.yogaNode;
   if (!yoga || node.isHidden || yoga.getDisplay() === YOGA_DISPLAY_NONE) {
@@ -241,6 +260,11 @@ function paintNodeToGrid(
       const gridRow = grid[targetRow];
       if (!gridRow) continue;
       const line = lines[rowIdx] ?? "";
+      if (line.length > 0) {
+        rowMinCols[targetRow] = rightAligned
+          ? Math.min(rowMinCols[targetRow]!, Math.max(clip.x1, x + padLeft))
+          : 0;
+      }
       for (let colIdx = 0; colIdx < line.length; colIdx += 1) {
         const targetCol = x + padLeft + colIdx;
         if (targetCol >= clip.x1 && targetCol < clip.x2) {
@@ -267,11 +291,23 @@ function paintNodeToGrid(
     return;
   }
 
+  const nextRightAligned =
+    rightAligned ||
+    node.style?.justifyContent === "flex-end" ||
+    node.style?.alignItems === "flex-end";
   const childOffsetX = x - normalizeOffset(node.style?.contentOffsetX);
   const childOffsetY = y - normalizeOffset(node.style?.contentOffsetY);
   for (const child of node.childNodes) {
     if (child.nodeName !== "#text") {
-      paintNodeToGrid(child, childOffsetX, childOffsetY, nextClip, grid);
+      paintNodeToGrid(
+        child,
+        childOffsetX,
+        childOffsetY,
+        nextClip,
+        grid,
+        rowMinCols,
+        nextRightAligned,
+      );
     }
   }
 }
@@ -280,7 +316,7 @@ function paintViewportSlice(
   viewportNode: DOMElement | null,
   startContentRow: number,
   rowCount: number,
-): string[] {
+): ViewportLine[] {
   const yoga = viewportNode?.yogaNode;
   if (!viewportNode || !yoga || rowCount <= 0) {
     return [];
@@ -293,24 +329,29 @@ function paintViewportSlice(
   const grid: string[][] = Array.from({ length: rowCount }, () =>
     Array.from({ length: width }, () => " "),
   );
+  const rowMinCols = Array.from({ length: rowCount }, () => Number.POSITIVE_INFINITY);
   const clip: ClipRect = { x1: 0, x2: width, y1: 0, y2: rowCount };
   const childOffsetX = -normalizeOffset(viewportNode.style?.contentOffsetX);
   const childOffsetY = -startContentRow;
 
   for (const child of viewportNode.childNodes) {
     if (child.nodeName !== "#text") {
-      paintNodeToGrid(child, childOffsetX, childOffsetY, clip, grid);
+      paintNodeToGrid(child, childOffsetX, childOffsetY, clip, grid, rowMinCols, false);
     }
   }
 
-  return grid.map((row) => row.join("").trimEnd());
+  return grid.map((row, idx) => {
+    const text = row.join("").trimEnd();
+    const minCol = rowMinCols[idx]!;
+    return Number.isFinite(minCol) && minCol > 0 ? { text, minCol } : { text };
+  });
 }
 
 /**
- * Extract the visible plain-text rows currently clipped inside `viewportNode`
- * using Ink's laid-out Yoga boxes and `contentOffsetY`.
+ * Extract the visible viewport rows with per-row `minCol` bounds for
+ * right-aligned subtrees.
  */
-export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null): string[] {
+export function extractVisibleRowsFromViewport(viewportNode: DOMElement | null): ViewportLine[] {
   const yoga = viewportNode?.yogaNode;
   if (!viewportNode || !yoga) {
     return [];
@@ -318,6 +359,33 @@ export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null)
   const height = Math.floor(yoga.getComputedHeight());
   const startContentRow = normalizeOffset(viewportNode.style?.contentOffsetY);
   return paintViewportSlice(viewportNode, startContentRow, height);
+}
+
+/**
+ * Extract the visible plain-text rows currently clipped inside `viewportNode`
+ * using Ink's laid-out Yoga boxes and `contentOffsetY`.
+ */
+export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null): string[] {
+  return extractVisibleRowsFromViewport(viewportNode).map((row) => row.text);
+}
+
+/**
+ * Extract mounted rows with `minCol` metadata for an arbitrary inclusive
+ * content-row range `[startRow, endRow]` inside `viewportNode`.
+ */
+export function extractContentRowsFromViewport(
+  viewportNode: DOMElement | null,
+  startRow: number,
+  endRow: number,
+): Map<number, ViewportLine> {
+  const clampedStart = Math.max(0, startRow);
+  const rowCount = endRow - clampedStart + 1;
+  const rows = paintViewportSlice(viewportNode, clampedStart, rowCount);
+  const out = new Map<number, ViewportLine>();
+  for (let i = 0; i < rows.length; i += 1) {
+    out.set(clampedStart + i, rows[i]!);
+  }
+  return out;
 }
 
 /**
@@ -329,12 +397,9 @@ export function extractContentLinesFromViewport(
   startRow: number,
   endRow: number,
 ): Map<number, string> {
-  const clampedStart = Math.max(0, startRow);
-  const rowCount = endRow - clampedStart + 1;
-  const lines = paintViewportSlice(viewportNode, clampedStart, rowCount);
   const out = new Map<number, string>();
-  for (let i = 0; i < lines.length; i += 1) {
-    out.set(clampedStart + i, lines[i]!);
+  for (const [row, entry] of extractContentRowsFromViewport(viewportNode, startRow, endRow)) {
+    out.set(row, entry.text);
   }
   return out;
 }
@@ -352,7 +417,7 @@ const IDLE_DRAG: DragState = {
   pointerViewport: null,
   isDragging: false,
 };
-const EMPTY_VISIBLE_LINES: readonly string[] = [];
+const EMPTY_VISIBLE_LINES: readonly SelectionLine[] = [];
 const IDLE_RESULT: ChatMouseSelectionResult = {
   selection: null,
   visibleLines: EMPTY_VISIBLE_LINES,
@@ -379,8 +444,8 @@ export function useChatMouseSelection({
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
   const [result, setResult] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
-  const visibleLinesRef = useRef<readonly string[] | null>(null);
-  const contentLinesRef = useRef<Map<number, string>>(new Map());
+  const visibleLinesRef = useRef<readonly SelectionLine[] | null>(null);
+  const contentLinesRef = useRef<Map<number, SelectionLine>>(new Map());
   const scrollOffsetRef = useRef(scrollOffset);
   scrollOffsetRef.current = scrollOffset;
   const latestRef = useRef({ getVisibleLines, onSelectCopy });
@@ -447,7 +512,7 @@ export function useChatMouseSelection({
         row: Math.max(0, Math.min((rect?.height ?? 1) - 1, rawRow)),
         col: Math.max(0, Math.min((rect?.width ?? 1) - 1, rawCol)),
       });
-      const recordVisible = (lines: readonly string[], offset: number) => {
+      const recordVisible = (lines: readonly SelectionLine[], offset: number) => {
         for (let i = 0; i < lines.length; i += 1) {
           contentLinesRef.current.set(offset + i, lines[i]!);
         }
@@ -541,7 +606,7 @@ export function useChatMouseSelection({
               }
             }
             if (hasMissing) {
-              const filled = extractContentLinesFromViewport(
+              const filled = extractContentRowsFromViewport(
                 viewportRef.current,
                 contentRange.startRow,
                 contentRange.endRow,
@@ -552,7 +617,7 @@ export function useChatMouseSelection({
                 }
               }
             }
-            const sliceLines: string[] = [];
+            const sliceLines: SelectionLine[] = [];
             for (let r = contentRange.startRow; r <= contentRange.endRow; r += 1) {
               sliceLines.push(cachedContent.get(r) ?? "");
             }
