@@ -190,7 +190,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     saveLocalConfig(
       {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -363,7 +363,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           stickyHeader: true,
           headerSize: "full",
           fileIcons: "unicode",
-          chatDetail: "detailed",
+          chatDetail: "detailed", defaultMode: "auto",
           defaultEffort,
         },
         path.join(stateDir, "supergravity", "config.json"),

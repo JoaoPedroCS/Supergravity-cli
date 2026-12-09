@@ -45,9 +45,8 @@ export interface SessionsOverlayProps {
   modelId?: string | undefined;
   effort?: string | undefined;
   quotaState?: QuotaViewState | null;
-  /** In-memory model/effort defaults applied to new sessions. */
+  /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
-  onChangeNewSessionDefaults?: (defaults: NewSessionDefaults | null) => void;
   onClose: () => void;
   onError: (message: string) => void;
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
@@ -347,6 +346,7 @@ export function SessionsOverlay({
             store,
             workspaceRoot,
             {
+              ...newSessionDefaults,
               modelId: selectedModelId,
               ...(selectedEffort ? { effort: selectedEffort } : {}),
             },

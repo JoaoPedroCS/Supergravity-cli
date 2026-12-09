@@ -34,13 +34,14 @@ import { SessionsOverlay } from "./SessionsOverlay.js";
 export interface OverlayHandlers {
   /** Closes the open overlay and clears the banner error. */
   onClose: () => void;
-  onChangeNewSessionDefaults: (defaults: NewSessionDefaults | null) => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor: (color: SessionAccentColor | "default") => void;
   onSelectEffort: (level: string, options: { saveAsDefault: boolean }) => void;
   onToggleQuota: (enabled: boolean) => void;
   onRefreshQuota: () => void;
+  onChangeDefaultModel: (modelId: string | undefined) => void;
+  onChangeDefaultMode: (modeId: string) => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
   onChangeHeaderSize?: (size: HeaderSize) => void;
@@ -79,7 +80,7 @@ export interface OverlayHostProps {
   quotaState: QuotaViewState | null;
   remoteControl?: RemoteControl | undefined;
   remoteStatus?: RemoteControlStatus | null;
-  newSessionDefaults: NewSessionDefaults | null;
+  newSessionDefaults: NewSessionDefaults;
   statsTurns: readonly TurnStatRecord[];
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
@@ -132,7 +133,6 @@ export function OverlayHost({
           effort={session?.thoughtLevel ?? newSessionDefaults?.effort}
           quotaState={quotaState}
           newSessionDefaults={newSessionDefaults}
-          onChangeNewSessionDefaults={handlers.onChangeNewSessionDefaults}
           onClose={handlers.onClose}
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
@@ -254,6 +254,8 @@ export function OverlayHost({
           columns={columns}
           onToggleQuota={handlers.onToggleQuota}
           onRefreshQuota={handlers.onRefreshQuota}
+          onChangeDefaultModel={handlers.onChangeDefaultModel}
+          onChangeDefaultMode={handlers.onChangeDefaultMode}
           onChangeDefaultEffort={handlers.onChangeDefaultEffort}
           onChangeStickyHeader={handlers.onChangeStickyHeader}
           {...(handlers.onChangeHeaderSize

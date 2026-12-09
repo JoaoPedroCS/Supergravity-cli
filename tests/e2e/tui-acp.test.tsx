@@ -199,6 +199,56 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
   });
 
+  function savedConfig(setup: (store: ReturnType<typeof createLocalConfigStore>) => void) {
+    const store = createLocalConfigStore(path.join(mkTemp("sgy-e2e-config-"), "config.json"));
+    setup(store);
+    return store;
+  }
+
+  it("/new applies the saved default model", async () => {
+    const localConfigStore = savedConfig((c) => c.setDefaultModel("claude-opus-5-5"));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    await typeAndSubmit(instance, "/new");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2),
+    );
+    const newId = store.getActiveSession()?.sessionId;
+    expect(newId).not.toBe(sessionId);
+    await vi.waitFor(() =>
+      expect(
+        server.requests.some(
+          (r) =>
+            r.method === "session/set_model" &&
+            r.params?.modelId === "claude-opus-5-5" &&
+            r.params?.sessionId === newId,
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("a default model agy no longer offers warns once", async () => {
+    const localConfigStore = savedConfig((c) => c.setDefaultModel("gone-model"));
+    const { server, instance } = await mountRealApp({}, { localConfigStore });
+    await typeAndSubmit(instance, "/new");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("isn't available"));
+    expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
+  });
+
+  it("an unadvertised default mode sends nothing", async () => {
+    const localConfigStore = savedConfig(() => {});
+    const { server, instance } = await mountRealApp({}, { localConfigStore });
+    await typeAndSubmit(instance, "/new");
+    await vi.waitFor(() =>
+      expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2),
+    );
+    await flushMicrotasks();
+    expect(
+      server.requests.some(
+        (r) => r.method === "session/set_config_option" && r.params?.configId === "mode",
+      ),
+    ).toBe(false);
+  });
+
   it("runs every local command without sending a prompt: /new, /rename, /color, /help, /usage, /context", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await typeAndSubmit(instance, "/rename Payments refactor");

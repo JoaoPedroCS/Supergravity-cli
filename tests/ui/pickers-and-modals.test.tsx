@@ -1218,7 +1218,7 @@ function makeStatsTurns(): TurnStatRecord[] {
 function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalProps {
   const defaultConfig: LocalConfig = {
     fileIcons: "unicode",
-    chatDetail: "detailed",
+    chatDetail: "detailed", defaultMode: "auto",
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
@@ -1236,6 +1236,8 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     columns: 100,
     onToggleQuota: vi.fn(),
     onRefreshQuota: vi.fn(),
+    onChangeDefaultModel: vi.fn(),
+    onChangeDefaultMode: vi.fn(),
     onChangeDefaultEffort: vi.fn(),
     onChangeStickyHeader: vi.fn(),
     onChangeAutoCompactOverride: vi.fn(),
@@ -1314,7 +1316,7 @@ describe("<SettingsModal />", () => {
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1386,12 +1388,51 @@ describe("<SettingsModal />", () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("cycles Default model from the session catalog and shows the mode description", async () => {
+    const props = makeProps({
+      initialTab: "config",
+      session: settingsSession({
+        availableModes: [
+          { id: "default", name: "Default" },
+          { id: "accept-edits", name: "Accept Edits", description: "Auto-accept file edits" },
+        ],
+      }),
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        defaultMode: "accept-edits",
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full",
+      },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Default model");
+    expect(frame).toContain("agy default");
+    expect(frame).toContain("Auto-accept file edits");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onChangeDefaultModel).toHaveBeenCalledWith("gemini-2.5-pro");
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onChangeDefaultMode).toHaveBeenCalledWith("default");
+  });
+
   it("toggles Quota polling, cycles Default effort, and toggles Session header on Config tab", async () => {
     const props = makeProps({
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1406,13 +1447,18 @@ describe("<SettingsModal />", () => {
 
     expect(instance.lastFrame() ?? "").toContain("pinned");
 
-    // 1. Toggle Quota polling (index 0)
+    // 1. Move down past Default model and Default mode, then toggle Quota polling
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
     await act(async () => {
       instance.stdin.write("\r");
     });
     expect(props.onToggleQuota).toHaveBeenCalledWith(false);
 
-    // 2. Move down to Default effort (index 1) and press Enter -> cycles low -> medium
+    // 2. Move down to Default effort and press Enter -> cycles low -> medium
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -1421,7 +1467,7 @@ describe("<SettingsModal />", () => {
     });
     expect(props.onChangeDefaultEffort).toHaveBeenCalledWith("medium");
 
-    // 3. Move down to Session header (index 2) and toggle -> stickyHeader false
+    // 3. Move down to Session header and toggle -> stickyHeader false
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -1440,7 +1486,7 @@ describe("<SettingsModal />", () => {
             stickyHeader: false,
             headerSize: "full",
             fileIcons: "unicode",
-            chatDetail: "detailed",
+            chatDetail: "detailed", defaultMode: "auto",
           },
         }),
       );
@@ -1455,7 +1501,7 @@ describe("<SettingsModal />", () => {
       onChangeHeaderSize,
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1506,7 +1552,7 @@ describe("<SettingsModal />", () => {
       initialTab: "config",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1520,8 +1566,8 @@ describe("<SettingsModal />", () => {
       instance = render(React.createElement(SettingsModal, props));
     });
 
-    // Move down 6 times to Auto-compact threshold
-    for (let i = 0; i < 6; i += 1) {
+    // Move down 8 times to Auto-compact threshold
+    for (let i = 0; i < 8; i += 1) {
       await act(async () => {
         instance.stdin.write("\u001b[B");
       });
@@ -1615,7 +1661,7 @@ describe("<SettingsModal />", () => {
       initialTab: "usage",
       localConfig: {
         fileIcons: "unicode",
-        chatDetail: "detailed",
+        chatDetail: "detailed", defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
@@ -1653,7 +1699,7 @@ describe("<SettingsModal />", () => {
       initialTab: "usage" as const,
       localConfig: {
         fileIcons: "unicode" as const,
-        chatDetail: "detailed" as const,
+        chatDetail: "detailed" as const, defaultMode: "auto",
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full" as const,

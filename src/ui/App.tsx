@@ -60,8 +60,8 @@ import {
 } from "./app/slash-dispatch.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
+import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
-import { useNewSessionDefaults } from "./app/use-new-session-defaults.js";
 import { usePromptQueue } from "./app/use-prompt-queue.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
@@ -302,12 +302,19 @@ export function App({
   }, []);
   const closeOverlayKeepBanner = useCallback(() => setOverlay(null), []);
 
-  const newSessionDefaults = useNewSessionDefaults();
   const config = useLocalConfig({
     localConfigStore,
     quotaManager,
     setBannerError,
   });
+  const newSessionDefaults = useMemo(
+    () => newSessionDefaultsFromConfig(config.localConfig),
+    [
+      config.localConfig.defaultModel,
+      config.localConfig.defaultEffort,
+      config.localConfig.defaultMode,
+    ],
+  );
   const { localConfig } = config;
   const actions = useSessionActions({
     client,
@@ -431,7 +438,7 @@ export function App({
       },
       showStatusNotice,
       ...(writeClipboardText ? { writeClipboardText } : {}),
-      newSessionDefaults: newSessionDefaults.defaults,
+      newSessionDefaults: newSessionDefaults,
       sendInitPrompt,
     }),
     [
@@ -445,7 +452,7 @@ export function App({
       localConfig.chatDetail,
       showStatusNotice,
       writeClipboardText,
-      newSessionDefaults.defaults,
+      newSessionDefaults,
       sendInitPrompt,
     ],
   );
@@ -686,13 +693,14 @@ export function App({
   );
   const overlayHandlers: OverlayHandlers = {
     onClose: closeOverlay,
-    onChangeNewSessionDefaults: newSessionDefaults.setDefaults,
     onSelectModelAndEffort: actions.selectModelAndEffort,
     onSelectConfig: actions.selectConfig,
     onSelectColor: actions.selectColor,
     onSelectEffort: actions.selectEffort,
     onToggleQuota: config.toggleQuota,
     onRefreshQuota: config.refreshQuota,
+    onChangeDefaultModel: config.changeDefaultModel,
+    onChangeDefaultMode: config.changeDefaultMode,
     onChangeDefaultEffort: config.changeDefaultEffort,
     onChangeStickyHeader: config.changeStickyHeader,
     onChangeHeaderSize: config.changeHeaderSize,
@@ -728,7 +736,7 @@ export function App({
       quotaState={quotaState}
       remoteControl={remoteControl}
       remoteStatus={remoteStatus}
-      newSessionDefaults={newSessionDefaults.defaults}
+      newSessionDefaults={newSessionDefaults}
       statsTurns={statsTurns}
       appVersion={appVersion}
       agyVersion={agyVersion}
@@ -740,11 +748,11 @@ export function App({
     const previewModelId =
       agentsPreviewTheme?.modelId ??
       activeSession?.modelId ??
-      newSessionDefaults.defaults?.modelId ??
+      newSessionDefaults?.modelId ??
       "";
     const previewEffort = agentsPreviewTheme
       ? agentsPreviewTheme.effort
-      : (activeSession?.thoughtLevel ?? newSessionDefaults.defaults?.effort);
+      : (activeSession?.thoughtLevel ?? newSessionDefaults?.effort);
     return (
       <ThemeProvider modelId={previewModelId} effort={previewEffort}>
         <Box flexDirection="column" width={columns} height={rows}>

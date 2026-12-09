@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
+import type { AvailableMode, AvailableModel } from "../../types/acp.js";
 import type { FileIconMode, LocalConfig } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { useTheme } from "../theme.js";
@@ -63,6 +64,8 @@ export function resolveConfigListLayout({
 export interface ConfigSettingRow {
   id:
     | "quota"
+    | "model"
+    | "mode"
     | "effort"
     | "header"
     | "headersize"
@@ -75,11 +78,35 @@ export interface ConfigSettingRow {
   searchText: string;
 }
 
+export interface ConfigCatalog {
+  models: readonly AvailableModel[];
+  modes: readonly AvailableMode[];
+}
+
 export function buildConfigRows(
   localConfig: LocalConfig,
   launchAutoCompact: ParsedAutoCompactOverride | null,
+  catalog: ConfigCatalog,
 ): ConfigSettingRow[] {
+  const model = catalog.models.find((m) => m.modelId === localConfig.defaultModel);
+  const mode = catalog.modes.find((m) => m.id === localConfig.defaultMode);
   return [
+    {
+      id: "model",
+      label: "Default model",
+      value: localConfig.defaultModel
+        ? (model?.name ?? localConfig.defaultModel)
+        : "agy default",
+      note: "Model for new sessions",
+      searchText: "default model",
+    },
+    {
+      id: "mode",
+      label: "Default mode",
+      value: mode?.name ?? localConfig.defaultMode,
+      note: mode?.description || "Permission mode for new sessions",
+      searchText: "default mode permission",
+    },
     {
       id: "quota",
       label: "Quota polling",
@@ -91,7 +118,7 @@ export function buildConfigRows(
       id: "effort",
       label: "Default effort",
       value: localConfig.defaultEffort ?? "default",
-      note: "Default reasoning effort on launch",
+      note: "Reasoning effort for new sessions",
       searchText: "default effort thought reasoning",
     },
     {

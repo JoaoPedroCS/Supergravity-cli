@@ -961,12 +961,14 @@ const UNPINNED: LocalConfig = {
   stickyHeader: false,
   headerSize: "full",
   fileIcons: "unicode",
-  chatDetail: "detailed",
+  chatDetail: "detailed", defaultMode: "auto",
 };
 const localConfigStore: LocalConfigStore = {
   get: () => UNPINNED,
   setQuotaEnabled: () => UNPINNED,
   setDefaultEffort: () => UNPINNED,
+  setDefaultModel: () => UNPINNED,
+  setDefaultMode: () => UNPINNED,
   setStickyHeader: () => UNPINNED,
   setHeaderSize: () => UNPINNED,
   setFileIcons: () => UNPINNED,

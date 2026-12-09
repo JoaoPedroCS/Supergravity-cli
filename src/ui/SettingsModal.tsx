@@ -45,6 +45,8 @@ export interface SettingsModalProps {
   columns?: number;
   onToggleQuota: (enabled: boolean) => void;
   onRefreshQuota: () => void;
+  onChangeDefaultModel: (modelId: string | undefined) => void;
+  onChangeDefaultMode: (modeId: string) => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
   onChangeHeaderSize?: (size: HeaderSize) => void;
@@ -115,6 +117,8 @@ export function SettingsModal({
   columns,
   onToggleQuota,
   onRefreshQuota,
+  onChangeDefaultModel,
+  onChangeDefaultMode,
   onChangeDefaultEffort,
   onChangeStickyHeader,
   onChangeHeaderSize,
@@ -149,11 +153,21 @@ export function SettingsModal({
     [statsTurns, statsRange],
   );
 
+  const catalog = useMemo(
+    () => ({
+      models: session?.availableModels ?? [],
+      modes: session?.availableModes ?? [],
+    }),
+    [session?.availableModels, session?.availableModes],
+  );
   const config = useConfigTab({
     localConfig,
     launchAutoCompact,
     contentBudget: layout.contentBudget,
+    catalog,
     onToggleQuota,
+    onChangeDefaultModel,
+    onChangeDefaultMode,
     onChangeDefaultEffort,
     onChangeStickyHeader,
     ...(onChangeHeaderSize ? { onChangeHeaderSize } : {}),

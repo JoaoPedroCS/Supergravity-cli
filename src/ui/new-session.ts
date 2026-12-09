@@ -1,10 +1,11 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import { baseModelId, isOrchestratorModel } from "../domain/models.js";
+import type { LocalConfig } from "../store/local-config.js";
 import { errorMessage } from "../util/guards.js";
 import type { AcpClientLike } from "./App.js";
 
-/** In-memory model/effort defaults applied to sessions created from the TUI. */
+/** Model/effort/mode applied to a session (saved defaults or a restore target). */
 export interface NewSessionDefaults {
   modelId?: string;
   effort?: string;
@@ -24,22 +25,31 @@ function levelsFor(session: SessionState, modelId: string): string[] | null {
   return map[modelId] ?? map[baseModelId(modelId)] ?? null;
 }
 
+/** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */
+export function newSessionDefaultsFromConfig(
+  config: Pick<LocalConfig, "defaultModel" | "defaultEffort" | "defaultMode">,
+): NewSessionDefaults {
+  return {
+    ...(config.defaultModel ? { modelId: config.defaultModel } : {}),
+    ...(config.defaultEffort ? { effort: config.defaultEffort } : {}),
+    ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
+  };
+}
+
 /**
- * Create a session, then apply the optional defaults via `session/set_model` and
- * `session/set_config_option` only (no prompt text). Failures to apply defaults
- * become warnings; the new session id is still returned.
+ * Apply model, then effort, then mode to an existing session through
+ * `session/set_model` and `session/set_config_option` only. A model agy no longer
+ * offers is a warning (`"warn"`) or silently ignored (`"skip"`); a mode agy doesn't
+ * list is always ignored silently. Returns the warnings.
  */
-export async function createSessionWithDefaults(
-  client: Pick<AcpClientLike, "createSession" | "setModel" | "setConfigOption">,
+export async function applySessionSettings(
+  client: Pick<AcpClientLike, "setModel" | "setConfigOption">,
   store: Pick<SessionStore, "getSession">,
-  cwd: string,
-  defaults: NewSessionDefaults | null,
-): Promise<CreatedSession> {
-  const sessionId = await client.createSession(cwd);
+  sessionId: string,
+  defaults: NewSessionDefaults,
+  opts: { missingModel: "warn" | "skip" },
+): Promise<string[]> {
   const warnings: string[] = [];
-  if (!defaults) {
-    return { sessionId, warnings };
-  }
   const created = store.getSession(sessionId);
   const targetModel = defaults.modelId ?? created?.modelId;
   let modelOk = true;
@@ -49,9 +59,11 @@ export async function createSessionWithDefaults(
       created &&
       !created.availableModels.some((m) => m.modelId === defaults.modelId)
     ) {
-      warnings.push(
-        `Default model ${defaults.modelId} isn't available in this session`,
-      );
+      if (opts.missingModel === "warn") {
+        warnings.push(
+          `Default model ${defaults.modelId} isn't available in this session`,
+        );
+      }
       modelOk = false;
     } else {
       try {
@@ -88,7 +100,10 @@ export async function createSessionWithDefaults(
 
   if (defaults.modeId) {
     const latest = store.getSession(sessionId) ?? created;
-    if (defaults.modeId !== latest?.modeId) {
+    if (
+      defaults.modeId !== latest?.modeId &&
+      latest?.availableModes.some((m) => m.id === defaults.modeId)
+    ) {
       try {
         await client.setConfigOption(sessionId, "mode", defaults.modeId);
       } catch (error) {
@@ -96,6 +111,27 @@ export async function createSessionWithDefaults(
       }
     }
   }
+  return warnings;
+}
+
+/**
+ * Create a session, then apply the optional defaults via `session/set_model` and
+ * `session/set_config_option` only (no prompt text). Failures to apply defaults
+ * become warnings; the new session id is still returned.
+ */
+export async function createSessionWithDefaults(
+  client: Pick<AcpClientLike, "createSession" | "setModel" | "setConfigOption">,
+  store: Pick<SessionStore, "getSession">,
+  cwd: string,
+  defaults: NewSessionDefaults | null,
+): Promise<CreatedSession> {
+  const sessionId = await client.createSession(cwd);
+  if (!defaults) {
+    return { sessionId, warnings: [] };
+  }
+  const warnings = await applySessionSettings(client, store, sessionId, defaults, {
+    missingModel: "warn",
+  });
   return { sessionId, warnings };
 }
 

@@ -2,6 +2,10 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import React from "react";
+import {
+  createSessionWithDefaults,
+  newSessionDefaultsFromConfig,
+} from "./ui/new-session.js";
 import { render, type Instance, type RenderOptions } from "ink";
 import { AcpClient, checkAgyAvailability } from "./acp/client.js";
 import { formatStartupError } from "./acp/startup-errors.js";
@@ -307,20 +311,12 @@ export async function main(
 
   try {
     await client.start();
-    const sessionId = await client.createSession(workspaceRoot);
-    const savedDefault = localConfigStore.get().defaultEffort;
-    if (savedDefault) {
-      const createdSession = store.getSession(sessionId);
-      const supportsSavedDefault =
-        createdSession?.availableThoughtLevels.some(
-          (level) => level.value === savedDefault,
-        ) ?? false;
-      if (supportsSavedDefault && createdSession?.thoughtLevel !== savedDefault) {
-        await client
-          .setConfigOption(sessionId, "thought_level", savedDefault)
-          .catch(() => {});
-      }
-    }
+    const { sessionId } = await createSessionWithDefaults(
+      client,
+      store,
+      workspaceRoot,
+      newSessionDefaultsFromConfig(localConfigStore.get()),
+    );
     store.setActiveSession(sessionId);
 
     const appVersion = getCliVersion();

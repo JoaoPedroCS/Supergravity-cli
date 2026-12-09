@@ -90,7 +90,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### State dir (`$XDG_STATE_HOME/supergravity/`)
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically.
-  - `config.json`: `quotaEnabled`, `defaultEffort`, `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `config.json`: `quotaEnabled`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
   - `sessions.json`: local renames, colors and extra directories. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
   - `stats.jsonl`: append-only, one record per ACP turn response.
@@ -244,7 +244,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Real ACP token breakdowns for the last turn and the session; no invented categories.
 - **Settings modal (`/config`, `/usage`, `/quota`):** 4 tabs switched with `←`/`→`; Esc closes it. Works with no active session (global rows stay active; session fields show `no session`).
   - **Status:** app and agy versions, login methods, plan tier, session title and ID (or `no session`), workspace, extra dirs, status, model, effort and mode.
-  - **Config:** searchable. Quota polling, Default effort, Session header, Header size (`full` / `small`), Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
+  - **Config:** searchable. Quota polling, Default model, Default mode, Default effort, Session header, Header size (`full` / `small`), Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
   - **Usage:** session token totals, context and auto-compact `%`, and the quota bars (`r` refreshes).
   - **Stats:** from `stats.jsonl`.
     - A year heatmap, favorite model, token totals and breakdown, sessions, active days and streaks.
@@ -273,6 +273,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - It never calls `session/list`.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**
+  - Saved in `config.json` (`/config`: Default model, mode, effort) and applied by every new-session path, including startup. A mode agy doesn't advertise is skipped silently; a missing model warns.
   - New sessions apply the configured defaults via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
 - **Closing sessions:**
   - The 1st Ctrl+X sends `session/cancel`.

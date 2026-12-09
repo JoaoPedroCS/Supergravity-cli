@@ -22,6 +22,8 @@ function normalizeConfigState(
     headerSize: raw?.headerSize ?? "full",
     fileIcons: raw?.fileIcons ?? "unicode",
     chatDetail: raw?.chatDetail ?? "detailed",
+    ...(raw?.defaultModel !== undefined ? { defaultModel: raw.defaultModel } : {}),
+    defaultMode: raw?.defaultMode ?? "auto",
     ...(raw?.defaultEffort !== undefined ? { defaultEffort: raw.defaultEffort } : {}),
     ...(raw?.autoCompactOverride !== undefined
       ? { autoCompactOverride: raw.autoCompactOverride }
@@ -33,6 +35,8 @@ export interface LocalConfigActions {
   localConfig: LocalConfig;
   toggleQuota(enabled: boolean): void;
   refreshQuota(): void;
+  changeDefaultModel(modelId: string | undefined): void;
+  changeDefaultMode(modeId: string): void;
   changeDefaultEffort(effort: EffortLevel | undefined): void;
   changeStickyHeader(sticky: boolean): void;
   changeHeaderSize(size: HeaderSize): void;
@@ -95,6 +99,46 @@ export function useLocalConfig({
   const refreshQuota = useCallback(() => {
     void quotaManager?.refresh({ force: true }).catch(() => {});
   }, [quotaManager]);
+
+  const changeDefaultModel = useCallback(
+    (modelId: string | undefined) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setDefaultModel(modelId);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else {
+          setLocalConfig((prev) => {
+            if (modelId === undefined) {
+              const { defaultModel: _omitted, ...rest } = prev;
+              return rest;
+            }
+            return { ...prev, defaultModel: modelId };
+          });
+        }
+      } catch (error) {
+        setBannerError(`Failed to save default model: ${errorMessage(error)}`);
+      }
+    },
+    [localConfigStore, setBannerError],
+  );
+
+  const changeDefaultMode = useCallback(
+    (modeId: string) => {
+      setBannerError(null);
+      try {
+        if (localConfigStore) {
+          const next = localConfigStore.setDefaultMode(modeId);
+          setLocalConfig((prev) => normalizeConfigState(next, prev.quotaEnabled));
+        } else if (modeId) {
+          setLocalConfig((prev) => ({ ...prev, defaultMode: modeId }));
+        }
+      } catch (error) {
+        setBannerError(`Failed to save default mode: ${errorMessage(error)}`);
+      }
+    },
+    [localConfigStore, setBannerError],
+  );
 
   const changeDefaultEffort = useCallback(
     (effort: EffortLevel | undefined) => {
@@ -232,6 +276,8 @@ export function useLocalConfig({
     localConfig,
     toggleQuota,
     refreshQuota,
+    changeDefaultModel,
+    changeDefaultMode,
     changeDefaultEffort,
     changeStickyHeader,
     changeHeaderSize,

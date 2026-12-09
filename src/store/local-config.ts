@@ -16,14 +16,18 @@ export interface LocalConfig {
   headerSize: HeaderSize;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
+  defaultModel?: string;
   defaultEffort?: EffortLevel;
+  defaultMode: string;
   autoCompactOverride?: string;
 }
 
 export interface LocalConfigStore {
   get(): LocalConfig;
   setQuotaEnabled(enabled: boolean): LocalConfig;
+  setDefaultModel(modelId: string | undefined): LocalConfig;
   setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
+  setDefaultMode(modeId: string): LocalConfig;
   setStickyHeader(sticky: boolean): LocalConfig;
   setHeaderSize(size: HeaderSize): LocalConfig;
   setFileIcons(mode: FileIconMode): LocalConfig;
@@ -33,6 +37,9 @@ export interface LocalConfigStore {
 
 const bool = (value: unknown): boolean | undefined =>
   typeof value === "boolean" ? value : undefined;
+
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
 
 const oneOf =
   <T extends string>(allowed: readonly T[]) =>
@@ -55,6 +62,8 @@ const FIELDS = {
     default: "detailed" as ChatDetail,
     parse: oneOf<ChatDetail>(["focused", "detailed"]),
   },
+  defaultModel: { parse: nonEmptyString },
+  defaultMode: { default: "auto", parse: nonEmptyString },
   defaultEffort: { parse: (v: unknown) => (isValidEffortLevel(v) ? v : undefined) },
   autoCompactOverride: { parse: (v: unknown) => parseAutoCompactOverride(v)?.normalized },
 } as const;
@@ -136,7 +145,9 @@ export function createLocalConfigStore(
   return {
     get: () => current,
     setQuotaEnabled: (quotaEnabled) => update({ quotaEnabled }),
+    setDefaultModel: (defaultModel) => update({ defaultModel }),
     setDefaultEffort: (defaultEffort) => update({ defaultEffort }),
+    setDefaultMode: (defaultMode) => update({ defaultMode }),
     setStickyHeader: (stickyHeader) => update({ stickyHeader }),
     setHeaderSize: (headerSize) => update({ headerSize }),
     setFileIcons: (fileIcons) => update({ fileIcons }),

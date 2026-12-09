@@ -13,6 +13,7 @@ import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { isSgrMouseSequence } from "../terminal.js";
 import {
   buildConfigRows,
+  type ConfigCatalog,
   EFFORT_CYCLE,
   FILE_ICON_CYCLE,
   resolveConfigListLayout,
@@ -26,6 +27,8 @@ function sanitizePrintableInput(raw: string): string {
 
 export interface ConfigTabCallbacks {
   onToggleQuota: (enabled: boolean) => void;
+  onChangeDefaultModel: (modelId: string | undefined) => void;
+  onChangeDefaultMode: (modeId: string) => void;
   onChangeDefaultEffort: (effort: EffortLevel | undefined) => void;
   onChangeStickyHeader: (sticky: boolean) => void;
   onChangeHeaderSize?: (size: HeaderSize) => void;
@@ -62,7 +65,10 @@ export function useConfigTab({
   localConfig,
   launchAutoCompact,
   contentBudget,
+  catalog,
   onToggleQuota,
+  onChangeDefaultModel,
+  onChangeDefaultMode,
   onChangeDefaultEffort,
   onChangeStickyHeader,
   onChangeHeaderSize,
@@ -73,6 +79,7 @@ export function useConfigTab({
   localConfig: LocalConfig;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   contentBudget: number | null;
+  catalog: ConfigCatalog;
 }): ConfigTabState {
   const [configNav, setConfigNav] = useState<{ index: number; windowStart: number }>({
     index: 0,
@@ -85,8 +92,8 @@ export function useConfigTab({
   const [editError, setEditError] = useState<string | null>(null);
 
   const allConfigRows = useMemo(
-    () => buildConfigRows(localConfig, launchAutoCompact),
-    [localConfig, launchAutoCompact],
+    () => buildConfigRows(localConfig, launchAutoCompact, catalog),
+    [localConfig, launchAutoCompact, catalog],
   );
   const filteredConfigRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -126,6 +133,21 @@ export function useConfigTab({
       case "quota":
         onToggleQuota(!localConfig.quotaEnabled);
         break;
+      case "model": {
+        const cycle = [undefined, ...catalog.models.map((m) => m.modelId)];
+        if (cycle.length > 1) {
+          const i = cycle.indexOf(localConfig.defaultModel);
+          onChangeDefaultModel(cycle[i >= 0 ? (i + 1) % cycle.length : 1]);
+        }
+        break;
+      }
+      case "mode": {
+        if (catalog.modes.length > 0) {
+          const i = catalog.modes.findIndex((m) => m.id === localConfig.defaultMode);
+          onChangeDefaultMode(catalog.modes[(i + 1) % catalog.modes.length]!.id);
+        }
+        break;
+      }
       case "effort": {
         const currentIdx = EFFORT_CYCLE.indexOf(localConfig.defaultEffort);
         const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % EFFORT_CYCLE.length : 1;
