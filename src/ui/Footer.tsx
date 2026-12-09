@@ -9,9 +9,9 @@ import {
   type ParsedAutoCompactOverride,
 } from "../store/auto-compact.js";
 import { formatStatusLineQuota } from "./quota-format.js";
-import { formatModelWindow, formatTokenCount, severityColor } from "./token-format.js";
+import { formatModelWindow, formatTokenCount } from "./token-format.js";
 import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
-import { usageColor } from "./usage-color.js";
+import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
 const REMOTE_TEXT = "⇄ remote";
 const SHORTCUT_TEXT = "? for shortcuts";
@@ -72,7 +72,7 @@ export function formatModeDisplay(
 
 export interface StatusLineContextDisplay {
   text: string;
-  color: "red" | "yellow" | undefined;
+  level: ContextLevel;
 }
 
 /**
@@ -84,7 +84,7 @@ export function formatStatusLineContext(
   launchAutoCompact: ParsedAutoCompactOverride | null,
 ): StatusLineContextDisplay {
   if (!contextUsage) {
-    return { text: "Ctx: —", color: undefined };
+    return { text: "Ctx: —", level: 0 };
   }
   const { windowTokens } = resolveAutoCompactWindow(contextUsage.size, launchAutoCompact);
   const pct = computeAutoCompactPercent(contextUsage.used, windowTokens);
@@ -93,7 +93,7 @@ export function formatStatusLineContext(
     windowTokens > 0
       ? `Ctx: ${usedText} / ${formatModelWindow(windowTokens)}`
       : `Ctx: ${usedText}`;
-  return { text, color: severityColor(pct) };
+  return { text, level: contextLevel(pct) };
 }
 
 export interface FooterPlanInput {
@@ -218,7 +218,7 @@ export function Footer({
     customColor: theme.accent,
     colorMode: theme.colorMode,
   });
-  const { text: ctxText, color: ctxColor } = formatStatusLineContext(
+  const { text: ctxText, level: ctxLevel } = formatStatusLineContext(
     contextUsage,
     launchAutoCompact,
   );
@@ -269,7 +269,7 @@ export function Footer({
             <Text dimColor>{SEP}</Text>
           </>
         ) : null}
-        <Text color={ctxColor} dimColor={ctxColor === undefined}>
+        <Text color={contextLevelColor(ctxLevel, theme.colorMode)} dimColor={false}>
           {ctxText}
         </Text>
       </Text>

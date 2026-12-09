@@ -29,3 +29,33 @@ export function usageColor(percent: number, colorMode: ColorMode): string | unde
   const [r, g, bl] = [0, 1, 2].map((k) => a.rgb[k]! + (b.rgb[k]! - a.rgb[k]!) * t);
   return `#${hex(r!)}${hex(g!)}${hex(bl!)}`;
 }
+
+export type ContextLevel = 0 | 1 | 2 | 3;
+
+/** Context usage step as a percent of the auto-compact window: 0 calm, 3 at or past 90%. */
+export function contextLevel(percent: number): ContextLevel {
+  if (percent <= 25) return 0;
+  if (percent <= 50) return 1;
+  if (percent < 90) return 2;
+  return 3;
+}
+
+const CONTEXT_LEVEL_TRUECOLOR: Record<ContextLevel, string | undefined> = {
+  0: undefined,
+  1: "#fde047",
+  2: "#fb923c",
+  3: "#f87171",
+};
+
+const CONTEXT_LEVEL_ANSI16: Record<ContextLevel, string | undefined> = {
+  0: undefined,
+  1: "yellow",
+  2: "yellowBright",
+  3: "red",
+};
+
+/** Color for a context level; level 0 has no color so the text stays at normal brightness. */
+export function contextLevelColor(level: ContextLevel, colorMode: ColorMode): string | undefined {
+  if (colorMode === "none") return undefined;
+  return colorMode === "ansi16" ? CONTEXT_LEVEL_ANSI16[level] : CONTEXT_LEVEL_TRUECOLOR[level];
+}

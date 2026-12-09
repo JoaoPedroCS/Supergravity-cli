@@ -55,7 +55,7 @@ import {
   formatAgentsGeminiQuotaLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
-import { usageColor } from "../../src/ui/usage-color.js";
+import { contextLevel, contextLevelColor, usageColor } from "../../src/ui/usage-color.js";
 import {
   adjustScrollWindow,
   computeSlashMenuWidths,
@@ -1347,6 +1347,21 @@ describe("usageColor", () => {
   });
 });
 
+describe("contextLevel", () => {
+  it("steps at 25, 50 and 90 percent of the auto-compact window", () => {
+    const levels = [0, 25, 26, 50, 51, 89, 90, 100].map((p) => contextLevel(p));
+    expect(levels).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
+  });
+
+  it("gives each level a distinct color on truecolor and ansi16, and none without color", () => {
+    const truecolor = [0, 1, 2, 3].map((l) => contextLevelColor(l as 0 | 1 | 2 | 3, "truecolor"));
+    const ansi16 = [0, 1, 2, 3].map((l) => contextLevelColor(l as 0 | 1 | 2 | 3, "ansi16"));
+    expect(new Set(truecolor.slice(1)).size).toBe(3);
+    expect(new Set(ansi16.slice(1)).size).toBe(3);
+    expect(contextLevelColor(3, "none")).toBeUndefined();
+  });
+});
+
 describe("formatAgentsGeminiQuotaLine", () => {
   it("formats single-bucket Gemini groups, reports the max percent, and dims stale snapshots", () => {
     const only5h = makeState({}, NOW);
@@ -1629,16 +1644,16 @@ describe("Footer narrow width", () => {
     expect(noWindow.lastFrame() ?? "").toContain("Ctx: 42k");
     expect(noWindow.lastFrame() ?? "").not.toContain("0K");
 
-    expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", color: undefined });
+    expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", level: 0 });
     expect(
       formatStatusLineContext({ used: 42_000, size: 1_048_576 }, parseAutoCompactOverride("1M")),
-    ).toEqual({ text: "Ctx: 42k / 1M", color: undefined });
+    ).toEqual({ text: "Ctx: 42k / 1M", level: 0 });
     expect(
       formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 320k / 400K", color: "yellow" });
+    ).toEqual({ text: "Ctx: 320k / 400K", level: 2 });
     expect(
       formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 380k / 400K", color: "red" });
+    ).toEqual({ text: "Ctx: 380k / 400K", level: 3 });
   });
 
   it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
