@@ -201,7 +201,7 @@ export function ConfigTabView({
         editingAutoCompact ? (
           <Box flexDirection="column" overflow="hidden">
             <Text wrap="truncate">
-              <Text bold color={accent}>
+              <Text bold>
                 Auto-compact threshold:{" "}
               </Text>
               <Text>{editBuffer}</Text>

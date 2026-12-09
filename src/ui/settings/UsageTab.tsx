@@ -8,7 +8,8 @@ import {
   type ParsedAutoCompactOverride,
 } from "../../store/auto-compact.js";
 import type { SessionState } from "../../types/acp.js";
-import { useTheme } from "../theme.js";
+import { useTheme, type ColorMode } from "../theme.js";
+import { usageColor } from "../usage-color.js";
 import {
   formatQuotaBar,
   formatResetTime,
@@ -18,7 +19,6 @@ import {
   formatAutoCompactLine,
   formatContextPercent,
   formatTokenCount,
-  severityColor,
 } from "../token-format.js";
 
 const QUOTA_ERROR_MESSAGES: Record<Exclude<QuotaErrorKind, "too_old">, string> = {
@@ -60,22 +60,22 @@ export function usageBarWidth(innerColumns: number | null): number {
 function QuotaBarRow({
   bucket,
   barWidth,
-  accent,
+  colorMode,
 }: {
   bucket: NonNullable<QuotaViewState["snapshot"]>["groups"][number]["buckets"][number];
   barWidth: number;
-  accent: string | undefined;
+  colorMode: ColorMode;
 }): React.JSX.Element {
-  const severity = severityColor(bucket.usedPercent);
+  const color = usageColor(bucket.usedPercent, colorMode);
   const { filled, empty } = formatQuotaBar(bucket.usedPercent, barWidth);
   const label = formatBucketLabel(bucket.window, bucket.name).padEnd(BAR_LABEL_WIDTH);
   const pct = `${bucket.usedPercent}%`.padStart(4);
   return (
     <Text wrap="truncate">
       {`  ${label} `}
-      <Text color={severity ?? accent}>{filled}</Text>
+      <Text color={color}>{filled}</Text>
       <Text dimColor>{empty}</Text>
-      <Text color={severity}>{` ${pct} used`}</Text>
+      <Text color={color}>{` ${pct} used`}</Text>
       <Text dimColor>{` · ${formatResetTime(bucket.resetTime)}`}</Text>
     </Text>
   );
@@ -117,7 +117,7 @@ export function UsageTabView({
   /** Usable width inside the modal border and padding; null falls back to a 20-cell bar. */
   innerColumns?: number | null;
 }): React.JSX.Element {
-  const { accent } = useTheme();
+  const { colorMode } = useTheme();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -219,7 +219,7 @@ export function UsageTabView({
               key={`gb-${group.name}-${bucket.id}`}
               bucket={bucket}
               barWidth={barWidth}
-              accent={accent}
+              colorMode={colorMode}
             />,
           );
         }

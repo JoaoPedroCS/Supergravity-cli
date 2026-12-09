@@ -1339,6 +1339,7 @@ describe("SessionSwitcher", () => {
       const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
       expect(line).toEqual({
         text: "Gemini · Session 20% · Weekly 50%",
+        percent: 50,
         dim: false,
       });
     });
@@ -1357,7 +1358,7 @@ describe("SessionSwitcher", () => {
           makeMultiGroupQuota({ enabled: false }),
           now,
         ),
-      ).toEqual({ text: "Quota off · /quota on", dim: true });
+      ).toEqual({ text: "Quota off · /quota on", percent: 0, dim: true });
       const claudeOnly = makeMultiGroupQuota();
       claudeOnly.snapshot!.groups = [claudeOnly.snapshot!.groups[0]!];
       expect(formatAgentsGeminiQuotaLine(claudeOnly, now)).toBeNull();

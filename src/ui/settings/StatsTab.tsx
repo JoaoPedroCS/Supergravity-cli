@@ -90,7 +90,7 @@ export function StatsTabView({
     const emptyRows: React.JSX.Element[] = [
       <Text key="range" wrap="truncate">
         <Text bold>Range: </Text>
-        <Text color={accent}>{rangeLabel}</Text>
+        <Text bold>{rangeLabel}</Text>
         <Text dimColor> (t to cycle)</Text>
       </Text>,
       <Text key="empty" dimColor wrap="truncate">
@@ -145,7 +145,7 @@ export function StatsTabView({
         <Box flexDirection="row" justifyContent="space-between" overflow="hidden">
           <Text wrap="truncate">
             <Text bold>Range: </Text>
-            <Text color={accent}>{rangeLabel}</Text>
+            <Text bold>{rangeLabel}</Text>
             <Text dimColor> (t to cycle)</Text>
           </Text>
           <Text dimColor wrap="truncate">
@@ -246,7 +246,7 @@ export function StatsTabView({
   const mediumRichRows: React.JSX.Element[] = [
     <Text key="range" wrap="truncate">
       <Text bold>Range: </Text>
-      <Text color={accent}>{rangeLabel}</Text>
+      <Text bold>{rangeLabel}</Text>
       <Text dimColor> (t to cycle)</Text>
     </Text>,
     <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,

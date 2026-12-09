@@ -55,6 +55,7 @@ import {
   formatAgentsGeminiQuotaLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
+import { usageColor } from "../../src/ui/usage-color.js";
 import {
   adjustScrollWindow,
   computeSlashMenuWidths,
@@ -1299,7 +1300,7 @@ describe("formatQuotaSummaryLine", () => {
     expect(formatQuotaSummaryLine(makeState({ snapshot: null, error: "too_old" }), NOW)).toBeNull();
   });
 
-  it("joins every group as % used and colors by the worst severity", () => {
+  it("joins every group as % used and reports the worst percent", () => {
     const state = makeState({}, NOW);
     state.snapshot!.groups = [
       { name: "Gemini Models", buckets: [bucket("5h", 42, null)] },
@@ -1308,7 +1309,7 @@ describe("formatQuotaSummaryLine", () => {
     const line = formatQuotaSummaryLine(state, NOW);
     expect(line).toEqual({
       text: "Gem 42% used · Claude 85% used",
-      color: "yellow",
+      percent: 85,
       dim: false,
     });
   });
@@ -1323,20 +1324,37 @@ describe("formatQuotaSummaryLine", () => {
     ];
     const line = formatQuotaSummaryLine(state, NOW);
     expect(line?.text).toBe("Gem 96% used (wk)");
-    expect(line?.color).toBe("red");
+    expect(line?.percent).toBe(96);
     expect(line?.dim).toBe(true);
   });
 });
 
+describe("usageColor", () => {
+  it("anchors the truecolor gradient and interpolates between stops", () => {
+    expect(usageColor(0, "truecolor")).toBe("#3b82f6");
+    expect(usageColor(100, "truecolor")).toBe("#ef4444");
+    expect(usageColor(50, "truecolor")).not.toBe("#3b82f6");
+    expect(usageColor(50, "truecolor")).not.toBe("#ef4444");
+    expect(usageColor(50, "truecolor")).not.toBe(usageColor(51, "truecolor"));
+  });
+
+  it("uses 4 steps on ansi16, nothing without color, and treats NaN as 0", () => {
+    const steps = [0, 30, 60, 100].map((p) => usageColor(p, "ansi16"));
+    expect(new Set(steps).size).toBe(4);
+    expect(usageColor(50, "none")).toBeUndefined();
+    expect(usageColor(NaN, "ansi16")).toBe(usageColor(0, "ansi16"));
+  });
+});
+
 describe("formatAgentsGeminiQuotaLine", () => {
-  it("formats single-bucket Gemini groups, colors by max severity, and dims stale snapshots", () => {
+  it("formats single-bucket Gemini groups, reports the max percent, and dims stale snapshots", () => {
     const only5h = makeState({}, NOW);
     only5h.snapshot!.groups = [
       { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
     ];
     expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
       text: "Gemini · Session 82%",
-      color: "yellow",
+      percent: 82,
       dim: false,
     });
 
@@ -1350,7 +1368,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
     ];
     expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
       text: "Gemini · Session 12% · Weekly 96%",
-      color: "red",
+      percent: 96,
       dim: true,
     });
 
@@ -1421,6 +1439,7 @@ describe("quota-format", () => {
       }),
     ).toEqual({
       text: "Gem 2%",
+      percent: 2,
       dim: false,
     });
     expect(
@@ -1434,7 +1453,7 @@ describe("quota-format", () => {
         modelId: "claude-opus-5-5-medium",
         now: NOW,
       }),
-    ).toEqual({ text: "Claude 0%", dim: false });
+    ).toEqual({ text: "Claude 0%", percent: 0, dim: false });
   });
 
   it("formatStatusLineQuota falls back to the highest-used pool", () => {
@@ -1448,12 +1467,12 @@ describe("quota-format", () => {
     expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
   });
 
-  it("formatStatusLineQuota weekly, colors, staleness", () => {
+  it("formatStatusLineQuota weekly, percent, staleness", () => {
     const weekly = makeState();
     weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
     expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
       text: "Gem 85% (wk)",
-      color: "yellow",
+      percent: 85,
       dim: false,
     });
     weekly.snapshot!.groups[1]!.buckets[0] = bucket("5h", 95, iso(MIN));
@@ -1461,7 +1480,7 @@ describe("quota-format", () => {
       modelId: "claude-x",
       now: NOW,
     });
-    expect(red?.color).toBe("red");
+    expect(red?.percent).toBe(95);
     expect(red?.text).toBe("Claude 95%");
     expect(
       formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), {

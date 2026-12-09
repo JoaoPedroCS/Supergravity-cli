@@ -1,5 +1,4 @@
 import { quotaPoolForModel } from "../domain/models.js";
-import { severityColor } from "./token-format.js";
 import type {
   QuotaBucket,
   QuotaErrorKind,
@@ -109,7 +108,7 @@ export function formatQuotaBar(
 export function formatStatusLineQuota(
   state: QuotaViewState | null | undefined,
   options: { modelId?: string; now?: number } = {},
-): { text: string; color?: "yellow" | "red"; dim: boolean } | null {
+): { text: string; percent: number; dim: boolean } | null {
   if (!state || !state.enabled || state.error === "too_old" || !state.snapshot) {
     return null;
   }
@@ -137,12 +136,11 @@ export function formatStatusLineQuota(
   }
   if (!picked || !group) return null;
   const pct = picked.bucket.usedPercent;
-  const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
+  const result: { text: string; percent: number; dim: boolean } = {
     text: `${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
+    percent: pct,
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  const color = severityColor(pct);
-  if (color) result.color = color;
   return result;
 }
 
@@ -150,9 +148,9 @@ export function formatStatusLineQuota(
 export function formatQuotaSummaryLine(
   state: QuotaViewState | null | undefined,
   now: number = Date.now(),
-): { text: string; color?: "yellow" | "red"; dim: boolean } | null {
+): { text: string; percent: number; dim: boolean } | null {
   if (!state || state.error === "too_old") return null;
-  if (!state.enabled) return { text: "Quota off · /quota on", dim: true };
+  if (!state.enabled) return { text: "Quota off · /quota on", percent: 0, dim: true };
   if (!state.snapshot) return null;
   const parts: string[] = [];
   let worst = -1;
@@ -166,18 +164,17 @@ export function formatQuotaSummaryLine(
     );
   }
   if (parts.length === 0) return null;
-  const result: { text: string; color?: "yellow" | "red"; dim: boolean } = {
+  const result: { text: string; percent: number; dim: boolean } = {
     text: parts.join(" · "),
+    percent: Math.max(0, worst),
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  const color = severityColor(worst);
-  if (color) result.color = color;
   return result;
 }
 
 export interface AgentsGeminiQuotaLine {
   text: string;
-  color?: "yellow" | "red";
+  percent: number;
   dim: boolean;
 }
 
@@ -187,7 +184,7 @@ export function formatAgentsGeminiQuotaLine(
   now: number = Date.now(),
 ): AgentsGeminiQuotaLine | null {
   if (!state || state.error === "too_old") return null;
-  if (!state.enabled) return { text: "Quota off · /quota on", dim: true };
+  if (!state.enabled) return { text: "Quota off · /quota on", percent: 0, dim: true };
   const snapshot = state.snapshot;
   const geminiGroup = snapshot?.groups.find((g) => /gemini/i.test(g.name));
   if (!snapshot || !geminiGroup) return null;
@@ -208,9 +205,8 @@ export function formatAgentsGeminiQuotaLine(
 
   const result: AgentsGeminiQuotaLine = {
     text: `Gemini · ${parts.join(" · ")}`,
+    percent: Math.max(...percents),
     dim: now - snapshot.fetchedAt > QUOTA_STALE_MS,
   };
-  const color = severityColor(Math.max(...percents));
-  if (color) result.color = color;
   return result;
 }

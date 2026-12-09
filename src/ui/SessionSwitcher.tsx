@@ -10,6 +10,7 @@ import { formatWorkspaceFolderName } from "./Header.js";
 import { formatModeDisplay } from "./ModeBar.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { formatAgentsGeminiQuotaLine } from "./quota-format.js";
+import { usageColor } from "./usage-color.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { adjustScrollWindow, truncateText } from "./slash-menu-layout.js";
@@ -681,7 +682,7 @@ export function SessionSwitcher({
           <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
             <Text
               wrap="truncate"
-              color={quotaLine.color}
+              color={usageColor(quotaLine.percent, currentTheme.colorMode)}
               dimColor={quotaLine.dim}
             >
               {quotaLine.text}

@@ -2,6 +2,8 @@ import React from "react";
 import { Box, Text, useStdout } from "ink";
 import type { QuotaViewState } from "../acp/quota.js";
 import { formatStatusLineQuota } from "./quota-format.js";
+import { useTheme } from "./theme.js";
+import { usageColor } from "./usage-color.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -77,6 +79,7 @@ export function StatusLine({
   );
   const leftText = notice ?? (isTurnRunning ? "Esc to interrupt" : "");
 
+  const { colorMode } = useTheme();
   const { stdout } = useStdout();
   const columns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
   let quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
@@ -123,7 +126,7 @@ export function StatusLine({
           </Text>
         ) : null}
         {quota ? (
-          <Text color={quota.color} dimColor={quota.dim} wrap="truncate">
+          <Text color={usageColor(quota.percent, colorMode)} dimColor={quota.dim} wrap="truncate">
             {quota.text}
             <Text dimColor>{SEP}</Text>
           </Text>
