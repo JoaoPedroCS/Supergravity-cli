@@ -14,6 +14,10 @@ import {
 } from "../../src/ui/ChatStream.js";
 import { parseInlineSegments } from "../../src/ui/chat-markdown.js";
 import {
+  computeVirtualWindow,
+  estimateEntryRows,
+} from "../../src/ui/chat-virtual.js";
+import {
   extractSelectedText,
   getSelectionOverlaySlices,
   normalizeSelection,
@@ -1587,5 +1591,294 @@ describe("chat-selection and mouse drag selection", () => {
       });
       expect(onCopy).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe("ChatStream viewport virtualization", () => {
+  const makeAssistantEntry = (id: string, text: string): TranscriptEntry =>
+    assistantEntry({ id, text });
+
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  test("computeVirtualWindow mounts only visible entries + overscan in a 200-entry transcript", () => {
+    const entries = Array.from({ length: 200 }, (_, i) =>
+      makeAssistantEntry(`e${i}`, `Line ${i}\nDetail ${i}`),
+    );
+    const win = computeVirtualWindow(entries, {
+      viewportHeight: 20,
+      scrollTop: null,
+      headerRows: 0,
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      holdLastEntry: false,
+      cache: new WeakMap(),
+    });
+    expect(win.endIndex - win.startIndex).toBeLessThan(20);
+    expect(win.endIndex).toBe(200);
+    expect(win.topSpacerRows).toBeGreaterThan(0);
+    expect(win.bottomSpacerRows).toBe(0);
+    expect(win.virtualized).toBe(true);
+  });
+
+  test("bypasses virtualization for tiny chats (entries.length <= 12)", () => {
+    const entries = Array.from({ length: 12 }, (_, i) =>
+      makeAssistantEntry(`tiny-${i}`, `Entry ${i}\nSecond line ${i}`),
+    );
+    const win = computeVirtualWindow(entries, {
+      viewportHeight: 6,
+      scrollTop: null,
+      headerRows: 0,
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      holdLastEntry: false,
+      cache: new WeakMap(),
+    });
+    expect(win.virtualized).toBe(false);
+    expect(win.startIndex).toBe(0);
+    expect(win.endIndex).toBe(12);
+    expect(win.topSpacerRows).toBe(0);
+    expect(win.bottomSpacerRows).toBe(0);
+  });
+
+  test("estimateEntryRows accounts for wrapping, markdown/code, thought, tool pills, checklists, and cache invalidation", () => {
+    const cache = new WeakMap<TranscriptEntry, Map<string, number>>();
+    const richEntry: TranscriptEntry = {
+      id: "rich-1",
+      role: "assistant",
+      text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```",
+      toolCalls: [
+        {
+          toolCallId: "tc-1",
+          name: "run_command",
+          title: "npm test",
+          summary: "Run unit tests",
+          status: "completed",
+          kind: "execute",
+          locations: ["/ws/src/app.ts"],
+          rawInput: { CommandLine: "npm test -- --run" },
+          rawOutput: { output: "line 1\nline 2\nline 3\nline 4" },
+        },
+      ],
+      blocks: [
+        { kind: "thought", text: "Reasoning line 1\nReasoning line 2" },
+        { kind: "tool_call", toolCallId: "tc-1" },
+        { kind: "text", text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```" },
+        {
+          kind: "steps",
+          steps: [
+            { title: "Step 1", status: "done" },
+            { title: "Step 2", status: "in_progress" },
+          ],
+        },
+      ],
+    };
+
+    const detailedWide = estimateEntryRows(richEntry, 80, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    const focusedWide = estimateEntryRows(richEntry, 80, {
+      chatDetail: "focused",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    expect(detailedWide).toBeGreaterThan(focusedWide);
+
+    const userEntry: TranscriptEntry = {
+      id: "u-wrap",
+      role: "user",
+      text: "This is a deliberately long prompt that wraps across multiple lines inside narrow terminals",
+      toolCalls: [],
+      blocks: [],
+    };
+    const userWide = estimateEntryRows(userEntry, 100, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    const userNarrow = estimateEntryRows(userEntry, 30, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    expect(userNarrow).toBeGreaterThan(userWide);
+
+    // computeVirtualWindow populates and invalidates cache across width/chatDetail/fileIcons
+    const entries = Array.from({ length: 20 }, (_, i) => (i === 10 ? richEntry : makeAssistantEntry(`e-${i}`, `Row ${i}`)));
+    const winDetailed = computeVirtualWindow(entries, {
+      viewportHeight: 10,
+      scrollTop: 0,
+      headerRows: 0,
+      width: 80,
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      holdLastEntry: false,
+      cache,
+    });
+    const winFocused = computeVirtualWindow(entries, {
+      viewportHeight: 10,
+      scrollTop: 0,
+      headerRows: 0,
+      width: 80,
+      chatDetail: "focused",
+      fileIcons: "unicode",
+      holdLastEntry: false,
+      cache,
+    });
+    expect(winDetailed.totalEntryRows).toBeGreaterThan(winFocused.totalEntryRows);
+    expect(cache.get(richEntry)?.size).toBeGreaterThanOrEqual(2);
+  });
+
+  test("Review Focus #4: resizing width or toggling chatDetail invalidates cached heights and keeps tail pinned", async () => {
+    const entries: TranscriptEntry[] = Array.from({ length: 60 }, (_, i) => ({
+      id: `rf-${i}`,
+      role: "assistant",
+      text: `Entry ${i}: This response contains enough words to wrap across narrow terminal columns cleanly`,
+      toolCalls: [
+        {
+          toolCallId: `tc-${i}`,
+          name: "run_command",
+          title: `echo ${i}`,
+          summary: `Command ${i}`,
+          status: "completed",
+          kind: "execute",
+          locations: [`/ws/file-${i}.ts`],
+          rawInput: { CommandLine: `echo ${i}` },
+          rawOutput: { output: `out-a-${i}\nout-b-${i}` },
+        },
+      ],
+      blocks: [
+        { kind: "thought", text: `Thought ${i} reasoning` },
+        { kind: "tool_call", toolCallId: `tc-${i}` },
+        {
+          kind: "text",
+          text: `Entry ${i}: This response contains enough words to wrap across narrow terminal columns cleanly`,
+        },
+      ],
+    }));
+
+    const tick = () => new Promise((r) => setTimeout(r, 30));
+    const renderAt = (opts: {
+      width: number;
+      chatDetail: "detailed" | "focused";
+      fileIcons?: "unicode" | "nerd" | "off";
+      headerNode?: React.ReactNode;
+      activeTurn?: TranscriptEntry | null;
+    }) =>
+      React.createElement(
+        Box,
+        { width: opts.width, height: 20, flexDirection: "column" },
+        React.createElement(ChatStream, {
+          entries,
+          activeTurn: opts.activeTurn ?? null,
+          hideTrailingChoices: false,
+          chatDetail: opts.chatDetail,
+          fileIcons: opts.fileIcons ?? "unicode",
+          headerNode: opts.headerNode,
+          workspaceRoot: "/ws",
+        }),
+      );
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(renderAt({ width: 100, chatDetail: "detailed" }));
+      await tick();
+    });
+
+    const assertTailPinned = (expectedMarker: string, height = 20) => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain(expectedMarker);
+      expect(frame).not.toMatch(/more lines/);
+      const lines = frame.split("\n");
+      expect(lines.length).toBeLessThanOrEqual(height);
+      const lastNonEmpty = lines.findLastIndex((l) => l.trim().length > 0);
+      expect(lastNonEmpty).toBeGreaterThanOrEqual(height - 3);
+      return frame;
+    };
+
+    assertTailPinned("Entry 59:");
+
+    // Resize width from 100 to 40 (wrapped lines expand entry heights)
+    await act(async () => {
+      instance.rerender(renderAt({ width: 40, chatDetail: "detailed" }));
+      await tick();
+    });
+    const narrowFrame = assertTailPinned("Entry 59:");
+    expect(narrowFrame).toContain("columns cleanly");
+    expect(narrowFrame).toContain("Thought 59 reasoning");
+
+    // Toggle chatDetail to "focused" (collapses thoughts & tool details)
+    await act(async () => {
+      instance.rerender(renderAt({ width: 40, chatDetail: "focused" }));
+      await tick();
+    });
+    const focusedFrame = assertTailPinned("Entry 59:");
+    expect(focusedFrame).not.toContain("Thought 59 reasoning");
+
+    // Toggle fileIcons and headerNode (simulating stickyHeader toggle)
+    await act(async () => {
+      instance.rerender(
+        renderAt({
+          width: 40,
+          chatDetail: "focused",
+          fileIcons: "off",
+          headerNode: React.createElement(Header, {
+            session: makeSession({ title: "Non-sticky Header" }),
+            showMascot: false,
+            compact: true,
+          }),
+        }),
+      );
+      await tick();
+    });
+    assertTailPinned("Entry 59:");
+
+    // Streaming activeTurn growing across wrapped lines stays pinned at true bottom
+    await act(async () => {
+      instance.rerender(
+        renderAt({
+          width: 40,
+          chatDetail: "focused",
+          activeTurn: makeAssistantEntry(
+            "live-turn",
+            "Streaming reply that grows across several wrapped lines in a narrow 40-column viewport ending with TAIL_END_MARKER",
+          ),
+        }),
+      );
+      await tick();
+    });
+    assertTailPinned("TAIL_END_MARKER");
+
+    // Scrolling up in a 60-entry virtualized stream reveals earlier entries and returns to tail on PgDn
+    await act(async () => {
+      instance.rerender(renderAt({ width: 80, chatDetail: "focused" }));
+      await tick();
+    });
+    assertTailPinned("Entry 59:");
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[5~");
+        await tick();
+      });
+    }
+    const scrolledUpFrame = instance.lastFrame() ?? "";
+    expect(scrolledUpFrame).toMatch(/↓ \d+ more lines/);
+    expect(scrolledUpFrame).not.toContain("Entry 59:");
+
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[6~");
+        await tick();
+      });
+    }
+    assertTailPinned("Entry 59:");
   });
 });

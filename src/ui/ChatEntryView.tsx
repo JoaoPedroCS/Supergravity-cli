@@ -151,7 +151,7 @@ export function resolveToolCallPillStyle(
   };
 }
 
-function relativeToolPath(p: string, workspaceRoot?: string): string {
+export function relativeToolPath(p: string, workspaceRoot?: string): string {
   if (!workspaceRoot) return p;
   const rel = path.relative(workspaceRoot, p);
   return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : p;
@@ -160,9 +160,9 @@ function relativeToolPath(p: string, workspaceRoot?: string): string {
 /** Tool calls shown in the activity dock / frozen checklist instead of as pills. */
 const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(["update_steps"]);
 /** Hidden only when its steps parsed; a malformed payload stays a plain tool line. */
-const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
+export const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
   HIDDEN_TOOL_NAMES.has(tc.name) && (tc.hasValidSteps ?? extractSteps(tc, {}) !== null);
-const FROZEN_CHECKLIST_ROWS = 12;
+export const FROZEN_CHECKLIST_ROWS = 12;
 
 const OUTPUT_PREVIEW_LINES = 3;
 const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;

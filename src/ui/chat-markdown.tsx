@@ -126,6 +126,38 @@ function formatMarkdownLink(
 }
 
 /**
+ * Return the visible terminal text of one inline markdown line (stripping delimiters
+ * and OSC 8 escapes so terminal cell width matches Ink's layout).
+ */
+export function formatInlineLineText(
+  line: string,
+  options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): string {
+  const headingMatch = HEADING_RE.exec(line);
+  if (headingMatch) {
+    return headingMatch[2] ?? "";
+  }
+  const segments = parseInlineSegments(line);
+  if (segments.length === 0) {
+    return "";
+  }
+  if (segments.length === 1 && segments[0]!.kind === "plain") {
+    return segments[0]!.value;
+  }
+  let out = "";
+  for (const seg of segments) {
+    if (seg.kind === "link") {
+      const fileDisplay = formatFileLinkDisplay(seg.url, options.workspaceRoot);
+      const display = fileDisplay ?? seg.label;
+      out += options.hyperlinksEnabled || fileDisplay !== null ? display : `${display} (${seg.url})`;
+    } else {
+      out += seg.value;
+    }
+  }
+  return out;
+}
+
+/**
  * Parse a single markdown line into inline plain, bold, code, and link segments.
  */
 export function parseInlineSegments(line: string): TextSegment[] {

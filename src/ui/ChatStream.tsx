@@ -17,6 +17,7 @@ import {
   computeUserBubbleMaxWidth,
   TranscriptEntryView,
 } from "./ChatEntryView.js";
+import { computeVirtualWindow, type EntryHeightCache } from "./chat-virtual.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
 export {
@@ -86,8 +87,11 @@ export const ChatStream = memo(function ChatStream({
   );
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
+  const headerRef = useRef<DOMElement>(null);
   const viewport = useBoxMetrics(viewportRef);
   const content = useBoxMetrics(contentRef);
+  const headerMetrics = useBoxMetrics(headerRef);
+  const entryHeightCacheRef = useRef<EntryHeightCache>(new WeakMap());
 
   // null = follow the tail; otherwise the pinned top row of the viewport.
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
@@ -95,14 +99,19 @@ export const ChatStream = memo(function ChatStream({
   const { stdin } = useStdin();
   const { stdout } = useStdout();
   const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
+  const stdoutRows = (stdout as { rows?: number } | undefined)?.rows ?? 24;
   const contentWidth =
     viewport.hasMeasured && viewport.width > 0 ? viewport.width : stdoutColumns;
+  const viewportHeight =
+    viewport.hasMeasured && viewport.height > 0 ? viewport.height : stdoutRows;
+  const headerRows = headerNode && headerMetrics.hasMeasured ? headerMetrics.height : 0;
   const maxUserWidth = computeUserBubbleMaxWidth(contentWidth);
   const maxScroll = Math.max(0, content.height - viewport.height);
   const maxScrollRef = useRef(maxScroll);
   maxScrollRef.current = maxScroll;
   const offsetTop = pinnedTop === null ? maxScroll : Math.min(pinnedTop, maxScroll);
   const rowsBelow = maxScroll - offsetTop;
+  const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
   // so observe mouse wheel events from `stdin` data events directly.
@@ -168,6 +177,38 @@ export const ChatStream = memo(function ChatStream({
     lastEntry !== undefined &&
     lastEntry.role === "assistant";
 
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow(entries, {
+        viewportHeight,
+        scrollTop: virtualScrollTop,
+        headerRows,
+        width: contentWidth,
+        chatDetail,
+        fileIcons,
+        holdLastEntry,
+        cache: entryHeightCacheRef.current,
+        workspaceRoot,
+        hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+      }),
+    [
+      entries,
+      viewportHeight,
+      virtualScrollTop,
+      headerRows,
+      contentWidth,
+      chatDetail,
+      fileIcons,
+      holdLastEntry,
+      workspaceRoot,
+      linkOptions.hyperlinksEnabled,
+    ],
+  );
+  const visibleEntries =
+    virtualWindow.startIndex === 0 && virtualWindow.endIndex === entries.length
+      ? entries
+      : entries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+
   return (
     <Box
       flexDirection="column"
@@ -186,20 +227,33 @@ export const ChatStream = memo(function ChatStream({
         contentOffsetY={offsetTop}
       >
         <Box ref={contentRef} flexDirection="column" flexShrink={0}>
-          {headerNode ?? null}
-          {entries.map((entry, index) => (
-            <TranscriptEntryView
-              key={entry.id}
-              entry={entry}
-              stripChoices={
-                entry.hideNumberedChoices === true ||
-                (holdLastEntry && index === entries.length - 1)
-              }
-              linkOptions={linkOptions}
-              clock={clock}
-              maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
-            />
-          ))}
+          {headerNode ? (
+            <Box ref={headerRef} flexDirection="column" flexShrink={0}>
+              {headerNode}
+            </Box>
+          ) : null}
+          {virtualWindow.topSpacerRows > 0 ? (
+            <Box height={virtualWindow.topSpacerRows} flexShrink={0} />
+          ) : null}
+          {visibleEntries.map((entry, offset) => {
+            const index = virtualWindow.startIndex + offset;
+            return (
+              <TranscriptEntryView
+                key={entry.id}
+                entry={entry}
+                stripChoices={
+                  entry.hideNumberedChoices === true ||
+                  (holdLastEntry && index === entries.length - 1)
+                }
+                linkOptions={linkOptions}
+                clock={clock}
+                maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+              />
+            );
+          })}
+          {virtualWindow.bottomSpacerRows > 0 ? (
+            <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} />
+          ) : null}
           {activeTurn ? (
             <TranscriptEntryView
               key={activeTurn.id}
