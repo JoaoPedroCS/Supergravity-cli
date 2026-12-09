@@ -1631,7 +1631,6 @@ describe("<SettingsModal />", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Gemini Models");
-    expect(frame).not.toMatch(/[○◔◑◕●]/);
     expect(frame).toMatch(/█+░+\s+12% used/);
     expect(frame).toMatch(/█+░+\s+35% used · not started/);
     expect(frame).toContain("12% used");
@@ -1647,6 +1646,44 @@ describe("<SettingsModal />", () => {
       instance.stdin.write("r");
     });
     expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders compact and ultra-compact Usage bucket summaries without the quota ring", async () => {
+    const usageProps = {
+      initialTab: "usage" as const,
+      localConfig: {
+        fileIcons: "unicode" as const,
+        chatDetail: "detailed" as const,
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full" as const,
+        autoCompactOverride: "600K",
+      },
+      launchAutoCompact: parseAutoCompactOverride("600K"),
+    };
+    // Height budgets that select the compact and ultra-compact layouts (formatBucketSummary).
+    const compact = makeProps({ ...usageProps, maxHeightRows: 8 });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, compact));
+    });
+    const compactFrame = instance.lastFrame() ?? "";
+    expect(compactFrame).toContain("5h: 12% used");
+    expect(compactFrame).not.toMatch(/[○◔◑◕●]/);
+    await act(async () => {
+      instance.unmount();
+    });
+
+    const ultra = makeProps({ ...usageProps, maxHeightRows: 5 });
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, ultra));
+    });
+    const ultraFrame = instance.lastFrame() ?? "";
+    expect(ultraFrame).toContain("5h 12% used");
+    expect(ultraFrame).not.toMatch(/[○◔◑◕●]/);
+    await act(async () => {
+      instance.unmount();
+    });
   });
 
   it("renders Stats tab with heatmap, favorite model, totals, streaks, breakdown, per-model tokens/day, and cycles ranges on t", async () => {
