@@ -16,7 +16,8 @@
     "test": "vitest run",
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",
-    "dev": "tsx src/cli.ts"
+    "dev": "tsx src/cli.ts",
+    "bench": "tsx scripts/bench.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",
