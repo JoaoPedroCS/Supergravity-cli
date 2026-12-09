@@ -294,6 +294,11 @@ interface DragState {
 
 const IDLE_DRAG: DragState = { anchor: null, current: null, isDragging: false };
 
+/** A bare Escape key press: legacy `\u001b` or its kitty CSI-u form (`\u001b[27u`, modifier 1). */
+function isRawEscape(chunk: string): boolean {
+  return chunk === "\u001b" || /^\u001b\[27(?:;1(?::1)?)?u$/.test(chunk);
+}
+
 /**
  * Track left-button mouse drag selection inside `viewportRef`, returning the
  * active `SelectionRange` while dragging and calling `onSelectCopy(text)` on
@@ -325,7 +330,7 @@ export function useChatMouseSelection({
 
     const onData = (raw: Buffer | string) => {
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
-      if (chunk === "\u001b") {
+      if (isRawEscape(chunk)) {
         if (dragRef.current.anchor !== null) {
           clear();
         }

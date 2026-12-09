@@ -496,6 +496,9 @@ describe("useCtrlCExit draft guard", () => {
       await type("hello");
       await type("\u001b[99;5u");
       expect(instance.lastFrame()).not.toContain("hello");
+      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
+      await type("\u001b[99;5u");
+      expect(instance.lastFrame()).toContain("Press Ctrl+C again to exit");
     });
   });
 });

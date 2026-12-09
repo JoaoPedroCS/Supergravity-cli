@@ -1495,5 +1495,20 @@ describe("chat-selection and mouse drag selection", () => {
       await tick();
     });
     expect(onCopy).toHaveBeenCalledTimes(1);
+
+    // Under the kitty keyboard protocol Escape arrives as CSI-u and cancels the drag the same way.
+    for (const esc of ["\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"]) {
+      await act(async () => {
+        instance.stdin.write("\u001b[<0;3;2M");
+        instance.stdin.write("\u001b[<32;12;2M");
+        await tick();
+      });
+      await act(async () => {
+        instance.stdin.write(esc);
+        instance.stdin.write("\u001b[<0;12;2m");
+        await tick();
+      });
+      expect(onCopy).toHaveBeenCalledTimes(1);
+    }
   });
 });
