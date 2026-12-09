@@ -473,3 +473,11 @@ export function extractModelThoughtLevels(
   }
   return result;
 }
+
+/** Resolve the user-facing display name for `modelId`, falling back to the raw ID. */
+export function resolveModelDisplayName(
+  modelId: string,
+  availableModels: readonly { modelId: string; name: string }[],
+): string {
+  return availableModels.find((model) => model.modelId === modelId)?.name || modelId;
+}

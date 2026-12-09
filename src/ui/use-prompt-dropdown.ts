@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AvailableCommand, PromptAttachments } from "../types/acp.js";
 import {
   filterWorkspaceEntries,
@@ -55,7 +55,6 @@ export function usePromptDropdown({
   items: DropdownItem[];
   selectedIndex: number;
   windowStart: number;
-  workspaceEntriesRef: MutableRefObject<WorkspaceEntry[]>;
   handleEscape: (current: InputState) => boolean;
   handleEnter: (current: InputState) => boolean;
   handleTab: (current: InputState) => void;
@@ -323,7 +322,6 @@ export function usePromptDropdown({
     items,
     selectedIndex,
     windowStart,
-    workspaceEntriesRef,
     handleEscape,
     handleEnter,
     handleTab,

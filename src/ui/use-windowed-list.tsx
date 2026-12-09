@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import type { AvailableModel } from "../types/acp.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
 
@@ -199,11 +198,4 @@ export function groupRuns<T, K>(
     }
   }
   return groups;
-}
-
-export function resolveModelDisplayName(
-  modelId: string,
-  availableModels: readonly AvailableModel[],
-): string {
-  return availableModels.find((model) => model.modelId === modelId)?.name || modelId;
 }

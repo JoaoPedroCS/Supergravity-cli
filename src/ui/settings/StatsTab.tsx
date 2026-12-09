@@ -8,6 +8,7 @@ import type {
 import { padRight, truncateText } from "../slash-menu-layout.js";
 import { formatTokenCount } from "../token-format.js";
 import { useTheme } from "../theme.js";
+import { groupRuns } from "../use-windowed-list.js";
 import { buildHeatmapGrid } from "./heatmap.js";
 
 const RANGE_LABELS: Record<StatsRange, string> = {
@@ -25,15 +26,10 @@ function HeatmapLine({
   cells: string;
   midColor: string | undefined;
 }): React.JSX.Element {
-  const segments: Array<{ ch: string; text: string }> = [];
-  for (const ch of cells) {
-    const prev = segments[segments.length - 1];
-    if (prev && prev.ch === ch) {
-      prev.text += ch;
-    } else {
-      segments.push({ ch, text: ch });
-    }
-  }
+  const segments = groupRuns([...cells], (ch) => ch).map(({ key, items }) => ({
+    ch: key,
+    text: key.repeat(items.length),
+  }));
   return (
     <Box flexDirection="row" flexShrink={0} overflow="hidden">
       <Text wrap="truncate">

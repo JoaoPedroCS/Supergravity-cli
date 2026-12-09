@@ -4,7 +4,7 @@ import type { AccountTier } from "../acp/agent-info.js";
 import { ModelArt } from "../mascot/ModelArt.js";
 import type { BadgeSummary, MascotState, AvailableModel } from "../types/acp.js";
 import { formatWorkspaceFolderName } from "./Header.js";
-import { resolveModelDisplayName } from "./use-windowed-list.js";
+import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 

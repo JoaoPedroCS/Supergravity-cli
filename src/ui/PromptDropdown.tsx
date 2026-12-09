@@ -124,7 +124,6 @@ export const PromptDropdown = React.memo(function PromptDropdown({
       const headerRows = countRenderedGroupHeaders(slice);
       let itemRows = 0;
       for (let i = 0; i < slice.length; i += 1) {
-        const item = slice[i]!;
         const isSelected = ws + i === clampedSelected;
         if (hasDescriptions && isSelected && selectedDescriptionRows) {
           itemRows += selectedDescriptionRows.length;

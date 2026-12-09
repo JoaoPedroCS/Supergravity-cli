@@ -88,40 +88,30 @@ function wrapParagraphCells(paragraph: string, safeWidth: number): string[] {
   let currentLine = "";
   let currentWidth = 0;
 
-  for (const word of normalized.split(" ")) {
-    const wordWidth = cellWidth(word);
-    if (currentWidth === 0) {
-      if (wordWidth <= safeWidth) {
-        currentLine = word;
-        currentWidth = wordWidth;
-      } else {
-        const { chunks, lastWidth } = splitLongToken(word, safeWidth);
-        for (let i = 0; i < chunks.length - 1; i += 1) {
-          lines.push(chunks[i]!);
-        }
-        currentLine = chunks[chunks.length - 1] ?? "";
-        currentWidth = lastWidth;
-      }
-      continue;
-    }
-
-    if (currentWidth + 1 + wordWidth <= safeWidth) {
-      currentLine += ` ${word}`;
-      currentWidth += 1 + wordWidth;
-      continue;
-    }
-
-    lines.push(currentLine);
+  const startLineWith = (word: string, wordWidth: number): void => {
     if (wordWidth <= safeWidth) {
       currentLine = word;
       currentWidth = wordWidth;
+      return;
+    }
+    const { chunks, lastWidth } = splitLongToken(word, safeWidth);
+    for (let i = 0; i < chunks.length - 1; i += 1) {
+      lines.push(chunks[i]!);
+    }
+    currentLine = chunks[chunks.length - 1] ?? "";
+    currentWidth = lastWidth;
+  };
+
+  for (const word of normalized.split(" ")) {
+    const wordWidth = cellWidth(word);
+    if (currentWidth === 0) {
+      startLineWith(word, wordWidth);
+    } else if (currentWidth + 1 + wordWidth <= safeWidth) {
+      currentLine += ` ${word}`;
+      currentWidth += 1 + wordWidth;
     } else {
-      const { chunks, lastWidth } = splitLongToken(word, safeWidth);
-      for (let i = 0; i < chunks.length - 1; i += 1) {
-        lines.push(chunks[i]!);
-      }
-      currentLine = chunks[chunks.length - 1] ?? "";
-      currentWidth = lastWidth;
+      lines.push(currentLine);
+      startLineWith(word, wordWidth);
     }
   }
 
@@ -213,22 +203,5 @@ export function useTerminalSize(
  * `overrideColumns` is omitted.
  */
 export function useTerminalColumns(overrideColumns?: number): number {
-  const { stdout } = useStdout();
-  const fixedCols = validDimension(overrideColumns);
-  const [, setResizeTick] = useState(0);
-
-  useEffect(() => {
-    if (fixedCols !== undefined || !stdout) {
-      return undefined;
-    }
-    const onResize = () => {
-      setResizeTick((tick) => tick + 1);
-    };
-    stdout.on("resize", onResize);
-    return () => {
-      stdout.off("resize", onResize);
-    };
-  }, [fixedCols, stdout]);
-
-  return fixedCols ?? readStdoutSize(stdout).columns;
+  return useTerminalSize(overrideColumns, 1).columns;
 }

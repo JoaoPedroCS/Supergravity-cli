@@ -306,6 +306,9 @@ export function formatHelpText(
   return lines.join("\n");
 }
 
+export const INIT_PROMPT =
+  "Inspect this repository (structure, build/test scripts, conventions, and architecture) and write or update AGENTS.md in the workspace root.";
+
 export interface ParsedSlashCommand {
   /** Command name without leading `/`, lowercased (empty string for bare `/`). */
   name: string;

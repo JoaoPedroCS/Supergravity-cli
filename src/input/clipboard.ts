@@ -27,10 +27,9 @@ export class ClipboardError extends Error {
   }
 }
 
-/** @deprecated Use ClipboardError. */
-export class ClipboardImageError extends ClipboardError {
-  override name = "ClipboardImageError";
-}
+/** Backwards-compatible alias for `ClipboardError`. */
+export const ClipboardImageError = ClipboardError;
+export type ClipboardImageError = ClipboardError;
 
 /** A clipboard write failed in a way the user should see. */
 export class ClipboardWriteError extends Error {
@@ -146,89 +145,90 @@ function rememberBackend(env: NodeJS.ProcessEnv, cmd: string): void {
   clipboardBackends.set(backendCacheKey(env), cmd === "wl-paste" || cmd === "wl-copy" ? "wayland" : "x11");
 }
 
+async function readClipboardBytes(
+  candidates: readonly [string, string[]][],
+  env: NodeJS.ProcessEnv,
+  run: CommandRunner,
+  messages: { tooLarge: string; noContent: string; noTool: string },
+): Promise<Buffer> {
+  for (const [cmd, args] of candidates) {
+    let bytes: Buffer;
+    try {
+      bytes = await run(cmd, args);
+    } catch (error) {
+      if (isMissingCommand(error)) {
+        continue;
+      }
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        throw new ClipboardError(messages.tooLarge, "too_large");
+      }
+      if (code === "EACCES" || code === "EIO") {
+        throw new ClipboardError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
+      }
+      throw new ClipboardError(messages.noContent, "no_content");
+    }
+    rememberBackend(env, cmd);
+    return bytes;
+  }
+  throw new ClipboardError(messages.noTool, "no_tool");
+}
+
 /**
  * Read a PNG image from the system clipboard with `wl-paste` (Wayland) or `xclip` (X11).
- * Throws a `ClipboardImageError` with a user-facing message when there is no image or no tool.
+ * Throws a `ClipboardError` with a user-facing message when there is no image or no tool.
  */
 export async function readClipboardImage({
   env = process.env,
   run = defaultRunner,
 }: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {}): Promise<PromptImage> {
-  const candidates = selectClipboardCandidates(env, WL_PASTE, XCLIP);
-
-  for (const [cmd, args] of candidates) {
-    let bytes: Buffer;
-    try {
-      bytes = await run(cmd, args);
-    } catch (error) {
-      if (isMissingCommand(error)) {
-        continue;
-      }
-      if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        throw new ClipboardImageError("The clipboard image is too large (max 20 MB)", "too_large");
-      }
-      if ((error as NodeJS.ErrnoException | null)?.code === "EACCES" || (error as NodeJS.ErrnoException | null)?.code === "EIO") {
-        throw new ClipboardImageError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
-      }
-      throw new ClipboardImageError("No image in the clipboard", "no_content");
-    }
-    rememberBackend(env, cmd);
-    if (bytes.length > MAX_IMAGE_BYTES) {
-      throw new ClipboardImageError("The clipboard image is too large (max 20 MB)", "too_large");
-    }
-    if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-      throw new ClipboardImageError("No image in the clipboard", "no_content");
-    }
-    return { data: bytes.toString("base64"), mimeType: "image/png" };
-  }
-  throw new ClipboardImageError(
-    "Install wl-clipboard (wl-paste) or xclip to paste images",
-    "no_tool",
+  const bytes = await readClipboardBytes(
+    selectClipboardCandidates(env, WL_PASTE, XCLIP),
+    env,
+    run,
+    {
+      tooLarge: "The clipboard image is too large (max 20 MB)",
+      noContent: "No image in the clipboard",
+      noTool: "Install wl-clipboard (wl-paste) or xclip to paste images",
+    },
   );
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    throw new ClipboardError("The clipboard image is too large (max 20 MB)", "too_large");
+  }
+  if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    throw new ClipboardError("No image in the clipboard", "no_content");
+  }
+  return { data: bytes.toString("base64"), mimeType: "image/png" };
 }
 
 /**
  * Read UTF-8 text from the system clipboard with `wl-paste` (Wayland) or `xclip` (X11).
- * Throws a `ClipboardImageError` when the clipboard is empty or no tool is available.
+ * Throws a `ClipboardError` when the clipboard is empty or no tool is available.
  */
 export async function readClipboardText({
   env = process.env,
   run = defaultRunner,
 }: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {}): Promise<string> {
-  const candidates = selectClipboardCandidates(env, WL_PASTE_TEXT, XCLIP_TEXT);
-
-  for (const [cmd, args] of candidates) {
-    let bytes: Buffer;
-    try {
-      bytes = await run(cmd, args);
-    } catch (error) {
-      if (isMissingCommand(error)) {
-        continue;
-      }
-      if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        throw new ClipboardImageError("Clipboard content is too large", "too_large");
-      }
-      if ((error as NodeJS.ErrnoException | null)?.code === "EACCES" || (error as NodeJS.ErrnoException | null)?.code === "EIO") {
-        throw new ClipboardImageError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
-      }
-      throw new ClipboardImageError("Clipboard is empty", "no_content");
-    }
-    rememberBackend(env, cmd);
-    const text = bytes.toString("utf8");
-    if (text.length === 0) {
-      throw new ClipboardImageError("Clipboard is empty", "no_content");
-    }
-    return text;
-  }
-  throw new ClipboardImageError(
-    "Install wl-clipboard (wl-paste) or xclip to paste from clipboard",
-    "no_tool",
+  const bytes = await readClipboardBytes(
+    selectClipboardCandidates(env, WL_PASTE_TEXT, XCLIP_TEXT),
+    env,
+    run,
+    {
+      tooLarge: "Clipboard content is too large",
+      noContent: "Clipboard is empty",
+      noTool: "Install wl-clipboard (wl-paste) or xclip to paste from clipboard",
+    },
   );
+  const text = bytes.toString("utf8");
+  if (text.length === 0) {
+    throw new ClipboardError("Clipboard is empty", "no_content");
+  }
+  return text;
 }
 
 /**
  * Read clipboard content, preferring a PNG image and falling back to UTF-8 text.
- * Throws a `ClipboardImageError` only when neither image nor text can be read.
+ * Throws a `ClipboardError` only when neither image nor text can be read.
  */
 export async function readClipboardContent(
   options: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {},
@@ -238,7 +238,7 @@ export async function readClipboardContent(
     return { kind: "image", image };
   } catch (imageError) {
     if (
-      imageError instanceof ClipboardImageError &&
+      imageError instanceof ClipboardError &&
       imageError.code === "too_large"
     ) {
       throw imageError;

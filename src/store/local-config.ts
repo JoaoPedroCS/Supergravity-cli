@@ -70,45 +70,68 @@ export interface LocalConfigStore {
   setAutoCompactOverride(override: string | undefined): LocalConfig;
 }
 
-function parseField(key: FieldKey, value: unknown): unknown {
-  return FIELDS[key].parse(value);
+function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
+  const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
+  const defaultEffort = FIELDS.defaultEffort.parse(raw.defaultEffort);
+  const autoCompactOverride = FIELDS.autoCompactOverride.parse(raw.autoCompactOverride);
+  return {
+    quotaEnabled: FIELDS.quotaEnabled.parse(raw.quotaEnabled) ?? FIELDS.quotaEnabled.default,
+    stickyHeader: FIELDS.stickyHeader.parse(raw.stickyHeader) ?? FIELDS.stickyHeader.default,
+    headerSize: FIELDS.headerSize.parse(raw.headerSize) ?? FIELDS.headerSize.default,
+    fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
+    chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
+    defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
+    ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
+  };
 }
 
-function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
-  const out: Record<string, unknown> = {};
-  for (const key of FIELD_KEYS) {
-    const field = FIELDS[key];
-    const value =
-      parseField(key, raw[key]) ?? ("default" in field ? field.default : undefined);
-    if (value !== undefined) {
-      out[key] = value;
-    }
+function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "fileIcons" | "chatDetail" | "defaultMode">(
+  key: K,
+  base: LocalConfig,
+  patch: LocalConfigPatch,
+): LocalConfig[K] {
+  if (!(key in patch)) {
+    return base[key];
   }
-  return out as unknown as LocalConfig;
+  const value = patch[key];
+  if (value === undefined) {
+    return FIELDS[key].default as LocalConfig[K];
+  }
+  return (FIELDS[key].parse(value) as LocalConfig[K] | undefined) ?? base[key];
+}
+
+function resolveOptionalField<K extends "defaultModel" | "defaultEffort" | "autoCompactOverride">(
+  key: K,
+  base: LocalConfig,
+  patch: LocalConfigPatch,
+): LocalConfig[K] | undefined {
+  if (!(key in patch)) {
+    return base[key];
+  }
+  const value = patch[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  return (FIELDS[key].parse(value) as LocalConfig[K] | undefined) ?? base[key];
 }
 
 function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConfig {
-  const out: Record<string, unknown> = { ...base };
-  for (const key of FIELD_KEYS) {
-    if (!(key in patch)) {
-      continue;
-    }
-    const value = patch[key];
-    if (value === undefined) {
-      const field = FIELDS[key];
-      if ("default" in field) {
-        out[key] = field.default;
-      } else {
-        delete out[key];
-      }
-      continue;
-    }
-    const parsed = parseField(key, value);
-    if (parsed !== undefined) {
-      out[key] = parsed;
-    }
-  }
-  return out as unknown as LocalConfig;
+  const defaultModel = resolveOptionalField("defaultModel", base, patch);
+  const defaultEffort = resolveOptionalField("defaultEffort", base, patch);
+  const autoCompactOverride = resolveOptionalField("autoCompactOverride", base, patch);
+  return {
+    quotaEnabled: resolveRequiredField("quotaEnabled", base, patch),
+    stickyHeader: resolveRequiredField("stickyHeader", base, patch),
+    headerSize: resolveRequiredField("headerSize", base, patch),
+    fileIcons: resolveRequiredField("fileIcons", base, patch),
+    chatDetail: resolveRequiredField("chatDetail", base, patch),
+    defaultMode: resolveRequiredField("defaultMode", base, patch),
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
+    ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
+  };
 }
 
 function configsEqual(a: LocalConfig, b: LocalConfig): boolean {

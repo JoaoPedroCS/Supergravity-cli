@@ -1,13 +1,12 @@
 import React, { useRef } from "react";
 import { Box, Text, useInput } from "ink";
 
-export const INIT_PROMPT =
-  "Inspect this repository (structure, build/test scripts, conventions, and architecture) and write or update AGENTS.md in the workspace root.";
-
 export interface ConfirmPromptProps {
   title: string;
   detail: string;
   confirmHint: string;
+  /** When true, pressing Enter confirms instead of cancelling (default: false for y/N prompts). */
+  confirmOnEnter?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -16,6 +15,7 @@ export function ConfirmPrompt({
   title,
   detail,
   confirmHint,
+  confirmOnEnter = false,
   onConfirm,
   onCancel,
 }: ConfirmPromptProps): React.JSX.Element {
@@ -23,10 +23,11 @@ export function ConfirmPrompt({
   useInput((input, key) => {
     if (busy.current) return;
     if (
-      !key.ctrl &&
-      !key.meta &&
-      confirmHint.length > 0 &&
-      input.toLowerCase() === confirmHint.toLowerCase()
+      (confirmOnEnter && key.return) ||
+      (!key.ctrl &&
+        !key.meta &&
+        confirmHint.length > 0 &&
+        input.toLowerCase() === confirmHint.toLowerCase())
     ) {
       busy.current = true;
       onConfirm();
@@ -34,7 +35,7 @@ export function ConfirmPrompt({
     }
     if (
       key.escape ||
-      key.return ||
+      (!confirmOnEnter && key.return) ||
       (!key.ctrl && !key.meta && (input === "n" || input === "N"))
     ) {
       busy.current = true;

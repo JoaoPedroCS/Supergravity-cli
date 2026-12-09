@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatModeDisplay } from "./Footer.js";
-import { resolveModelDisplayName } from "./use-windowed-list.js";
+import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import { isSgrMouseSequence } from "./terminal.js";
 

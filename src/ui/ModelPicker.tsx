@@ -240,46 +240,42 @@ export function ModelPicker({
     setView("orchestrator");
   };
 
-  useInput((input, key) => {
-    if (confirmState) {
-      return;
-    }
-
-    if (view === "orchestrator") {
-      if (key.leftArrow) {
-        setView("list");
-        return;
-      }
-      return;
-    }
-
-    if (focusedItem?.kind === "orchestrator") {
-      if (key.rightArrow) {
-        openOrchestratorSubView();
-      }
-      return;
-    }
-
-    if (key.leftArrow || key.rightArrow) {
-      if (!focusedModel || levels.length === 0) {
-        return;
-      }
-      const delta = key.leftArrow ? -1 : 1;
-      setEffortIndexByModel((prev) => {
-        const current =
-          prev[focusedModel.modelId] ??
-          resolveInitialEffortIndex(session, focusedModel.modelId, levels);
-        const clampedCurrent = Math.max(0, Math.min(current, levels.length - 1));
-        const next = Math.max(0, Math.min(levels.length - 1, clampedCurrent + delta));
-        if (next === clampedCurrent && prev[focusedModel.modelId] === next) {
-          return prev;
+  useInput(
+    (_input, key) => {
+      if (view === "orchestrator") {
+        if (key.leftArrow) {
+          setView("list");
         }
-        return { ...prev, [focusedModel.modelId]: next };
-      });
-      return;
-    }
+        return;
+      }
 
-  });
+      if (focusedItem?.kind === "orchestrator") {
+        if (key.rightArrow) {
+          openOrchestratorSubView();
+        }
+        return;
+      }
+
+      if (key.leftArrow || key.rightArrow) {
+        if (!focusedModel || levels.length === 0) {
+          return;
+        }
+        const delta = key.leftArrow ? -1 : 1;
+        setEffortIndexByModel((prev) => {
+          const current =
+            prev[focusedModel.modelId] ??
+            resolveInitialEffortIndex(session, focusedModel.modelId, levels);
+          const clampedCurrent = Math.max(0, Math.min(current, levels.length - 1));
+          const next = Math.max(0, Math.min(levels.length - 1, clampedCurrent + delta));
+          if (next === clampedCurrent && prev[focusedModel.modelId] === next) {
+            return prev;
+          }
+          return { ...prev, [focusedModel.modelId]: next };
+        });
+      }
+    },
+    { isActive: !confirmState },
+  );
 
   const confirmEffortLabel =
     confirmState?.effort
@@ -329,6 +325,7 @@ export function ModelPicker({
           title={`Switch to ${collapseWhitespace(confirmState.model.name) || confirmState.model.modelId}${confirmEffortLabel ? ` (${confirmEffortLabel} effort)` : ""}?`}
           detail={"Next reply re-reads history uncached and may consume more quota.\nEnter / y Confirm · Esc / n Back"}
           confirmHint="y"
+          confirmOnEnter
           onConfirm={() => onSelect(confirmState.model.modelId, confirmState.effort)}
           onCancel={() => {
             setView(confirmState.returnView);

@@ -22,6 +22,7 @@ import {
   ContextPanel,
   contextPanelUsageColor,
 } from "../../src/ui/ContextPanel.js";
+import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
@@ -34,7 +35,6 @@ import {
 import {
   groupRuns,
   PickerFrame,
-  resolveModelDisplayName,
   ScrollIndicators,
   useWindowedList,
 } from "../../src/ui/use-windowed-list.js";
@@ -554,6 +554,27 @@ describe("shared picker primitives", () => {
     });
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
+
+    const onConfirmEnter = vi.fn();
+    const onCancelEnter = vi.fn();
+    let enterInstance!: ReturnType<typeof render>;
+    await act(async () => {
+      enterInstance = render(
+        React.createElement(ConfirmPrompt, {
+          title: "Switch model?",
+          detail: "Enter / y Confirm · Esc / n Back",
+          confirmHint: "y",
+          confirmOnEnter: true,
+          onConfirm: onConfirmEnter,
+          onCancel: onCancelEnter,
+        }),
+      );
+    });
+    await act(async () => {
+      enterInstance.stdin.write("\r");
+    });
+    expect(onConfirmEnter).toHaveBeenCalledTimes(1);
+    expect(onCancelEnter).not.toHaveBeenCalled();
   });
 
   it("renders a compact picker frame with combined scroll indicators", async () => {

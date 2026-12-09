@@ -46,43 +46,45 @@ export function useAgentsSelection({
     ],
     [groups],
   );
-  const [selectedKey, setSelectedKey] = useState<string>(
-    () => initialSelectedKey ?? itemKeys[0] ?? NEW_KEY,
-  );
+  const [selection, setSelection] = useState(() => ({
+    key: initialSelectedKey ?? itemKeys[0] ?? NEW_KEY,
+    lastIndex: 0,
+    userMoved: false,
+    mountedEmpty: groups.length === 0 && initialSelectedKey === undefined,
+  }));
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
   >(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [lastIndex, setLastIndex] = useState(0);
   const lastHoveredPreviewRef = useRef<SessionPreviewInfo | null>(null);
-  const [userMoved, setUserMoved] = useState(false);
-  const [mountedEmpty, setMountedEmpty] = useState(
-    groups.length === 0 && initialSelectedKey === undefined,
-  );
   const shouldAdvanceToFirstSession =
-    mountedEmpty &&
+    selection.mountedEmpty &&
     groups.length > 0 &&
-    selectedKey === NEW_KEY &&
-    !userMoved;
-  const foundIndex = itemKeys.indexOf(selectedKey);
+    selection.key === NEW_KEY &&
+    !selection.userMoved;
+  const foundIndex = itemKeys.indexOf(selection.key);
   const selectedIndex = shouldAdvanceToFirstSession
     ? 0
     : foundIndex >= 0
       ? foundIndex
-      : Math.min(lastIndex, itemKeys.length - 1);
+      : Math.min(selection.lastIndex, itemKeys.length - 1);
   const resolvedKey = itemKeys[selectedIndex] ?? NEW_KEY;
 
   useEffect(() => {
-    if (lastIndex !== selectedIndex) {
-      setLastIndex(selectedIndex);
+    const nextMountedEmpty = groups.length > 0 ? false : selection.mountedEmpty;
+    if (
+      selection.key !== resolvedKey ||
+      selection.lastIndex !== selectedIndex ||
+      selection.mountedEmpty !== nextMountedEmpty
+    ) {
+      setSelection((prev) => ({
+        ...prev,
+        key: resolvedKey,
+        lastIndex: selectedIndex,
+        mountedEmpty: nextMountedEmpty,
+      }));
     }
-    if (groups.length > 0 && mountedEmpty) {
-      setMountedEmpty(false);
-    }
-    if (selectedKey !== resolvedKey) {
-      setSelectedKey(resolvedKey);
-    }
-  }, [selectedKey, resolvedKey, selectedIndex, groups.length, lastIndex, mountedEmpty]);
+  }, [selection.key, selection.lastIndex, selection.mountedEmpty, resolvedKey, selectedIndex, groups.length]);
 
   useEffect(() => {
     onSelectedKeyChange?.(resolvedKey);
@@ -131,12 +133,15 @@ export function useAgentsSelection({
   useInput((input, key) => {
     if (key.upArrow || key.downArrow) {
       clearConfirm();
-      setUserMoved(true);
       const delta = key.upArrow ? -1 : 1;
       const next = (selectedIndex + delta + itemKeys.length) % itemKeys.length;
       const nextKey = itemKeys[next] ?? NEW_KEY;
-      setSelectedKey(nextKey);
-      setLastIndex(next);
+      setSelection({
+        key: nextKey,
+        lastIndex: next,
+        userMoved: true,
+        mountedEmpty: false,
+      });
       const nextPreview =
         nextKey === NEW_KEY
           ? fallbackDefaultPreview

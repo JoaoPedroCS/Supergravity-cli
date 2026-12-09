@@ -4,12 +4,11 @@ import type { AccountTier } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import type { BadgeSummary, MascotState } from "../types/acp.js";
-import { resolveValidSessionColor } from "./session-colors.js";
 import { formatAgentsGeminiQuotaLine } from "./quota-format.js";
 import { usageColor } from "./usage-color.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
-import { resolveModelTheme, useTheme } from "./theme.js";
+import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { AgentsDraftBar } from "./AgentsDraftBar.js";
 import {
   AgentsSessionList,
@@ -228,15 +227,16 @@ export function SessionSwitcher({
   const visible = lines.slice(start, start + listBudget);
 
   return (
-    <Box
-      flexDirection="column"
-      flexGrow={1}
-      flexShrink={1}
-      minHeight={0}
-      borderStyle="round"
-      borderColor={accent}
-      paddingX={1}
-    >
+    <ThemeProvider modelId={hoveredPreview.modelId} effort={hoveredPreview.effort}>
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        borderStyle="round"
+        borderColor={accent}
+        paddingX={1}
+      >
       <AgentsHeader
         badges={badges}
         preview={hoveredPreview}
@@ -322,6 +322,7 @@ export function SessionSwitcher({
           ↑/↓ navigate · →/Enter open · Ctrl+X cancel/close · Esc back
         </Text>
       </Box>
-    </Box>
+      </Box>
+    </ThemeProvider>
   );
 }

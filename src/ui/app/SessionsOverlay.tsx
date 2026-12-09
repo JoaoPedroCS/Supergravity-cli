@@ -24,7 +24,7 @@ import {
 import { useAgentsDraft } from "./use-agents-draft.js";
 import { ModelPicker } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
-import { resolveModelDisplayName } from "../use-windowed-list.js";
+import { resolveModelDisplayName } from "../../domain/models.js";
 import { ThemeProvider } from "../theme.js";
 import {
   buildDefaultsTemplateSession,
@@ -237,21 +237,6 @@ export function SessionsOverlay({
     return map;
   }, [badges, store, localMeta]);
 
-  const [hoveredPreview, setHoveredPreview] = useState<{
-    modelId: string;
-    effort?: string;
-  } | null>(null);
-  const handleHoveredPreviewChange = useCallback((info: SessionPreviewInfo) => {
-    setHoveredPreview((prev) =>
-      prev && prev.modelId === info.modelId && prev.effort === info.effort
-        ? prev
-        : {
-            modelId: info.modelId,
-            ...(info.effort !== undefined ? { effort: info.effort } : {}),
-          },
-    );
-  }, []);
-
   const preview = useMemo(
     () =>
       resolveNewSessionPreview(
@@ -275,8 +260,6 @@ export function SessionsOverlay({
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
     (m) => m.id === defaultModeId,
   )?.name;
-  const previewModelId = hoveredPreview?.modelId ?? defaultModelId;
-  const previewEffort = hoveredPreview ? hoveredPreview.effort : defaultEffort;
 
   const defaultSessionPreview = useMemo<SessionPreviewInfo>(
     () => ({
@@ -344,7 +327,7 @@ export function SessionsOverlay({
 
   if (focus === "resume") {
     return (
-      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
+      <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
         <ResumePicker
           pastSessions={pastSessions}
           localMeta={localMeta}
@@ -361,7 +344,7 @@ export function SessionsOverlay({
 
   if (creatingNewSession && effectiveTemplate) {
     return (
-      <ThemeProvider modelId={previewModelId} effort={previewEffort}>
+      <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
         <ModelPicker
           session={effectiveTemplate}
           hasHistory={false}
@@ -392,35 +375,32 @@ export function SessionsOverlay({
   }
 
   return (
-    <ThemeProvider modelId={previewModelId} effort={previewEffort}>
-      <SessionSwitcher
-        badges={badges}
-        stepProgress={stepProgressMap}
-        activeSessionId={activeSessionId}
-        localMeta={localMeta}
-        mascotState={mascotState}
-        mouseEnabled={mouseEnabled}
-        columns={columns}
-        rows={rows}
-        workspaceRoot={workspaceRoot}
-        agyVersion={agyVersion}
-        accountTier={accountTier ?? null}
-        modelId={defaultModelId}
-        effort={defaultEffort}
-        quotaState={quotaState ?? null}
-        draftHint={agentsDraft.hint}
-        onSubmitPrompt={(text) => agentsDraft.submit(text)}
-        onSelectSession={handleSelectSession}
-        onNewSession={handleNewSession}
-        onCancelSession={handleCancelSession}
-        onCloseSession={handleCloseSession}
-        initialSelectedKey={lastSelectedKeyRef.current}
-        onSelectedKeyChange={handleSelectedKeyChange}
-        sessionPreviews={sessionPreviews}
-        defaultSessionPreview={defaultSessionPreview}
-        onHoveredPreviewChange={handleHoveredPreviewChange}
-        onClose={onClose}
-      />
-    </ThemeProvider>
+    <SessionSwitcher
+      badges={badges}
+      stepProgress={stepProgressMap}
+      activeSessionId={activeSessionId}
+      localMeta={localMeta}
+      mascotState={mascotState}
+      mouseEnabled={mouseEnabled}
+      columns={columns}
+      rows={rows}
+      workspaceRoot={workspaceRoot}
+      agyVersion={agyVersion}
+      accountTier={accountTier ?? null}
+      modelId={defaultModelId}
+      effort={defaultEffort}
+      quotaState={quotaState ?? null}
+      draftHint={agentsDraft.hint}
+      onSubmitPrompt={(text) => agentsDraft.submit(text)}
+      onSelectSession={handleSelectSession}
+      onNewSession={handleNewSession}
+      onCancelSession={handleCancelSession}
+      onCloseSession={handleCloseSession}
+      initialSelectedKey={lastSelectedKeyRef.current}
+      onSelectedKeyChange={handleSelectedKeyChange}
+      sessionPreviews={sessionPreviews}
+      defaultSessionPreview={defaultSessionPreview}
+      onClose={onClose}
+    />
   );
 }

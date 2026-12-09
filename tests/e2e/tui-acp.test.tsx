@@ -12,7 +12,7 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
-import { INIT_PROMPT } from "../../src/ui/ConfirmPrompt.js";
+import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
@@ -194,8 +194,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     fs.writeFileSync(path.join(workspace, "AGENTS.md"), "# Existing\n");
     await typeAndSubmit(instance, "/init");
-    expect(instance.lastFrame() ?? "").toContain(
-      "AGENTS.md already exists. Update it with /init? y/N",
+    await waitForFrame(
+      () => instance.lastFrame() ?? "",
+      (frame) => frame.includes("AGENTS.md already exists. Update it with /init? y/N"),
     );
     await writeKeys(instance, ["n"]);
     expect(server.prompts).toHaveLength(5);

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
+import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import {
   computeEffortMultiplier,
   type EffortMultiplierEstimate,
@@ -18,10 +18,8 @@ import {
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
-import { useTheme } from "./theme.js";
 import { EffortBar } from "./EffortBar.js";
 import { PickerFrame } from "./use-windowed-list.js";
-import { resolveModelDisplayName } from "./use-windowed-list.js";
 
 export interface EffortPickerProps {
   session: SessionState;

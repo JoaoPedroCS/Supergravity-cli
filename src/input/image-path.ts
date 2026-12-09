@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PromptImage } from "../types/acp.js";
-import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE, MAX_IMAGE_BYTES } from "./clipboard.js";
+import { ClipboardError, IMAGES_UNSUPPORTED_MESSAGE, MAX_IMAGE_BYTES } from "./clipboard.js";
 
 /** Extensions we treat as candidate image paths; the real type comes from the magic bytes. */
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -68,9 +68,49 @@ export function parsePastedPath(
   return null;
 }
 
+function resolveCandidateImagePath(
+  text: string,
+  options: { cwd?: string; home?: string } = {},
+): string | null {
+  const filePath = parsePastedPath(text, options);
+  return filePath !== null && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+    ? filePath
+    : null;
+}
+
+function assertValidImageStat(
+  filePath: string,
+  stat: fs.Stats,
+  imagesSupported?: boolean,
+): boolean {
+  if (!stat.isFile()) {
+    return false;
+  }
+  if (imagesSupported === false) {
+    throw new ClipboardError(IMAGES_UNSUPPORTED_MESSAGE);
+  }
+  if (stat.size > MAX_IMAGE_BYTES) {
+    throw new ClipboardError(
+      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
+      "too_large",
+    );
+  }
+  return true;
+}
+
+function decodeImageBuffer(filePath: string, buf: Buffer): PromptImage {
+  const detected = detectImageMimeType(buf);
+  if (detected === null) {
+    throw new ClipboardError(
+      `Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`,
+      "failed",
+    );
+  }
+  return { data: buf.toString("base64"), mimeType: detected };
+}
+
 export function isCandidateImagePath(text: string): boolean {
-  const filePath = parsePastedPath(text);
-  return filePath !== null && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+  return resolveCandidateImagePath(text) !== null;
 }
 
 /** Asynchronous counterpart used by prompt pastes so disk reads never block keystrokes. */
@@ -78,8 +118,8 @@ export async function imageFromPastedTextAsync(
   text: string,
   options: { cwd?: string; home?: string; imagesSupported?: boolean } = {},
 ): Promise<PromptImage | null> {
-  const filePath = parsePastedPath(text, options);
-  if (filePath === null || !IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
+  const filePath = resolveCandidateImagePath(text, options);
+  if (filePath === null) {
     return null;
   }
   let stat: fs.Stats;
@@ -88,51 +128,32 @@ export async function imageFromPastedTextAsync(
   } catch {
     return null;
   }
-  if (!stat.isFile()) {
+  if (!assertValidImageStat(filePath, stat, options.imagesSupported)) {
     return null;
-  }
-  if (options.imagesSupported === false) {
-    throw new ClipboardImageError(IMAGES_UNSUPPORTED_MESSAGE);
-  }
-  if (stat.size > MAX_IMAGE_BYTES) {
-    throw new ClipboardImageError(
-      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
-      "too_large",
-    );
   }
   let buf: Buffer;
   try {
     buf = await fsPromises.readFile(filePath);
   } catch (error) {
-    throw new ClipboardImageError(
+    throw new ClipboardError(
       `Could not read ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`,
       "failed",
     );
   }
-  const detected = detectImageMimeType(buf);
-  if (detected === null) {
-    throw new ClipboardImageError(
-      `Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`,
-      "failed",
-    );
-  }
-  return { data: buf.toString("base64"), mimeType: detected };
+  return decodeImageBuffer(filePath, buf);
 }
 
 /**
  * Load an image attachment from pasted text that is a path to a `.png`, `.jpg`/`.jpeg`
  * or `.webp` file. Returns null when the text is not such a path; throws a
- * `ClipboardImageError` for an image file that cannot be attached.
+ * `ClipboardError` for an image file that cannot be attached.
  */
 export function imageFromPastedText(
   text: string,
   options: { cwd?: string; home?: string; imagesSupported?: boolean } = {},
 ): PromptImage | null {
-  const filePath = parsePastedPath(text, options);
+  const filePath = resolveCandidateImagePath(text, options);
   if (filePath === null) {
-    return null;
-  }
-  if (!IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
     return null;
   }
   let stat: fs.Stats;
@@ -141,29 +162,17 @@ export function imageFromPastedText(
   } catch {
     return null;
   }
-  if (!stat.isFile()) {
+  if (!assertValidImageStat(filePath, stat, options.imagesSupported)) {
     return null;
-  }
-  if (options.imagesSupported === false) {
-    throw new ClipboardImageError(IMAGES_UNSUPPORTED_MESSAGE);
-  }
-  if (stat.size > MAX_IMAGE_BYTES) {
-    throw new ClipboardImageError(
-      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
-      "too_large",
-    );
   }
   let buf: Buffer;
   try {
     buf = fs.readFileSync(filePath);
   } catch (error) {
-    throw new ClipboardImageError(
+    throw new ClipboardError(
       `Could not read ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`,
+      "failed",
     );
   }
-  const detected = detectImageMimeType(buf);
-  if (detected === null) {
-    throw new ClipboardImageError(`Invalid image: ${path.basename(filePath)} is not a PNG, JPEG or WebP file`);
-  }
-  return { data: buf.toString("base64"), mimeType: detected };
+  return decodeImageBuffer(filePath, buf);
 }
