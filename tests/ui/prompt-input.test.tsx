@@ -13,6 +13,7 @@ import type { AvailableCommand, SessionState, PromptImage } from "../../src/type
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
 import {
   isCtrlEnterSequence,
+  isShiftEnterSequence,
   PromptInput,
   type PromptInputHandle,
   type PromptInputProps,
@@ -1528,6 +1529,59 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(isCtrlEnterSequence("\u001b[13;5u")).toBe(true);
     expect(isCtrlEnterSequence("\u001b[27;5;13~")).toBe(true);
     expect(isCtrlEnterSequence("\r")).toBe(false);
+  });
+
+  it("supports Shift+Enter newline insertion via Kitty CSI-u and xterm modifyOtherKeys", async () => {
+    expect(isShiftEnterSequence("\u001b[13;2u")).toBe(true);
+    expect(isShiftEnterSequence("[13;2u")).toBe(true);
+    expect(isShiftEnterSequence("\u001b[13;2:1u")).toBe(true);
+    expect(isShiftEnterSequence("\u001b[13;2:2u")).toBe(true);
+    expect(isShiftEnterSequence("\u001b[27;2;13~")).toBe(true);
+    expect(isShiftEnterSequence("[27;2;13~")).toBe(true);
+    expect(isShiftEnterSequence("\u001b[13;2:3u")).toBe(false);
+    expect(isShiftEnterSequence("\u001b[13;5u")).toBe(false);
+    expect(isShiftEnterSequence("\r")).toBe(false);
+    expect(isShiftEnterSequence("hello")).toBe(false);
+
+    // Kitty CSI-u Shift+Enter
+    const kitty = await renderInput();
+    await kitty.type("first");
+    await kitty.type("\u001b[13;2u");
+    await kitty.type("second");
+    expect(kitty.props.onSubmit).not.toHaveBeenCalled();
+    await kitty.type("\r");
+    expect(kitty.props.onSubmit).toHaveBeenCalledWith("first\nsecond");
+
+    // xterm modifyOtherKeys Shift+Enter
+    const xterm = await renderInput();
+    await xterm.type("alpha");
+    await xterm.type("\u001b[27;2;13~");
+    await xterm.type("beta");
+    expect(xterm.props.onSubmit).not.toHaveBeenCalled();
+    await xterm.type("\r");
+    expect(xterm.props.onSubmit).toHaveBeenCalledWith("alpha\nbeta");
+
+    // Active selection replaced by single newline
+    const sel = await renderInput();
+    await sel.type("abcdef");
+    await sel.type("\u001b[1;2D");
+    await sel.type("\u001b[1;2D");
+    await sel.type("\u001b[13;2u");
+    await sel.type("g");
+    await sel.type("\r");
+    expect(sel.props.onSubmit).toHaveBeenCalledWith("abcd\ng");
+
+    // Open slash dropdown + Kitty key-release ignored
+    const slash = await renderInput({
+      availableCommands: [{ name: "model", description: "Switch model" }],
+    });
+    await slash.type("/mo");
+    await slash.type("\u001b[13;2u");
+    await slash.type("\u001b[13;2:3u");
+    expect(slash.props.onSubmit).not.toHaveBeenCalled();
+    await slash.type("x");
+    await slash.type("\r");
+    expect(slash.props.onSubmit).toHaveBeenCalledWith("/mo\nx");
   });
 });
 

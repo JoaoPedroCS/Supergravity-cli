@@ -43,10 +43,17 @@ import { useTheme } from "./theme.js";
 export { normalizeNewlines } from "./prompt-editing.js";
 
 const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;5u|\[27;5;13~)$/;
+const SHIFT_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;2(?::[12])?u|\[27;2;13~)$/;
+const SHIFT_ENTER_RELEASE_SEQ_RE = /^(?:\u001b)?\[13;2:3u$/;
 
 /** Match Ctrl+Enter CSI-u (`\u001b[13;5u`) and xterm modifyOtherKeys (`\u001b[27;5;13~`), with or without Ink-stripped ESC. */
 export function isCtrlEnterSequence(input: string): boolean {
   return CTRL_ENTER_SEQ_RE.test(input);
+}
+
+/** Match Shift+Enter CSI-u (`\u001b[13;2u`) and xterm modifyOtherKeys (`\u001b[27;2;13~`), excluding Kitty key-release (`:3u`). */
+export function isShiftEnterSequence(input: string): boolean {
+  return SHIFT_ENTER_SEQ_RE.test(input);
 }
 
 /** Imperative handle the App uses for Ctrl+C. */
@@ -390,6 +397,10 @@ export const PromptInput = React.memo(function PromptInput({
           triggerForceSendRef.current();
           return;
         }
+        if (chunk.includes("\u001b[27;2;13~")) {
+          commitState(insertAt(stateRef.current, "\n"));
+          return;
+        }
         if (chunk.includes("\u001b[27;6;67~") || chunk.includes("\u001b[27;6;99~")) {
           copySelectedTextRef.current();
         }
@@ -427,6 +438,15 @@ export const PromptInput = React.memo(function PromptInput({
 
       if ((key.return && key.ctrl) || isCtrlEnterSequence(input)) {
         triggerForceSendRef.current();
+        return;
+      }
+
+      if (key.eventType === "release" || SHIFT_ENTER_RELEASE_SEQ_RE.test(input)) {
+        return;
+      }
+
+      if ((key.return && key.shift && !key.ctrl && !key.meta) || isShiftEnterSequence(input)) {
+        commitState(insertAt(current, "\n"));
         return;
       }
 
