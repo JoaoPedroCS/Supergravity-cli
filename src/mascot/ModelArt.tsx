@@ -8,6 +8,7 @@ import {
   useAnimationTick,
 } from "../ui/animation-clock.js";
 import { getAbsoluteBoxRect, isClickInsideRect } from "../ui/layout-rect.js";
+import { subscribeSgrMouse } from "../ui/mouse-events.js";
 import { extractSgrMouseClicks, supportsTruecolor } from "../ui/terminal.js";
 import { useTheme } from "../ui/theme.js";
 import {
@@ -135,8 +136,7 @@ export function ModelArt({
     if (!mouseEnabled || !stdin || !clock.isEnabled() || colorDisabled) {
       return undefined;
     }
-    const onData = (raw: Buffer | string) => {
-      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+    return subscribeSgrMouse(stdin, (chunk) => {
       const clicks = extractSgrMouseClicks(chunk);
       if (clicks.length === 0) {
         return;
@@ -148,11 +148,7 @@ export function ModelArt({
       if (clicks.some((click) => isClickInsideRect(click, rect))) {
         setClickBurstEndTick(clock.getTick() + MODEL_ART_CLICK_BURST_TICKS);
       }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
+    });
   }, [mouseEnabled, stdin, clock, colorDisabled]);
 
   const modelSpec = useMemo(() => resolveModelSpec(modelId), [modelId]);

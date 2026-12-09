@@ -14,6 +14,7 @@ export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 const SGR_MOUSE_RE = /^(?:\u001b)?\[<(\d+);(\d+);(\d+)([Mm])$/;
 const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
 
 /**
  * Return true if `input` consists solely of one or more SGR mouse event
@@ -21,6 +22,17 @@ const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
  */
 export function isSgrMouseSequence(input: string): boolean {
   return SGR_MOUSE_MULTI_RE.test(input);
+}
+
+/**
+ * Extract printable characters from an Ink `useInput` string, dropping escape
+ * sequences, Ink-stripped SGR mouse reports, and ASCII control characters.
+ */
+export function extractPrintableInput(input: string): string {
+  if (!input || input.includes("\u001b") || isSgrMouseSequence(input)) {
+    return "";
+  }
+  return input.replace(CONTROL_CHARS_RE, "");
 }
 
 /**
@@ -48,6 +60,9 @@ export function parseSgrMouseWheel(input: string): "up" | "down" | null {
  * Ignores non-wheel mouse events and regular keyboard bytes.
  */
 export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> {
+  if (!chunk.includes("\u001b[<")) {
+    return [];
+  }
   const events: Array<"up" | "down"> = [];
   for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
     if (match[4] !== "M") {
@@ -74,6 +89,9 @@ export interface MouseClick {
  * and non-mouse bytes.
  */
 export function extractSgrMouseClicks(chunk: string): MouseClick[] {
+  if (!chunk.includes("\u001b[<")) {
+    return [];
+  }
   const clicks: MouseClick[] = [];
   for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
     if (match[4] !== "M") {
@@ -100,6 +118,9 @@ export interface SgrMousePointerEvent {
  * `1`-based `x`, `y` coordinates from a raw stdin chunk.
  */
 export function extractSgrMousePointerEvents(chunk: string): SgrMousePointerEvent[] {
+  if (!chunk.includes("\u001b[<")) {
+    return [];
+  }
   const events: SgrMousePointerEvent[] = [];
   for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
     const button = Number(match[1]);

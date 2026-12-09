@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, test, vi } from "vitest";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { cleanup, render } from "ink-testing-library";
-import { Box } from "ink";
+import { Box, Text, useStdin, type DOMElement } from "ink";
 import { Header } from "../../src/ui/Header.js";
 import {
   ChatStream,
@@ -19,8 +19,10 @@ import {
 } from "../../src/ui/chat-virtual.js";
 import {
   extractSelectedText,
+  extractVisibleLinesFromViewport,
   getSelectionOverlaySlices,
   normalizeSelection,
+  useChatMouseSelection,
 } from "../../src/ui/chat-selection.js";
 import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
 import { TaskChecklist, resolveTaskStepStyle } from "../../src/ui/TaskChecklist.js";
@@ -1591,6 +1593,120 @@ describe("chat-selection and mouse drag selection", () => {
       });
       expect(onCopy).toHaveBeenCalledTimes(1);
     }
+  });
+
+  test("mouse drag motion over unchanged cells does not re-extract viewport lines", async () => {
+    const getVisibleLines = vi.fn(() => ["  First row", "  HelloWorld123"]);
+    const onSelectCopy = vi.fn();
+    let renderCount = 0;
+
+    function DragHarness(): React.JSX.Element {
+      renderCount += 1;
+      const viewportRef = React.useRef<DOMElement>(null);
+      const { stdin } = useStdin();
+      const { selection } = useChatMouseSelection({
+        enabled: true,
+        stdin,
+        viewportRef,
+        getVisibleLines,
+        onSelectCopy,
+      });
+      return (
+        <Box ref={viewportRef} width={40} height={6}>
+          <Text>{selection ? `${selection.startCol}-${selection.endCol}` : "idle"}</Text>
+        </Box>
+      );
+    }
+
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(DragHarness));
+      await tick();
+    });
+
+    const rendersAfterMount = renderCount;
+    expect(getVisibleLines).toHaveBeenCalledTimes(0);
+
+    // Press at (x=3, y=2) -> snapshots visibleLines once on press.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      await tick();
+    });
+    expect(getVisibleLines).toHaveBeenCalledTimes(1);
+
+    // Drag to (x=12, y=2), then emit 20 identical drag packets at (x=12, y=2), then release.
+    await act(async () => {
+      instance.stdin.write("\u001b[<32;12;2M");
+      await tick();
+    });
+    const rendersAfterMove = renderCount;
+
+    await act(async () => {
+      for (let i = 0; i < 20; i += 1) {
+        instance.stdin.write("\u001b[<32;12;2M");
+      }
+      await tick();
+    });
+    expect(renderCount).toBe(rendersAfterMove);
+    expect(getVisibleLines).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;12;2m");
+      await tick();
+    });
+    expect(getVisibleLines).toHaveBeenCalledTimes(1);
+    expect(onSelectCopy).toHaveBeenCalledTimes(1);
+    expect(onSelectCopy).toHaveBeenCalledWith("HelloWorld");
+    expect(rendersAfterMount).toBeGreaterThanOrEqual(1);
+  });
+
+  test("extractVisibleLinesFromViewport culls off-screen boxes before reading child text", () => {
+    let offScreenReadCount = 0;
+    const makeYoga = (left: number, top: number, width: number, height: number) => ({
+      getDisplay: () => 0,
+      getComputedLeft: () => left,
+      getComputedTop: () => top,
+      getComputedWidth: () => width,
+      getComputedHeight: () => height,
+      getComputedPadding: () => 0,
+    });
+
+    const offScreenTextNode = {
+      nodeName: "ink-text",
+      isHidden: false,
+      style: {},
+      yogaNode: makeYoga(0, 0, 20, 1),
+      get childNodes() {
+        offScreenReadCount += 1;
+        return [{ nodeName: "#text", nodeValue: "Offscreen text" }];
+      },
+    };
+    const offScreenBox = {
+      nodeName: "ink-box",
+      isHidden: false,
+      style: {},
+      yogaNode: makeYoga(0, 10, 20, 2),
+      childNodes: [offScreenTextNode],
+    };
+    const onScreenTextNode = {
+      nodeName: "ink-text",
+      isHidden: false,
+      style: {},
+      yogaNode: makeYoga(0, 1, 20, 1),
+      childNodes: [{ nodeName: "#text", nodeValue: "Visible text" }],
+    };
+    const viewportNode = {
+      nodeName: "ink-box",
+      isHidden: false,
+      style: { overflow: "hidden", contentOffsetY: 0 },
+      yogaNode: makeYoga(0, 0, 20, 4),
+      childNodes: [onScreenTextNode, offScreenBox],
+    } as unknown as DOMElement;
+
+    const lines = extractVisibleLinesFromViewport(viewportNode);
+    expect(lines[1]).toBe("Visible text");
+    expect(offScreenReadCount).toBe(0);
   });
 });
 

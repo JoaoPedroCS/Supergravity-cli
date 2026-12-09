@@ -22,6 +22,7 @@ import {
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
+  extractPrintableInput,
   extractSgrMouseClicks,
   extractSgrMousePointerEvents,
   installResizeClear,
@@ -29,6 +30,7 @@ import {
   parseSgrMouseWheel,
   supportsHyperlinks,
 } from "../../src/ui/terminal.js";
+import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 
 // ---- terminal ----
@@ -506,4 +508,49 @@ describe("useCtrlCExit draft guard", () => {
 
 test("INK_RENDER_OPTIONS enables Ink incrementalRendering", () => {
   expect(INK_RENDER_OPTIONS.incrementalRendering).toBe(true);
+});
+
+test("subscribeSgrMouse shares a single stdin data listener across multiple subscribers", () => {
+  const emitter = new EventEmitter();
+  const u1 = subscribeSgrMouse(emitter, () => {});
+  const u2 = subscribeSgrMouse(emitter, () => {});
+  const u3 = subscribeSgrMouse(emitter, () => {});
+  expect(emitter.listenerCount("data")).toBe(1);
+  u1();
+  u2();
+  u3();
+  expect(emitter.listenerCount("data")).toBe(0);
+});
+
+test("subscribeSgrMouse skips buffers without 0x1b before decoding and dispatches ESC chunks", () => {
+  const emitter = new EventEmitter();
+  const received: string[] = [];
+  const unsub = subscribeSgrMouse(emitter, (chunk) => {
+    received.push(chunk);
+  });
+
+  const plainBuf = Buffer.from("hello world");
+  const toStringSpy = vi.spyOn(plainBuf, "toString");
+  emitter.emit("data", plainBuf);
+  expect(toStringSpy).not.toHaveBeenCalled();
+  expect(received).toEqual([]);
+
+  emitter.emit("data", "plain string");
+  expect(received).toEqual([]);
+
+  emitter.emit("data", Buffer.from("\u001b[<0;5;3M"));
+  emitter.emit("data", "\u001b");
+  expect(received).toEqual(["\u001b[<0;5;3M", "\u001b"]);
+
+  unsub();
+  expect(emitter.listenerCount("data")).toBe(0);
+});
+
+test("extractPrintableInput filters escape sequences, SGR mouse reports, and control characters", () => {
+  expect(extractPrintableInput("hello")).toBe("hello");
+  expect(extractPrintableInput("a\u0000b\u001fc\u007fd")).toBe("abcd");
+  expect(extractPrintableInput("\u001b[A")).toBe("");
+  expect(extractPrintableInput("[<0;10;5M")).toBe("");
+  expect(extractPrintableInput("\u001b[<32;10;5M")).toBe("");
+  expect(extractPrintableInput("")).toBe("");
 });

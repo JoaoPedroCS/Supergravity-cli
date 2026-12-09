@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, useStdin, useStdout, type DOMElement } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
+import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMouseWheelEvents } from "./terminal.js";
 import {
   extractVisibleLinesFromViewport,
@@ -119,8 +120,7 @@ export const ChatStream = memo(function ChatStream({
     if (!scrollKeysActive || !mouseScrollActive || !stdin) {
       return undefined;
     }
-    const onData = (raw: Buffer | string) => {
-      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+    return subscribeSgrMouse(stdin, (chunk) => {
       const events = extractSgrMouseWheelEvents(chunk);
       if (events.length === 0) {
         return;
@@ -136,23 +136,34 @@ export const ChatStream = memo(function ChatStream({
         }
         return current >= limit ? null : current;
       });
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
+    });
   }, [stdin, scrollKeysActive, mouseScrollActive]);
 
-  const selection = useChatMouseSelection({
+  const selectionCacheKey = useMemo(
+    () => ({}),
+    [
+      offsetTop,
+      entries,
+      activeTurn,
+      contentWidth,
+      viewportHeight,
+      chatDetail,
+      fileIcons,
+      hideTrailingChoices,
+    ],
+  );
+  const { selection, visibleLines } = useChatMouseSelection({
     enabled: scrollKeysActive && mouseScrollActive,
     stdin,
     viewportRef,
     getVisibleLines: () => extractVisibleLinesFromViewport(viewportRef.current),
     onSelectCopy: onCopySelection,
+    cacheKey: selectionCacheKey,
   });
-  const selectionSlices = selection
-    ? getSelectionOverlaySlices(extractVisibleLinesFromViewport(viewportRef.current), selection)
-    : [];
+  const selectionSlices = useMemo(
+    () => (selection ? getSelectionOverlaySlices(visibleLines, selection) : []),
+    [selection, visibleLines],
+  );
 
   useInput(
     (_input, key) => {

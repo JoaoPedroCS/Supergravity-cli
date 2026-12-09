@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
+import { subscribeSgrMouse } from "./mouse-events.js";
 import { extractSgrMousePointerEvents } from "./terminal.js";
+import { truncateCells, wrapCells } from "./text-layout.js";
 
 export interface SelectionPoint {
   row: number;
@@ -21,6 +23,13 @@ export interface UseChatMouseSelectionOptions {
   viewportRef: RefObject<DOMElement | null>;
   getVisibleLines: () => readonly string[];
   onSelectCopy?: (text: string) => void;
+  /** Changing this value invalidates the cached drag-press viewport snapshot. */
+  cacheKey?: unknown;
+}
+
+export interface ChatMouseSelectionResult {
+  selection: SelectionRange | null;
+  visibleLines: readonly string[];
 }
 
 const ANSI_SGR_RE = /\u001b\[[0-9;]*m/g;
@@ -147,43 +156,14 @@ function squashPlainText(node: DOMElement): string {
   return stripSelectionAnsi(text.replaceAll("\r\n", "\n"));
 }
 
-function wrapPlainLine(line: string, maxWidth: number): string[] {
-  if (maxWidth <= 0 || line.length <= maxWidth) {
-    return [line];
-  }
-  const wrapped: string[] = [];
-  let rest = line;
-  while (rest.length > maxWidth) {
-    let breakAt = rest.lastIndexOf(" ", maxWidth);
-    if (breakAt <= 0) {
-      breakAt = maxWidth;
-      wrapped.push(rest.slice(0, breakAt));
-      rest = rest.slice(breakAt);
-    } else {
-      wrapped.push(rest.slice(0, breakAt));
-      rest = rest.slice(breakAt + 1);
-    }
-  }
-  wrapped.push(rest);
-  return wrapped;
-}
-
 function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
-  const rawLines = text.split("\n");
   if (maxWidth <= 0) {
-    return rawLines;
+    return text.split("\n");
   }
   if (textWrap?.startsWith("truncate")) {
-    return rawLines.map((line) => {
-      if (line.length <= maxWidth) return line;
-      return maxWidth <= 1 ? line.slice(0, maxWidth) : `${line.slice(0, maxWidth - 1)}…`;
-    });
+    return text.split("\n").map((line) => truncateCells(line, maxWidth));
   }
-  const out: string[] = [];
-  for (const line of rawLines) {
-    out.push(...wrapPlainLine(line, maxWidth));
-  }
-  return out;
+  return wrapCells(text, maxWidth);
 }
 
 function paintNodeToGrid(
@@ -200,6 +180,19 @@ function paintNodeToGrid(
 
   const x = offsetX + Math.round(yoga.getComputedLeft());
   const y = offsetY + Math.round(yoga.getComputedTop());
+  const boxWidth = Math.floor(yoga.getComputedWidth());
+  const boxHeight = Math.floor(yoga.getComputedHeight());
+
+  if (
+    boxWidth <= 0 ||
+    boxHeight <= 0 ||
+    y + boxHeight <= clip.y1 ||
+    y >= clip.y2 ||
+    x + boxWidth <= clip.x1 ||
+    x >= clip.x2
+  ) {
+    return;
+  }
 
   if (node.nodeName === "ink-text") {
     const plain = squashPlainText(node);
@@ -209,7 +202,7 @@ function paintNodeToGrid(
     const padLeft = Math.round(yoga.getComputedPadding(YOGA_EDGE_LEFT) || 0);
     const padTop = Math.round(yoga.getComputedPadding(YOGA_EDGE_TOP) || 0);
     const padRight = Math.round(yoga.getComputedPadding(YOGA_EDGE_RIGHT) || 0);
-    const maxWidth = Math.max(1, Math.floor(yoga.getComputedWidth()) - padLeft - padRight);
+    const maxWidth = Math.max(1, boxWidth - padLeft - padRight);
     const lines = formatTextLines(plain, maxWidth, node.style?.textWrap);
 
     for (let rowIdx = 0; rowIdx < lines.length; rowIdx += 1) {
@@ -238,9 +231,9 @@ function paintNodeToGrid(
   const overflowV = (node.style?.overflowY ?? node.style?.overflow) === "hidden";
   const nextClip: ClipRect = {
     x1: overflowH ? Math.max(clip.x1, x) : clip.x1,
-    x2: overflowH ? Math.min(clip.x2, x + Math.floor(yoga.getComputedWidth())) : clip.x2,
+    x2: overflowH ? Math.min(clip.x2, x + boxWidth) : clip.x2,
     y1: overflowV ? Math.max(clip.y1, y) : clip.y1,
-    y2: overflowV ? Math.min(clip.y2, y + Math.floor(yoga.getComputedHeight())) : clip.y2,
+    y2: overflowV ? Math.min(clip.y2, y + boxHeight) : clip.y2,
   };
   if (nextClip.x1 >= nextClip.x2 || nextClip.y1 >= nextClip.y2) {
     return;
@@ -293,6 +286,11 @@ interface DragState {
 }
 
 const IDLE_DRAG: DragState = { anchor: null, current: null, isDragging: false };
+const EMPTY_VISIBLE_LINES: readonly string[] = [];
+const IDLE_RESULT: ChatMouseSelectionResult = {
+  selection: null,
+  visibleLines: EMPTY_VISIBLE_LINES,
+};
 
 /** A bare Escape key press: legacy `\u001b` or its kitty CSI-u form (`\u001b[27u`, modifier 1). */
 function isRawEscape(chunk: string): boolean {
@@ -301,8 +299,8 @@ function isRawEscape(chunk: string): boolean {
 
 /**
  * Track left-button mouse drag selection inside `viewportRef`, returning the
- * active `SelectionRange` while dragging and calling `onSelectCopy(text)` on
- * release when a non-empty drag occurred.
+ * active `SelectionRange` and cached `visibleLines` while dragging and calling
+ * `onSelectCopy(text)` on release when a non-empty drag occurred.
  */
 export function useChatMouseSelection({
   enabled,
@@ -310,26 +308,40 @@ export function useChatMouseSelection({
   viewportRef,
   getVisibleLines,
   onSelectCopy,
-}: UseChatMouseSelectionOptions): SelectionRange | null {
-  const [selection, setSelection] = useState<SelectionRange | null>(null);
+  cacheKey,
+}: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
+  const [result, setResult] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
+  const visibleLinesRef = useRef<readonly string[] | null>(null);
   const latestRef = useRef({ getVisibleLines, onSelectCopy });
   latestRef.current = { getVisibleLines, onSelectCopy };
 
   useEffect(() => {
+    visibleLinesRef.current = null;
+    if (dragRef.current.isDragging) {
+      const nextLines = latestRef.current.getVisibleLines();
+      visibleLinesRef.current = nextLines;
+      setResult((prev) =>
+        prev.selection ? { selection: prev.selection, visibleLines: nextLines } : prev,
+      );
+    }
+  }, [cacheKey]);
+
+  useEffect(() => {
     if (!enabled || !stdin) {
       dragRef.current = { ...IDLE_DRAG };
-      setSelection(null);
+      visibleLinesRef.current = null;
+      setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
       return undefined;
     }
 
     const clear = () => {
       dragRef.current = { ...IDLE_DRAG };
-      setSelection(null);
+      visibleLinesRef.current = null;
+      setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
     };
 
-    const onData = (raw: Buffer | string) => {
-      const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+    const onData = (chunk: string) => {
       if (isRawEscape(chunk)) {
         if (dragRef.current.anchor !== null) {
           clear();
@@ -362,19 +374,25 @@ export function useChatMouseSelection({
           }
           const point = { row, col };
           dragRef.current = { anchor: point, current: point, isDragging: false };
-          setSelection(null);
+          visibleLinesRef.current = latestRef.current.getVisibleLines();
+          setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
         } else if (ev.kind === "drag") {
           const state = dragRef.current;
           if (!state.anchor || (ev.button & 3) !== 0 || !rect || rect.width <= 0 || rect.height <= 0) {
             continue;
           }
           const point = clamp(ev.x - 1 - rect.left, ev.y - 1 - rect.top);
+          if (state.current && point.row === state.current.row && point.col === state.current.col) {
+            continue;
+          }
           state.current = point;
           if (point.row !== state.anchor.row || point.col !== state.anchor.col) {
             state.isDragging = true;
           }
           if (state.isDragging) {
-            setSelection(normalizeSelection(state.anchor, point));
+            const lines = visibleLinesRef.current ?? latestRef.current.getVisibleLines();
+            visibleLinesRef.current = lines;
+            setResult({ selection: normalizeSelection(state.anchor, point), visibleLines: lines });
           }
         } else if (ev.kind === "release") {
           const state = dragRef.current;
@@ -389,9 +407,11 @@ export function useChatMouseSelection({
             state.isDragging &&
             (endPoint.row !== state.anchor.row || endPoint.col !== state.anchor.col);
           const range = normalizeSelection(state.anchor, endPoint);
+          const lines = visibleLinesRef.current;
           clear();
           if (didDrag) {
-            const text = extractSelectedText(latestRef.current.getVisibleLines(), range);
+            const resolvedLines = lines ?? latestRef.current.getVisibleLines();
+            const text = extractSelectedText(resolvedLines, range);
             if (text.length > 0) {
               latestRef.current.onSelectCopy?.(text);
             }
@@ -400,11 +420,8 @@ export function useChatMouseSelection({
       }
     };
 
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
+    return subscribeSgrMouse(stdin, onData);
   }, [enabled, stdin, viewportRef]);
 
-  return selection;
+  return result;
 }
