@@ -69,6 +69,7 @@ function quotaStore(
 ): LocalConfigStore {
   return {
     get,
+    update: get,
     setQuotaEnabled,
     setDefaultEffort: get,
     setDefaultModel: get,

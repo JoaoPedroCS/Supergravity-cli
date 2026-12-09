@@ -12,6 +12,7 @@ import {
   type LocalSessionMetaStore,
   type SessionLocalMeta,
   type SessionLocalMetaMap,
+  type SessionMetaPatch,
   type SessionSettings,
 } from "./local-session-meta.js";
 import {
@@ -139,6 +140,26 @@ export class SessionStore {
       this.localMetaStore.setSessionColorOverride(sessionId, color),
       sessionId,
     );
+  }
+
+  /** Batch-update local metadata fields for a session in a single store write. */
+  setSessionMetaBatch(sessionId: string, patch: SessionMetaPatch): void {
+    const badgeSessionId =
+      "title" in patch || "color" in patch ? sessionId : undefined;
+    const nextMap = this.localMetaStore.setSessionMeta(sessionId, patch);
+    this.updateLocalMeta(nextMap, badgeSessionId);
+    if ("additionalDirectories" in patch) {
+      const session = this.sessions.get(sessionId);
+      if (session) {
+        const dirs = nextMap[sessionId]?.additionalDirectories ?? [];
+        const unchanged =
+          session.additionalDirectories.length === dirs.length &&
+          session.additionalDirectories.every((d, i) => d === dirs[i]);
+        if (!unchanged) {
+          this.commitSession(session, { ...session, additionalDirectories: [...dirs] });
+        }
+      }
+    }
   }
 
   /** Facts from agy's last `initialize` response, or `null` before the first one. */

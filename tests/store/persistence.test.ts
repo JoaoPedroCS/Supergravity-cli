@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../src/domain/models.js";
 import { writeFileAtomic } from "../../src/store/atomic-file.js";
 import {
@@ -11,6 +11,7 @@ import {
   resolveAutoCompactWindow,
 } from "../../src/store/auto-compact.js";
 import {
+  createInMemoryConfigStore,
   createLocalConfigStore,
   loadLocalConfig,
   resolveConfigPath,
@@ -61,6 +62,15 @@ afterEach(() => {
     expect(() => writeFileAtomic(target, "x")).toThrow();
     expect(fs.readdirSync(root).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
+
+  it("recreates a cached directory if removed externally before a subsequent write", () => {
+    const dir = path.join(root, "cached-dir");
+    const file = path.join(dir, "state.json");
+    writeFileAtomic(file, "v1");
+    fs.rmSync(dir, { recursive: true, force: true });
+    writeFileAtomic(file, "v2");
+    expect(fs.readFileSync(file, "utf8")).toBe("v2");
+  });
 });
 
 // ---- state-dir ----
@@ -72,6 +82,7 @@ describe("state-dir", () => {
     return d;
   };
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
   });
 
@@ -148,6 +159,7 @@ describe("local-config", () => {
     return d;
   };
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
   });
 
@@ -381,6 +393,28 @@ describe("local-config", () => {
     expect(store.setHeaderSize("giant" as never)).toMatchObject({ headerSize: "small" });
     expect(loadLocalConfig(f)).toMatchObject({ headerSize: "small" });
   });
+
+  test("Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes", () => {
+    const dir = mk();
+    const f = path.join(dir, "config.json");
+    const store = createLocalConfigStore(f);
+    expect(store.update({ quotaEnabled: false })).toMatchObject({ quotaEnabled: false });
+
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    expect(store.update({ quotaEnabled: false })).toMatchObject({ quotaEnabled: false });
+    expect(renameSpy).not.toHaveBeenCalled();
+    renameSpy.mockRestore();
+
+    // Make config.json unwritable by replacing it with a directory.
+    fs.rmSync(f);
+    fs.mkdirSync(f);
+    expect(() => store.update({ stickyHeader: false })).toThrow();
+    expect(store.get()).toMatchObject({ quotaEnabled: false, stickyHeader: true });
+
+    const mem = createInMemoryConfigStore({ defaultMode: "plan" });
+    expect(mem.get().defaultMode).toBe("plan");
+    expect(mem.update({ defaultEffort: "high" }).defaultEffort).toBe("high");
+  });
 });
 
 // ---- local-session-meta ----
@@ -516,6 +550,45 @@ describe("local-session-meta concurrent instances (#12)", () => {
       storeB.setSessionColorOverride("s-2", undefined);
       expect(loadSessionMeta(file)).toEqual({ "s-1": { title: "Alpha" } });
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-batch-"));
+    try {
+      const file = path.join(dir, "sessions.json");
+      const storeA = createLocalSessionMetaStore(file);
+      const storeB = createLocalSessionMetaStore(file);
+      storeB.setSessionTitleOverride("other", "Sibling session");
+
+      const renameSpy = vi.spyOn(fs, "renameSync");
+      storeA.setSessionMeta("s1", {
+        title: "Batched title",
+        color: "cyan",
+        modelId: "gemini-4-neon",
+        modeId: "plan",
+      });
+
+      expect(renameSpy).toHaveBeenCalledTimes(1);
+      expect(loadSessionMeta(file)).toEqual({
+        other: { title: "Sibling session" },
+        s1: {
+          title: "Batched title",
+          color: "cyan",
+          modelId: "gemini-4-neon",
+          modeId: "plan",
+        },
+      });
+
+      // No-op clear/patch on file-backed store performs 0 writes and preserves getAll() reference.
+      renameSpy.mockClear();
+      const mapBefore = storeA.getAll();
+      expect(storeA.setSessionColorOverride("other", undefined)).toBe(mapBefore);
+      expect(storeA.setSessionMeta("s1", { title: "Batched title" })).toBe(mapBefore);
+      expect(renameSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

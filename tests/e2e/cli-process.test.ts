@@ -507,7 +507,16 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       inputTokens: 100,
       outputTokens: 200,
     });
-    expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(1),
+    );
+
+    // A turn recorded right before SIGINT is flushed synchronously during teardown.
+    capturedStore.beginTurn("s-1", "bye");
+    capturedStore.completeTurn("s-1", "end_turn", {
+      inputTokens: 50,
+      outputTokens: 60,
+    });
 
     // Double Ctrl+C exits Ink with 130
     await new Promise((r) => setTimeout(r, 40));
@@ -515,6 +524,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     await new Promise((r) => setTimeout(r, 40));
     stdin.write("\u0003");
     await done;
+
+    expect(loadLocalStats(path.join(stateDir, "supergravity", "stats.jsonl"))).toHaveLength(2);
 
     expect(process.exitCode).toBe(EXIT_CODE_SIGINT);
     expect(written).toContain("\u001b[?1049l");

@@ -974,6 +974,7 @@ const UNPINNED: LocalConfig = {
 };
 const localConfigStore: LocalConfigStore = {
   get: () => UNPINNED,
+  update: () => UNPINNED,
   setQuotaEnabled: () => UNPINNED,
   setDefaultEffort: () => UNPINNED,
   setDefaultModel: () => UNPINNED,

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   MIN_TURNS_FOR_EFFORT_MULTIPLIER,
   computeEffortMultiplier,
@@ -56,6 +56,7 @@ describe("local-stats", () => {
     return d;
   };
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const r of roots.splice(0)) {
       fs.rmSync(r, { recursive: true, force: true });
     }
@@ -134,6 +135,7 @@ describe("local-stats", () => {
     fs.writeFileSync(filePath, '{"ts":1,');
     const store = createLocalStatsStore(filePath);
     store.recordTurn(makeEvent({ ts: 5000, sessionId: "s-new" }));
+    store.flushSync();
     expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-new"]);
   });
 
@@ -183,6 +185,8 @@ describe("local-stats", () => {
       storeB.recordTurn(makeEvent({ ts: 2000 + i, sessionId: "s-b" }));
     }
 
+    storeA.flushSync();
+    storeB.flushSync();
     expect(loadLocalStats(filePath)).toHaveLength(6);
     expect(storeA.getTurns()).toHaveLength(3);
     expect(storeA.getTurns()).not.toBe(refBefore);
@@ -191,6 +195,7 @@ describe("local-stats", () => {
     unsubA();
     storeA.recordTurn(makeEvent({ ts: 5000 }));
     expect(listenerA).toHaveBeenCalledTimes(3);
+    storeA.flushSync();
     expect(loadLocalStats(filePath)).toHaveLength(7);
   });
 
@@ -458,12 +463,12 @@ describe("local-stats", () => {
 
       expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium")).toEqual({
         ratio: 2.1,
-        targetTurns: 6,
+        targetCount: 6,
+        defaultCount: 5,
         defaultLevel: "medium",
-        formatted: "≈2.1× vs medium · your last 6 turns",
       });
 
-      // Exact integer ratio trims trailing .0
+      // Exact integer ratio
       const exactTurns: TurnStatRecord[] = [
         ...Array.from({ length: 5 }, (_, i) =>
           makeRecord({ ts: 1000 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 500 }),
@@ -474,12 +479,12 @@ describe("local-stats", () => {
       ];
       expect(computeEffortMultiplier(exactTurns, "gemini-4-neon", "high", "medium")).toEqual({
         ratio: 2,
-        targetTurns: 5,
+        targetCount: 5,
+        defaultCount: 5,
         defaultLevel: "medium",
-        formatted: "≈2× vs medium · your last 5 turns",
       });
 
-      // Caps at most recent 20 turns by timestamp
+      // Caps at most recent 20 turns
       const cappedTurns: TurnStatRecord[] = [
         ...Array.from({ length: 5 }, (_, i) =>
           makeRecord({ ts: 100 + i, modelId: "gemini-4-neon", effort: "medium", totalTokens: 1000 }),
@@ -495,9 +500,9 @@ describe("local-stats", () => {
       ];
       expect(computeEffortMultiplier(cappedTurns, "gemini-4-neon", "high", "medium")).toEqual({
         ratio: 1.6,
-        targetTurns: 20,
+        targetCount: 20,
+        defaultCount: 5,
         defaultLevel: "medium",
-        formatted: "≈1.6× vs medium · your last 20 turns",
       });
     });
 
@@ -521,6 +526,99 @@ describe("local-stats", () => {
 
       expect(computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium")).toBeNull();
     });
+
+    test("computeEffortMultiplier reverse-scans 20,000 turns in <10 ms", () => {
+      const turns: TurnStatRecord[] = [];
+      for (let i = 0; i < 19_960; i += 1) {
+        turns.push(
+          makeRecord({
+            ts: 1000 + i,
+            modelId: i < 50 ? "gemini-4-neon" : "claude-opus-5-5",
+            effort: i < 50 ? "high" : "medium",
+            totalTokens: 99_999,
+          }),
+        );
+      }
+      for (let i = 0; i < 20; i += 1) {
+        turns.push(
+          makeRecord({
+            ts: 30_000 + i,
+            modelId: "gemini-4-neon",
+            effort: "medium",
+            totalTokens: 1000,
+          }),
+        );
+      }
+      for (let i = 0; i < 20; i += 1) {
+        turns.push(
+          makeRecord({
+            ts: 40_000 + i,
+            modelId: "gemini-4-neon",
+            effort: "high",
+            totalTokens: 2500,
+          }),
+        );
+      }
+
+      const start = performance.now();
+      const result = computeEffortMultiplier(turns, "gemini-4-neon", "high", "medium");
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(10);
+      expect(result).toEqual({
+        ratio: 2.5,
+        targetCount: 20,
+        defaultCount: 20,
+        defaultLevel: "medium",
+      });
+    });
+  });
+
+  test("Review Focus #5: createLocalStatsStore defers reading stats.jsonl until getTurns() or subscribe()", () => {
+    const dir = mk();
+    const filePath = path.join(dir, "stats.jsonl");
+    const lines = Array.from({ length: 2000 }, (_, i) =>
+      JSON.stringify(makeRecord({ ts: 1000 + i, sessionId: `s-${i}` })),
+    );
+    fs.writeFileSync(filePath, `${lines.join("\n")}\n`);
+
+    const readSpy = vi.spyOn(fs, "readFileSync");
+    const store1 = createLocalStatsStore(filePath);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(store1.getTurns()).toHaveLength(2000);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    readSpy.mockClear();
+    const store2 = createLocalStatsStore(filePath);
+    expect(readSpy).not.toHaveBeenCalled();
+    const unsub = store2.subscribe(() => {});
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(store2.getTurns()).toHaveLength(2000);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    unsub();
+  });
+
+  test("Review Focus #3: recordTurn + flushSync persists valid JSONL lines after truncated tail with mode 0600", () => {
+    const dir = mk();
+    const filePath = path.join(dir, "stats.jsonl");
+    fs.writeFileSync(filePath, '{"ts":1,', { mode: 0o600 });
+
+    const store = createLocalStatsStore(filePath);
+    store.recordTurn(makeEvent({ ts: 5000, sessionId: "s-1" }));
+    store.recordTurn(makeEvent({ ts: 6000, sessionId: "s-2" }));
+    // Buffered until flushSync() or async timer drains.
+    expect(loadLocalStats(filePath)).toEqual([]);
+    store.flushSync();
+
+    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-1", "s-2"]);
+
+    const freshPath = path.join(dir, "fresh-stats.jsonl");
+    const freshStore = createLocalStatsStore(freshPath);
+    freshStore.recordTurn(makeEvent({ ts: 7000, sessionId: "s-fresh" }));
+    freshStore.flushSync?.();
+    expect(fs.statSync(freshPath).mode & 0o777).toBe(0o600);
+    expect(loadLocalStats(freshPath).map((r) => r.sessionId)).toEqual(["s-fresh"]);
   });
 });
 

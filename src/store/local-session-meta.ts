@@ -1,8 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
-import { writeFileAtomic } from "./atomic-file.js";
+import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
 
 export interface SessionLocalMeta {
   title?: string;
@@ -14,6 +13,12 @@ export interface SessionLocalMeta {
   thoughtLevel?: string;
   modeId?: string;
 }
+
+export type LocalSessionMetaEntry = SessionLocalMeta;
+
+export type SessionMetaPatch = {
+  [K in keyof SessionLocalMeta]?: SessionLocalMeta[K] | undefined;
+};
 
 /** Model, effort and mode a session runs with. */
 export interface SessionSettings {
@@ -27,6 +32,7 @@ export type SessionLocalMetaMap = Record<string, SessionLocalMeta>;
 export interface LocalSessionMetaStore {
   getAll(): SessionLocalMetaMap;
   getSessionMeta(sessionId: string): SessionLocalMeta | undefined;
+  setSessionMeta(sessionId: string, patch: SessionMetaPatch): SessionLocalMetaMap;
   setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap;
   setSessionColorOverride(
     sessionId: string,
@@ -53,6 +59,34 @@ export function resolveSessionsMetaPath(
   return path.join(resolveStateDir(env, homeDir), "sessions.json");
 }
 
+function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
+  if (!isRecord(entry)) {
+    return null;
+  }
+  const meta: SessionLocalMeta = {};
+  if (typeof entry.title === "string" && entry.title.trim().length > 0) {
+    meta.title = entry.title.trim();
+  }
+  if (typeof entry.color === "string" && entry.color.trim().length > 0) {
+    meta.color = entry.color.trim();
+  }
+  for (const key of SETTINGS_KEYS) {
+    const value = entry[key];
+    if (typeof value === "string" && value.length > 0) {
+      meta[key] = value;
+    }
+  }
+  if (Array.isArray(entry.additionalDirectories)) {
+    const dirs = entry.additionalDirectories.filter(
+      (d): d is string => typeof d === "string" && d.length > 0,
+    );
+    if (dirs.length > 0) {
+      meta.additionalDirectories = dirs;
+    }
+  }
+  return Object.keys(meta).length > 0 ? meta : null;
+}
+
 /**
  * Safely load and validate `sessions.json`. Returns `{}` if the file is missing,
  * empty, or malformed so startup never crashes on corrupt local metadata.
@@ -60,55 +94,14 @@ export function resolveSessionsMetaPath(
 export function loadSessionMeta(
   filePath: string = resolveSessionsMetaPath(),
 ): SessionLocalMetaMap {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return {};
-  }
-
-  if (raw.trim().length === 0) {
-    return {};
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return {};
-  }
-
-  if (!isRecord(parsed)) {
-    return {};
-  }
-
+  const parsed = readJsonRecord(filePath);
   const result: SessionLocalMetaMap = {};
   for (const [sessionId, entry] of Object.entries(parsed)) {
-    if (UNSAFE_KEYS.has(sessionId) || !isRecord(entry)) {
+    if (UNSAFE_KEYS.has(sessionId)) {
       continue;
     }
-    const meta: SessionLocalMeta = {};
-    if (typeof entry.title === "string" && entry.title.trim().length > 0) {
-      meta.title = entry.title.trim();
-    }
-    if (typeof entry.color === "string" && entry.color.trim().length > 0) {
-      meta.color = entry.color.trim();
-    }
-    for (const key of SETTINGS_KEYS) {
-      const value = entry[key];
-      if (typeof value === "string" && value.length > 0) {
-        meta[key] = value;
-      }
-    }
-    if (Array.isArray(entry.additionalDirectories)) {
-      const dirs = entry.additionalDirectories.filter(
-        (d): d is string => typeof d === "string" && d.length > 0,
-      );
-      if (dirs.length > 0) {
-        meta.additionalDirectories = dirs;
-      }
-    }
-    if (Object.keys(meta).length > 0) {
+    const meta = sanitizeMetaEntry(entry);
+    if (meta !== null) {
       result[sessionId] = meta;
     }
   }
@@ -123,37 +116,103 @@ export function saveSessionMeta(
   map: SessionLocalMetaMap,
   filePath: string = resolveSessionsMetaPath(),
 ): void {
-  writeFileAtomic(filePath, `${JSON.stringify(map, null, 2)}\n`);
+  writeJsonAtomic(filePath, map);
 }
 
-function applyMetaPatch(
-  map: SessionLocalMetaMap,
-  sessionId: string,
-  patch: SessionLocalMeta,
-): SessionLocalMetaMap {
-  return {
-    ...map,
-    [sessionId]: {
-      ...map[sessionId],
-      ...patch,
-    },
-  };
+function arraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function clearColorOverride(
-  map: SessionLocalMetaMap,
-  sessionId: string,
-): SessionLocalMetaMap | null {
-  const existing = map[sessionId];
-  if (!existing || existing.color === undefined) {
-    return null;
+function entriesEqual(
+  a: SessionLocalMeta | undefined,
+  b: SessionLocalMeta | undefined,
+): boolean {
+  if (a === b) {
+    return true;
   }
-  const { color: _removed, ...restEntry } = existing;
-  if (Object.keys(restEntry).length > 0) {
-    return { ...map, [sessionId]: restEntry };
+  if (!a || !b) {
+    return false;
   }
-  const { [sessionId]: _deleted, ...restMap } = map;
-  return restMap;
+  return (
+    a.title === b.title &&
+    a.color === b.color &&
+    a.modelId === b.modelId &&
+    a.thoughtLevel === b.thoughtLevel &&
+    a.modeId === b.modeId &&
+    arraysEqual(a.additionalDirectories, b.additionalDirectories)
+  );
+}
+
+function applyMetaPatchToEntry(
+  existing: SessionLocalMeta | undefined,
+  patch: SessionMetaPatch,
+): SessionLocalMeta | undefined {
+  const next: SessionLocalMeta = existing ? { ...existing } : {};
+
+  if ("title" in patch) {
+    if (patch.title === undefined) {
+      delete next.title;
+    } else if (typeof patch.title === "string") {
+      const trimmed = patch.title.trim();
+      if (trimmed.length > 0) {
+        next.title = trimmed;
+      }
+    }
+  }
+
+  if ("color" in patch) {
+    if (patch.color === undefined) {
+      delete next.color;
+    } else if (typeof patch.color === "string") {
+      const trimmed = patch.color.trim();
+      if (trimmed.length > 0) {
+        next.color = trimmed;
+      }
+    }
+  }
+
+  if ("additionalDirectories" in patch) {
+    if (patch.additionalDirectories === undefined) {
+      delete next.additionalDirectories;
+    } else if (Array.isArray(patch.additionalDirectories)) {
+      const dirs = patch.additionalDirectories.filter(
+        (d): d is string => typeof d === "string" && d.length > 0,
+      );
+      if (dirs.length > 0) {
+        next.additionalDirectories = dirs;
+      } else {
+        delete next.additionalDirectories;
+      }
+    }
+  }
+
+  for (const key of SETTINGS_KEYS) {
+    if (!(key in patch)) {
+      continue;
+    }
+    const value = patch[key];
+    if (value === undefined) {
+      delete next[key];
+    } else if (typeof value === "string" && value.length > 0) {
+      next[key] = value;
+    }
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function buildSettingsPatch(settings: SessionSettings): SessionSettings {
@@ -174,8 +233,25 @@ function buildSessionMetaStore(
 ): LocalSessionMetaStore {
   let currentMap: SessionLocalMetaMap = initial;
 
-  const update = (sessionId: string, patch: SessionLocalMeta): SessionLocalMetaMap => {
-    const nextMap = applyMetaPatch(readLatest(), sessionId, patch);
+  const setSessionMeta = (
+    sessionId: string,
+    patch: SessionMetaPatch,
+  ): SessionLocalMetaMap => {
+    if (UNSAFE_KEYS.has(sessionId) || Object.keys(patch).length === 0) {
+      return currentMap;
+    }
+    const latest = readLatest();
+    const existing = latest[sessionId];
+    const nextEntry = applyMetaPatchToEntry(existing, patch);
+    if (entriesEqual(existing, nextEntry)) {
+      return currentMap;
+    }
+    const nextMap: SessionLocalMetaMap = { ...latest };
+    if (nextEntry === undefined) {
+      delete nextMap[sessionId];
+    } else {
+      nextMap[sessionId] = nextEntry;
+    }
     commit(nextMap);
     currentMap = nextMap;
     return currentMap;
@@ -188,34 +264,27 @@ function buildSessionMetaStore(
     getSessionMeta(sessionId: string): SessionLocalMeta | undefined {
       return currentMap[sessionId];
     },
+    setSessionMeta,
     setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap {
       const trimmed = title.trim();
-      return trimmed ? update(sessionId, { title: trimmed }) : currentMap;
+      return trimmed ? setSessionMeta(sessionId, { title: trimmed }) : currentMap;
     },
     setSessionColorOverride(
       sessionId: string,
       color: string | undefined,
     ): SessionLocalMetaMap {
       if (color === undefined) {
-        const latest = readLatest();
-        const nextMap = clearColorOverride(latest, sessionId);
-        if (nextMap === null) {
-          currentMap = latest;
-          return currentMap;
-        }
-        commit(nextMap);
-        currentMap = nextMap;
-        return currentMap;
+        return setSessionMeta(sessionId, { color: undefined });
       }
       const trimmed = color.trim();
-      return trimmed ? update(sessionId, { color: trimmed }) : currentMap;
+      return trimmed ? setSessionMeta(sessionId, { color: trimmed }) : currentMap;
     },
     setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
-      return update(sessionId, { additionalDirectories: [...dirs] });
+      return setSessionMeta(sessionId, { additionalDirectories: [...dirs] });
     },
     setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap {
       const patch = buildSettingsPatch(settings);
-      return Object.keys(patch).length > 0 ? update(sessionId, patch) : currentMap;
+      return Object.keys(patch).length > 0 ? setSessionMeta(sessionId, patch) : currentMap;
     },
   };
 }

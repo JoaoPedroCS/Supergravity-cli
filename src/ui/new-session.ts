@@ -1,7 +1,10 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import { baseModelId, isOrchestratorModel } from "../domain/models.js";
-import type { SessionSettings } from "../store/local-session-meta.js";
+import type {
+  SessionLocalMeta,
+  SessionSettings,
+} from "../store/local-session-meta.js";
 import type { LocalConfig } from "../store/local-config.js";
 import { errorMessage } from "../util/guards.js";
 import type { AcpClientLike } from "./App.js";
@@ -206,15 +209,14 @@ export async function resetCurrentSessionInPlace(
     effort: current.thoughtLevel,
     modeId: current.modeId,
   });
-  if (oldMeta?.title) {
-    store.setSessionLocalTitle(created.sessionId, oldMeta.title);
-  }
-  if (oldMeta?.color) {
-    store.setSessionLocalColor(created.sessionId, oldMeta.color);
-  }
   const dirs = oldMeta?.additionalDirectories ?? current.additionalDirectories;
-  if (dirs && dirs.length > 0) {
-    store.setSessionAdditionalDirectories(created.sessionId, dirs);
+  const metaPatch: Partial<SessionLocalMeta> = {
+    ...(oldMeta?.title ? { title: oldMeta.title } : {}),
+    ...(oldMeta?.color ? { color: oldMeta.color } : {}),
+    ...(dirs && dirs.length > 0 ? { additionalDirectories: dirs } : {}),
+  };
+  if (Object.keys(metaPatch).length > 0) {
+    store.setSessionMetaBatch(created.sessionId, metaPatch);
   }
   store.setActiveSession(created.sessionId);
   await client.closeSession(current.sessionId).catch(() => {});

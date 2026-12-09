@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { render, type Instance, type RenderOptions } from "ink";
@@ -9,20 +10,17 @@ import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
 import {
   createLocalSessionMetaStore,
-  resolveSessionsMetaPath,
   type LocalSessionMetaStore,
 } from "./store/local-session-meta.js";
 import {
   migrateLegacyStateDir,
-  resolveQuotaCachePath,
-  resolveStatsPath,
+  resolveStateDir,
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
 import { QuotaManager } from "./acp/quota.js";
 import { createDefaultRemoteControl, type RemoteControlRunner } from "./acp/remote-control.js";
 import {
   createLocalConfigStore,
-  resolveConfigPath,
   type LocalConfigStore,
 } from "./store/local-config.js";
 import {
@@ -196,22 +194,23 @@ export async function main(
       message: migrationWarning,
     });
   }
+  const stateDir = resolveStateDir(env);
   const localMetaStore =
     deps.localMetaStore ??
-    createLocalSessionMetaStore(resolveSessionsMetaPath(env));
+    createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
   const statsStore =
-    deps.statsStore ?? createLocalStatsStore(resolveStatsPath(env));
+    deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
   const store = new SessionStore({
     localMetaStore,
     onTurnCompleted: (event) => statsStore.recordTurn(event),
   });
   const localConfigStore =
-    deps.localConfigStore ?? createLocalConfigStore(resolveConfigPath(env));
+    deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));
   const quotaManager =
     deps.quotaManager ??
     new QuotaManager({
       configStore: localConfigStore,
-      cacheFilePath: resolveQuotaCachePath(env),
+      cacheFilePath: path.join(stateDir, "quota-cache.json"),
       ...(availability.version ? { agyVersion: availability.version } : {}),
     });
   const launchAutoCompact = parseAutoCompactOverride(
@@ -236,6 +235,14 @@ export async function main(
   let cleanedUp = false;
   let cleanupPromise: Promise<void> | null = null;
 
+  const flushStatsSync = (): void => {
+    try {
+      statsStore.flushSync?.();
+    } catch {
+      // Ignore stats flush errors during teardown.
+    }
+  };
+
   const cleanupSync = (): void => {
     if (cleanedUp) {
       return;
@@ -244,6 +251,7 @@ export async function main(
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
+    flushStatsSync();
     debugLogger.close();
     store.dispose();
   };
@@ -262,6 +270,7 @@ export async function main(
       } catch {
         // Ignore shutdown errors during teardown.
       }
+      flushStatsSync();
       debugLogger.close();
       store.dispose();
     })();

@@ -1,5 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRecord } from "../util/guards.js";
+
+const ensuredDirs = new Set<string>();
+
+/** Ensure `dir` exists with `0o700` permissions, caching verified directories. */
+export function ensureDir(dir: string): void {
+  if (ensuredDirs.has(dir)) {
+    return;
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensuredDirs.add(dir);
+}
+
+/** Run `fn` after ensuring `dir` exists, retrying once if a cached dir vanished. */
+export function withEnsuredDir<T>(dir: string, fn: () => T): T {
+  const cached = ensuredDirs.has(dir);
+  ensureDir(dir);
+  try {
+    return fn();
+  } catch (error) {
+    if (cached && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      ensuredDirs.delete(dir);
+      ensureDir(dir);
+      return fn();
+    }
+    throw error;
+  }
+}
 
 /**
  * Write a whole file atomically (temp file + rename). The directory is created
@@ -7,15 +35,15 @@ import path from "node:path";
  */
 export function writeFileAtomic(filePath: string, data: string): void {
   const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
   const tmpName = `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
 
   let fd: number | null = null;
   try {
-    fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600);
+    fd = withEnsuredDir(dir, () =>
+      fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL, 0o600),
+    );
     fs.writeSync(fd, data, null, "utf8");
     fs.closeSync(fd);
     fd = null;
@@ -35,4 +63,29 @@ export function writeFileAtomic(filePath: string, data: string): void {
     }
     throw error;
   }
+}
+
+/** Read and parse a JSON object file; returns `{}` when missing, empty, or invalid. */
+export function readJsonRecord(filePath: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return {};
+  }
+  if (raw.trim().length === 0) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  return isRecord(parsed) ? parsed : {};
+}
+
+/** Serialize `value` as formatted JSON and write it atomically with mode `0o600`. */
+export function writeJsonAtomic(filePath: string, value: unknown): void {
+  writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }

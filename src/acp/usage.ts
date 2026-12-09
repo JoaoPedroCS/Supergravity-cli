@@ -1,7 +1,7 @@
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import type { TurnUsage } from "../types/acp.js";
 
-const USAGE_FIELDS = [
+export const TOKEN_FIELDS = [
   "inputTokens",
   "outputTokens",
   "cachedReadTokens",
@@ -19,7 +19,7 @@ export function normalizeTurnUsage(raw: unknown): TurnUsage | null | undefined {
     return null;
   }
   const usage: TurnUsage = {};
-  for (const field of USAGE_FIELDS) {
+  for (const field of TOKEN_FIELDS) {
     const value = raw[field];
     if (isFiniteNonNegative(value)) {
       usage[field] = value;
@@ -34,4 +34,11 @@ export function turnTotalTokens(usage: TurnUsage): number {
     return usage.totalTokens;
   }
   return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.thoughtTokens ?? 0);
+}
+
+/** Resolve effective total tokens for a turn, falling back when `totalTokens` is 0 or unset. */
+export function resolveTurnTokens(usage: TurnUsage): number {
+  return (usage.totalTokens ?? 0) > 0
+    ? usage.totalTokens!
+    : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.thoughtTokens ?? 0);
 }

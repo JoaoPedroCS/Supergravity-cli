@@ -3,6 +3,7 @@ import { Box, Text, useInput, useStdout } from "ink";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 import {
   computeEffortMultiplier,
+  type EffortMultiplierEstimate,
   type TurnStatRecord,
 } from "../store/local-stats.js";
 import type { AvailableThoughtLevel, SessionState } from "../types/acp.js";
@@ -503,6 +504,11 @@ export function EffortBar({
   );
 }
 
+function formatEffortMultiplier(estimate: EffortMultiplierEstimate): string {
+  const ratioText = estimate.ratio.toFixed(1).replace(/\.0$/, "");
+  return `≈${ratioText}× vs ${estimate.defaultLevel} · your last ${estimate.targetCount} turns`;
+}
+
 /**
  * Standalone horizontal effort picker overlay for `/effort` and `/thought`.
  */
@@ -690,7 +696,7 @@ export function EffortPicker({
           {multiplierEstimate && layout.showMultiplier ? (
             <Box>
               <Text dimColor wrap="truncate">
-                {multiplierEstimate.formatted}
+                {formatEffortMultiplier(multiplierEstimate)}
               </Text>
             </Box>
           ) : null}
