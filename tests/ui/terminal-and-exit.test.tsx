@@ -558,3 +558,11 @@ test("extractPrintableInput filters escape sequences, SGR mouse reports, and con
 test("extractPrintableInput preserves printable text around escape sequences", () => {
   expect(extractPrintableInput("hello\u001b[A")).toBe("hello");
 });
+
+test("extractPrintableInput removes single-character ESC sequences and preserves other text", () => {
+  expect(
+    extractPrintableInput(
+      "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
+    ),
+  ).toBe("leftmiddlegreenlinkright");
+});
