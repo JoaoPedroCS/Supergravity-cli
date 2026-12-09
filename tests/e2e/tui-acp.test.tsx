@@ -844,6 +844,55 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("the Agents draft previews agy's model when no default is set", async () => {
+    const { server, client, sessionId, instance } = await mountRealApp();
+    await client.setModel(sessionId!, "claude-opus-5-5");
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity · Agents");
+      expect(frame).toContain("New chat with Gemini 4 Neon");
+    });
+    server.requests.length = 0;
+    await typeAndSubmit(instance, "hi");
+    await vi.waitFor(() =>
+      expect(server.requests.some((r) => r.method === "session/new")).toBe(true),
+    );
+    await flushMicrotasks();
+    expect(server.requests.some((r) => r.method === "session/set_model")).toBe(false);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("the Agents draft previews and creates the saved default", async () => {
+    const localConfigStore = savedConfig((c) => c.setDefaultModel("claude-opus-5-5"));
+    const { server, store, sessionId, instance } = await mountRealApp(
+      {},
+      { localConfigStore },
+    );
+    expect(store.getSession(sessionId!)?.modelId).toBe("gemini-4-neon");
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => {
+      const frame = instance.lastFrame() ?? "";
+      expect(frame).toContain("Supergravity · Agents");
+      expect(frame).toContain("New chat with Claude Opus 5.5");
+    });
+    server.requests.length = 0;
+    await typeAndSubmit(instance, "hi");
+    await vi.waitFor(() => {
+      const newId = store.getActiveSession()?.sessionId;
+      expect(newId).not.toBe(sessionId);
+      expect(
+        server.requests.some(
+          (r) =>
+            r.method === "session/set_model" &&
+            r.params?.modelId === "claude-opus-5-5" &&
+            r.params?.sessionId === newId,
+        ),
+      ).toBe(true);
+    });
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("updates Agents View header to hovered session model/mode/effort while keeping default model in draft bar", async () => {
     let seq = 0;
     const { server, store, client, sessionId, instance } = await mountRealApp({

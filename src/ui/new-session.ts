@@ -1,6 +1,7 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import { baseModelId, isOrchestratorModel } from "../domain/models.js";
+import type { SessionSettings } from "../store/local-session-meta.js";
 import type { LocalConfig } from "../store/local-config.js";
 import { errorMessage } from "../util/guards.js";
 import type { AcpClientLike } from "./App.js";
@@ -23,6 +24,34 @@ function levelsFor(session: SessionState, modelId: string): string[] | null {
     return null;
   }
   return map[modelId] ?? map[baseModelId(modelId)] ?? null;
+}
+
+/**
+ * What a new session will start with, for the Agents draft bar: the saved default
+ * when agy still offers it, else what agy gave its first new session (`baseline`),
+ * else the catalog's current value. Never the current session's own choice.
+ */
+export function resolveNewSessionPreview(
+  defaults: NewSessionDefaults,
+  baseline: SessionSettings | null,
+  catalog: SessionState | null,
+): { modelId: string; effort?: string; modeId: string } {
+  const modelId =
+    (defaults.modelId &&
+    catalog?.availableModels.some((m) => m.modelId === defaults.modelId)
+      ? defaults.modelId
+      : undefined) ??
+    baseline?.modelId ??
+    catalog?.modelId ??
+    "";
+  const effort = defaults.effort ?? baseline?.thoughtLevel;
+  const modeId =
+    (defaults.modeId && catalog?.availableModes.some((m) => m.id === defaults.modeId)
+      ? defaults.modeId
+      : undefined) ??
+    baseline?.modeId ??
+    "default";
+  return { modelId, ...(effort ? { effort } : {}), modeId };
 }
 
 /** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */

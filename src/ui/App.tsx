@@ -60,7 +60,7 @@ import {
 } from "./app/slash-dispatch.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
-import { newSessionDefaultsFromConfig } from "./new-session.js";
+import { newSessionDefaultsFromConfig, resolveNewSessionPreview } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { usePromptQueue } from "./app/use-prompt-queue.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
@@ -745,14 +745,15 @@ export function App({
   );
 
   if (overlay?.kind === "sessions") {
-    const previewModelId =
-      agentsPreviewTheme?.modelId ??
-      activeSession?.modelId ??
-      newSessionDefaults?.modelId ??
-      "";
+    const newPreview = resolveNewSessionPreview(
+      newSessionDefaults,
+      store.getAgyNewSessionBaseline(),
+      activeSession ?? null,
+    );
+    const previewModelId = agentsPreviewTheme?.modelId ?? newPreview.modelId;
     const previewEffort = agentsPreviewTheme
       ? agentsPreviewTheme.effort
-      : (activeSession?.thoughtLevel ?? newSessionDefaults?.effort);
+      : newPreview.effort;
     return (
       <ThemeProvider modelId={previewModelId} effort={previewEffort}>
         <Box flexDirection="column" width={columns} height={rows}>

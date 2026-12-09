@@ -14,6 +14,7 @@ import { getFirstUserPrompt } from "./session-title.js";
 import type {
   LocalSessionMetaStore,
   SessionLocalMeta,
+  SessionSettings,
   SessionLocalMetaMap,
 } from "./local-session-meta.js";
 import {
@@ -152,6 +153,7 @@ export class SessionStore {
   private accountTier: AccountTier | null = null;
   private cachedBadgeSummaries: BadgeSummary[] | null = null;
   private localMeta: SessionLocalMetaMap;
+  private agyNewSessionBaseline: SessionSettings | null = null;
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private nextEntrySeq = 1;
 
@@ -331,8 +333,23 @@ export class SessionStore {
     return this.cachedBadgeSummaries;
   }
 
+  /** What agy gave the first brand-new session: its own new-session defaults. */
+  getAgyNewSessionBaseline(): SessionSettings | null {
+    return this.agyNewSessionBaseline;
+  }
+
   upsertSession(session: SessionState): void {
     const prev = this.sessions.get(session.sessionId);
+    // Only `session/new` upserts a new session with metadata (a non-empty modelId);
+    // load and fork upsert an empty state first. Such a session shows agy's own
+    // defaults, so the first one is the baseline for the Agents draft preview.
+    if (!prev && session.modelId && !this.agyNewSessionBaseline) {
+      this.agyNewSessionBaseline = {
+        modelId: session.modelId,
+        ...(session.thoughtLevel ? { thoughtLevel: session.thoughtLevel } : {}),
+        ...(session.modeId ? { modeId: session.modeId } : {}),
+      };
+    }
     const next: SessionState = { ...session };
     this.commitSession(prev, next);
   }

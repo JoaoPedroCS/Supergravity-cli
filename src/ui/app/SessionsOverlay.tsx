@@ -27,6 +27,7 @@ import {
   buildDefaultsTemplateSession,
   createAndActivateSession,
   type NewSessionDefaults,
+  resolveNewSessionPreview,
 } from "../new-session.js";
 
 export interface SessionsOverlayProps {
@@ -42,8 +43,6 @@ export interface SessionsOverlayProps {
   resumeFilter?: string;
   agyVersion?: string | undefined;
   accountTier?: AccountTier | null;
-  modelId?: string | undefined;
-  effort?: string | undefined;
   quotaState?: QuotaViewState | null;
   /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
@@ -73,8 +72,6 @@ export function SessionsOverlay({
   resumeFilter,
   agyVersion,
   accountTier,
-  modelId,
-  effort,
   quotaState,
   newSessionDefaults = null,
   onClose,
@@ -245,17 +242,17 @@ export function SessionsOverlay({
   }, [badges, store, localMeta]);
 
   const fallbackSession = templateSource ?? store.listSessions()[0] ?? null;
-  const defaultModelId =
-    newSessionDefaults?.modelId ??
-    modelId ??
-    fallbackSession?.modelId ??
-    "";
+  const preview = resolveNewSessionPreview(
+    newSessionDefaults ?? {},
+    store.getAgyNewSessionBaseline(),
+    fallbackSession,
+  );
+  const defaultModelId = preview.modelId;
   const defaultModelName = (template ?? fallbackSession)?.availableModels.find(
     (m) => m.modelId === defaultModelId,
   )?.name;
-  const defaultEffort =
-    newSessionDefaults?.effort ?? effort ?? fallbackSession?.thoughtLevel;
-  const defaultModeId = fallbackSession?.modeId ?? "default";
+  const defaultEffort = preview.effort;
+  const defaultModeId = preview.modeId;
   const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
     (m) => m.id === defaultModeId,
   )?.name;
@@ -373,8 +370,8 @@ export function SessionsOverlay({
       workspaceRoot={workspaceRoot}
       agyVersion={agyVersion}
       accountTier={accountTier ?? null}
-      modelId={modelId ?? templateSource?.modelId ?? newSessionDefaults?.modelId ?? ""}
-      effort={effort ?? templateSource?.thoughtLevel ?? newSessionDefaults?.effort}
+      modelId={defaultModelId}
+      effort={defaultEffort}
       quotaState={quotaState ?? null}
       draft={agentsDraft.draft}
       draftHint={agentsDraft.hint}

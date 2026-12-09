@@ -129,8 +129,6 @@ export function OverlayHost({
           resumeFilter={overlay.resumeFilter}
           agyVersion={agyVersion}
           accountTier={store.getAccountTier()}
-          modelId={session?.modelId ?? newSessionDefaults?.modelId}
-          effort={session?.thoughtLevel ?? newSessionDefaults?.effort}
           quotaState={quotaState}
           newSessionDefaults={newSessionDefaults}
           onClose={handlers.onClose}

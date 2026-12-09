@@ -11,6 +11,13 @@ export interface SessionLocalMeta {
   additionalDirectories?: string[];
 }
 
+/** Model, effort and mode a session runs with. */
+export interface SessionSettings {
+  modelId?: string;
+  thoughtLevel?: string;
+  modeId?: string;
+}
+
 export type SessionLocalMetaMap = Record<string, SessionLocalMeta>;
 
 export interface LocalSessionMetaStore {
