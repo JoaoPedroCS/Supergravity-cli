@@ -80,6 +80,8 @@ export interface PromptInputProps {
   availableCommands: AvailableCommand[];
   /** Optional local session accent color for the prompt border. */
   accentColor?: string;
+  /** Label drawn in the top border (the effort, when the header is not sticky). */
+  borderLabel?: { text: string; color?: string };
   /** Optional terminal column override (defaults to `useWindowSize().columns`). */
   columns?: number;
   /**
@@ -190,6 +192,7 @@ export function PromptInput({
   isTurnRunning,
   availableCommands,
   accentColor,
+  borderLabel,
   columns,
   onSubmit,
   onForceSend,
@@ -831,6 +834,12 @@ export function PromptInput({
       : state.value.slice(state.cursor + 1),
   );
 
+  const labelText = borderLabel?.text ?? "";
+  const showBorderLabel =
+    borderLabel !== undefined &&
+    labelText.length > 0 &&
+    terminalColumns >= labelText.length + 6;
+
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
       <PromptDropdown
@@ -841,10 +850,22 @@ export function PromptInput({
         accentColor={effectiveBorderColor}
       />
 
+      {showBorderLabel ? (
+        <Text wrap="truncate">
+          <Text color={effectiveBorderColor}>
+            {`╭${"─".repeat(terminalColumns - labelText.length - 5)}`}
+          </Text>
+          <Text {...(borderLabel?.color ? { color: borderLabel.color } : {})}>
+            {` ${labelText} `}
+          </Text>
+          <Text color={effectiveBorderColor}>{"─╮"}</Text>
+        </Text>
+      ) : null}
       <Box
         flexDirection="row"
         flexShrink={0}
         borderStyle="round"
+        borderTop={!showBorderLabel}
         borderColor={effectiveBorderColor}
         paddingX={1}
       >

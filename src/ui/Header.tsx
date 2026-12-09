@@ -129,6 +129,13 @@ export function Header({
     overrideTitle,
   });
 
+  const effortSegment = session.thoughtLevel ? (
+    <>
+      <Text dimColor> · Effort: </Text>
+      <Text>{session.thoughtLevel}</Text>
+    </>
+  ) : null;
+
   if (compact) {
     const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
     return (
@@ -164,6 +171,7 @@ export function Header({
             <Text wrap="truncate">
               <Text dimColor>Model: </Text>
               <Text>{modelName}</Text>
+              {effortSegment}
               <Text dimColor> · </Text>
               <Text>{folderName}</Text>
             </Text>
@@ -204,6 +212,7 @@ export function Header({
         <Text wrap="truncate">
           <Text dimColor>Model: </Text>
           <Text>{modelName}</Text>
+          {effortSegment}
         </Text>
 
         <Text wrap="truncate-middle">

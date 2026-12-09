@@ -873,6 +873,38 @@ async function flushAsync(ms = 35): Promise<void> {
   });
 }
 
+describe("PromptInput border label", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const plainFrame = (i: ReturnType<typeof render>) =>
+    (i.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+
+  it("draws the label in the top border with the same width as the bottom border", async () => {
+    const { instance } = await renderPrompt({
+      columns: 40,
+      borderLabel: { text: "xhigh" },
+    });
+    const lines = plainFrame(instance).split("\n");
+    const top = lines[0] ?? "";
+    const bottom = lines[lines.length - 1] ?? "";
+    expect(top.startsWith("╭")).toBe(true);
+    expect(top.endsWith(" xhigh ─╮")).toBe(true);
+    expect(top.length).toBe(bottom.length);
+  });
+
+  it("drops the label when the terminal is too narrow", async () => {
+    const { instance } = await renderPrompt({
+      columns: 8,
+      borderLabel: { text: "xhigh" },
+    });
+    expect(plainFrame(instance)).not.toContain("xhigh");
+  });
+});
+
 describe("PromptInput @ mentions", () => {
   afterEach(async () => {
     await act(async () => {

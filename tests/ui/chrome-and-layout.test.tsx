@@ -1941,6 +1941,22 @@ describe("<Header /> ModelArt integration", () => {
     );
   });
 
+  it("Header shows the effort next to the model, full and compact", () => {
+    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
+    session.modelId = "gemini-4-neon";
+    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+    session.thoughtLevel = "high";
+    for (const compact of [false, true]) {
+      const { lastFrame } = render(
+        <ThemeProvider modelId="gemini-4-neon">
+          <Header session={session} compact={compact} />
+        </ThemeProvider>,
+      );
+      const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+      expect(plain).toContain("Model: Gemini 4 Neon · Effort: high");
+    }
+  });
+
   it("compact Header renders the Small 4x2 tile (10 / Ne), Model and basename, and omits Mode/Thinking within HEADER_COMPACT_ROWS", () => {
     const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
     session.title = "Refactor header";

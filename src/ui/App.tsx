@@ -48,7 +48,7 @@ import {
   type PickerKind,
 } from "./slash-commands.js";
 import { StatusLine } from "./StatusLine.js";
-import { ThemeProvider, useTheme } from "./theme.js";
+import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
@@ -654,6 +654,19 @@ export function App({
   const activeAccentColor = resolveValidSessionColor(
     activeSession ? localMeta[activeSession.sessionId]?.color : undefined,
   );
+  const effortBorderLabel =
+    !localConfig.stickyHeader && activeSession?.thoughtLevel
+      ? {
+          text: activeSession.thoughtLevel,
+          ...(() => {
+            const accent = resolveModelTheme(
+              activeSession.modelId,
+              activeSession.thoughtLevel,
+            ).accent;
+            return accent ? { color: accent } : {};
+          })(),
+        }
+      : undefined;
   // The main prompt is unmounted while the Agents view is open; retry briefly
   // until it remounts after the overlay closes.
   const restorePrompt = (text: string): void => {
@@ -892,6 +905,7 @@ export function App({
         isTurnRunning={isTurnRunning}
         availableCommands={activeSession.availableCommands}
         accentColor={activeAccentColor}
+        {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
         workspaceRoot={workspaceRoot}
         fileIcons={localConfig.fileIcons}
         onSubmit={handleSubmitPrompt}
