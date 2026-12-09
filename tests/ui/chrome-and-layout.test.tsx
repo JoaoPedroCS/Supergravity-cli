@@ -55,7 +55,12 @@ import {
   formatAgentsGeminiQuotaLine,
   formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
-import { contextLevel, contextLevelColor, usageColor } from "../../src/ui/usage-color.js";
+import {
+  contextLevel,
+  contextLevelColor,
+  usageColor,
+  type ContextLevel,
+} from "../../src/ui/usage-color.js";
 import {
   adjustScrollWindow,
   computeSlashMenuWidths,
@@ -1353,9 +1358,15 @@ describe("contextLevel", () => {
     expect(levels).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
   });
 
+  it("treats a NaN or negative percent as calm", () => {
+    expect(contextLevel(NaN)).toBe(0);
+    expect(contextLevel(-5)).toBe(0);
+  });
+
   it("gives each level a distinct color on truecolor and ansi16, and none without color", () => {
-    const truecolor = [0, 1, 2, 3].map((l) => contextLevelColor(l as 0 | 1 | 2 | 3, "truecolor"));
-    const ansi16 = [0, 1, 2, 3].map((l) => contextLevelColor(l as 0 | 1 | 2 | 3, "ansi16"));
+    const levels: ContextLevel[] = [0, 1, 2, 3];
+    const truecolor = levels.map((l) => contextLevelColor(l, "truecolor"));
+    const ansi16 = levels.map((l) => contextLevelColor(l, "ansi16"));
     expect(new Set(truecolor.slice(1)).size).toBe(3);
     expect(new Set(ansi16.slice(1)).size).toBe(3);
     expect(contextLevelColor(3, "none")).toBeUndefined();

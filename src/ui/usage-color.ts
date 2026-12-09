@@ -32,9 +32,9 @@ export function usageColor(percent: number, colorMode: ColorMode): string | unde
 
 export type ContextLevel = 0 | 1 | 2 | 3;
 
-/** Context usage step as a percent of the auto-compact window: 0 calm, 3 at or past 90%. */
+/** Context usage step as a percent of the auto-compact window: 0 calm (also NaN), 3 at or past 90%. */
 export function contextLevel(percent: number): ContextLevel {
-  if (percent <= 25) return 0;
+  if (!(percent > 25)) return 0;
   if (percent <= 50) return 1;
   if (percent < 90) return 2;
   return 3;

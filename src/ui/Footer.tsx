@@ -77,7 +77,7 @@ export interface StatusLineContextDisplay {
 
 /**
  * Format context usage in compact token units (`Ctx: 42k / 1M` or `Ctx: 42k`)
- * while preserving auto-compact percentage thresholds for severity coloring.
+ * and the context level (0-3) of its auto-compact percentage, used for coloring.
  */
 export function formatStatusLineContext(
   contextUsage: ContextUsage | null,
