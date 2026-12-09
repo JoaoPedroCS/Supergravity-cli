@@ -22,6 +22,7 @@ import {
   ContextPanel,
   contextPanelUsageColor,
 } from "../../src/ui/ContextPanel.js";
+import { buildPermissionDetailLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
@@ -83,6 +84,21 @@ describe("PermissionModal", () => {
     const compact = (instance.lastFrame() ?? "").replace(/[│\s]/g, "");
     expect(compact).toContain(longCommand.replace(/\s/g, ""));
     expect(compact).toContain("&&rm-rf/tmp/danger");
+  });
+
+  it("wraps wide Unicode permission details to terminal cells without dropping whitespace", () => {
+    const approvedText = "界界 ";
+    const rows = buildPermissionDetailLines(
+      makePermission({
+        rawInput: undefined,
+        content: [{ kind: "text", text: approvedText }],
+      }),
+      3,
+    );
+    const wrappedText = rows.map((row) => row.text);
+
+    expect(wrappedText).toEqual(["界", "界 "]);
+    expect(wrappedText.join("")).toBe(approvedText);
   });
 
   it("renders toolCall.content diffs and scrolls with PgDn/PgUp", async () => {

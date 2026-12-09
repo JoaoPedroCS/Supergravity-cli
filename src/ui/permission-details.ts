@@ -16,6 +16,7 @@ type DiffOp = { op: " " | "-" | "+"; line: string };
 
 const DIFF_CONTEXT_LINES = 3;
 const MAX_LCS_CELLS = 2_000_000;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
@@ -217,22 +218,35 @@ export function wrapText(text: string, width: number): string[] {
     pieces.push(text.slice(start));
     return pieces;
   }
-  const chars = Array.from(text);
-  if (width <= 0 || chars.length <= width) {
-    return [text];
-  }
+  const chars = Array.from(GRAPHEME_SEGMENTER.segment(text), ({ segment }) => segment);
   const pieces: string[] = [];
   let start = 0;
-  while (chars.length - start > width) {
-    let end = start + width;
-    const lastSpace = chars.lastIndexOf(" ", end - 1);
-    if (lastSpace >= start + Math.floor(width / 2)) {
+  while (start < chars.length) {
+    let end = start;
+    let lineWidth = 0;
+    let lastSpace = -1;
+    let widthBeforeLastSpace = 0;
+    while (end < chars.length) {
+      const segment = chars[end]!;
+      const segmentWidth = cellWidth(segment);
+      if (lineWidth + segmentWidth > width) {
+        break;
+      }
+      if (segment === " ") {
+        lastSpace = end;
+        widthBeforeLastSpace = lineWidth;
+      }
+      lineWidth += segmentWidth;
+      end += 1;
+    }
+    if (end < chars.length && lastSpace >= start && widthBeforeLastSpace >= Math.floor(width / 2)) {
       end = lastSpace + 1;
+    } else if (end === start) {
+      end += 1;
     }
     pieces.push(chars.slice(start, end).join(""));
     start = end;
   }
-  pieces.push(chars.slice(start).join(""));
   return pieces;
 }
 
