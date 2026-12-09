@@ -126,28 +126,57 @@ export function saveSessionMeta(
   writeFileAtomic(filePath, `${JSON.stringify(map, null, 2)}\n`);
 }
 
-/**
- * Create a file-backed store for local per-session overrides (`title`, `color`).
- */
-export function createLocalSessionMetaStore(
-  filePath: string = resolveSessionsMetaPath(),
-): LocalSessionMetaStore {
-  let currentMap: SessionLocalMetaMap = loadSessionMeta(filePath);
+function applyMetaPatch(
+  map: SessionLocalMetaMap,
+  sessionId: string,
+  patch: SessionLocalMeta,
+): SessionLocalMetaMap {
+  return {
+    ...map,
+    [sessionId]: {
+      ...map[sessionId],
+      ...patch,
+    },
+  };
+}
 
-  const updateEntry = (
-    sessionId: string,
-    patch: SessionLocalMeta,
-  ): SessionLocalMetaMap => {
-    // Re-read so edits written by another instance are not clobbered.
-    const latest = loadSessionMeta(filePath);
-    const nextMap: SessionLocalMetaMap = {
-      ...latest,
-      [sessionId]: {
-        ...latest[sessionId],
-        ...patch,
-      },
-    };
-    saveSessionMeta(nextMap, filePath);
+function clearColorOverride(
+  map: SessionLocalMetaMap,
+  sessionId: string,
+): SessionLocalMetaMap | null {
+  const existing = map[sessionId];
+  if (!existing || existing.color === undefined) {
+    return null;
+  }
+  const { color: _removed, ...restEntry } = existing;
+  if (Object.keys(restEntry).length > 0) {
+    return { ...map, [sessionId]: restEntry };
+  }
+  const { [sessionId]: _deleted, ...restMap } = map;
+  return restMap;
+}
+
+function buildSettingsPatch(settings: SessionSettings): SessionSettings {
+  const patch: SessionSettings = {};
+  for (const key of SETTINGS_KEYS) {
+    const value = settings[key];
+    if (typeof value === "string" && value.length > 0) {
+      patch[key] = value;
+    }
+  }
+  return patch;
+}
+
+function buildSessionMetaStore(
+  readLatest: () => SessionLocalMetaMap,
+  commit: (nextMap: SessionLocalMetaMap) => void,
+  initial: SessionLocalMetaMap,
+): LocalSessionMetaStore {
+  let currentMap: SessionLocalMetaMap = initial;
+
+  const update = (sessionId: string, patch: SessionLocalMeta): SessionLocalMetaMap => {
+    const nextMap = applyMetaPatch(readLatest(), sessionId, patch);
+    commit(nextMap);
     currentMap = nextMap;
     return currentMap;
   };
@@ -161,54 +190,62 @@ export function createLocalSessionMetaStore(
     },
     setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap {
       const trimmed = title.trim();
-      if (!trimmed) {
-        return currentMap;
-      }
-      return updateEntry(sessionId, { title: trimmed });
+      return trimmed ? update(sessionId, { title: trimmed }) : currentMap;
     },
     setSessionColorOverride(
       sessionId: string,
       color: string | undefined,
     ): SessionLocalMetaMap {
       if (color === undefined) {
-        const latest = loadSessionMeta(filePath);
-        const existing = latest[sessionId];
-        if (!existing || existing.color === undefined) {
+        const latest = readLatest();
+        const nextMap = clearColorOverride(latest, sessionId);
+        if (nextMap === null) {
           currentMap = latest;
           return currentMap;
         }
-        const { color: _removed, ...restEntry } = existing;
-        const nextMap: SessionLocalMetaMap = { ...latest };
-        if (Object.keys(restEntry).length > 0) {
-          nextMap[sessionId] = restEntry;
-        } else {
-          delete nextMap[sessionId];
-        }
-        saveSessionMeta(nextMap, filePath);
+        commit(nextMap);
         currentMap = nextMap;
         return currentMap;
       }
       const trimmed = color.trim();
-      if (!trimmed) {
-        return currentMap;
-      }
-      return updateEntry(sessionId, { color: trimmed });
+      return trimmed ? update(sessionId, { color: trimmed }) : currentMap;
     },
     setSessionAdditionalDirectories(sessionId: string, dirs: string[]): SessionLocalMetaMap {
-      return updateEntry(sessionId, { additionalDirectories: [...dirs] });
+      return update(sessionId, { additionalDirectories: [...dirs] });
     },
     setSessionSettings(sessionId: string, settings: SessionSettings): SessionLocalMetaMap {
-      const patch: SessionSettings = {};
-      for (const key of SETTINGS_KEYS) {
-        const value = settings[key];
-        if (typeof value === "string" && value.length > 0) {
-          patch[key] = value;
-        }
-      }
-      if (Object.keys(patch).length === 0) {
-        return currentMap;
-      }
-      return updateEntry(sessionId, patch);
+      const patch = buildSettingsPatch(settings);
+      return Object.keys(patch).length > 0 ? update(sessionId, patch) : currentMap;
     },
   };
+}
+
+/**
+ * Create an in-memory store for local per-session metadata (`title`, `color`,
+ * `additionalDirectories`, and saved settings).
+ */
+export function createInMemorySessionMetaStore(
+  initial: SessionLocalMetaMap = {},
+): LocalSessionMetaStore {
+  let map: SessionLocalMetaMap = { ...initial };
+  return buildSessionMetaStore(
+    () => map,
+    (nextMap) => {
+      map = nextMap;
+    },
+    map,
+  );
+}
+
+/**
+ * Create a file-backed store for local per-session overrides (`title`, `color`).
+ */
+export function createLocalSessionMetaStore(
+  filePath: string = resolveSessionsMetaPath(),
+): LocalSessionMetaStore {
+  return buildSessionMetaStore(
+    () => loadSessionMeta(filePath),
+    (nextMap) => saveSessionMeta(nextMap, filePath),
+    loadSessionMeta(filePath),
+  );
 }

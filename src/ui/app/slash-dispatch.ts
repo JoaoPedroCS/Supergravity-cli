@@ -6,6 +6,7 @@ import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
 import type { SessionStore } from "../../store/session-store.js";
+import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
@@ -363,8 +364,7 @@ const planHandler: SlashHandler = (ctx) => {
 };
 
 const initHandler: SlashHandler = (ctx) => {
-  const { status } = ctx.session;
-  if (status === "thinking" || status === "working" || status === "waiting_approval") {
+  if (isSessionTurnRunning(ctx.session.status)) {
     ctx.setBannerError("Wait for the turn to finish before /init");
     return;
   }

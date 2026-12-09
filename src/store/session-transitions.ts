@@ -1,0 +1,258 @@
+import type {
+  PendingPermission,
+  SessionBadge,
+  SessionMetadata,
+  SessionState,
+  SessionStatus,
+  TranscriptEntry,
+  TurnUsage,
+} from "../types/acp.js";
+import { findLastPendingAskQuestion, isAskQuestionToolCall } from "./ask-question.js";
+import {
+  addTurnUsage,
+  deriveInFlightStatus,
+  flushActiveTurn,
+  hasTurnContent,
+  updateLatestEntry,
+} from "./session-updates.js";
+import { freezeTaskSteps } from "./task-steps.js";
+
+/** Return true when a turn is actively running (thinking, working, or awaiting approval). */
+export function isSessionTurnRunning(status: SessionStatus): boolean {
+  return status === "thinking" || status === "working" || status === "waiting_approval";
+}
+
+/** Return true when a session is busy with a running turn or pending `ask_question`. */
+export function isSessionBusy(status: SessionStatus): boolean {
+  return isSessionTurnRunning(status) || status === "waiting_input";
+}
+
+/** Map a live ACP session status to its compact switcher badge label. */
+export function mapStatusToBadge(status: SessionStatus): SessionBadge {
+  switch (status) {
+    case "thinking":
+    case "working":
+      return "Working";
+    case "waiting_approval":
+      return "Needs Approval";
+    case "waiting_input":
+      return "Needs Input";
+    case "idle":
+    case "done":
+      return "Idle";
+    case "interrupted":
+      return "Interrupted";
+    case "error":
+      return "Error";
+  }
+}
+
+export function createSessionState(
+  sessionId: string,
+  cwd: string,
+  metadata: Partial<SessionMetadata> = {},
+): SessionState {
+  return {
+    sessionId,
+    cwd,
+    additionalDirectories: [],
+    status: "idle",
+    modelId: "",
+    availableModels: [],
+    modeId: "",
+    availableModes: [],
+    thoughtLevel: "",
+    availableThoughtLevels: [],
+    ...metadata,
+    availableCommands: [],
+    entries: [],
+    activeTurn: null,
+    taskSteps: null,
+    pendingPermission: null,
+    turnUsage: null,
+    contextUsage: null,
+  };
+}
+
+export function normalizeStopReason(stopReason?: string | null): string {
+  return typeof stopReason === "string" ? stopReason.trim().toLowerCase() : "";
+}
+
+function makeEntry(
+  id: string,
+  role: TranscriptEntry["role"],
+  text: string,
+): TranscriptEntry {
+  return { id, role, text, toolCalls: [], blocks: [] };
+}
+
+export function applyFinishLoad(
+  session: SessionState,
+  metadata: SessionMetadata,
+  options: { replayed: boolean },
+): SessionState {
+  const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
+  if (!options.replayed) {
+    next.entries = flushActiveTurn(next.entries, next.activeTurn);
+    next.activeTurn = null;
+    next.status = "idle";
+  } else if (session.status === "error") {
+    next.status = "idle";
+  }
+  if (next.status !== "error") {
+    next.errorMessage = undefined;
+  }
+  return next;
+}
+
+export function applyBeginTurn(
+  current: SessionState,
+  userText: string,
+  nextEntryId: () => string,
+): SessionState {
+  const session = freezeTaskSteps(current);
+  const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
+  return {
+    ...session,
+    status: "thinking",
+    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText)],
+    activeTurn: makeEntry(nextEntryId(), "assistant", ""),
+    errorMessage: undefined,
+  };
+}
+
+export function applyCompleteTurn(
+  current: SessionState,
+  stopReason?: string | null,
+  usage?: TurnUsage | null,
+): SessionState {
+  const session = freezeTaskSteps(current);
+  const activeTurn = session.activeTurn;
+  const normalizedStopReason = normalizeStopReason(stopReason);
+  const isCancelled = normalizedStopReason === "cancelled";
+  const isError = normalizedStopReason === "error";
+  const hasPendingAsk =
+    normalizedStopReason === "end_turn" &&
+    activeTurn !== null &&
+    findLastPendingAskQuestion(activeTurn.toolCalls) !== undefined;
+
+  let nextEntries = session.entries;
+  if (activeTurn) {
+    const finalizedTurn: TranscriptEntry = hasPendingAsk
+      ? { ...activeTurn, hideNumberedChoices: true }
+      : { ...activeTurn };
+    if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
+      nextEntries = [...session.entries, finalizedTurn];
+    }
+  }
+
+  const nextStatus: SessionStatus = hasPendingAsk
+    ? "waiting_input"
+    : isCancelled
+      ? "interrupted"
+      : isError
+        ? "error"
+        : "done";
+
+  const nextSessionUsage = usage
+    ? addTurnUsage(session.sessionUsage, usage)
+    : session.sessionUsage;
+
+  return {
+    ...session,
+    status: nextStatus,
+    entries: nextEntries,
+    activeTurn: null,
+    pendingPermission: isCancelled || isError ? null : session.pendingPermission,
+    turnUsage: usage !== undefined ? usage : session.turnUsage,
+    ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
+  };
+}
+
+export function applyPendingPermission(
+  session: SessionState,
+  req: PendingPermission | null,
+): SessionState {
+  let nextStatus = session.status;
+  if (req !== null) {
+    nextStatus = "waiting_approval";
+  } else if (session.status === "waiting_approval") {
+    nextStatus = session.activeTurn
+      ? deriveInFlightStatus(session.activeTurn.toolCalls)
+      : "idle";
+  }
+  return { ...session, status: nextStatus, pendingPermission: req };
+}
+
+export function applyMarkAskQuestionAnswered(session: SessionState): SessionState {
+  const nextEntries = updateLatestEntry(
+    session.entries,
+    (entry) =>
+      entry.toolCalls.some((tc) => isAskQuestionToolCall(tc) && tc.status === "pending"),
+    (entry) => ({
+      ...entry,
+      toolCalls: entry.toolCalls.map((tc) =>
+        isAskQuestionToolCall(tc) && tc.status === "pending"
+          ? { ...tc, status: "answered" }
+          : tc,
+      ),
+    }),
+  );
+  return {
+    ...session,
+    status: session.status === "waiting_input" ? "idle" : session.status,
+    entries: nextEntries,
+  };
+}
+
+export function applyRestoreAskQuestionChoices(session: SessionState): SessionState {
+  const nextEntries = updateLatestEntry(
+    session.entries,
+    (entry) =>
+      entry.hideNumberedChoices === true || entry.toolCalls.some(isAskQuestionToolCall),
+    (entry) => ({ ...entry, hideNumberedChoices: false }),
+  );
+  return { ...session, status: "idle", entries: nextEntries };
+}
+
+export function applyInterruptTurn(
+  session: SessionState,
+  reason: string,
+  noticeId: string,
+): SessionState {
+  const frozen = freezeTaskSteps(session);
+  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  return {
+    ...session,
+    status: "interrupted",
+    entries: [...flushed, makeEntry(noticeId, "system", reason)],
+    activeTurn: null,
+    taskSteps: null,
+    pendingPermission: null,
+  };
+}
+
+export function applySystemMessage(
+  session: SessionState,
+  text: string,
+  id: string,
+): SessionState {
+  return { ...session, entries: [...session.entries, makeEntry(id, "system", text)] };
+}
+
+export function applySessionError(
+  session: SessionState,
+  message: string,
+): SessionState {
+  const frozen = freezeTaskSteps(session);
+  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  return {
+    ...session,
+    status: "error",
+    entries: flushed,
+    activeTurn: null,
+    taskSteps: null,
+    pendingPermission: null,
+    errorMessage: message,
+  };
+}

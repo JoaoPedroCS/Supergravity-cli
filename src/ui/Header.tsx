@@ -3,7 +3,6 @@ import React from "react";
 import { Box, Text } from "ink";
 import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
 import { MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
-import { mapStatusToMascot } from "../store/session-store.js";
 import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
@@ -11,7 +10,7 @@ import {
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
-import { useTheme } from "./theme.js";
+import { mapStatusToMascot, useTheme } from "./theme.js";
 
 /** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
@@ -125,7 +124,7 @@ export function Header({
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
-    firstPrompt: getFirstUserPrompt(session.entries),
+    firstPrompt: session.firstPrompt ?? getFirstUserPrompt(session.entries),
     overrideTitle,
   });
 

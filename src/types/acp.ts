@@ -85,7 +85,7 @@ export interface ToolCallRecord {
   locations: string[];
   exitCode?: number;
   diffPaths?: string[];
-  steps?: TaskStep[];
+  hasValidSteps?: boolean;
   subagent?: { role: string };
 }
 
@@ -183,21 +183,15 @@ export interface SessionMetadata {
   modelThoughtLevels?: Record<string, string[]>;
 }
 
-export interface SessionState {
+export interface SessionState extends SessionMetadata {
   sessionId: string;
   cwd: string;
   /** Extra folders attached with `/add-dir`; passed on load, resume, fork and recovery. */
   additionalDirectories: string[];
   title?: string;
+  /** Cached text of the first non-whitespace user prompt in `entries`. */
+  firstPrompt?: string;
   status: SessionStatus;
-  modelId: string;
-  availableModels: AvailableModel[];
-  modeId: string;
-  availableModes: AvailableMode[];
-  thoughtLevel: string;
-  availableThoughtLevels: AvailableThoughtLevel[];
-  /** Per-model supported thought levels derived from ACP `models` and `configOptions`. */
-  modelThoughtLevels?: Record<string, string[]>;
   availableCommands: AvailableCommand[];
   entries: TranscriptEntry[];
   activeTurn: TranscriptEntry | null;

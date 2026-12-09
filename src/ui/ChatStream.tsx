@@ -465,7 +465,7 @@ function relativeToolPath(p: string, workspaceRoot?: string): string {
 const HIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set(["update_steps"]);
 /** Hidden only when its steps parsed; a malformed payload stays a plain tool line. */
 const isHiddenToolCall = (tc: ToolCallRecord): boolean =>
-  HIDDEN_TOOL_NAMES.has(tc.name) && extractSteps(tc, {}) !== null;
+  HIDDEN_TOOL_NAMES.has(tc.name) && (tc.hasValidSteps ?? extractSteps(tc, {}) !== null);
 const FROZEN_CHECKLIST_ROWS = 12;
 
 const OUTPUT_PREVIEW_LINES = 3;

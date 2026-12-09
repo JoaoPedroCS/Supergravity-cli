@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import type { ToolCallRecord, ToolCallStatus } from "../../src/types/acp.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1169,5 +1169,97 @@ describe("task checklist statuses in SessionStore", () => {
         { title: "five", status: "pending" },
       ],
     });
+  });
+});
+
+describe("SessionStore task 4 optimizations and atomicity", () => {
+  test("Review Focus #2: coalesces burst streaming emits while flushing permission/turn boundaries synchronously", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1", { cwd: "/repo" }));
+    store.setActiveSession("s1");
+    store.beginTurn("s1", "hello");
+
+    let activeCalls = 0;
+    const unsub = store.subscribeActive(() => {
+      activeCalls += 1;
+    });
+    for (let i = 0; i < 50; i += 1) {
+      store.applySessionUpdate("s1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `tok${i} ` },
+      });
+    }
+    expect(activeCalls).toBeLessThanOrEqual(2);
+    expect(store.getActiveSession()?.activeTurn?.text).toContain("tok49");
+
+    store.setPendingPermission("s1", {
+      sessionId: "s1",
+      toolCallId: "t1",
+      title: "Run cmd",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    expect(activeCalls).toBeGreaterThanOrEqual(1);
+    expect(store.getActiveSession()?.status).toBe("waiting_approval");
+    unsub();
+    store.dispose();
+  });
+
+  test("in-memory meta store preserves sibling fields on color clear and emits localMeta on persistSettings", () => {
+    const store = new SessionStore();
+    let metaEmits = 0;
+    const unsub = store.subscribeLocalMeta(() => {
+      metaEmits += 1;
+    });
+    store.upsertSession(
+      makeSession("s1", { cwd: "/repo", modelId: "gemini-4-neon", modeId: "auto" }),
+    );
+    expect(metaEmits).toBeGreaterThan(0);
+
+    store.setSessionAdditionalDirectories("s1", ["/extra"]);
+    store.setSessionLocalColor("s1", "cyan");
+    store.setSessionLocalColor("s1", undefined);
+    expect(store.getSessionLocalMeta("s1")?.additionalDirectories).toEqual(["/extra"]);
+    expect(store.getSessionLocalMeta("s1")?.modelId).toBe("gemini-4-neon");
+    unsub();
+  });
+
+  test("empty chunks, unchanged usage_update, and status-only update_steps preserve identities", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s1", { cwd: "/repo" }));
+    store.setActiveSession("s1");
+    store.beginTurn("s1", "hi");
+    store.applySessionUpdate("s1", { sessionUpdate: "usage_update", used: 100, size: 1000 });
+    const snap = store.getActiveSession();
+
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "" },
+    });
+    store.applySessionUpdate("s1", { sessionUpdate: "usage_update", used: 100, size: 1000 });
+    expect(store.getActiveSession()).toBe(snap);
+
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-steps",
+      name: "update_steps",
+      title: "update_steps",
+      rawInput: { steps: [{ title: "Step A", status: "in_progress" }] },
+    });
+    const firstSteps = store.getSession("s1")?.taskSteps;
+    store.applySessionUpdate("s1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps",
+      status: "completed",
+    });
+    expect(store.getSession("s1")?.taskSteps).toBe(firstSteps);
+    expect(store.getSession("s1")?.activeTurn?.toolCalls[0]?.hasValidSteps).toBe(true);
+  });
+
+  test("resolveSessionDisplayTitle truncates 200KB prompts in O(1) time (<10 ms)", () => {
+    const start = performance.now();
+    const title = resolveSessionDisplayTitle({ firstPrompt: "   " + "a".repeat(200_000) });
+    expect(performance.now() - start).toBeLessThan(10);
+    expect(title.text.length).toBe(40);
+    expect(title.text.endsWith("…")).toBe(true);
   });
 });

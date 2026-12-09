@@ -14,7 +14,8 @@ import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore } from "../store/local-config.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
-import { mapStatusToMascot, type SessionStore } from "../store/session-store.js";
+import type { SessionStore } from "../store/session-store.js";
+import { isSessionTurnRunning } from "../store/session-transitions.js";
 import type {
   ContextUsage,
   PromptAttachments,
@@ -47,7 +48,7 @@ import {
   type ParsedSlashCommand,
   type PickerKind,
 } from "./slash-commands.js";
-import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
+import { mapStatusToMascot, resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
@@ -289,11 +290,7 @@ export function App({
   ) : null;
 
   const activeSessionId = activeSession?.sessionId ?? null;
-  const isTurnRunning =
-    activeSession !== null &&
-    (activeSession.status === "thinking" ||
-      activeSession.status === "working" ||
-      activeSession.status === "waiting_approval");
+  const isTurnRunning = activeSession !== null && isSessionTurnRunning(activeSession.status);
 
   useEffect(() => {
     if (!activeSessionId) {

@@ -1,5 +1,6 @@
 import type { SessionState, TaskStep, ToolCallRecord } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
+import { toolInputRecords } from "./tool-call-model.js";
 
 function mapStatus(status: unknown): TaskStep["status"] {
   if (status === "done" || status === "completed") return "done";
@@ -33,9 +34,8 @@ export function extractSteps(
   raw: Record<string, unknown>,
 ): TaskStep[] | null {
   if (toolCall.name !== "update_steps") return null;
-  const sources: unknown[] = [raw.args, raw.rawInput, toolCall.rawInput];
-  for (const src of sources) {
-    if (isRecord(src) && Array.isArray(src.steps)) {
+  for (const src of toolInputRecords(toolCall, raw)) {
+    if (Array.isArray(src.steps)) {
       return parseStepList(src.steps, "title");
     }
   }
@@ -48,7 +48,11 @@ export function stepsFromPlanEntries(entries: unknown): TaskStep[] | null {
 }
 
 export function stepProgress(steps: TaskStep[]): { done: number; total: number } {
-  return { done: steps.filter((s) => s.status === "done").length, total: steps.length };
+  let done = 0;
+  for (const step of steps) {
+    if (step.status === "done") done += 1;
+  }
+  return { done, total: steps.length };
 }
 
 /**
@@ -56,7 +60,7 @@ export function stepProgress(steps: TaskStep[]): { done: number; total: number }
  * clear `taskSteps`. Returns the same session when there is nothing to settle.
  */
 export function freezeTaskSteps(session: SessionState): SessionState {
-  if (session.taskSteps === null || session.taskSteps === undefined) return session;
+  if (!session.taskSteps) return session;
   const steps = session.taskSteps;
   const turn = session.activeTurn;
   if (steps.length === 0 || !turn || turn.role !== "assistant") {

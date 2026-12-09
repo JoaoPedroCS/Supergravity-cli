@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseAutoCompactOverride } from "./auto-compact.js";
 import { resolveStateDir } from "./state-dir.js";
 import { writeFileAtomic } from "./atomic-file.js";
-import { isRecord } from "../util/guards.js";
+import { isRecord, nonEmptyString } from "../util/guards.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
 export type FileIconMode = "nerd" | "unicode" | "off";
@@ -37,9 +37,6 @@ export interface LocalConfigStore {
 
 const bool = (value: unknown): boolean | undefined =>
   typeof value === "boolean" ? value : undefined;
-
-const nonEmptyString = (value: unknown): string | undefined =>
-  typeof value === "string" && value.length > 0 ? value : undefined;
 
 const oneOf =
   <T extends string>(allowed: readonly T[]) =>

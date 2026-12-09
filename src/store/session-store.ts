@@ -1,36 +1,39 @@
 import type {
   BadgeSummary,
-  MascotState,
   PendingPermission,
-  SessionBadge,
   SessionMetadata,
   SessionState,
-  SessionStatus,
-  TranscriptEntry,
   TurnUsage,
 } from "../types/acp.js";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import { getFirstUserPrompt } from "./session-title.js";
-import type {
-  LocalSessionMetaStore,
-  SessionLocalMeta,
-  SessionSettings,
-  SessionLocalMetaMap,
+import {
+  createInMemorySessionMetaStore,
+  type LocalSessionMetaStore,
+  type SessionLocalMeta,
+  type SessionLocalMetaMap,
+  type SessionSettings,
 } from "./local-session-meta.js";
 import {
-  findLastPendingAskQuestion,
-  isAskQuestionToolCall,
-} from "./ask-question.js";
+  applyBeginTurn,
+  applyCompleteTurn,
+  applyFinishLoad,
+  applyInterruptTurn,
+  applyMarkAskQuestionAnswered,
+  applyPendingPermission,
+  applyRestoreAskQuestionChoices,
+  applySessionError,
+  applySystemMessage,
+  isSessionTurnRunning,
+  mapStatusToBadge,
+} from "./session-transitions.js";
 import {
-  deriveInFlightStatus,
-  flushActiveTurn,
-  hasTurnContent,
-  addTurnUsage,
   SESSION_UPDATE_HANDLERS,
   unwrapSessionUpdate,
-  updateLatestEntry,
+  type UpdateContext,
 } from "./session-updates.js";
-import { freezeTaskSteps } from "./task-steps.js";
+
+export { createSessionState, mapStatusToBadge, normalizeStopReason } from "./session-transitions.js";
 
 export interface TurnCompletedEvent {
   ts: number;
@@ -43,6 +46,8 @@ export interface TurnCompletedEvent {
 export interface SessionStoreOptions {
   /** Trailing-edge throttle interval (ms) for background badge notifications. */
   badgeThrottleMs?: number;
+  /** Coalesce interval (ms) for active-session streaming chunk notifications (default 16). */
+  activeEmitIntervalMs?: number;
   /** Optional persistent local metadata store (`sessions.json`). Defaults to in-memory only. */
   localMetaStore?: LocalSessionMetaStore;
   /** Optional initial local metadata overrides (used when no `localMetaStore` is provided). */
@@ -52,88 +57,14 @@ export interface SessionStoreOptions {
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
+const DEFAULT_ACTIVE_EMIT_INTERVAL_MS = 16;
 
-const IN_FLIGHT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
-  "thinking",
-  "working",
-  "waiting_approval",
+const COALESCED_UPDATE_KINDS: ReadonlySet<string> = new Set([
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call_update",
+  "user_message_chunk",
 ]);
-
-/**
- * Map a live ACP session status to its compact switcher badge label.
- */
-export function mapStatusToBadge(status: SessionStatus): SessionBadge {
-  switch (status) {
-    case "thinking":
-    case "working":
-      return "Working";
-    case "waiting_approval":
-      return "Needs Approval";
-    case "waiting_input":
-      return "Needs Input";
-    case "idle":
-    case "done":
-      return "Idle";
-    case "interrupted":
-      return "Interrupted";
-    case "error":
-      return "Error";
-  }
-}
-
-/**
- * Map a live ACP session status to the reactive `<Mascot />` sprite state.
- */
-export function mapStatusToMascot(status: SessionStatus): MascotState {
-  switch (status) {
-    case "idle":
-      return "idle";
-    case "thinking":
-      return "thinking";
-    case "working":
-      return "working";
-    case "waiting_approval":
-      return "waiting_approval";
-    case "waiting_input":
-      return "waiting_input";
-    case "done":
-      return "done";
-    case "interrupted":
-    case "error":
-      return "error";
-  }
-}
-
-export function createSessionState(
-  sessionId: string,
-  cwd: string,
-  metadata: Partial<SessionMetadata> = {},
-): SessionState {
-  return {
-    sessionId,
-    cwd,
-    additionalDirectories: [],
-    status: "idle",
-    modelId: "",
-    availableModels: [],
-    modeId: "",
-    availableModes: [],
-    thoughtLevel: "",
-    availableThoughtLevels: [],
-    ...metadata,
-    availableCommands: [],
-    entries: [],
-    activeTurn: null,
-    taskSteps: null,
-    pendingPermission: null,
-    turnUsage: null,
-    contextUsage: null,
-  };
-}
-
-export function normalizeStopReason(stopReason?: string | null): string {
-  return typeof stopReason === "string" ? stopReason.trim().toLowerCase() : "";
-}
 
 /**
  * External session state store kept outside React so background session streams
@@ -145,8 +76,10 @@ export class SessionStore {
   private readonly badgeListeners = new Set<() => void>();
   private readonly localMetaListeners = new Set<() => void>();
   private readonly badgeThrottleMs: number;
-  private readonly localMetaStore?: LocalSessionMetaStore;
+  private readonly activeEmitIntervalMs: number;
+  private readonly localMetaStore: LocalSessionMetaStore;
   private readonly onTurnCompleted?: (event: TurnCompletedEvent) => void;
+  private readonly updateCtx: UpdateContext = { nextEntryId: () => this.nextEntryId() };
 
   private activeSessionId: string | null = null;
   private agentInfo: AgentInfo | null = null;
@@ -157,17 +90,17 @@ export class SessionStore {
   /** Sessions between their empty load/fork upsert and `finishLoad`: replays never persist. */
   private readonly loadingSessions = new Set<string>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeTimer: ReturnType<typeof setTimeout> | null = null;
+  private activePending = false;
   private nextEntrySeq = 1;
 
   constructor(options: SessionStoreOptions = {}) {
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
-    this.localMetaStore = options.localMetaStore;
+    this.activeEmitIntervalMs = options.activeEmitIntervalMs ?? DEFAULT_ACTIVE_EMIT_INTERVAL_MS;
+    this.localMetaStore =
+      options.localMetaStore ?? createInMemorySessionMetaStore(options.initialLocalMeta);
     this.onTurnCompleted = options.onTurnCompleted;
-    this.localMeta = options.localMetaStore
-      ? { ...options.localMetaStore.getAll() }
-      : options.initialLocalMeta
-        ? { ...options.initialLocalMeta }
-        : {};
+    this.localMeta = this.localMetaStore.getAll();
   }
 
   getSessionLocalMeta(sessionId: string): SessionLocalMeta | undefined {
@@ -183,91 +116,29 @@ export class SessionStore {
     if (!trimmed) {
       return;
     }
-    if (this.localMetaStore) {
-      this.localMeta = this.localMetaStore.setSessionTitleOverride(sessionId, trimmed);
-    } else {
-      this.localMeta = {
-        ...this.localMeta,
-        [sessionId]: {
-          ...this.localMeta[sessionId],
-          title: trimmed,
-        },
-      };
-    }
-    this.invalidateBadges();
-    this.emitLocalMeta();
-    if (sessionId === this.activeSessionId) {
-      this.emitActive();
-    }
-    this.scheduleBadgeEmit();
+    this.updateLocalMeta(
+      this.localMetaStore.setSessionTitleOverride(sessionId, trimmed),
+      sessionId,
+    );
   }
 
   /** Persist a session's extra folders in `sessions.json` and mirror them on its state. */
   setSessionAdditionalDirectories(sessionId: string, dirs: string[]): void {
-    if (this.localMetaStore) {
-      this.localMeta = this.localMetaStore.setSessionAdditionalDirectories(sessionId, dirs);
-    } else {
-      this.localMeta = {
-        ...this.localMeta,
-        [sessionId]: { ...this.localMeta[sessionId], additionalDirectories: [...dirs] },
-      };
-    }
+    this.updateLocalMeta(this.localMetaStore.setSessionAdditionalDirectories(sessionId, dirs));
     const session = this.sessions.get(sessionId);
     if (session) {
       this.commitSession(session, { ...session, additionalDirectories: [...dirs] });
     }
-    this.emitLocalMeta();
   }
 
   setSessionLocalColor(sessionId: string, color: string | undefined): void {
-    if (color === undefined) {
-      const existing = this.localMeta[sessionId];
-      if (!existing || existing.color === undefined) {
-        return;
-      }
-      if (this.localMetaStore) {
-        this.localMeta = this.localMetaStore.setSessionColorOverride(
-          sessionId,
-          undefined,
-        );
-      } else {
-        const { color: _removed, ...restEntry } = existing;
-        if (restEntry.title !== undefined) {
-          this.localMeta = {
-            ...this.localMeta,
-            [sessionId]: restEntry,
-          };
-        } else {
-          const { [sessionId]: _deleted, ...restMap } = this.localMeta;
-          this.localMeta = restMap;
-        }
-      }
-    } else {
-      const trimmed = color.trim();
-      if (!trimmed) {
-        return;
-      }
-      if (this.localMetaStore) {
-        this.localMeta = this.localMetaStore.setSessionColorOverride(
-          sessionId,
-          trimmed,
-        );
-      } else {
-        this.localMeta = {
-          ...this.localMeta,
-          [sessionId]: {
-            ...this.localMeta[sessionId],
-            color: trimmed,
-          },
-        };
-      }
+    if (color !== undefined && !color.trim()) {
+      return;
     }
-    this.invalidateBadges();
-    this.emitLocalMeta();
-    if (sessionId === this.activeSessionId) {
-      this.emitActive();
-    }
-    this.scheduleBadgeEmit();
+    this.updateLocalMeta(
+      this.localMetaStore.setSessionColorOverride(sessionId, color),
+      sessionId,
+    );
   }
 
   /** Facts from agy's last `initialize` response, or `null` before the first one. */
@@ -277,7 +148,7 @@ export class SessionStore {
 
   setAgentInfo(info: AgentInfo): void {
     this.agentInfo = info;
-    this.emitActive();
+    this.emitActiveNow();
   }
 
   getAccountTier(): AccountTier | null {
@@ -290,21 +161,16 @@ export class SessionStore {
       return;
     }
     this.accountTier = tier;
-    this.emitActive();
+    this.emitActiveNow();
   }
 
   /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
-    for (const sessionId of [...this.sessions.keys()]) {
-      this.setSessionError(sessionId, message);
-    }
+    this.commitBatch((session) => applySessionError(session, message));
   }
 
   getActiveSession(): SessionState | null {
-    if (this.activeSessionId === null) {
-      return null;
-    }
-    return this.sessions.get(this.activeSessionId) ?? null;
+    return this.activeSessionId === null ? null : this.sessions.get(this.activeSessionId) ?? null;
   }
 
   getSession(id: string): SessionState | undefined {
@@ -318,13 +184,12 @@ export class SessionStore {
   getBadgeSummaries(): BadgeSummary[] {
     if (this.cachedBadgeSummaries === null) {
       this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
-        const firstPrompt = getFirstUserPrompt(session.entries);
         const overrideTitle = this.localMeta[session.sessionId]?.title;
         return {
           sessionId: session.sessionId,
           title: session.title,
           ...(overrideTitle !== undefined ? { overrideTitle } : {}),
-          ...(firstPrompt !== undefined ? { firstPrompt } : {}),
+          ...(session.firstPrompt !== undefined ? { firstPrompt: session.firstPrompt } : {}),
           cwd: session.cwd,
           status: session.status,
           badge: mapStatusToBadge(session.status),
@@ -360,8 +225,7 @@ export class SessionStore {
     } else {
       this.loadingSessions.add(session.sessionId);
     }
-    const next: SessionState = { ...session };
-    this.commitSession(prev, next);
+    this.commitSession(prev, { ...session });
   }
 
   applyConfig(sessionId: string, patch: Partial<SessionMetadata>): void {
@@ -372,42 +236,6 @@ export class SessionStore {
     const next = { ...session, ...patch };
     this.persistSettingsChange(session, next);
     this.commitSession(session, next);
-  }
-
-  /**
-   * Save a session's model, effort and mode when they change. A session still
-   * loading has no model yet, so replayed config updates never overwrite the
-   * saved settings before the resume restore reads them.
-   */
-  private persistSettingsChange(prev: SessionState, next: SessionState): void {
-    if (
-      prev.modelId &&
-      !this.loadingSessions.has(prev.sessionId) &&
-      (prev.modelId !== next.modelId ||
-        prev.thoughtLevel !== next.thoughtLevel ||
-        prev.modeId !== next.modeId)
-    ) {
-      this.persistSettings(next);
-    }
-  }
-
-  private persistSettings(session: SessionState): void {
-    const settings: SessionSettings = {
-      ...(session.modelId ? { modelId: session.modelId } : {}),
-      ...(session.thoughtLevel ? { thoughtLevel: session.thoughtLevel } : {}),
-      ...(session.modeId ? { modeId: session.modeId } : {}),
-    };
-    if (Object.keys(settings).length === 0) {
-      return;
-    }
-    if (this.localMetaStore) {
-      this.localMeta = this.localMetaStore.setSessionSettings(session.sessionId, settings);
-    } else {
-      this.localMeta = {
-        ...this.localMeta,
-        [session.sessionId]: { ...this.localMeta[session.sessionId], ...settings },
-      };
-    }
   }
 
   /** A load failed on a session that stays open: it no longer blocks settings persistence. */
@@ -421,31 +249,17 @@ export class SessionStore {
     options: { replayed: boolean },
   ): void {
     this.loadingSessions.delete(sessionId);
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
-    if (!options.replayed) {
-      next.entries = flushActiveTurn(next.entries, next.activeTurn);
-      next.activeTurn = null;
-      next.status = "idle";
-    } else if (session.status === "error") {
-      next.status = "idle";
-    }
-    if (next.status !== "error") {
-      next.errorMessage = undefined;
-    }
-    this.commitSession(session, next);
+    this.transitionSession(sessionId, (session) => applyFinishLoad(session, metadata, options));
   }
 
   /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    this.commitSession(session, { ...session, entries: [], activeTurn: null, taskSteps: null });
+    this.transitionSession(sessionId, (session) => ({
+      ...session,
+      entries: [],
+      activeTurn: null,
+      taskSteps: null,
+    }));
   }
 
   /** Put back a transcript captured before `resetTranscript` (failed `/reload`). */
@@ -453,11 +267,7 @@ export class SessionStore {
     sessionId: string,
     snapshot: Pick<SessionState, "entries" | "activeTurn" | "taskSteps">,
   ): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    this.commitSession(session, { ...session, ...snapshot });
+    this.transitionSession(sessionId, (session) => ({ ...session, ...snapshot }));
   }
 
   setActiveSession(id: string): void {
@@ -466,7 +276,7 @@ export class SessionStore {
     }
     this.activeSessionId = id;
     this.invalidateBadges();
-    this.emitActive();
+    this.emitActiveNow();
     this.scheduleBadgeEmit();
   }
 
@@ -477,48 +287,20 @@ export class SessionStore {
     }
     const wasActive = this.activeSessionId === id;
     this.sessions.delete(id);
-
     if (wasActive) {
       this.activeSessionId = this.sessions.keys().next().value ?? null;
     }
-
     this.invalidateBadges();
     if (wasActive) {
-      this.emitActive();
+      this.emitActiveNow();
     }
     this.scheduleBadgeEmit();
   }
 
   beginTurn(sessionId: string, userText: string): void {
-    const current = this.sessions.get(sessionId);
-    if (!current) {
-      return;
-    }
-    const session = freezeTaskSteps(current);
-
-    const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
-    const userEntry: TranscriptEntry = {
-      id: this.nextEntryId(),
-      role: "user",
-      text: userText,
-      toolCalls: [],
-      blocks: [],
-    };
-    const activeTurn: TranscriptEntry = {
-      id: this.nextEntryId(),
-      role: "assistant",
-      text: "",
-      toolCalls: [],
-      blocks: [],
-    };
-
-    this.commitSession(session, {
-      ...session,
-      status: "thinking",
-      entries: [...baseEntries, userEntry],
-      activeTurn,
-      errorMessage: undefined,
-    });
+    this.transitionSession(sessionId, (session) =>
+      applyBeginTurn(session, userText, () => this.nextEntryId()),
+    );
   }
 
   applySessionUpdate(sessionId: string, update: unknown): void {
@@ -531,14 +313,12 @@ export class SessionStore {
     if (!Object.hasOwn(SESSION_UPDATE_HANDLERS, kind)) {
       return;
     }
-    const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, {
-      nextEntryId: () => this.nextEntryId(),
-    });
+    const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, this.updateCtx);
     if (next) {
       if (kind === "current_mode_update" || kind === "config_option_update") {
         this.persistSettingsChange(session, next);
       }
-      this.commitSession(session, next);
+      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
     }
   }
 
@@ -547,53 +327,11 @@ export class SessionStore {
     stopReason?: string | null,
     usage?: TurnUsage | null,
   ): void {
-    const current = this.sessions.get(sessionId);
-    if (!current) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
       return;
     }
-    const session = freezeTaskSteps(current);
-
-    const activeTurn = session.activeTurn;
-    const normalizedStopReason = normalizeStopReason(stopReason);
-    const isCancelled = normalizedStopReason === "cancelled";
-    const isError = normalizedStopReason === "error";
-    const hasPendingAsk =
-      normalizedStopReason === "end_turn" &&
-      activeTurn !== null &&
-      findLastPendingAskQuestion(activeTurn.toolCalls) !== undefined;
-
-    let nextEntries = session.entries;
-    if (activeTurn) {
-      const finalizedTurn: TranscriptEntry = hasPendingAsk
-        ? { ...activeTurn, hideNumberedChoices: true }
-        : { ...activeTurn };
-      if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
-        nextEntries = [...session.entries, finalizedTurn];
-      }
-    }
-
-    const nextStatus: SessionStatus = hasPendingAsk
-      ? "waiting_input"
-      : isCancelled
-        ? "interrupted"
-        : isError
-          ? "error"
-          : "done";
-
-    const nextSessionUsage = usage
-      ? addTurnUsage(session.sessionUsage, usage)
-      : session.sessionUsage;
-
-    this.commitSession(session, {
-      ...session,
-      status: nextStatus,
-      entries: nextEntries,
-      activeTurn: null,
-      pendingPermission: isCancelled || isError ? null : session.pendingPermission,
-      turnUsage: usage !== undefined ? usage : session.turnUsage,
-      ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
-    });
-
+    this.commitSession(session, applyCompleteTurn(session, stopReason, usage));
     if (usage && this.onTurnCompleted) {
       try {
         this.onTurnCompleted({
@@ -610,156 +348,42 @@ export class SessionStore {
   }
 
   setPendingPermission(sessionId: string, req: PendingPermission | null): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-
-    let nextStatus = session.status;
-    if (req !== null) {
-      nextStatus = "waiting_approval";
-    } else if (session.status === "waiting_approval") {
-      nextStatus = session.activeTurn
-        ? deriveInFlightStatus(session.activeTurn.toolCalls)
-        : "idle";
-    }
-
-    this.commitSession(session, {
-      ...session,
-      status: nextStatus,
-      pendingPermission: req,
-    });
+    this.transitionSession(sessionId, (session) => applyPendingPermission(session, req));
   }
 
   markAskQuestionAnswered(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-
-    const nextEntries = updateLatestEntry(
-      session.entries,
-      (entry) =>
-        entry.toolCalls.some((tc) => isAskQuestionToolCall(tc) && tc.status === "pending"),
-      (entry) => ({
-        ...entry,
-        toolCalls: entry.toolCalls.map((tc) =>
-          isAskQuestionToolCall(tc) && tc.status === "pending"
-            ? { ...tc, status: "answered" }
-            : tc,
-        ),
-      }),
-    );
-
-    this.commitSession(session, {
-      ...session,
-      status: session.status === "waiting_input" ? "idle" : session.status,
-      entries: nextEntries,
-    });
+    this.transitionSession(sessionId, applyMarkAskQuestionAnswered);
   }
 
   restoreAskQuestionChoices(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-
-    const nextEntries = updateLatestEntry(
-      session.entries,
-      (entry) =>
-        entry.hideNumberedChoices === true || entry.toolCalls.some(isAskQuestionToolCall),
-      (entry) => ({
-        ...entry,
-        hideNumberedChoices: false,
-      }),
-    );
-
-    this.commitSession(session, {
-      ...session,
-      status: "idle",
-      entries: nextEntries,
-    });
+    this.transitionSession(sessionId, applyRestoreAskQuestionChoices);
   }
 
   markAllInFlightInterrupted(reason: string): string[] {
-    const interruptedIds: string[] = [];
-    let activeWasInterrupted = false;
-
-    for (const [sessionId, session] of this.sessions.entries()) {
-      if (!IN_FLIGHT_STATUSES.has(session.status)) {
-        continue;
-      }
-      interruptedIds.push(sessionId);
-      if (sessionId === this.activeSessionId) {
-        activeWasInterrupted = true;
-      }
-
-      const frozen = freezeTaskSteps(session);
-      const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
-      const noticeEntry: TranscriptEntry = {
-        id: this.nextEntryId(),
-        role: "system",
-        text: reason,
-        toolCalls: [],
-        blocks: [],
-      };
-
-      this.sessions.set(sessionId, {
-        ...session,
-        status: "interrupted",
-        entries: [...flushed, noticeEntry],
-        activeTurn: null,
-        taskSteps: null,
-        pendingPermission: null,
-      });
-    }
-
-    if (interruptedIds.length > 0) {
-      this.invalidateBadges();
-      if (activeWasInterrupted) {
-        this.emitActive();
-      }
-      this.scheduleBadgeEmit();
-    }
-
-    return interruptedIds;
+    return this.commitBatch((session) =>
+      isSessionTurnRunning(session.status)
+        ? applyInterruptTurn(session, reason, this.nextEntryId())
+        : null,
+    );
   }
 
   appendSystemMessage(sessionId: string, text: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    const noticeEntry: TranscriptEntry = {
-      id: this.nextEntryId(),
-      role: "system",
-      text,
-      toolCalls: [],
-      blocks: [],
-    };
-    this.commitSession(session, {
-      ...session,
-      entries: [...session.entries, noticeEntry],
-    });
+    this.transitionSession(sessionId, (session) =>
+      applySystemMessage(session, text, this.nextEntryId()),
+    );
   }
 
   setSessionError(sessionId: string, message: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
+    this.transitionSession(sessionId, (session) => applySessionError(session, message));
+  }
 
-    const frozen = freezeTaskSteps(session);
-    const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
-    this.commitSession(session, {
-      ...session,
-      status: "error",
-      entries: flushed,
-      activeTurn: null,
-      taskSteps: null,
-      pendingPermission: null,
-      errorMessage: message,
-    });
+  /** Synchronously deliver any pending coalesced active-session notification. */
+  flushActive(): void {
+    this.clearActiveTimer();
+    if (this.activePending) {
+      this.activePending = false;
+      this.emitActive();
+    }
   }
 
   subscribeActive(listener: () => void): () => void {
@@ -788,9 +412,106 @@ export class SessionStore {
       clearTimeout(this.badgeTimer);
       this.badgeTimer = null;
     }
+    this.clearActiveTimer();
+    this.activePending = false;
     this.activeListeners.clear();
     this.badgeListeners.clear();
     this.localMetaListeners.clear();
+  }
+
+  private transitionSession(
+    sessionId: string,
+    fn: (session: SessionState) => SessionState,
+  ): void {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      this.commitSession(session, fn(session));
+    }
+  }
+
+  private commitBatch(
+    transform: (session: SessionState) => SessionState | null,
+  ): string[] {
+    const affected: string[] = [];
+    let activeChanged = false;
+    for (const [sessionId, session] of this.sessions.entries()) {
+      const next = transform(session);
+      if (!next) {
+        continue;
+      }
+      affected.push(sessionId);
+      if (sessionId === this.activeSessionId) {
+        activeChanged = true;
+      }
+      this.sessions.set(sessionId, this.withCachedFirstPrompt(session, next));
+    }
+    if (affected.length > 0) {
+      this.invalidateBadges();
+      if (activeChanged) {
+        this.emitActiveNow();
+      }
+      this.scheduleBadgeEmit();
+    }
+    return affected;
+  }
+
+  private persistSettingsChange(prev: SessionState, next: SessionState): void {
+    if (
+      prev.modelId &&
+      !this.loadingSessions.has(prev.sessionId) &&
+      (prev.modelId !== next.modelId ||
+        prev.thoughtLevel !== next.thoughtLevel ||
+        prev.modeId !== next.modeId)
+    ) {
+      this.persistSettings(next);
+    }
+  }
+
+  private persistSettings(session: SessionState): void {
+    const settings: SessionSettings = {
+      ...(session.modelId ? { modelId: session.modelId } : {}),
+      ...(session.thoughtLevel ? { thoughtLevel: session.thoughtLevel } : {}),
+      ...(session.modeId ? { modeId: session.modeId } : {}),
+    };
+    if (Object.keys(settings).length === 0) {
+      return;
+    }
+    this.updateLocalMeta(
+      this.localMetaStore.setSessionSettings(session.sessionId, settings),
+    );
+  }
+
+  private updateLocalMeta(nextMap: SessionLocalMetaMap, badgeSessionId?: string): void {
+    if (nextMap === this.localMeta) {
+      return;
+    }
+    this.localMeta = nextMap;
+    this.emitLocalMeta();
+    if (badgeSessionId !== undefined) {
+      this.invalidateBadges();
+      this.scheduleBadgeEmit();
+      if (badgeSessionId === this.activeSessionId) {
+        this.emitActiveNow();
+      }
+    }
+  }
+
+  private withCachedFirstPrompt(
+    prev: SessionState | undefined,
+    next: SessionState,
+  ): SessionState {
+    if (prev && prev.entries === next.entries) {
+      return next;
+    }
+    const firstPrompt = getFirstUserPrompt(next.entries);
+    if (firstPrompt === next.firstPrompt) {
+      return next;
+    }
+    if (firstPrompt !== undefined) {
+      return { ...next, firstPrompt };
+    }
+    const { firstPrompt: _cleared, ...rest } = next;
+    return rest;
   }
 
   private nextEntryId(): string {
@@ -799,23 +520,30 @@ export class SessionStore {
     return id;
   }
 
-  private commitSession(prev: SessionState | undefined, next: SessionState): void {
-    this.sessions.set(next.sessionId, next);
-    const prevFirstPrompt = prev ? getFirstUserPrompt(prev.entries) : undefined;
-    const nextFirstPrompt = getFirstUserPrompt(next.entries);
+  private commitSession(
+    prev: SessionState | undefined,
+    next: SessionState,
+    coalesce = false,
+  ): void {
+    const stored = this.withCachedFirstPrompt(prev, next);
+    this.sessions.set(stored.sessionId, stored);
     const badgeChanged =
       prev === undefined ||
-      prev.title !== next.title ||
-      prevFirstPrompt !== nextFirstPrompt ||
-      prev.cwd !== next.cwd ||
-      prev.status !== next.status ||
-      prev.taskSteps !== next.taskSteps;
+      prev.title !== stored.title ||
+      prev.firstPrompt !== stored.firstPrompt ||
+      prev.cwd !== stored.cwd ||
+      prev.status !== stored.status ||
+      prev.taskSteps !== stored.taskSteps;
     if (badgeChanged) {
       this.invalidateBadges();
       this.scheduleBadgeEmit();
     }
-    if (next.sessionId === this.activeSessionId) {
-      this.emitActive();
+    if (stored.sessionId === this.activeSessionId) {
+      if (coalesce && prev?.status === stored.status) {
+        this.scheduleActiveEmit();
+      } else {
+        this.emitActiveNow();
+      }
     }
   }
 
@@ -823,10 +551,42 @@ export class SessionStore {
     this.cachedBadgeSummaries = null;
   }
 
+  private clearActiveTimer(): void {
+    if (this.activeTimer !== null) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+  }
+
   private emitActive(): void {
     for (const listener of [...this.activeListeners]) {
       listener();
     }
+  }
+
+  private emitActiveNow(): void {
+    this.clearActiveTimer();
+    this.activePending = false;
+    this.emitActive();
+  }
+
+  private scheduleActiveEmit(): void {
+    if (this.activeEmitIntervalMs <= 0) {
+      this.emitActiveNow();
+      return;
+    }
+    if (this.activeTimer !== null) {
+      this.activePending = true;
+      return;
+    }
+    this.emitActive();
+    this.activeTimer = setTimeout(() => {
+      this.activeTimer = null;
+      if (this.activePending) {
+        this.activePending = false;
+        this.emitActive();
+      }
+    }, this.activeEmitIntervalMs);
   }
 
   private emitLocalMeta(): void {

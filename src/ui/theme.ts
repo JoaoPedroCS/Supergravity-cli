@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useMemo } from "react";
 import { AGY_DEFAULT_BLUE, resolveModelSpec } from "../domain/models.js";
+import type { MascotState, SessionStatus } from "../types/acp.js";
 import { supportsTruecolor } from "./terminal.js";
 
 export type ColorMode = "none" | "ansi16" | "truecolor";
@@ -281,4 +282,25 @@ export function ThemeProvider(props: {
  */
 export function useTheme(): ModelTheme {
   return useContext(ThemeContext);
+}
+
+/** Map a live ACP session status to the reactive `<Mascot />` sprite state. */
+export function mapStatusToMascot(status: SessionStatus): MascotState {
+  switch (status) {
+    case "idle":
+      return "idle";
+    case "thinking":
+      return "thinking";
+    case "working":
+      return "working";
+    case "waiting_approval":
+      return "waiting_approval";
+    case "waiting_input":
+      return "waiting_input";
+    case "done":
+      return "done";
+    case "interrupted":
+    case "error":
+      return "error";
+  }
 }

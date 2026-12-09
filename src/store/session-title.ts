@@ -39,6 +39,42 @@ export function getFirstUserPrompt(
   return undefined;
 }
 
+const WHITESPACE_CHAR_RE = /\s/;
+
+function collapseAndTruncatePrompt(raw: string, maxChars: number): string {
+  const out: string[] = [];
+  let pendingSpace = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const cp = raw.codePointAt(i)!;
+    const ch = cp > 0xffff ? raw.slice(i, i + 2) : raw[i]!;
+    i += ch.length;
+
+    if (WHITESPACE_CHAR_RE.test(ch)) {
+      if (out.length > 0) {
+        pendingSpace = true;
+      }
+      continue;
+    }
+
+    if (pendingSpace) {
+      out.push(" ");
+      pendingSpace = false;
+      if (out.length > maxChars) {
+        return `${out.slice(0, maxChars - 1).join("")}…`;
+      }
+    }
+
+    out.push(ch);
+    if (out.length > maxChars) {
+      return `${out.slice(0, maxChars - 1).join("")}…`;
+    }
+  }
+
+  return out.join("");
+}
+
 /**
  * Resolve a human-friendly session title without ever exposing raw UUIDs or session IDs.
  */
@@ -62,14 +98,11 @@ export function resolveSessionDisplayTitle({
     return { text: trimmedTitle, isPlaceholder: false };
   }
 
-  const collapsedPrompt = firstPrompt?.replace(/\s+/g, " ").trim();
-  if (collapsedPrompt) {
-    const codepoints = Array.from(collapsedPrompt);
-    const text =
-      codepoints.length > FIRST_PROMPT_TITLE_MAX_CHARS
-        ? `${codepoints.slice(0, FIRST_PROMPT_TITLE_MAX_CHARS - 1).join("")}…`
-        : collapsedPrompt;
-    return { text, isPlaceholder: false };
+  if (firstPrompt) {
+    const text = collapseAndTruncatePrompt(firstPrompt, FIRST_PROMPT_TITLE_MAX_CHARS);
+    if (text) {
+      return { text, isPlaceholder: false };
+    }
   }
 
   return { text: UNTITLED_SESSION_LABEL, isPlaceholder: true };

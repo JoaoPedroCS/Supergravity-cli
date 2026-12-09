@@ -30,7 +30,7 @@ describe("parseToolCall", () => {
       status: "completed",
       locations: [],
     });
-    expect(rec.steps).toBeUndefined();
+    expect(rec.hasValidSteps).toBeUndefined();
     expect(rec.subagent).toBeUndefined();
   });
 

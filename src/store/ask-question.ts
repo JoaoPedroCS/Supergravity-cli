@@ -33,19 +33,24 @@ export function isAskQuestionToolCall(tc: ToolCallRecord): boolean {
   return tc.name === "ask_question" || (tc.name === "" && tc.title === "ask_question");
 }
 
-export function findLastPendingAskQuestion(
-  toolCalls: ToolCallRecord[],
-): ToolCallRecord | undefined {
+function findLastAskQuestion(toolCalls: readonly ToolCallRecord[]): ToolCallRecord | undefined {
   for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
     const tc = toolCalls[i];
     if (tc && isAskQuestionToolCall(tc)) {
-      if (tc.status === "pending" && tc.questions && tc.questions.length > 0) {
-        return tc;
-      }
-      return undefined;
+      return tc;
     }
   }
   return undefined;
+}
+
+function asPendingWithQuestions(tc: ToolCallRecord | undefined): ToolCallRecord | undefined {
+  return tc && tc.status === "pending" && tc.questions && tc.questions.length > 0 ? tc : undefined;
+}
+
+export function findLastPendingAskQuestion(
+  toolCalls: ToolCallRecord[],
+): ToolCallRecord | undefined {
+  return asPendingWithQuestions(findLastAskQuestion(toolCalls));
 }
 
 /** Questions of the latest pending `ask_question` in a session waiting for input. */
@@ -61,14 +66,9 @@ export function findPendingAskQuestions(
     if (!entry) {
       continue;
     }
-    for (let j = entry.toolCalls.length - 1; j >= 0; j -= 1) {
-      const tc = entry.toolCalls[j];
-      if (tc && isAskQuestionToolCall(tc)) {
-        if (tc.status === "pending" && tc.questions && tc.questions.length > 0) {
-          return tc.questions;
-        }
-        return null;
-      }
+    const latest = findLastAskQuestion(entry.toolCalls);
+    if (latest) {
+      return asPendingWithQuestions(latest)?.questions ?? null;
     }
   }
   return null;

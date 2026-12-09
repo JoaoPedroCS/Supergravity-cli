@@ -3,7 +3,7 @@ import type {
   ToolCallRecord,
   ToolCallStatus,
 } from "../types/acp.js";
-import { isRecord } from "../util/guards.js";
+import { isRecord, nonEmptyString } from "../util/guards.js";
 import { extractQuestions } from "./ask-question.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -26,16 +26,28 @@ const TOOL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
   "answered",
 ]);
 
-function nonEmptyString(v: unknown): string | undefined {
-  return typeof v === "string" && v.length > 0 ? v : undefined;
+/** Return candidate input objects (`update.args`, `update.rawInput`, `record.rawInput`) in priority order. */
+export function toolInputRecords(
+  record: Pick<ToolCallRecord, "rawInput"> | undefined,
+  update?: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  if (update) {
+    if (isRecord(update.args)) out.push(update.args);
+    if (isRecord(update.rawInput)) out.push(update.rawInput);
+  }
+  if (record && isRecord(record.rawInput) && record.rawInput !== update?.rawInput) {
+    out.push(record.rawInput);
+  }
+  return out;
 }
 
 function parseSummary(u: Record<string, unknown>): string | undefined {
-  if (isRecord(u.args)) {
-    const s = nonEmptyString(u.args.toolSummary);
+  for (const src of toolInputRecords(undefined, u)) {
+    const s = nonEmptyString(src.toolSummary);
     if (s) return s;
   }
-  return isRecord(u.rawInput) ? nonEmptyString(u.rawInput.toolSummary) : undefined;
+  return undefined;
 }
 
 function parseLocations(raw: unknown): string[] | undefined {
@@ -80,15 +92,11 @@ const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
  * first non-empty of args.Role, args.TypeName, args.toolSummary and the title.
  */
 export function extractSubagent(
-  toolCall: ToolCallRecord,
+  toolCall: Pick<ToolCallRecord, "name" | "title" | "rawInput">,
   raw: Record<string, unknown>,
 ): { role: string } | null {
   if (!SUBAGENT_TOOL_NAMES.has(toolCall.name)) return null;
-  const args = isRecord(raw.args)
-    ? raw.args
-    : isRecord(toolCall.rawInput)
-      ? toolCall.rawInput
-      : {};
+  const args = toolInputRecords(toolCall, raw)[0] ?? {};
   if (
     toolCall.name === "swarm" &&
     typeof args.action === "string" &&
@@ -116,7 +124,16 @@ export function parseToolCall(
 ): ToolCallRecord {
   const toolCallId =
     typeof update.toolCallId === "string" ? update.toolCallId : existing?.toolCallId ?? "";
-  const questions = extractQuestions(update) ?? existing?.questions;
+  const name = typeof update.name === "string" ? update.name : existing?.name ?? "";
+  const title =
+    typeof update.title === "string"
+      ? update.title
+      : existing?.title ?? (typeof update.name === "string" ? update.name : "");
+  const hasInputPayload = update.args !== undefined || update.rawInput !== undefined;
+  const isAskQuestion = name === "ask_question" || (name === "" && title === "ask_question");
+  const questions =
+    (isAskQuestion && hasInputPayload ? extractQuestions(update) : undefined) ??
+    existing?.questions;
   const kind =
     typeof update.kind === "string" && TOOL_KINDS.has(update.kind)
       ? (update.kind as ToolCallKind)
@@ -127,14 +144,19 @@ export function parseToolCall(
   const diffPaths = parseDiffPaths(update.content) ?? existing?.diffPaths;
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
+  const hasValidSteps =
+    name === "update_steps"
+      ? existing?.name === "update_steps" && !hasInputPayload
+        ? existing.hasValidSteps
+        : toolInputRecords({ rawInput }, update).some((src) => Array.isArray(src.steps))
+      : undefined;
+  const subagent =
+    extractSubagent({ name, title, rawInput }, update) ?? existing?.subagent;
 
-  const record: ToolCallRecord = {
+  return {
     toolCallId,
-    name: typeof update.name === "string" ? update.name : existing?.name ?? "",
-    title:
-      typeof update.title === "string"
-        ? update.title
-        : existing?.title ?? (typeof update.name === "string" ? update.name : ""),
+    name,
+    title,
     status:
       typeof update.status === "string" && TOOL_STATUSES.has(update.status)
         ? (update.status as ToolCallStatus)
@@ -147,9 +169,7 @@ export function parseToolCall(
     locations,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
-    ...(existing?.steps !== undefined ? { steps: existing.steps } : {}),
-    ...(existing?.subagent !== undefined ? { subagent: existing.subagent } : {}),
+    ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
+    ...(subagent !== undefined ? { subagent } : {}),
   };
-  const subagent = extractSubagent(record, update);
-  return subagent ? { ...record, subagent } : record;
 }

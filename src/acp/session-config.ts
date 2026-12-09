@@ -152,6 +152,35 @@ export function parseSingleConfigValue(
   return patch;
 }
 
+/** Parses wire-format `config_option_update` payloads (`configOptions`, `configId`/`value`, and top-level aliases). */
+export function parseConfigUpdate(u: Record<string, unknown>): Partial<SessionMetadata> {
+  const patch = parseSessionConfig(u.configOptions);
+  if (typeof u.configId === "string" && typeof u.value === "string") {
+    Object.assign(patch, parseSingleConfigValue(u.configId, u.value));
+  }
+  if (typeof u.modeId === "string") {
+    patch.modeId = u.modeId;
+  } else if (typeof u.currentModeId === "string") {
+    patch.modeId = u.currentModeId;
+  }
+  if (typeof u.modelId === "string") {
+    patch.modelId = u.modelId;
+  } else if (typeof u.currentModelId === "string") {
+    patch.modelId = u.currentModelId;
+  }
+  if (typeof u.thoughtLevel === "string") {
+    patch.thoughtLevel = u.thoughtLevel;
+  }
+  return patch;
+}
+
+/** Extracts mode ID from a `current_mode_update` wire payload (`currentModeId` or `modeId`). */
+export function parseModeUpdate(u: Record<string, unknown>): string | undefined {
+  if (typeof u.currentModeId === "string") return u.currentModeId;
+  if (typeof u.modeId === "string") return u.modeId;
+  return undefined;
+}
+
 export function extractSessionMetadata(
   response: RawSessionSetupResponse,
   base?: Partial<SessionMetadata>,

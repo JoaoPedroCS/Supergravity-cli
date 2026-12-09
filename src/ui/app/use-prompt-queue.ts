@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionStore } from "../../store/session-store.js";
+import { isSessionBusy } from "../../store/session-transitions.js";
 import type { PromptAttachments, SessionStatus } from "../../types/acp.js";
 
 /** A prompt typed while its session was busy, sent verbatim once the turn ends. */
@@ -10,18 +11,10 @@ export interface QueuedPrompt {
 
 export type PromptQueues = ReadonlyMap<string, readonly QueuedPrompt[]>;
 
-const RUNNING_STATUSES: ReadonlySet<SessionStatus> = new Set([
-  "thinking",
-  "working",
-  "waiting_approval",
-  "waiting_input",
-]);
 /** A turn that ended normally sends the next queued prompt; any other end pauses the queue. */
 const FLUSH_STATUSES: ReadonlySet<SessionStatus> = new Set(["idle", "done"]);
 
-export function isSessionBusy(status: SessionStatus): boolean {
-  return RUNNING_STATUSES.has(status);
-}
+export { isSessionBusy };
 
 export interface PromptQueue {
   queues: PromptQueues;
