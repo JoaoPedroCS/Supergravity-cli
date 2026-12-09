@@ -18,6 +18,7 @@ import {
   estimateEntryRows,
 } from "../../src/ui/chat-virtual.js";
 import {
+  clipContentSelectionToViewport,
   extractSelectedText,
   extractVisibleLinesFromViewport,
   getSelectionOverlaySlices,
@@ -1707,6 +1708,226 @@ describe("chat-selection and mouse drag selection", () => {
     const lines = extractVisibleLinesFromViewport(viewportNode);
     expect(lines[1]).toBe("Visible text");
     expect(offScreenReadCount).toBe(0);
+  });
+
+  it("clips content-space selection ranges to the current viewport", () => {
+    expect(
+      clipContentSelectionToViewport(
+        { startRow: 2, startCol: 4, endRow: 12, endCol: 8 },
+        5,
+        4,
+      ),
+    ).toEqual({
+      startRow: 0,
+      startCol: 0,
+      endRow: 3,
+      endCol: Number.POSITIVE_INFINITY,
+    });
+
+    expect(
+      clipContentSelectionToViewport(
+        { startRow: 6, startCol: 3, endRow: 8, endCol: 7 },
+        5,
+        4,
+      ),
+    ).toEqual({
+      startRow: 1,
+      startCol: 3,
+      endRow: 3,
+      endCol: 7,
+    });
+
+    expect(
+      clipContentSelectionToViewport(
+        { startRow: 0, startCol: 0, endRow: 4, endCol: 5 },
+        5,
+        4,
+      ),
+    ).toBeNull();
+
+    expect(
+      clipContentSelectionToViewport(
+        { startRow: 9, startCol: 0, endRow: 12, endCol: 5 },
+        5,
+        4,
+      ),
+    ).toBeNull();
+  });
+
+  it("anchors selection to content row when scrolling down during a drag", async () => {
+    const onCopy = vi.fn();
+    const linesText = Array.from({ length: 14 }, (_, i) =>
+      `Line ${String(i + 1).padStart(2, "0")}`,
+    ).join("\n");
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "scroll-sel-1",
+        role: "assistant",
+        text: linesText,
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 6, width: 60 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // Scroll to top so Line 01 is at viewport row 0 and Line 02 is at row 1.
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        instance.stdin.write("\u001b[<64;10;3M");
+      }
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("Line 01");
+
+    // Press at row 1 col 2 ("Line 02"), drag slightly to row 2 col 5, then wheel down so Line 02 scrolls off top.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      instance.stdin.write("\u001b[<32;6;3M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[<65;10;3M");
+      await tick();
+    });
+    // Release at viewport row 4 col 8 (after wheeling down by 3 rows -> Line 08).
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;9;5m");
+      await tick();
+    });
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    expect(copied.startsWith("Line 02")).toBe(true);
+    expect(copied.split("\n")).toContain("  Line 05");
+    expect(copied.endsWith("Line 08")).toBe(true);
+  });
+
+  it("extends selection when wheeling while mouse button is held stationary", async () => {
+    const onCopy = vi.fn();
+    const linesText = Array.from({ length: 14 }, (_, i) =>
+      `Line ${String(i + 1).padStart(2, "0")}`,
+    ).join("\n");
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "scroll-sel-stationary",
+        role: "assistant",
+        text: linesText,
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 6, width: 60 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        instance.stdin.write("\u001b[<64;10;3M");
+      }
+      await tick();
+    });
+
+    // Press at viewport row 1 col 2, wheel down without any drag motion packet, then release at row 1 col 2.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[<65;10;3M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;2m");
+      await tick();
+    });
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    expect(copied).toBe("Line 02\n  Line 03\n  Line 04\n  L");
+  });
+
+  it("anchors selection when scrolling up in reverse direction during a drag", async () => {
+    const onCopy = vi.fn();
+    const linesText = Array.from({ length: 14 }, (_, i) =>
+      `Line ${String(i + 1).padStart(2, "0")}`,
+    ).join("\n");
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "scroll-sel-rev",
+        role: "assistant",
+        text: linesText,
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { height: 6, width: 60 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // At bottom: Line 09..Line 14 are visible (with 1 trailing blank/indicator row; scroll up once if needed).
+    // Press near bottom (viewport row 4 col 8 -> Line 13), wheel up, release near top (row 0 col 2 -> Line 06).
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;9;5M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;3M");
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;1m");
+      await tick();
+    });
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    const lines = copied.split("\n");
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    expect(lines[0]).toMatch(/^Line /);
   });
 });
 

@@ -22,6 +22,7 @@ export interface UseChatMouseSelectionOptions {
   stdin: NodeJS.EventEmitter | undefined;
   viewportRef: RefObject<DOMElement | null>;
   getVisibleLines: () => readonly string[];
+  scrollOffset?: number;
   onSelectCopy?: (text: string) => void;
   /** Changing this value invalidates the cached drag-press viewport snapshot. */
   cacheKey?: unknown;
@@ -41,6 +42,33 @@ const YOGA_EDGE_RIGHT = 2;
 
 function stripSelectionAnsi(text: string): string {
   return text.replace(OSC8_LINK_RE, "").replace(ANSI_SGR_RE, "");
+}
+
+/**
+ * Clip a content-space `SelectionRange` to `[scrollOffset, scrollOffset + viewportHeight)`
+ * in viewport-local coordinates, or return `null` if it lies completely outside.
+ */
+export function clipContentSelectionToViewport(
+  range: SelectionRange,
+  scrollOffset: number,
+  viewportHeight: number,
+): SelectionRange | null {
+  if (
+    viewportHeight <= 0 ||
+    range.endRow < scrollOffset ||
+    range.startRow >= scrollOffset + viewportHeight
+  ) {
+    return null;
+  }
+  return {
+    startRow: Math.max(0, range.startRow - scrollOffset),
+    startCol: range.startRow < scrollOffset ? 0 : range.startCol,
+    endRow: Math.min(viewportHeight - 1, range.endRow - scrollOffset),
+    endCol:
+      range.endRow >= scrollOffset + viewportHeight
+        ? Number.POSITIVE_INFINITY
+        : range.endCol,
+  };
 }
 
 /**
@@ -248,27 +276,26 @@ function paintNodeToGrid(
   }
 }
 
-/**
- * Extract the visible plain-text rows currently clipped inside `viewportNode`
- * using Ink's laid-out Yoga boxes and `contentOffsetY`.
- */
-export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null): string[] {
+function paintViewportSlice(
+  viewportNode: DOMElement | null,
+  startContentRow: number,
+  rowCount: number,
+): string[] {
   const yoga = viewportNode?.yogaNode;
-  if (!viewportNode || !yoga) {
+  if (!viewportNode || !yoga || rowCount <= 0) {
     return [];
   }
   const width = Math.floor(yoga.getComputedWidth());
-  const height = Math.floor(yoga.getComputedHeight());
-  if (width <= 0 || height <= 0) {
+  if (width <= 0) {
     return [];
   }
 
-  const grid: string[][] = Array.from({ length: height }, () =>
+  const grid: string[][] = Array.from({ length: rowCount }, () =>
     Array.from({ length: width }, () => " "),
   );
-  const clip: ClipRect = { x1: 0, x2: width, y1: 0, y2: height };
+  const clip: ClipRect = { x1: 0, x2: width, y1: 0, y2: rowCount };
   const childOffsetX = -normalizeOffset(viewportNode.style?.contentOffsetX);
-  const childOffsetY = -normalizeOffset(viewportNode.style?.contentOffsetY);
+  const childOffsetY = -startContentRow;
 
   for (const child of viewportNode.childNodes) {
     if (child.nodeName !== "#text") {
@@ -279,13 +306,52 @@ export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null)
   return grid.map((row) => row.join("").trimEnd());
 }
 
+/**
+ * Extract the visible plain-text rows currently clipped inside `viewportNode`
+ * using Ink's laid-out Yoga boxes and `contentOffsetY`.
+ */
+export function extractVisibleLinesFromViewport(viewportNode: DOMElement | null): string[] {
+  const yoga = viewportNode?.yogaNode;
+  if (!viewportNode || !yoga) {
+    return [];
+  }
+  const height = Math.floor(yoga.getComputedHeight());
+  const startContentRow = normalizeOffset(viewportNode.style?.contentOffsetY);
+  return paintViewportSlice(viewportNode, startContentRow, height);
+}
+
+/**
+ * Extract mounted plain-text rows for an arbitrary inclusive content-row range
+ * `[startRow, endRow]` inside `viewportNode`.
+ */
+export function extractContentLinesFromViewport(
+  viewportNode: DOMElement | null,
+  startRow: number,
+  endRow: number,
+): Map<number, string> {
+  const clampedStart = Math.max(0, startRow);
+  const rowCount = endRow - clampedStart + 1;
+  const lines = paintViewportSlice(viewportNode, clampedStart, rowCount);
+  const out = new Map<number, string>();
+  for (let i = 0; i < lines.length; i += 1) {
+    out.set(clampedStart + i, lines[i]!);
+  }
+  return out;
+}
+
 interface DragState {
   anchor: SelectionPoint | null;
   current: SelectionPoint | null;
+  pointerViewport: SelectionPoint | null;
   isDragging: boolean;
 }
 
-const IDLE_DRAG: DragState = { anchor: null, current: null, isDragging: false };
+const IDLE_DRAG: DragState = {
+  anchor: null,
+  current: null,
+  pointerViewport: null,
+  isDragging: false,
+};
 const EMPTY_VISIBLE_LINES: readonly string[] = [];
 const IDLE_RESULT: ChatMouseSelectionResult = {
   selection: null,
@@ -307,30 +373,51 @@ export function useChatMouseSelection({
   stdin,
   viewportRef,
   getVisibleLines,
+  scrollOffset = 0,
   onSelectCopy,
   cacheKey,
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
   const [result, setResult] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
   const visibleLinesRef = useRef<readonly string[] | null>(null);
+  const contentLinesRef = useRef<Map<number, string>>(new Map());
+  const scrollOffsetRef = useRef(scrollOffset);
+  scrollOffsetRef.current = scrollOffset;
   const latestRef = useRef({ getVisibleLines, onSelectCopy });
   latestRef.current = { getVisibleLines, onSelectCopy };
 
   useEffect(() => {
     visibleLinesRef.current = null;
-    if (dragRef.current.isDragging) {
+    const state = dragRef.current;
+    if (state.anchor !== null) {
       const nextLines = latestRef.current.getVisibleLines();
       visibleLinesRef.current = nextLines;
-      setResult((prev) =>
-        prev.selection ? { selection: prev.selection, visibleLines: nextLines } : prev,
-      );
+      for (let i = 0; i < nextLines.length; i += 1) {
+        contentLinesRef.current.set(scrollOffset + i, nextLines[i]!);
+      }
+      if (state.pointerViewport) {
+        const nextCurrent: SelectionPoint = {
+          row: scrollOffset + state.pointerViewport.row,
+          col: state.pointerViewport.col,
+        };
+        state.current = nextCurrent;
+        if (nextCurrent.row !== state.anchor.row || nextCurrent.col !== state.anchor.col) {
+          state.isDragging = true;
+        }
+      }
+      if (state.isDragging && state.current) {
+        const contentRange = normalizeSelection(state.anchor, state.current);
+        const clipped = clipContentSelectionToViewport(contentRange, scrollOffset, nextLines.length);
+        setResult({ selection: clipped, visibleLines: nextLines });
+      }
     }
-  }, [cacheKey]);
+  }, [cacheKey, scrollOffset]);
 
   useEffect(() => {
     if (!enabled || !stdin) {
       dragRef.current = { ...IDLE_DRAG };
       visibleLinesRef.current = null;
+      contentLinesRef.current.clear();
       setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
       return undefined;
     }
@@ -338,6 +425,7 @@ export function useChatMouseSelection({
     const clear = () => {
       dragRef.current = { ...IDLE_DRAG };
       visibleLinesRef.current = null;
+      contentLinesRef.current.clear();
       setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
     };
 
@@ -359,8 +447,14 @@ export function useChatMouseSelection({
         row: Math.max(0, Math.min((rect?.height ?? 1) - 1, rawRow)),
         col: Math.max(0, Math.min((rect?.width ?? 1) - 1, rawCol)),
       });
+      const recordVisible = (lines: readonly string[], offset: number) => {
+        for (let i = 0; i < lines.length; i += 1) {
+          contentLinesRef.current.set(offset + i, lines[i]!);
+        }
+      };
 
       for (const ev of events) {
+        const currentOffset = scrollOffsetRef.current;
         if (ev.kind === "press") {
           if ((ev.button & 3) !== 0 || !rect || rect.width <= 0 || rect.height <= 0) {
             clear();
@@ -372,27 +466,46 @@ export function useChatMouseSelection({
             clear();
             continue;
           }
-          const point = { row, col };
-          dragRef.current = { anchor: point, current: point, isDragging: false };
-          visibleLinesRef.current = latestRef.current.getVisibleLines();
+          const vpPoint = { row, col };
+          const contentPoint = { row: currentOffset + row, col };
+          dragRef.current = {
+            anchor: contentPoint,
+            current: contentPoint,
+            pointerViewport: vpPoint,
+            isDragging: false,
+          };
+          contentLinesRef.current.clear();
+          const lines = latestRef.current.getVisibleLines();
+          visibleLinesRef.current = lines;
+          recordVisible(lines, currentOffset);
           setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
         } else if (ev.kind === "drag") {
           const state = dragRef.current;
           if (!state.anchor || (ev.button & 3) !== 0 || !rect || rect.width <= 0 || rect.height <= 0) {
             continue;
           }
-          const point = clamp(ev.x - 1 - rect.left, ev.y - 1 - rect.top);
-          if (state.current && point.row === state.current.row && point.col === state.current.col) {
+          const vpPoint = clamp(ev.x - 1 - rect.left, ev.y - 1 - rect.top);
+          state.pointerViewport = vpPoint;
+          const contentPoint = { row: currentOffset + vpPoint.row, col: vpPoint.col };
+          if (state.current && contentPoint.row === state.current.row && contentPoint.col === state.current.col) {
             continue;
           }
-          state.current = point;
-          if (point.row !== state.anchor.row || point.col !== state.anchor.col) {
+          state.current = contentPoint;
+          if (contentPoint.row !== state.anchor.row || contentPoint.col !== state.anchor.col) {
             state.isDragging = true;
           }
           if (state.isDragging) {
             const lines = visibleLinesRef.current ?? latestRef.current.getVisibleLines();
-            visibleLinesRef.current = lines;
-            setResult({ selection: normalizeSelection(state.anchor, point), visibleLines: lines });
+            if (!visibleLinesRef.current) {
+              visibleLinesRef.current = lines;
+              recordVisible(lines, currentOffset);
+            }
+            const clipped = clipContentSelectionToViewport(
+              normalizeSelection(state.anchor, contentPoint),
+              currentOffset,
+              lines.length,
+            );
+            setResult({ selection: clipped, visibleLines: lines });
           }
         } else if (ev.kind === "release") {
           const state = dragRef.current;
@@ -401,17 +514,55 @@ export function useChatMouseSelection({
           }
           const endPoint =
             state.isDragging && rect && rect.width > 0 && rect.height > 0
-              ? clamp(ev.x - 1 - rect.left, ev.y - 1 - rect.top)
+              ? (() => {
+                  const vpPoint = clamp(ev.x - 1 - rect.left, ev.y - 1 - rect.top);
+                  return { row: currentOffset + vpPoint.row, col: vpPoint.col };
+                })()
               : (state.current ?? state.anchor);
           const didDrag =
             state.isDragging &&
             (endPoint.row !== state.anchor.row || endPoint.col !== state.anchor.col);
-          const range = normalizeSelection(state.anchor, endPoint);
-          const lines = visibleLinesRef.current;
+          const contentRange = normalizeSelection(state.anchor, endPoint);
+          const cachedVisible = visibleLinesRef.current;
+          const cachedContent = new Map(contentLinesRef.current);
           clear();
           if (didDrag) {
-            const resolvedLines = lines ?? latestRef.current.getVisibleLines();
-            const text = extractSelectedText(resolvedLines, range);
+            const visible = cachedVisible ?? latestRef.current.getVisibleLines();
+            for (let i = 0; i < visible.length; i += 1) {
+              if (!cachedContent.has(currentOffset + i)) {
+                cachedContent.set(currentOffset + i, visible[i]!);
+              }
+            }
+            let hasMissing = false;
+            for (let r = contentRange.startRow; r <= contentRange.endRow; r += 1) {
+              if (!cachedContent.has(r)) {
+                hasMissing = true;
+                break;
+              }
+            }
+            if (hasMissing) {
+              const filled = extractContentLinesFromViewport(
+                viewportRef.current,
+                contentRange.startRow,
+                contentRange.endRow,
+              );
+              for (const [r, line] of filled) {
+                if (!cachedContent.has(r)) {
+                  cachedContent.set(r, line);
+                }
+              }
+            }
+            const sliceLines: string[] = [];
+            for (let r = contentRange.startRow; r <= contentRange.endRow; r += 1) {
+              sliceLines.push(cachedContent.get(r) ?? "");
+            }
+            const localRange: SelectionRange = {
+              startRow: 0,
+              startCol: contentRange.startCol,
+              endRow: contentRange.endRow - contentRange.startRow,
+              endCol: contentRange.endCol,
+            };
+            const text = extractSelectedText(sliceLines, localRange);
             if (text.length > 0) {
               latestRef.current.onSelectCopy?.(text);
             }

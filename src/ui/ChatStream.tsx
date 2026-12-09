@@ -157,6 +157,7 @@ export const ChatStream = memo(function ChatStream({
     stdin,
     viewportRef,
     getVisibleLines: () => extractVisibleLinesFromViewport(viewportRef.current),
+    scrollOffset: offsetTop,
     onSelectCopy: onCopySelection,
     cacheKey: selectionCacheKey,
   });
