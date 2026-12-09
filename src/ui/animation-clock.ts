@@ -3,6 +3,16 @@ import { resolveColorMode } from "./theme.js";
 
 export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
+interface CachedAnimationsCheck {
+  noColor: string | undefined;
+  term: string | undefined;
+  colorterm: string | undefined;
+  isTTY: boolean;
+  result: boolean;
+}
+
+let cachedAnimationsCheck: CachedAnimationsCheck | null = null;
+
 /**
  * Determine whether terminal animations should run for the given environment and TTY state.
  */
@@ -10,10 +20,21 @@ export function animationsEnabled(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
-  if (!isTTY) {
-    return false;
+  const noColor = env.NO_COLOR;
+  const term = env.TERM;
+  const colorterm = env.COLORTERM;
+  if (
+    cachedAnimationsCheck !== null &&
+    cachedAnimationsCheck.isTTY === isTTY &&
+    cachedAnimationsCheck.noColor === noColor &&
+    cachedAnimationsCheck.term === term &&
+    cachedAnimationsCheck.colorterm === colorterm
+  ) {
+    return cachedAnimationsCheck.result;
   }
-  return resolveColorMode(env) !== "none";
+  const result = isTTY ? resolveColorMode(env) !== "none" : false;
+  cachedAnimationsCheck = { noColor, term, colorterm, isTTY, result };
+  return result;
 }
 
 export interface AnimationClockOptions {

@@ -1,5 +1,5 @@
 import React, { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { cleanup, render } from "ink-testing-library";
@@ -12,6 +12,7 @@ import {
   resolveToolCallPillStyle,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
+import { parseInlineSegments } from "../../src/ui/chat-markdown.js";
 import {
   extractSelectedText,
   getSelectionOverlaySlices,
@@ -76,6 +77,21 @@ describe("stripTrailingNumberedChoices", () => {
     const nonTrailing = "Steps:\n1. First step\n2. Second step\n\nAll done!";
     expect(stripTrailingNumberedChoices(nonTrailing)).toBe(nonTrailing);
   });
+});
+
+test("parseInlineSegments fast-paths plain lines without markdown delimiters", () => {
+  expect(parseInlineSegments("")).toEqual([]);
+  expect(parseInlineSegments("Plain sentence 12345.")).toEqual([
+    { kind: "plain", value: "Plain sentence 12345." },
+  ]);
+  expect(parseInlineSegments("Hi **a** `b` [c](https://x.test)")).toEqual([
+    { kind: "plain", value: "Hi " },
+    { kind: "bold", value: "a" },
+    { kind: "plain", value: " " },
+    { kind: "code", value: "b" },
+    { kind: "plain", value: " " },
+    { kind: "link", label: "c", url: "https://x.test" },
+  ]);
 });
 
 describe("ChatStream", () => {
@@ -1175,6 +1191,67 @@ describe("ThinkingIndicator", () => {
     const inactiveFrame = stripAnsi(inactiveInst.lastFrame() ?? "");
     expect(inactiveFrame).toBe("· Thinking…");
     expect(inactiveFrame).not.toMatch(/[✴✳✻]/);
+
+    let ansi16Inst!: ReturnType<typeof render>;
+    await act(async () => {
+      ansi16Inst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="ansi16">
+          <ThinkingIndicator active={true} clock={clock} />
+        </ThemeProvider>,
+      );
+    });
+    expect(stripAnsi(ansi16Inst.lastFrame() ?? "")).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
+  });
+
+  test("only the trailing ThoughtBlock in a streaming activeTurn animates live ThinkingIndicator", async () => {
+    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const activeTurn: TranscriptEntry = {
+      id: "turn-multi-thought",
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        {
+          toolCallId: "tc-mid",
+          name: "read_file",
+          title: "Read file.ts",
+          status: "completed",
+          kind: "read",
+          locations: [],
+        },
+      ],
+      blocks: [
+        { kind: "thought", text: "First thought" },
+        { kind: "tool_call", toolCallId: "tc-mid" },
+        { kind: "thought", text: "Second thought" },
+      ],
+    };
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+          <ChatStream
+            entries={[]}
+            activeTurn={activeTurn}
+            hideTrailingChoices={false}
+            clock={clock}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    const lines = stripAnsi(inst.lastFrame() ?? "").split("\n");
+    const firstThoughtIdx = lines.findIndex((l) => l.includes("First thought"));
+    const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
+    expect(firstThoughtIdx).toBeGreaterThan(0);
+    expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
+    expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
+    expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
+    expect(clock.getSubscriberCount()).toBe(1);
   });
 });
 

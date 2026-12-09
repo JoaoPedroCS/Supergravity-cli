@@ -23,6 +23,17 @@ function pingPongIndex(step: number, length: number): number {
   return raw < length ? raw : period - raw;
 }
 
+const gentlePaletteCache = new WeakMap<readonly string[], readonly string[]>();
+
+function getGentlePalette(palette: readonly string[]): readonly string[] {
+  let cached = gentlePaletteCache.get(palette);
+  if (cached === undefined) {
+    cached = palette.length >= 4 ? palette.slice(1, palette.length - 1) : palette.slice(1);
+    gentlePaletteCache.set(palette, cached);
+  }
+  return cached;
+}
+
 /**
  * Pick a shimmer color from `palette` for the given animation tick, character/segment position, and strength.
  */
@@ -45,11 +56,10 @@ export function shimmerColorAt(
   }
 
   if (strength === "high") {
+    const gentle = getGentlePalette(palette);
     if (palette.length >= 4) {
-      const gentle = palette.slice(1, palette.length - 1);
       return gentle[pingPongIndex(tick + position, gentle.length)];
     }
-    const gentle = palette.slice(1);
     const step = Math.floor(tick / 2) + position;
     return gentle[((step % gentle.length) + gentle.length) % gentle.length];
   }

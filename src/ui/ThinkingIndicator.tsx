@@ -38,17 +38,42 @@ export function ThinkingIndicator({
   }
 
   const glyph = THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!;
-  const chars = Array.from(label);
+  if (theme.colorMode !== "truecolor" || theme.shimmerPalette.length <= 1) {
+    return (
+      <Text italic color={theme.accent}>
+        {`${glyph} ${label}`}
+      </Text>
+    );
+  }
+
+  const runs: Array<{ text: string; color: string | undefined }> = [
+    { text: `${glyph} `, color: theme.accent },
+  ];
+  let idx = 0;
+  for (const ch of label) {
+    const color = shimmerColorAt(theme.shimmerPalette, tick, idx, "high") ?? theme.accent;
+    const last = runs[runs.length - 1]!;
+    if (last.color === color) {
+      last.text += ch;
+    } else {
+      runs.push({ text: ch, color });
+    }
+    idx += 1;
+  }
+
+  if (runs.length === 1) {
+    return (
+      <Text italic color={runs[0]!.color}>
+        {runs[0]!.text}
+      </Text>
+    );
+  }
 
   return (
     <Text italic>
-      <Text color={theme.accent}>{`${glyph} `}</Text>
-      {chars.map((ch, idx) => (
-        <Text
-          key={idx}
-          color={shimmerColorAt(theme.shimmerPalette, tick, idx, "high") ?? theme.accent}
-        >
-          {ch}
+      {runs.map((run, runIdx) => (
+        <Text key={runIdx} color={run.color}>
+          {run.text}
         </Text>
       ))}
     </Text>
