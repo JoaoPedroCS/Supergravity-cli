@@ -300,7 +300,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
               <Box key={`b-${bIdx}`} flexDirection="column">
                 {layout.lines.map((line, lIdx) =>
                   line.isSpacer ? (
-                    <Text key={`tc-${lIdx}`}>{""}</Text>
+                    <Text key={`tc-${lIdx}`}>{" "}</Text>
                   ) : (
                     <Text key={`tc-${lIdx}`}>
                       <Text color={semantic.borderSubtle}>{"▎ "}</Text>

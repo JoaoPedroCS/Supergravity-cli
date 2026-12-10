@@ -2468,6 +2468,42 @@ describe("chat-selection and mouse drag selection", () => {
     expect(estimated).toBe(renderedLines.length + 1);
   });
 
+  it("keeps narrow table card spacer rows in sync between mounted and virtual text", async () => {
+    const entry = assistantEntry({ text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|" });
+    const width = 34;
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      100,
+    );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </Box>,
+      );
+    });
+    const copied = [...rows.values()].map((row) => row.text.trim());
+    const shown = (instance.lastFrame() ?? "").trimEnd().split("\n").map((row) => row.trim());
+    const expectedBoundary = ["▎ F: f", "", "▎ A: g"];
+    for (const lines of [copied, shown]) {
+      const lastRecord = lines.findIndex((line) => line.includes("F: f"));
+      expect(lastRecord).toBeGreaterThanOrEqual(0);
+      expect(lines.slice(lastRecord, lastRecord + expectedBoundary.length)).toEqual(expectedBoundary);
+    }
+  });
+
   it("copies the displayed table rows and linked labels when selection skips an unmounted entry", () => {
     const entry = assistantEntry({
       id: "unmounted-markdown",
