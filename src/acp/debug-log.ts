@@ -77,6 +77,18 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
 
   const targetPath = options.filePath ?? defaultDebugLogPath(options.env ?? process.env);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") {
+    try {
+      fs.lstatSync(targetPath);
+      const err = new Error(`EEXIST: file already exists, open '${targetPath}'`) as NodeJS.ErrnoException;
+      err.code = "EEXIST";
+      throw err;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
   const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
   let fd: number | null = fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600);
   let pending: string[] = [];

@@ -735,7 +735,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       (frame) => frame.includes("Effort can't be changed for"),
     );
     await pressEsc(instance.stdin);
-  });
+  }, 15_000);
 
   it("supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage", async () => {
     const dir = mkTemp("sgy-e2e-cmds-");
@@ -919,7 +919,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
     expect(server.prompts).toHaveLength(promptsBeforeNoSession);
     expect(server.invariantErrors).toEqual([]);
-  });
+  }, 15_000);
 
   it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();

@@ -1374,7 +1374,7 @@ describe("ThinkingIndicator", () => {
   });
 
   it("renders a braille spinner glyph when active and a non-emoji dot fallback when inactive", async () => {
-    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const clock = new AnimationClock({ intervalMs: 200, enabled: true });
 
     let activeInst!: ReturnType<typeof render>;
     await act(async () => {
@@ -1385,6 +1385,7 @@ describe("ThinkingIndicator", () => {
       );
     });
     const activeFrame = stripAnsi(activeInst.lastFrame() ?? "");
+    activeInst.unmount();
     expect(activeFrame).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
     expect(activeFrame).not.toMatch(/[✴✳✻]/);
 
@@ -1397,6 +1398,7 @@ describe("ThinkingIndicator", () => {
       );
     });
     const inactiveFrame = stripAnsi(inactiveInst.lastFrame() ?? "");
+    inactiveInst.unmount();
     expect(inactiveFrame).toBe("· Thinking…");
     expect(inactiveFrame).not.toMatch(/[✴✳✻]/);
 
@@ -1408,11 +1410,13 @@ describe("ThinkingIndicator", () => {
         </ThemeProvider>,
       );
     });
-    expect(stripAnsi(ansi16Inst.lastFrame() ?? "")).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
+    const ansi16Frame = stripAnsi(ansi16Inst.lastFrame() ?? "");
+    ansi16Inst.unmount();
+    expect(ansi16Frame).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
   });
 
   test("only the trailing ThoughtBlock in a streaming activeTurn animates live ThinkingIndicator", async () => {
-    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const clock = new AnimationClock({ intervalMs: 200, enabled: true });
     const activeTurn: TranscriptEntry = {
       id: "turn-multi-thought",
       role: "assistant",
@@ -1448,18 +1452,22 @@ describe("ThinkingIndicator", () => {
       );
     });
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
 
-    const lines = stripAnsi(inst.lastFrame() ?? "").split("\n");
-    const firstThoughtIdx = lines.findIndex((l) => l.includes("First thought"));
-    const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
-    expect(firstThoughtIdx).toBeGreaterThan(0);
-    expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
-    expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
-    expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
-    expect(clock.getSubscriberCount()).toBe(1);
+      const lines = stripAnsi(inst.lastFrame() ?? "").split("\n");
+      const firstThoughtIdx = lines.findIndex((l) => l.includes("First thought"));
+      const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
+      expect(firstThoughtIdx).toBeGreaterThan(0);
+      expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
+      expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
+      expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
+      expect(clock.getSubscriberCount()).toBe(1);
+    } finally {
+      inst.unmount();
+    }
   });
 });
 

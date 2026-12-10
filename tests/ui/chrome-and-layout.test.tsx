@@ -77,7 +77,7 @@ import {
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, type RenderedTty } from "../helpers/ui.js";
+import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
 
 // ---- overlays in a 12-row terminal ----
 const ROWS = 12;
@@ -172,7 +172,7 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
     const tty = await mount();
     await send(tty, command, 20);
     await send(tty, "\r");
-    const frame = tty.getLastFrame();
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(title));
     expectChromeVisible(frame);
     expect(frame).toContain(title);
   });
@@ -1891,7 +1891,7 @@ describe("ModelArt", () => {
   });
 
   it("during state=\"working\" with high/xhigh effort advances pulse frames, and clicking inside triggers a flicker burst", async () => {
-    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const working = render(
       <ThemeProvider modelId="gemini-4-neon" effort="xhigh" colorMode="truecolor">
         <ModelArt
@@ -1905,16 +1905,19 @@ describe("ModelArt", () => {
       </ThemeProvider>,
     );
 
-    expect(clock.getSubscriberCount()).toBe(1);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 90));
-    });
-    expect(clock.getTick()).toBeGreaterThanOrEqual(2);
-    expect(new Set(working.frames).size).toBeGreaterThanOrEqual(2);
-    working.unmount();
+    try {
+      expect(clock.getSubscriberCount()).toBe(1);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      });
+      expect(clock.getTick()).toBeGreaterThanOrEqual(2);
+      expect(new Set(working.frames).size).toBeGreaterThanOrEqual(2);
+    } finally {
+      working.unmount();
+    }
 
     // Idle state with mouseEnabled: no subscription until clicked inside bounds.
-    const idleClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const idleClock = new AnimationClock({ intervalMs: 60, enabled: true });
     const idleTty = await renderTty(
       <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
         <ModelArt
