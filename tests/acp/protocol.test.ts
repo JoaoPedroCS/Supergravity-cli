@@ -3,21 +3,25 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLoggedStream } from "../../src/acp/transport.js";
+import { AgyTransport, createLoggedStream } from "../../src/acp/transport.js";
 import {
   AcpClient,
   checkAgyAvailability,
   normalizePermissionContent,
 } from "../../src/acp/client.js";
+import { PermissionBroker } from "../../src/acp/permissions.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import {
   buildDelegateTaskTool,
   OrchestratorMcpServer,
   type DelegateTaskArgs,
 } from "../../src/acp/mcp-server.js";
+import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
+import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
@@ -61,6 +65,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
           child.stdout.write("agy 1.5.25\nUsage: agy acp\n");
           child.exitCode = 0;
           child.emit("exit", 0, null);
+          child.emit("close", 0, null);
         });
         return child as unknown as ChildProcess;
       }),
@@ -74,6 +79,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
           child.stdout.write("agy 1.4.2\n");
           child.exitCode = 0;
           child.emit("exit", 0, null);
+          child.emit("close", 0, null);
         });
         return child as unknown as ChildProcess;
       }),
@@ -137,6 +143,195 @@ describe("ACP protocol & AcpClient", () => {
     return client;
   };
 
+  it("rewrites frozen session notifications without modifying the source", async () => {
+    const notification = Object.freeze({
+      jsonrpc: "2.0" as const,
+      method: "session/update",
+      params: {},
+    });
+    const stream = createLoggedStream({
+      readable: new ReadableStream({ start(controller) {
+        controller.enqueue(notification);
+        controller.close();
+      } }),
+      writable: new WritableStream(),
+    }, createDebugLogger({ enabled: false }));
+    expect((await stream.readable.getReader().read()).value).toMatchObject({
+      method: "_supergravity/session_update",
+    });
+    expect(notification.method).toBe("session/update");
+  });
+
+  it("forwards a custom environment without an auto-compact override", async () => {
+    const server = new FakeAgyServer();
+    const transport = new AgyTransport();
+    try {
+      await transport.spawnAndInitialize({
+        isolated: false,
+        spawnFn: server.spawnFn,
+        debugLogger: createDebugLogger({ enabled: false }),
+        appVersion: "test",
+        env: { TEST_AGY_ENV: "present", BROWSER: "true" },
+        onSessionUpdate: () => {},
+        onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+        onUnexpectedExit: () => {},
+        isStopped: () => false,
+      });
+      expect(server.spawnCalls[0]?.opts).toMatchObject({
+        env: { TEST_AGY_ENV: "present", BROWSER: "false", AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      });
+    } finally {
+      transport.teardown(true);
+      expect(server.invariantErrors).toEqual([]);
+    }
+  });
+
+  it("waits for a concurrent stop before starting a fresh child", async () => {
+    const { client, server } = createConnectedClient(
+      {},
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
+    track(client, server);
+    await client.start();
+    await client.createSession(process.cwd());
+    const stopping = client.stop();
+    const starting = client.start();
+    await Promise.all([stopping, starting]);
+    expect(server.children).toHaveLength(2);
+    expect(server.children[0]?.killed).toBe(true);
+    expect(server.children[1]?.killed).toBe(false);
+    await client.createSession(process.cwd());
+    const sessionRequests = server.requests.filter(({ method }) => method === "session/new");
+    expect(sessionRequests.map(({ params }) => params.mcpServers)).toEqual([
+      [expect.objectContaining({ name: "supergravity-orchestrator" })],
+      [expect.objectContaining({ name: "supergravity-orchestrator" })],
+    ]);
+  });
+
+  it("reports initialize failure to start callers waiting for crash recovery", async () => {
+    let failInitialize: (() => void) | undefined;
+    const { client, server, store } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index !== 1 || msg.method !== "initialize") return false;
+        failInitialize = () => child.respondError(msg.id!, -32603, "recovery initialize failed");
+        return true;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sessionId = await client.createSession(process.cwd());
+    server.children[0]!.crash(1);
+    await vi.waitFor(() => expect(failInitialize).toBeDefined());
+    const starting = expect(client.start()).rejects.toThrow("recovery initialize failed");
+    failInitialize!();
+    await starting;
+    await vi.waitFor(() => expect(store.getSession(sessionId)?.status).toBe("error"));
+    expect(server.children).toHaveLength(2);
+  });
+
+  it("terminates a child if stop interrupts its initialize request", async () => {
+    const { client, server } = createConnectedClient({
+      onMessage(msg) {
+        return msg.method === "initialize";
+      },
+    });
+    track(client, server);
+    const started = Promise.allSettled([client.start()]);
+    await vi.waitFor(() => expect(server.requests[0]?.method).toBe("initialize"));
+    await client.stop();
+    expect(await started).toMatchObject([{ status: "rejected" }]);
+    expect(server.children[0]?.killed).toBe(true);
+  });
+
+  it("cancels an already-aborted permission without creating a pending prompt", async () => {
+    const store = new SessionStore();
+    const broker = new PermissionBroker(store);
+    const response = broker.handleRequest(
+      { sessionId: "aborted", toolCall: { toolCallId: "tool" }, options: [] },
+      AbortSignal.abort(),
+    );
+    const first = await Promise.race([response, Promise.resolve("pending")]);
+    expect(first).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("retains the latest override supplied during a restart", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const restarting = client.restart();
+    expect(client.restart({ autoCompactOverride: parseAutoCompactOverride("600k")! })).toBe(restarting);
+    await restarting;
+    expect(server.spawnCalls[1]?.opts).toMatchObject({
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "600K" },
+    });
+  });
+
+  it("applies a changed restart override received after the child has spawned", async () => {
+    let finishInitialize: (() => void) | undefined;
+    const { client, server } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index !== 1 || msg.method !== "initialize") return false;
+        finishInitialize = () => child.respond(msg.id!, { protocolVersion: 1 });
+        return true;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const restarting = client.restart();
+    await vi.waitFor(() => expect(finishInitialize).toBeDefined());
+    const updating = client.restart({ autoCompactOverride: parseAutoCompactOverride("500k")! });
+    expect(client.restart({ autoCompactOverride: parseAutoCompactOverride("600k")! })).toBe(updating);
+    finishInitialize!();
+    await Promise.all([restarting, updating]);
+    expect(server.spawnCalls[2]?.opts).toMatchObject({
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "600K" },
+    });
+    expect(server.children).toHaveLength(3);
+  });
+
+  it("rejects restart requests during shutdown", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const stopping = client.stop();
+    await expect(client.restart()).rejects.toThrow("stopping");
+    await stopping;
+    expect(server.children).toHaveLength(1);
+  });
+
+  it("rejects a restart interrupted by shutdown", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const restarting = expect(client.restart()).rejects.toThrow("stopped");
+    await client.stop();
+    await restarting;
+    expect(server.children).toHaveLength(1);
+  });
+
+  it("waits for the session replay before sending a prompt after a crash", async () => {
+    let finishLoad: (() => void) | undefined;
+    const { client, server } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index === 1 && msg.method === "session/load") {
+          finishLoad = () => child.respond(msg.id!, {});
+          return true;
+        }
+        return false;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sessionId = await client.createSession(process.cwd());
+    server.children[0]!.crash(1);
+    const prompt = client.sendPrompt(sessionId, "after recovery");
+    const settled = Promise.allSettled([prompt]);
+    await vi.waitFor(() => expect(finishLoad).toBeDefined());
+    expect(server.requests.some((req) => req.method === "session/prompt")).toBe(false);
+    finishLoad!();
+    expect(await settled).toEqual([{ status: "fulfilled", value: undefined }]);
+  });
+
   it("spawns default vs --isolated, sends {}, logs frames, forwards autoCompactOverride, and handles startup auth errors", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-proto-"));
     tempDirs.push(dir);
@@ -157,7 +352,7 @@ describe("ACP protocol & AcpClient", () => {
     expect(s1.spawnCalls[0]?.args).toEqual(["acp"]);
     expect((s1.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("600K");
     expect(s2.spawnCalls[0]?.args).toEqual(["acp", "--process-per-session"]);
-    expect((s2.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env).toBeUndefined();
+    expect((s2.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
 
     logger.close();
     const lines = fs
@@ -1292,6 +1487,89 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(withoutModels.description).not.toContain("orchestrator");
   });
 
+  it("closes authenticated sockets with oversized incomplete frames", async () => {
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "default", builderEffort: "high", maxParallel: 1, availableModels: [] },
+      onDelegateTask: async () => ({ status: "ok" }),
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    const entry = server.buildMcpServerEntry("oversized");
+    const token = entry.env.find(({ name }) => name === "SUPERGRAVITY_MCP_TOKEN")?.value;
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    cleanups.push(() => { socket.destroy(); });
+    socket.on("error", () => {});
+    const closed = new Promise<boolean>((resolve) => socket.once("close", () => resolve(true)));
+    socket.write(JSON.stringify({ type: "auth", token, sessionId: "oversized" }) + "\n");
+    socket.write("x".repeat(1024 * 1024 + 1));
+    expect(await closed).toBe(true);
+  });
+
+  it("skips tool-change notifications for a socket whose writable side ended", async () => {
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "default", builderEffort: "high", maxParallel: 1, availableModels: [] },
+      onDelegateTask: async () => ({ status: "ok" }),
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    cleanups.push(() => { socket.destroy(); });
+    const originalEnd = net.Socket.prototype.end;
+    const onServerError = vi.fn();
+    let notifiedAfterEnd = false;
+    const endSpy = vi.spyOn(net.Socket.prototype, "end").mockImplementation(function (
+      this: net.Socket,
+      ...args: unknown[]
+    ) {
+      const result = Reflect.apply(originalEnd, this, args);
+      if (this.localPort === port) {
+        this.on("error", onServerError);
+        notifiedAfterEnd = this.writableEnded;
+        server.notifyToolsChanged();
+      }
+      return result;
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.on("error", reject);
+        socket.on("close", () => resolve());
+        socket.resume();
+        socket.end(`${JSON.stringify({ type: "auth", token: server.getToken(), sessionId: "parent" })}\n`);
+      });
+      expect(notifiedAfterEnd).toBe(true);
+      expect(onServerError).not.toHaveBeenCalled();
+    } finally {
+      endSpy.mockRestore();
+    }
+  });
+
+  it("exits with failure when the MCP socket resets after connecting", async () => {
+    const server = net.createServer((socket) => {
+      socket.once("data", () => socket.resetAndDestroy());
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); }));
+    const address = server.address() as net.AddressInfo;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const exitCode = await new Promise<number>((resolve) => {
+      const socket = runMcpShim({
+        SUPERGRAVITY_MCP_PORT: String(address.port),
+        SUPERGRAVITY_MCP_TOKEN: "token",
+        SUPERGRAVITY_PARENT_SESSION_ID: "parent",
+      }, { stdin, stdout, exit: resolve });
+      cleanups.push(() => {
+        socket?.destroy();
+        stdin.destroy();
+        stdout.destroy();
+      });
+    });
+    expect(exitCode).toBe(1);
+  });
+
   it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
     const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
     const server = new OrchestratorMcpServer({
@@ -1448,14 +1726,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       isError: true,
     });
 
-    // Reject hydro-xhigh and unknown effort
     sendFrame({
       jsonrpc: "2.0",
       id: 6,
       method: "tools/call",
       params: {
         name: "delegate_task",
-        arguments: { task: "Work", model: "gemini-4-hydrogen", effort: "xhigh" },
+        arguments: { task: "Work", effort: "unknown" },
       },
     });
     const invalidEffort = await nextMessage((m) => m.id === 6);
@@ -1493,12 +1770,16 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(updatedDesc).toContain("claude-opus-5-5/medium");
     expect(updatedDesc).toContain("Max parallel: 5.");
 
-    // 5. Closing stdin makes the shim exit cleanly with code 0
-    const exitCode = await new Promise<number | null>((resolve) => {
-      shim.once("exit", (code) => resolve(code));
-      shim.stdin!.end();
+    const exited = new Promise<number | null>((resolve) => shim.once("exit", resolve));
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "drain at EOF" } },
     });
-    expect(exitCode).toBe(0);
+    shim.stdin!.end();
+    expect((await nextMessage((message) => message.id === 99)).result).toBeDefined();
+    expect(await exited).toBe(0);
   });
 });
 
@@ -1565,6 +1846,9 @@ async function connectMcpClientFromNewSession(
           })}\n`,
         );
       });
+      if (response.error) {
+        throw new Error((response.error as { message: string }).message);
+      }
       const result = response.result as {
         content: Array<{ type: string; text: string }>;
       };
@@ -1707,8 +1991,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("reuses warm builders via session_id and transparently recycles unknown or max-turn builders", async () => {
-    const { server, client } = createConnectedClient(
+  it("reuses warm builders and recycles unknown, busy, or max-turn builders", async () => {
+    const { server, store, client } = createConnectedClient(
       {
         onSessionPrompt: (msg, child) => {
           const sid = String(msg.params?.sessionId ?? "");
@@ -1762,6 +2046,225 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const fourth = await mcp.callDelegateTask({ task: "step 4", session_id: "nonexistent-id" });
     expect(fourth.status).toBe("completed");
     expect(fourth.recycled).toBe(true);
+
+    const busyId = String(fourth.session_id);
+    store.beginTurn(busyId, "user is working in this builder");
+    const fifth = await mcp.callDelegateTask({ task: "step 5", session_id: busyId });
+    expect(fifth.status).toBe("completed");
+    expect(fifth.session_id).not.toBe(busyId);
+    expect(fifth.recycled).toBe(true);
+    expect(store.getSession(busyId)?.status).toBe("thinking");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("returns an error and sends no prompt when a reused builder rejects settings", async () => {
+    const { server, client } = createConnectedClient({
+      onSetConfigOption: (message, child) => child.respondError(message.id!, -32603, "effort rejected"),
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(server.requests.find((r) => r.method === "session/new")!.params);
+    cleanups.push(() => mcp.close());
+    const first = await mcp.callDelegateTask({ task: "first", effort: "medium" });
+    expect(first.status).toBe("completed");
+    const second = await mcp.callDelegateTask({ task: "second", session_id: first.session_id, effort: "high" });
+    expect(second.status).toBe("error");
+    expect(server.prompts).toHaveLength(1);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("errors before prompting when the configured builder model is unavailable", async () => {
+    const { server, client } = createConnectedClient({}, { orchestratorConfig: {
+      ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, builder: { model: "gemini-4-hydrogen" },
+    } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(server.requests.find((r) => r.method === "session/new")!.params);
+    cleanups.push(() => mcp.close());
+    const result = await mcp.callDelegateTask({ task: "first" });
+    expect(result.status).toBe("error");
+    expect(server.prompts).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it.each(["exception", "ACP rejection"])("cleans up failed builder setup after %s", async (failure) => {
+    const { server, store, client } = createConnectedClient(
+      {
+        onSetConfigOption: (message, child) => {
+          child.respondError(message.id!, -32603, "settings interrupted");
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builder: { effort: "high" },
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const applySettings = failure === "exception"
+      ? vi.spyOn(sessionSettings, "applySessionSettings").mockRejectedValueOnce(new Error("settings interrupted"))
+      : undefined;
+    try {
+      expect(await mcp.callDelegateTask({ task: "make a builder" })).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("settings interrupted"),
+      });
+    } finally {
+      applySettings?.mockRestore();
+    }
+    expect(server.requests.find((r) => r.method === "session/close")?.params.sessionId).toEqual("s-2");
+    expect(store.listSessions().map((session) => session.sessionId)).toEqual([parentId]);
+    expect(store.getSessionLocalMeta("s-2")).toBeUndefined();
+    expect(server.prompts).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("rejects explicit xhigh on the agy default Hydrogen even without a configured model", async () => {
+    let nextSessionId = 0;
+    const model = "gemini-4-hydrogen";
+    const { server, client } = createConnectedClient({
+      onSessionNew: (message, child) => {
+        child.respond(message.id!, {
+          sessionId: `s-${++nextSessionId}`,
+          models: {
+            currentModelId: model,
+            availableModels: [{ modelId: `${model}-high`, name: "Hydrogen High" }],
+          },
+        });
+      },
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    expect(await mcp.callDelegateTask({ task: "use agy's default", effort: "xhigh" })).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/xhigh on hydrogen/i),
+    });
+    expect(server.prompts).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("accepts explicit xhigh on a warm Neon builder with Hydrogen configured", async () => {
+    const { server, store, client } = createConnectedClient({}, {
+      orchestratorConfig: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        enabled: true,
+        builder: { model: "gemini-4-hydrogen" },
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "first task", model: "gemini-4-neon" });
+    const childId = String(first.session_id);
+    expect(await mcp.callDelegateTask({ task: "follow-up", session_id: childId, effort: "xhigh" }))
+      .toMatchObject({ status: "completed", session_id: childId });
+    expect(store.getSession(childId)?.thoughtLevel).toBe("xhigh");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("restores the previous builder effort when switching models without an effort argument", async () => {
+    let nextSessionId = 0;
+    const { server, store, client } = createConnectedClient({
+      onSessionNew: (message, child) => {
+        child.respond(message.id!, {
+          sessionId: `s-${++nextSessionId}`,
+          models: {
+            currentModelId: "gemini-4-hydrogen",
+            availableModels: [
+              { modelId: "gemini-4-hydrogen-high", name: "Hydrogen High" },
+              { modelId: "gemini-4-neon-high", name: "Neon High" },
+              { modelId: "gemini-4-neon-medium", name: "Neon Medium" },
+            ],
+          },
+        });
+      },
+      onSetModel: (message, child) => {
+        child.notify("session/update", {
+          sessionId: message.params?.sessionId,
+          update: { sessionUpdate: "config_option_update", configId: "thought_level", value: "medium" },
+        });
+        child.respond(message.id!, {});
+      },
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "first task", effort: "high" });
+    const childId = String(first.session_id);
+    expect(store.getSession(childId)?.thoughtLevel).toBe("high");
+    expect(await mcp.callDelegateTask({ task: "follow-up", session_id: childId, model: "gemini-4-neon" }))
+      .toMatchObject({ status: "completed", session_id: childId });
+    expect(store.getSession(childId)?.thoughtLevel).toBe("high");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("guards Hydrogen effort when delegate_task uses the configured builder model", async () => {
+    let nextSessionId = 0;
+    const model = "gemini-4-hydrogen";
+    const { server, client } = createConnectedClient(
+      {
+        onSessionNew: (message, child) => {
+          child.respond(message.id!, {
+            sessionId: `s-${++nextSessionId}`,
+            models: {
+              currentModelId: model,
+              availableModels: [
+                { modelId: `${model}-medium`, name: "Hydrogen Medium" },
+                { modelId: `${model}-high`, name: "Hydrogen High" },
+                { modelId: `${model}-xhigh`, name: "Hydrogen XHigh" },
+              ],
+            },
+          });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builder: { model, effort: "xhigh" },
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    expect(await mcp.callDelegateTask({ task: "use the default model", effort: "xhigh" })).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/xhigh on hydrogen/i),
+    });
+    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+
+    expect(await mcp.callDelegateTask({ task: "use the default model and effort" })).toMatchObject({
+      status: "completed",
+    });
+    expect(server.requests.find((r) => r.params.configId === "thought_level")?.params.value).toBe("high");
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -2121,6 +2624,47 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("backs off failed planner keepalives and counts them against the attempt cap", async () => {
+    let now = 4_000_000;
+    const { server, store, client } = createConnectedClient({}, {
+      now: () => now,
+      orchestratorConfig: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        enabled: true,
+        plannerCacheKeepalive: {
+          enabled: true,
+          onlyWhileBuildersActive: false,
+          intervalSeconds: 240,
+          maxPings: 2,
+          minContextTokens: 20_000,
+        },
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    store.applySessionUpdate(parentId, { sessionUpdate: "usage_update", used: 25_000, size: 200_000 });
+    const lastActivityAt = store.getSession(parentId)?.lastActivityAt;
+    const send = vi.spyOn(client, "sendPrompt").mockRejectedValue(new Error("offline"));
+    cleanups.push(() => { send.mockRestore(); });
+
+    now += 240_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.getSession(parentId)?.lastActivityAt).toBe(lastActivityAt);
+    now += 15_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    now += 225_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(2);
+    now += 240_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("keeps planner cache keepalive off by default and honors opt-in gates, caps, reset, and hidden entries", async () => {
     let nowMs = 4_000_000;
     const builderResolvers = new Map<string, () => void>();
@@ -2341,6 +2885,27 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(persistedBuilderLoadReq.params.mcpServers).toEqual([]);
 
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("does not persist a planner role when loading its fork fails", async () => {
+    const { client, store, server } = createConnectedClient({
+      onSessionLoad(msg, child) {
+        child.respondError(msg.id!, -32000, "load failed");
+      },
+    }, {
+      orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true },
+    });
+    cleanups.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    const planner = await client.createSession(process.cwd(), { role: "planner" });
+    await expect(client.forkSession(planner)).rejects.toThrow("loading the copy failed");
+    const forkedId = server.requests.find((req) => req.method === "session/load")?.params.sessionId;
+    expect(typeof forkedId).toBe("string");
+    expect(store.getSessionLocalMeta(String(forkedId))).toBeUndefined();
+    expect(store.getSession(String(forkedId))).toBeUndefined();
   });
 
   it("attaches orchestrator MCP on session/fork, binds the forked session ID, and enforces Depth Cap = 1 on builder forks", async () => {
@@ -2587,6 +3152,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const ceilingRes = await mcp.callDelegateTask({ task: "must not run with wrong mode" });
     expect(ceilingRes.status).toBe("error");
     expect(ceilingRes.reusable_for_seconds).toBe(0);
+    expect(store.getSessionLocalMeta(String(ceilingRes.session_id))).toBeUndefined();
     expect(childPromptCount).toBe(0);
     failModeOption = false;
 
@@ -2608,6 +3174,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(cancelledCreateRes.reusable_for_seconds).toBe(0);
     const orphanId = String(cancelledCreateRes.session_id);
     expect(client.orchestrator.getBuilders().some((b) => b.sessionId === orphanId)).toBe(false);
+    expect(store.getSessionLocalMeta(orphanId)).toBeUndefined();
 
     // 3. Queued delegation flushes with cancelled on cancelAllDelegations()
     const promptsBefore3 = childPromptCount;

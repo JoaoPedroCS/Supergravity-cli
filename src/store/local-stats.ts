@@ -277,7 +277,14 @@ export function createLocalStatsStore(
       return;
     }
     const lines = pending.map((item) => item.line).join("");
-    appendLinesSync(lines, filePath);
+    try {
+      appendLinesSync(lines, filePath);
+    } catch (error) {
+      if (pending.length > MAX_PENDING_STATS) {
+        pending.splice(0, pending.length - MAX_PENDING_STATS);
+      }
+      throw error;
+    }
     pending.length = 0;
   };
 
@@ -310,9 +317,6 @@ export function createLocalStatsStore(
         return;
       }
       pending.push({ line: `${JSON.stringify(record)}\n`, record });
-      if (pending.length > MAX_PENDING_STATS) {
-        pending.splice(0, pending.length - MAX_PENDING_STATS);
-      }
       scheduleFlush();
       if (mutableTurns !== null) {
         mutableTurns.push(record);

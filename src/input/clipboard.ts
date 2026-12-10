@@ -275,7 +275,14 @@ async function readClipboardBytes(
       if (isMissingCommand(error)) {
         continue;
       }
-      lastError = classifyReadError(error, messages);
+      const failure = classifyReadError(error, messages);
+      if (
+        lastError === null ||
+        lastError.code === "no_content" ||
+        (lastError.code !== "too_large" && failure.code !== "no_content")
+      ) {
+        lastError = failure;
+      }
       continue;
     }
     rememberBackend(platform, env, candidate.cmd);

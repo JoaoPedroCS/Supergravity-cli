@@ -1,4 +1,4 @@
-import { type ChildProcess, type spawn, execFileSync } from "node:child_process";
+import { type ChildProcess, type spawn, execFile, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,12 +6,14 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  markWrappedChild,
   resolveAgySpawn,
   runAgyCommand,
+  terminateChildProcess,
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
 import { checkAgyAvailability } from "../../src/acp/client.js";
-import { AgyTransport } from "../../src/acp/transport.js";
+import { AgyTransport, teardownChildAndConnection } from "../../src/acp/transport.js";
 import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
@@ -21,6 +23,8 @@ import {
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
+
+vi.mock(import("node:child_process"), { spy: true });
 
 // ---- agy-command ----
 class FakeChild extends EventEmitter {
@@ -157,7 +161,8 @@ describe("runAgyCommand", () => {
     const result = await run.promise;
     expect(result.kind).toBe("spawn_error");
     expect(child.killCalls).toEqual(["SIGTERM"]);
-    child.emit("close", 0, null);
+    child.emit("exit", null, "SIGTERM");
+    await vi.waitFor(() => expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true));
   });
 
   it("preserves multi-byte UTF-8 characters split across pipe chunks", async () => {
@@ -176,6 +181,77 @@ describe("runAgyCommand", () => {
       expect(result.stdout).not.toContain("\uFFFD");
     }
   });
+
+  it("drains both pipes after process exit within the command deadline", async () => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const payload = "x".repeat(1024 * 1024);
+    const { promise } = runAgyCommand(["usage", "--json"], {
+      timeoutMs: 5_000,
+      output: { maxBytes: 2 * 1024 * 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.stdout.write("{");
+    child.emit("exit", 0, null);
+    for (let offset = 0; offset < payload.length; offset += 128 * 1024) {
+      await vi.advanceTimersByTimeAsync(200);
+      child.stdout.write(payload.slice(offset, offset + 128 * 1024));
+    }
+    child.stdout.end();
+    child.stderr.end("late warning");
+    child.emit("close", 0, null);
+    const result = await promise;
+    expect(result.kind).toBe("exit");
+    if (result.kind !== "exit") return;
+    expect(result.stdout.length).toBe(payload.length + 1);
+    expect(result.stderr).toBe("late warning");
+  });
+
+  it.each([undefined, 30_000])("returns the exit result when inherited pipes stay open (timeout %s)", async (timeoutMs) => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const run = runAgyCommand(["remote-control", "start"], {
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(200);
+    child.stderr.write("started\n");
+    await vi.advanceTimersByTimeAsync(200);
+    child.stdout.write("active\n");
+    await vi.advanceTimersByTimeAsync(1_000);
+    run.abort();
+    await expect(run.promise).resolves.toMatchObject({
+      kind: "exit", code: 0, stdout: "active\n", stderr: "started\n",
+    });
+    expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
+    expect(child.killCalls).toEqual([]);
+  });
+});
+
+describe("terminateChildProcess", () => {
+  it("waits for taskkill before terminating a Windows batch wrapper", async () => {
+    const fakeChild = Object.assign(new FakeChild(), { pid: 1234 });
+    const child = fakeChild as unknown as ChildProcess;
+    const taskkill = vi.mocked(execFile);
+    await taskkill.withImplementation(() => child, async () => {
+      markWrappedChild(child);
+      const done = vi.fn();
+      const pending = terminateChildProcess(child, 50, "win32").then(done);
+
+      expect(taskkill).toHaveBeenCalledWith(
+        "taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Object), expect.any(Function),
+      );
+      expect(fakeChild.killCalls).toEqual([]);
+      await Promise.resolve();
+      expect(done).not.toHaveBeenCalled();
+
+      taskkill.mock.lastCall![3]!(null, "", "");
+      await pending;
+      expect(fakeChild.killCalls).toEqual([]);
+    });
+  });
 });
 
 describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
@@ -186,6 +262,20 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       wrapped: false,
       windowsHide: false,
     });
+  });
+
+  it("rejects Windows batch shim paths subject to cmd variable expansion", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-path-"));
+    try {
+      const bin = path.join(tmp, "%build%");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
+      expect(() =>
+        resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: bin } }),
+      ).toThrow(/cmd\.exe/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("prefers agy.exe over agy.cmd, resolves .cmd/.bat via ComSpec, and respects case-insensitive Path", () => {
@@ -281,7 +371,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
       const { promise } = runAgyCommand(["usage", "--json"], {
         output: { maxBytes: 1024, onOverflow: "fail" },
-        env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+        env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
         platform: "win32",
         spawnImpl,
       });
@@ -302,11 +392,13 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
       expect(calls[0]?.opts.env?.BROWSER).toBe("false");
+      expect(calls[0]?.opts.env).not.toHaveProperty("browser");
+      expect(calls[0]?.opts.env).not.toHaveProperty("agy_cli_disable_auto_update");
 
-      const transportCalls: Array<{ cmd: string; args: readonly string[]; opts: { windowsHide?: boolean } }> = [];
+      const transportCalls: typeof calls = [];
       const transport = new AgyTransport();
       const fakeTransportChild = new FakeChild();
-      const transportSpawn = ((cmd: string, args: readonly string[], opts: { windowsHide?: boolean }) => {
+      const transportSpawn = ((cmd: string, args: readonly string[], opts: typeof calls[number]["opts"]) => {
         transportCalls.push({ cmd, args, opts });
         return fakeTransportChild as unknown as ChildProcess;
       }) as unknown as typeof spawn;
@@ -320,16 +412,40 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
           onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
           onUnexpectedExit: () => {},
           isStopped: () => true,
-          env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+          env: {
+            Path: tmp,
+            ComSpec: "C:\\cmd.exe",
+            Browser: "true",
+            agy_cli_auto_compact_override: "90000",
+          },
+          autoCompactOverride: "140000",
           platform: "win32",
         }),
       ).rejects.toThrow();
       expect(transportCalls[0]?.cmd).toBe("C:\\cmd.exe");
       expect(transportCalls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
       expect(transportCalls[0]?.opts.windowsHide).toBe(true);
+      expect(transportCalls[0]?.opts.env).toEqual({
+        Path: tmp,
+        ComSpec: "C:\\cmd.exe",
+        BROWSER: "false",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
+      });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform === "win32")("signals the child directly when batch wrapping is simulated on POSIX", () => {
+    const child = Object.assign(new FakeChild(), { pid: 1234 });
+    const taskkill = vi.mocked(execFileSync);
+    taskkill.mockClear();
+    taskkill.withImplementation(() => Buffer.alloc(0), () => {
+      teardownChildAndConnection(child as unknown as ChildProcess, null, { wrapped: true });
+      expect(taskkill).not.toHaveBeenCalled();
+      expect(child.killCalls).toEqual(["SIGTERM"]);
+    });
   });
 });
 
@@ -341,6 +457,10 @@ describe("semver & checkAgyAvailability policy", () => {
 
   it("extractVersion ignores unrelated numbers before the labelled agy version", () => {
     expect(extractVersion("Protocol 0.9.1 compatible\nagy 1.5.25\nUsage: agy acp")).toBe("1.5.25");
+    expect(extractVersion("Protocol version: 0.9.1\nagy 1.5.25\nUsage: agy acp")).toBe("1.5.25");
+    expect(extractVersion("Protocol version: 0.9.1\nUsage: agy acp")).toBeUndefined();
+    expect(extractVersion("Antigravity CLI version: 1.6.0")).toBe("1.6.0");
+    expect(extractVersion("version: 1.5.25")).toBe("1.5.25");
     expect(extractVersion("Antigravity CLI v1.6.0")).toBe("1.6.0");
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
@@ -537,6 +657,37 @@ describe("createRemoteControl", () => {
 
 // ---- debug-log ----
 describe("debug-log", () => {
+  it("flushes the latest frames before synchronous shutdown returns", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-close-"));
+    try {
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target });
+      logger.log("out", { id: 1 });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      logger.log("in", { id: 2 });
+      logger.close();
+      const frames = fs.readFileSync(target, "utf8").trim().split("\n").filter(Boolean);
+      expect(frames.map((line) => JSON.parse(line).payload)).toEqual([{ id: 1 }, { id: 2 }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses a write error during synchronous shutdown", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-failure-"));
+    const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "debug.jsonl") });
+    logger.log("in", { id: 1 });
+    const write = vi.spyOn(fs, "writeSync").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      expect(() => logger.close()).not.toThrow();
+    } finally {
+      write.mockRestore();
+      fs.rmSync(dir, { recursive: true });
+    }
+  });
+
   it("is disabled by default and writes nothing", () => {
     expect(isDebugEnabled([], {})).toBe(false);
     const target = path.join(os.tmpdir(), `af-noop-${Date.now()}.jsonl`);

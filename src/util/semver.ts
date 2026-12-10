@@ -26,12 +26,10 @@ export function compareSemver(a: string, b: string): number | null {
  * counts, so unrelated numbers in help text (protocol or example versions) are ignored.
  */
 export function extractVersion(text: string): string | undefined {
-  const labelled =
-    /\b(?:agy|antigravity(?:[ -]cli)?|version)\b[:=\s]*v?(\d+\.\d+\.\d+)\b/i.exec(text);
-  if (labelled) {
-    return labelled[1];
-  }
-  // A bare version alone on the first non-empty line (`1.5.22` / `v1.5.22`).
+  const banner =
+    /^[ \t]*(?:agy|antigravity(?:[ -]cli)?)\b[ \t]*(?:version\b[ \t]*)?[:=]?[ \t]*v?(\d+\.\d+\.\d+)\b/im.exec(text);
+  if (banner) return banner[1];
+
   const first = text.split(/\r?\n/).find((line) => line.trim() !== "")?.trim();
-  return first ? /^v?(\d+\.\d+\.\d+)$/i.exec(first)?.[1] : undefined;
+  return first ? /^(?:version\b\s*[:=]?\s*)?v?(\d+\.\d+\.\d+)$/i.exec(first)?.[1] : undefined;
 }

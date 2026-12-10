@@ -183,17 +183,17 @@ export async function main(
   const outStream = deps.stdout ?? process.stdout;
   const mouseEnabled = !flags.noMouse;
 
+  if (flags.unknown.length > 0) {
+    logError(formatUnknownFlagsError(flags.unknown));
+    process.exitCode = 2;
+    return;
+  }
   if (flags.help) {
     outStream.write(formatCliHelp());
     return;
   }
   if (flags.version) {
     outStream.write(`sgy ${getCliVersion()}\n`);
-    return;
-  }
-  if (flags.unknown.length > 0) {
-    logError(formatUnknownFlagsError(flags.unknown));
-    process.exitCode = 2;
     return;
   }
 
@@ -520,18 +520,6 @@ function startMain(): void {
   });
 }
 
-if (isDirectMainModule()) {
-  const flags = parseCliFlags(process.argv.slice(2));
-  if (flags.help) {
-    process.stdout.write(formatCliHelp());
-  } else if (flags.version) {
-    process.stdout.write(`sgy ${getCliVersion()}\n`);
-  } else if (flags.unknown.length > 0) {
-    console.error(formatUnknownFlagsError(flags.unknown));
-    process.exitCode = 2;
-  } else {
-    startMain();
-  }
-} else if (isMainModule()) {
+if (isDirectMainModule() || isMainModule()) {
   startMain();
 }

@@ -222,14 +222,17 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(authErr.getStderr()).toContain("agy acp --login");
   });
 
-  it("rejects unknown flags with usage and exit code 2 without touching agy", async () => {
-    const { recordFile, env } = makeEnv();
-    const typo = spawnCli(["--isloated"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-    expect((await typo.exited).code).toBe(2);
-    expect(typo.getStderr()).toContain("Unknown option: --isloated");
-    expect(typo.getStderr()).toContain("Usage: sgy");
-    expect(fs.existsSync(recordFile)).toBe(false);
-  });
+  it.each([[], ["--help"], ["--version"]])(
+    "rejects unknown flags with usage and exit code 2 even alongside %j",
+    async (...prefix) => {
+      const { recordFile, env } = makeEnv();
+      const typo = spawnCli([...prefix, "--isloated"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      expect((await typo.exited).code).toBe(2);
+      expect(typo.getStderr()).toContain("Unknown option: --isloated");
+      expect(typo.getStderr()).toContain("Usage: sgy");
+      expect(fs.existsSync(recordFile)).toBe(false);
+    },
+  );
 
   it("sgy --version exits fast without loading Ink or ACP SDK", async () => {
     const { env } = makeEnv();

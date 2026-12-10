@@ -176,6 +176,20 @@ describe("readClipboardImage", () => {
     ).rejects.toMatchObject({ code: "failed" });
   });
 
+  it.each([
+    ["failed", { signal: "SIGTERM" }],
+    ["too_large", { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }],
+  ])("preserves %s when the alternate backend has no content", async (code, props) => {
+    const { run } = recordingRunner((cmd) =>
+      cmd === "wl-paste"
+        ? Object.assign(new Error("Read failed"), props)
+        : new Error("No suitable type of content copied"),
+    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" }),
+    ).rejects.toMatchObject({ code });
+  });
+
   it("reports a missing image when the tool runs but the clipboard holds no PNG", async () => {
     const failing = recordingRunner(() => new Error("No suitable type of content copied"));
     await expect(

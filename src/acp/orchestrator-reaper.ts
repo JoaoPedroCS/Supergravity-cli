@@ -1,5 +1,6 @@
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
+import { isSessionBusy } from "../store/session-transitions.js";
 import type { PromptAttachments, SessionState } from "../types/acp.js";
 
 export type PlannerCacheStatus = "warm" | "expiring" | "cold";
@@ -13,8 +14,9 @@ export interface ReaperBuilderRecord {
 }
 
 export interface PlannerKeepaliveState {
-  pingsSent: number;
+  attempts: number;
   inFlight: boolean;
+  lastAttemptAt?: number;
 }
 
 export interface SweepContext {
@@ -49,16 +51,6 @@ function isBuilderBusy(record: ReaperBuilderRecord, session: SessionState): bool
     session.status === "working" ||
     session.status === "waiting_approval" ||
     session.pendingPermission !== null
-  );
-}
-
-function isPlannerIdle(session: SessionState): boolean {
-  return (
-    session.status !== "thinking" &&
-    session.status !== "working" &&
-    session.status !== "waiting_approval" &&
-    session.status !== "waiting_input" &&
-    session.pendingPermission === null
   );
 }
 
@@ -151,7 +143,7 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
     const intervalMs = keepalive.intervalSeconds * 1000;
     for (const session of store.listSessions()) {
       if (session.role !== "planner") continue;
-      if (!isPlannerIdle(session)) continue;
+      if (isSessionBusy(session.status) || session.pendingPermission !== null) continue;
       if (!session.contextUsage || session.contextUsage.used < keepalive.minContextTokens) {
         continue;
       }
@@ -170,21 +162,26 @@ export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void
 
       let state = keepaliveStates.get(session.sessionId);
       if (!state) {
-        state = { pingsSent: 0, inFlight: false };
+        state = { attempts: 0, inFlight: false };
         keepaliveStates.set(session.sessionId, state);
       }
-      if (state.inFlight || state.pingsSent >= keepalive.maxPings) {
+      if (
+        state.inFlight ||
+        state.attempts >= keepalive.maxPings ||
+        (state.lastAttemptAt !== undefined && currentTime - state.lastAttemptAt < intervalMs)
+      ) {
         continue;
       }
 
       const plannerId = session.sessionId;
       const plannerState = state;
       plannerState.inFlight = true;
+      plannerState.attempts += 1;
+      plannerState.lastAttemptAt = currentTime;
       tasks.push(
         ctx
           .sendKeepalivePrompt(plannerId, ".", { internalKeepalive: true })
           .then(() => {
-            plannerState.pingsSent += 1;
             store.touchSessionActivity(plannerId, now());
           })
           .catch(() => {})

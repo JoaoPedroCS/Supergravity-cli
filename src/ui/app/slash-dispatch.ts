@@ -256,12 +256,10 @@ function resolveAddDirPath(raw: string, cwd: string): string {
 
 const addDirHandler: SlashHandler = (ctx, args) => {
   const { store, session } = ctx;
-  const raw = args
-    .replace(/[\r\n]+/g, " ")
-    .trim()
-    .replace(/^(["'])(.*)\1$/, "$2")
-    .replace(/\\ /g, " ")
-    .trim();
+  const input = args.replace(/[\r\n]+/g, " ").trim();
+  const quoted = /^(["'])(.*)\1$/.exec(input);
+  const escapes = process.platform === "win32" ? /\\( )/g : /\\(.)/g;
+  const raw = quoted?.[2] ?? input.replace(escapes, "$1");
   if (!raw) {
     store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
     return;

@@ -30,6 +30,7 @@ import {
 import {
   computeVirtualWindow,
   estimateEntryRows,
+  extractUnmountedVirtualRows,
 } from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
@@ -1607,7 +1608,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(chatInst.lastFrame() ?? "")).toContain("▎ ⠋ Streaming step");
+    expect(stripAnsi(chatInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Streaming step/);
     await act(async () => {
       chatInst.unmount();
     });
@@ -1626,7 +1627,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(dockInst.lastFrame() ?? "")).toContain("▎ ⠋ Dock step");
+    expect(stripAnsi(dockInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Dock step/);
     await act(async () => {
       dockInst.unmount();
     });
@@ -2465,6 +2466,110 @@ describe("chat-selection and mouse drag selection", () => {
     const renderedLines = (instance.lastFrame() ?? "").trimEnd().split("\n");
     // The frame omits the trailing marginBottom(1) row.
     expect(estimated).toBe(renderedLines.length + 1);
+  });
+
+  it("keeps narrow table card spacer rows in sync between mounted and virtual text", async () => {
+    const entry = assistantEntry({ text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|" });
+    const width = 34;
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      100,
+    );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </Box>,
+      );
+    });
+    const copied = [...rows.values()].map((row) => row.text.trim());
+    const shown = (instance.lastFrame() ?? "").trimEnd().split("\n").map((row) => row.trim());
+    const expectedBoundary = ["▎ F: f", "", "▎ A: g"];
+    for (const lines of [copied, shown]) {
+      const lastRecord = lines.findIndex((line) => line.includes("F: f"));
+      expect(lastRecord).toBeGreaterThanOrEqual(0);
+      expect(lines.slice(lastRecord, lastRecord + expectedBoundary.length)).toEqual(expectedBoundary);
+    }
+  });
+
+  it("copies the displayed table rows and linked labels when selection skips an unmounted entry", () => {
+    const entry = assistantEntry({
+      id: "unmounted-markdown",
+      role: "assistant",
+      text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)",
+      toolCalls: [],
+    });
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width: 60,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        hyperlinksEnabled: true,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      9,
+    );
+
+    const copied = [...rows.values()].map(({ text }) => text).join("\n");
+    expect(copied).toMatch(/│ Item\s+│ 42\s+│/);
+    expect(copied).toContain("Details");
+    expect(copied).not.toContain("https://example.com");
+  });
+
+  it("preserves blank lines in unmounted fenced code blocks", async () => {
+    const entry = assistantEntry({ text: "```ts\nconst first = 1;\n\nconst second = 2;\n```" });
+    const width = 60;
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      9,
+    );
+
+    const copied = extractSelectedText([...rows.values()], {
+      startRow: 0,
+      startCol: 0,
+      endRow: rows.size - 1,
+      endCol: width - 1,
+    });
+    expect(copied).toMatch(/const first = 1;\n\n +const second = 2;/);
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </Box>,
+      );
+    });
+    expect(rows.size).toBe((instance.lastFrame() ?? "").trimEnd().split("\n").length + 1);
   });
 });
 

@@ -629,6 +629,22 @@ describe("local-stats", () => {
     expect(loadLocalStats(freshPath).map((r) => r.sessionId)).toEqual(["s-fresh"]);
   });
 
+  it("persists every turn in an oversized batch when the file is writable", () => {
+    const filePath = path.join(mk(), "stats.jsonl");
+    const store = createLocalStatsStore(filePath);
+    const events = Array.from({ length: 550 }, (_, i) =>
+      makeEvent({ ts: 1000 + i, sessionId: `s-${i}` }),
+    );
+    for (const event of events) {
+      store.recordTurn(event);
+    }
+
+    store.flushSync();
+    expect(loadLocalStats(filePath).map((record) => record.sessionId)).toEqual(
+      events.map((event) => event.sessionId),
+    );
+  });
+
   it("caps the pending retry buffer on repeated flushSync failures, dropping oldest", () => {
     const dir = mk();
     const filePath = path.join(dir, "stats.jsonl");

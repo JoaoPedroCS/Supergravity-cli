@@ -5,6 +5,7 @@ import {
   type OrchestratorConfig,
 } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
+import { isSessionBusy } from "../store/session-transitions.js";
 import type {
   AvailableModel,
   PromptAttachments,
@@ -143,6 +144,12 @@ function findLatestAssistantEntry(
   return undefined;
 }
 
+function requireValidBuilderEffort(effort: DelegateTaskArgs["effort"], model: string | undefined): void {
+  if (effort === "xhigh" && model && HYDROGEN_MODEL_RE.test(model)) {
+    throw new Error("never use xhigh on hydrogen; escalate to neon (medium) instead");
+  }
+}
+
 export class OrchestratorManager {
   private readonly store: SessionStore;
   private readonly client: OrchestratorClientBridge;
@@ -258,7 +265,8 @@ export class OrchestratorManager {
   noteRealPromptActivity(sessionId: string): void {
     const state = this.keepaliveStates.get(sessionId);
     if (state) {
-      state.pingsSent = 0;
+      state.attempts = 0;
+      delete state.lastAttemptAt;
     }
   }
 
@@ -372,6 +380,11 @@ export class OrchestratorManager {
     for (const delegation of this.activeDelegations) {
       delegation.cancelled = true;
     }
+  }
+
+  resume(): void {
+    this.stopped = false;
+    if (this.config.enabled) this.ensureSweepTimer();
   }
 
   async stop(): Promise<void> {
@@ -502,14 +515,12 @@ export class OrchestratorManager {
   }
 
   private resolveBuilderEffort(
-    requested?: DelegateTaskArgs["effort"],
-    targetModel?: string,
+    effort: string | undefined,
+    targetModel: string | undefined,
   ): string {
-    const configured = this.config.builder.effort;
-    const raw = requested ?? configured ?? "medium";
+    const raw = effort ?? this.config.builder.effort ?? "medium";
     if (
       (raw === "xhigh" || raw === "max") &&
-      configured !== raw &&
       targetModel &&
       HYDROGEN_MODEL_RE.test(targetModel)
     ) {
@@ -525,7 +536,8 @@ export class OrchestratorManager {
     if (!record) return false;
     if (record.parentSessionId !== parentSessionId) return false;
     if (record.cold || record.active) return false;
-    if (!this.store.getSession(record.sessionId)) return false;
+    const session = this.store.getSession(record.sessionId);
+    if (!session || isSessionBusy(session.status) || session.pendingPermission !== null) return false;
     if (record.turns >= this.config.maxBuilderTurnsBeforeRecycle) {
       record.cold = true;
       return false;
@@ -561,6 +573,8 @@ export class OrchestratorManager {
     this.activeDelegations.add(delegation);
 
     let record: BuilderRecord | null = null;
+    let unregisteredBuilderId: string | undefined;
+    let setupError = "";
     try {
       const parent = this.store.getSession(parentSessionId);
       if (!parent || delegation.cancelled) {
@@ -577,10 +591,15 @@ export class OrchestratorManager {
         }
       }
 
+      const childSession = record ? this.store.getSession(record.sessionId) : undefined;
+      const currentModel = childSession?.modelId || record?.modelId || undefined;
+      const targetModel = args.model ?? currentModel ?? this.config.builder.model;
+      requireValidBuilderEffort(args.effort, targetModel);
+
       if (!record) {
         const childId = await this.client.createBuilderSession(parent.cwd);
+        unregisteredBuilderId = childId;
         if (this.stopped || delegation.cancelled || !this.store.getSession(parentSessionId)) {
-          void this.closeBuilderSession(childId).catch(() => {});
           return {
             status: "cancelled",
             session_id: childId,
@@ -590,14 +609,12 @@ export class OrchestratorManager {
           };
         }
         const now = this.now();
-        this.store.setSessionRole(childId, "builder", parentSessionId);
-        this.store.touchSessionActivity(childId, now);
-
-        const targetModel = args.model ?? this.config.builder.model;
-        const targetEffort = this.resolveBuilderEffort(args.effort, targetModel);
+        const effectiveModel = targetModel ?? this.store.getSession(childId)?.modelId;
+        if (!targetModel) requireValidBuilderEffort(args.effort, effectiveModel);
+        const targetEffort = this.resolveBuilderEffort(args.effort, effectiveModel);
         const targetMode = parent.modeId || undefined;
 
-        await applySessionSettings(
+        const warnings = await applySessionSettings(
           this.client,
           this.store,
           childId,
@@ -606,11 +623,10 @@ export class OrchestratorManager {
             effort: targetEffort,
             ...(targetMode ? { modeId: targetMode } : {}),
           },
-          { missingModel: "skip" },
+          { missingModel: "warn" },
         );
 
         if (this.stopped || delegation.cancelled || !this.store.getSession(parentSessionId)) {
-          void this.closeBuilderSession(childId).catch(() => {});
           return {
             status: "cancelled",
             session_id: childId,
@@ -619,6 +635,7 @@ export class OrchestratorManager {
             files_changed: [],
           };
         }
+        setupError = warnings.join(" · ");
 
         const createdSession = this.store.getSession(childId);
         record = {
@@ -632,24 +649,25 @@ export class OrchestratorManager {
           cold: false,
           active: true,
         };
-        this.builders.set(childId, record);
       } else {
         record.active = true;
         const updates: { modelId?: string; effort?: string; modeId?: string } = {};
-        if (args.model && args.model !== record.modelId) {
+        const currentEffort = childSession?.thoughtLevel || record.effort;
+        if (args.model && args.model !== currentModel) {
           updates.modelId = args.model;
         }
-        if (args.effort && args.effort !== record.effort) {
-          updates.effort = this.resolveBuilderEffort(args.effort, args.model ?? record.modelId);
+        const effort = this.resolveBuilderEffort(args.effort ?? currentEffort, targetModel);
+        if (effort !== currentEffort || updates.modelId) {
+          updates.effort = effort;
         }
-        const childSession = this.store.getSession(record.sessionId);
         if (parent.modeId && childSession && childSession.modeId !== parent.modeId) {
           updates.modeId = parent.modeId;
         }
         if (Object.keys(updates).length > 0) {
-          await applySessionSettings(this.client, this.store, record.sessionId, updates, {
-            missingModel: "skip",
+          const warnings = await applySessionSettings(this.client, this.store, record.sessionId, updates, {
+            missingModel: "warn",
           });
+          if (warnings.length > 0) setupError = warnings.join(" · ");
           const updated = this.store.getSession(record.sessionId);
           if (updated) {
             record.modelId = updated.modelId;
@@ -670,19 +688,30 @@ export class OrchestratorManager {
       }
 
       const childBeforePrompt = this.store.getSession(record.sessionId);
+      requireValidBuilderEffort(args.effort, childBeforePrompt?.modelId);
       if (
         parent.modeId &&
         childBeforePrompt &&
         childBeforePrompt.availableModes.some((m) => m.id === parent.modeId) &&
         childBeforePrompt.modeId !== parent.modeId
       ) {
+        setupError = `Failed to enforce parent permission mode "${parent.modeId}" on builder`;
+      }
+      if (setupError) {
         record.cold = true;
         return {
           status: "error",
           session_id: record.sessionId,
           reusable_for_seconds: 0,
-          error: `Failed to enforce parent permission mode "${parent.modeId}" on builder`,
+          error: setupError,
         };
+      }
+
+      if (unregisteredBuilderId !== undefined) {
+        this.store.setSessionRole(unregisteredBuilderId, "builder", parentSessionId);
+        this.store.touchSessionActivity(unregisteredBuilderId, record.lastActivityAt);
+        this.builders.set(unregisteredBuilderId, record);
+        unregisteredBuilderId = undefined;
       }
 
       const prevEntryCount = this.store.getSession(record.sessionId)?.entries.length ?? 0;
@@ -763,6 +792,16 @@ export class OrchestratorManager {
       }
       this.activeDelegations.delete(delegation);
       this.releaseSlot();
+      if (unregisteredBuilderId !== undefined) {
+        await this.closeBuilderSession(unregisteredBuilderId).catch(() => {});
+        this.store.setSessionMetaBatch(unregisteredBuilderId, {
+          modelId: undefined,
+          thoughtLevel: undefined,
+          modeId: undefined,
+          role: undefined,
+          parentSessionId: undefined,
+        });
+      }
     }
   }
 }

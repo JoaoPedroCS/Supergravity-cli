@@ -5,11 +5,7 @@ import { errorMessage } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
-/**
- * Window after `exit` for stdio `close` before settling anyway (minimal mocks never hang).
- * Generous so large payloads (e.g. a ~1 MB `agy usage --json`) finish draining the pipes.
- */
-const EXIT_WITHOUT_CLOSE_MS = 1000;
+const EXIT_DRAIN_IDLE_MS = 250;
 /** Upper bound on waiting for `taskkill` before resolving a termination. */
 const TASKKILL_TIMEOUT_MS = 3000;
 /** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
@@ -38,7 +34,7 @@ function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | u
   return undefined;
 }
 
-function mergeEnv(
+export function mergeEnv(
   base: NodeJS.ProcessEnv,
   override: NodeJS.ProcessEnv | undefined,
   platform: NodeJS.Platform,
@@ -96,6 +92,9 @@ export function resolveAgySpawn(
       }
       if (ext === ".cmd" || ext === ".bat") {
         const comspec = getEnvCaseInsensitive(env, "ComSpec")?.trim() || "cmd.exe";
+        if (/[%!"\r\n\0]/.test(candidate)) {
+          throw new Error("The Windows batch shim path contains characters interpreted by cmd.exe");
+        }
         for (const arg of args) {
           if (CMD_UNSAFE_ARG_RE.test(arg)) {
             throw new Error(
@@ -154,19 +153,17 @@ function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
-/** Run `taskkill /T /F`; resolves when it finishes (or after a short cap), never rejects. */
-function taskkillTree(pid: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, TASKKILL_TIMEOUT_MS);
-    timer.unref?.();
+function taskkillTree(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
     try {
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
-        clearTimeout(timer);
-        resolve();
-      });
+      execFile(
+        "taskkill",
+        ["/PID", String(pid), "/T", "/F"],
+        { timeout: TASKKILL_TIMEOUT_MS, windowsHide: true },
+        (error) => resolve(!error),
+      );
     } catch {
-      clearTimeout(timer);
-      resolve();
+      resolve(false);
     }
   });
 }
@@ -175,18 +172,24 @@ function taskkillTree(pid: number): Promise<void> {
  * Send SIGTERM, then SIGKILL if the process is still alive after `graceMs`.
  * On Windows, uses `taskkill /T /F` for wrapped `.cmd`/`.bat` trees or stubborn processes.
  */
-export function terminateChildProcess(
+export async function terminateChildProcess(
   child: ChildProcess,
   graceMs: number,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
   if (hasChildExited(child)) {
-    return Promise.resolve();
+    return;
+  }
+  const pid = platform === "win32" ? child.pid : undefined;
+  const wrapped = wrappedChildren.has(child);
+  if (pid !== undefined && wrapped) {
+    // Keep the wrapper alive until taskkill can find its descendants.
+    if (await taskkillTree(pid) || hasChildExited(child)) return;
   }
   return new Promise<void>((resolve) => {
     let done = false;
     let timer: NodeJS.Timeout | undefined;
-    const taskkills: Promise<void>[] = [];
+    let taskkill: Promise<void> | undefined;
     const onDone = (): void => {
       if (done) return;
       done = true;
@@ -196,32 +199,37 @@ export function terminateChildProcess(
         clearTimeout(timer);
         timer = undefined;
       }
-      void Promise.all(taskkills).then(() => resolve());
+      if (taskkill) void taskkill.then(resolve);
+      else resolve();
+    };
+    const forceKill = (): void => {
+      if (hasChildExited(child)) return;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
     };
     child.once("exit", onDone);
     child.once("close", onDone);
-    if (platform === "win32" && wrappedChildren.has(child) && child.pid != null) {
-      taskkills.push(taskkillTree(child.pid));
-    }
     try {
       child.kill("SIGTERM");
     } catch {
       // Already gone.
     }
-    if (hasChildExited(child)) {
+    if (done || hasChildExited(child)) {
       onDone();
       return;
     }
     timer = setTimeout(() => {
       timer = undefined;
       if (!hasChildExited(child)) {
-        if (platform === "win32" && child.pid != null) {
-          taskkills.push(taskkillTree(child.pid));
-        }
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Already gone.
+        if (pid !== undefined && !wrapped) {
+          taskkill = taskkillTree(pid).then((killed) => {
+            if (!killed) forceKill();
+          });
+        } else {
+          forceKill();
         }
       }
       onDone();
@@ -278,11 +286,10 @@ export function runAgyCommand(
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const platform = options.platform ?? process.platform;
   const { maxBytes, onOverflow } = options.output;
-  const env: NodeJS.ProcessEnv = {
-    ...mergeEnv(process.env, options.env, platform),
+  const env = mergeEnv(mergeEnv(process.env, options.env, platform), {
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: "false",
-  };
+  }, platform);
   let resolved: ResolvedAgySpawn;
   let child: ChildProcess;
   try {
@@ -309,23 +316,16 @@ export function runAgyCommand(
   });
   let settled = false;
   let exited = false;
-  let terminating = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
-  let exitFallbackTimer: NodeJS.Timeout | undefined;
+  let exitDrainTimer: NodeJS.Timeout | undefined;
 
   const outChunks: Buffer[] = [];
   const errChunks: Buffer[] = [];
   let outBytes = 0;
   let errBytes = 0;
 
-  const clearTimers = (): void => {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    if (exitFallbackTimer) clearTimeout(exitFallbackTimer);
-    timeoutTimer = undefined;
-    exitFallbackTimer = undefined;
-  };
-
   const onStdout = (chunk: Buffer | string): void => {
+    exitDrainTimer?.refresh();
     const buf = toBuffer(chunk);
     if (onOverflow === "tail") {
       outBytes = pushTailChunk(outChunks, outBytes, buf, maxBytes);
@@ -340,6 +340,7 @@ export function runAgyCommand(
   };
 
   const onStderr = (chunk: Buffer | string): void => {
+    exitDrainTimer?.refresh();
     const buf = toBuffer(chunk);
     if (onOverflow === "tail") {
       errBytes = pushTailChunk(errChunks, errBytes, buf, maxBytes);
@@ -361,28 +362,29 @@ export function runAgyCommand(
   const finish = (result: AgyCommandResult): void => {
     if (settled) return;
     settled = true;
-    clearTimers();
+    clearTimeout(timeoutTimer);
+    clearTimeout(exitDrainTimer);
     detachStreams();
     settle(result);
   };
 
   const stop = (result: AgyCommandResult): void => {
+    if (settled) return;
     finish(result);
-    if (!exited && !terminating) {
-      terminating = true;
-      void terminateChildProcess(child, killGraceMs, platform);
+    if (exited) {
+      destroyPipes();
+    } else {
+      void terminateChildProcess(child, killGraceMs, platform).then(destroyPipes);
     }
   };
 
-  if (options.timeoutMs !== undefined) {
-    timeoutTimer = setTimeout(() => stop({ kind: "timeout" }), options.timeoutMs);
-    timeoutTimer.unref?.();
-  }
+  const destroyPipes = (): void => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
 
-  child.stdout?.on("data", onStdout);
-  child.stderr?.on("data", onStderr);
-
-  const finalizeExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+  const finishExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+    if (settled) return;
     exited = true;
     finish({
       kind: "exit",
@@ -393,28 +395,29 @@ export function runAgyCommand(
     });
   };
 
+  if (options.timeoutMs !== undefined) {
+    timeoutTimer = setTimeout(() => stop({ kind: "timeout" }), options.timeoutMs);
+    timeoutTimer.unref?.();
+  }
+
+  child.stdout?.on("data", onStdout);
+  child.stderr?.on("data", onStderr);
+
+  child.once("close", finishExit);
   child.once("error", (error) => {
     exited = true;
     finish({ kind: "spawn_error", error });
   });
 
-  child.once("close", (code, signal) => {
-    finalizeExit(code, signal);
-  });
-
   child.once("exit", (code, signal) => {
-    if (
-      (!child.stdout || child.stdout.readableEnded) &&
-      (!child.stderr || child.stderr.readableEnded)
-    ) {
-      finalizeExit(code, signal);
-      return;
-    }
-    // Allow a brief window for stdio streams / 'close' while ensuring minimal mocks never hang.
-    exitFallbackTimer = setTimeout(() => {
-      finalizeExit(code, signal);
-    }, EXIT_WITHOUT_CLOSE_MS);
-    exitFallbackTimer.unref?.();
+    exited = true;
+    if (settled) return;
+    // A background process can inherit these pipes after agy exits.
+    exitDrainTimer = setTimeout(() => {
+      finishExit(code, signal);
+      destroyPipes();
+    }, EXIT_DRAIN_IDLE_MS);
+    exitDrainTimer.unref();
   });
 
   return {

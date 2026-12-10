@@ -475,6 +475,24 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
     }
 
+    it("shows every warning when saved session settings fail to restore", async () => {
+      const { instance, store } = await mountRealApp({
+        ...resumeHandlers(),
+        onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model denied"),
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32000, "mode denied"),
+      });
+      store.setSessionMetaBatch("past-in", { modelId: "claude-opus-5-5", modeId: "plan" });
+      await typeAndSubmit(instance, "/resume old");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => {
+        expect(store.getActiveSession()?.sessionId).toBe("past-in");
+        const frame = instance.lastFrame() ?? "";
+        expect(frame).toContain("model denied");
+        expect(frame).toContain("mode denied");
+      });
+    });
+
     it("resume restores the saved model, effort and mode", async () => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
@@ -741,9 +759,25 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
   }, 15_000);
 
+  it.skipIf(process.platform === "win32")("adds a folder dropped with escaped shell characters", async () => {
+    const workspace = mkTemp("sgy-add-dir-");
+    const folder = path.join(workspace, "my dir (1) & notes");
+    fs.mkdirSync(folder);
+    const { server, sessionId, instance } = await mountRealApp({}, { workspaceRoot: workspace });
+
+    await typeAndSubmit(instance, String.raw`/add-dir my\ dir\ \(1\)\ \&\ notes`);
+
+    await vi.waitFor(() => {
+      expect(server.requests).toContainEqual(expect.objectContaining({
+        method: "session/resume",
+        params: expect.objectContaining({ sessionId, additionalDirectories: [folder] }),
+      }));
+    });
+  });
+
   it("supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage", async () => {
     const dir = mkTemp("sgy-e2e-cmds-");
-    const sub = path.join(dir, "sub");
+    const sub = path.join(dir, " sub dir");
     fs.mkdirSync(sub);
     const cfgStore = createLocalConfigStore(path.join(dir, "config.json"));
     const writeClipboardText = vi.fn(async () => {});
@@ -870,11 +904,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         session: true,
       }),
     );
-    await typeAndSubmit(instance, "/add-dir sub");
+    await typeAndSubmit(instance, '/add-dir " sub dir"');
     await vi.waitFor(() =>
       expect(store.getSession(sessionId!)?.additionalDirectories).toEqual([sub]),
     );
-    await typeAndSubmit(instance, "/add-dir sub");
+    await typeAndSubmit(instance, "/add-dir \\ sub\\ dir");
     expect(instance.lastFrame() ?? "").toContain("Already added");
 
     // /usage re-renders when `r` refreshes the quota snapshot after mount
