@@ -631,6 +631,22 @@ describe("createRemoteControl", () => {
 
 // ---- debug-log ----
 describe("debug-log", () => {
+  it("flushes the latest frames before synchronous shutdown returns", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-close-"));
+    try {
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target });
+      logger.log("out", { id: 1 });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      logger.log("in", { id: 2 });
+      logger.close();
+      const frames = fs.readFileSync(target, "utf8").trim().split("\n").filter(Boolean);
+      expect(frames.map((line) => JSON.parse(line).payload)).toEqual([{ id: 1 }, { id: 2 }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("suppresses a write error during synchronous shutdown", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-failure-"));
     const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "debug.jsonl") });

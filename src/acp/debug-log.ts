@@ -93,8 +93,6 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
   let fd: number | null = fs.openSync(targetPath, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600);
   let pending: string[] = [];
   let flushTimer: NodeJS.Immediate | null = null;
-  let writing = false;
-  let closed = false;
 
   const closeFdSafe = (): void => {
     if (fd === null) {
@@ -109,50 +107,22 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
     }
   };
 
-  const flushAsync = (): void => {
+  const flush = (): void => {
     flushTimer = null;
-    if (closed || fd === null || writing || pending.length === 0) {
-      return;
-    }
-    const outputFd = fd;
-    const chunk = Buffer.from(pending.join(""));
-    pending = [];
-    writing = true;
-    const writeRemaining = (offset: number): void => {
-      fs.write(outputFd, chunk, offset, chunk.length - offset, null, (error, written) => {
-        if (error || written === 0) {
-          pending = [];
-          closeFdSafe();
-          return;
-        }
-        if (offset + written < chunk.length) {
-          writeRemaining(offset + written);
-          return;
-        }
-        writing = false;
-        if (closed) {
-          flushAndClose();
-        } else if (pending.length > 0) {
-          flushAsync();
-        }
-      });
-    };
-    writeRemaining(0);
-  };
-
-  const flushAndClose = (): void => {
-    if (fd === null) return;
+    if (fd === null || pending.length === 0) return;
     const chunk = Buffer.from(pending.join(""));
     pending = [];
     try {
       for (let offset = 0; offset < chunk.length;) {
         const written = fs.writeSync(fd, chunk, offset, chunk.length - offset);
-        if (written === 0) break;
+        if (written === 0) {
+          closeFdSafe();
+          return;
+        }
         offset += written;
       }
     } catch {
       // Logging is best-effort, including at shutdown.
-    } finally {
       closeFdSafe();
     }
   };
@@ -160,7 +130,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
   return {
     filePath: targetPath,
     log(direction: DebugDirection, payload: unknown): void {
-      if (closed || fd === null) {
+      if (fd === null) {
         return;
       }
       const entry = {
@@ -172,23 +142,18 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
         ? JSON.stringify(entry, imageDataReplacer)
         : JSON.stringify(entry);
       pending.push(`${line}\n`);
-      if (!writing && flushTimer === null) {
-        flushTimer = setImmediate(flushAsync);
+      if (flushTimer === null) {
+        // Batch writes outside ACP dispatch while keeping exit cleanup synchronous.
+        flushTimer = setImmediate(flush);
         flushTimer.unref?.();
       }
     },
     close(): void {
-      if (closed || fd === null) {
-        return;
-      }
-      closed = true;
       if (flushTimer !== null) {
         clearImmediate(flushTimer);
-        flushTimer = null;
       }
-      if (!writing) {
-        flushAndClose();
-      }
+      flush();
+      closeFdSafe();
     },
   };
 }
