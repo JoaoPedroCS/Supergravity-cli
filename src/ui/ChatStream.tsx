@@ -114,6 +114,8 @@ export const ChatStream = memo(function ChatStream({
   const maxScrollRef = useRef(maxScroll);
   maxScrollRef.current = maxScroll;
   const offsetTop = pinnedTop === null ? maxScroll : Math.min(pinnedTop, maxScroll);
+  const liveOffsetRef = useRef(offsetTop);
+  liveOffsetRef.current = offsetTop;
   const rowsBelow = maxScroll - offsetTop;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
@@ -128,17 +130,16 @@ export const ChatStream = memo(function ChatStream({
       if (events.length === 0) {
         return;
       }
-      setPinnedTop((prev) => {
-        const limit = maxScrollRef.current;
-        let current = prev === null ? limit : Math.min(prev, limit);
-        for (const dir of events) {
-          current =
-            dir === "up"
-              ? Math.max(0, current - MOUSE_WHEEL_STEP)
-              : Math.min(limit, current + MOUSE_WHEEL_STEP);
-        }
-        return current >= limit ? null : current;
-      });
+      const limit = maxScrollRef.current;
+      let next = Math.min(liveOffsetRef.current, limit);
+      for (const dir of events) {
+        next =
+          dir === "up"
+            ? Math.max(0, next - MOUSE_WHEEL_STEP)
+            : Math.min(limit, next + MOUSE_WHEEL_STEP);
+      }
+      liveOffsetRef.current = next;
+      setPinnedTop(next >= limit ? null : next);
     });
   }, [stdin, scrollKeysActive, mouseScrollActive]);
 
@@ -161,12 +162,19 @@ export const ChatStream = memo(function ChatStream({
     viewportRef,
     getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
     scrollOffset: offsetTop,
+    getScrollOffset: () => liveOffsetRef.current,
     onSelectCopy: onCopySelection,
     cacheKey: selectionCacheKey,
   });
+  const maxOverlayRows = viewport.hasMeasured ? viewport.height : viewportHeight;
   const selectionSlices = useMemo(
-    () => (selection ? getSelectionOverlaySlices(visibleLines, selection) : []),
-    [selection, visibleLines],
+    () =>
+      selection
+        ? getSelectionOverlaySlices(visibleLines, selection).filter(
+            (slice) => slice.row < maxOverlayRows,
+          )
+        : [],
+    [selection, visibleLines, maxOverlayRows],
   );
 
   useInput(
@@ -233,67 +241,75 @@ export const ChatStream = memo(function ChatStream({
       overflow="hidden"
     >
       <Box
-        ref={viewportRef}
         flexDirection="column"
         flexGrow={1}
         flexShrink={1}
         minHeight={0}
         overflow="hidden"
-        contentOffsetY={offsetTop}
       >
-        <Box ref={contentRef} flexDirection="column" flexShrink={0}>
-          {headerNode ? (
-            <Box ref={headerRef} flexDirection="column" flexShrink={0}>
-              {headerNode}
-            </Box>
-          ) : null}
-          {virtualWindow.topSpacerRows > 0 ? (
-            <Box height={virtualWindow.topSpacerRows} flexShrink={0} />
-          ) : null}
-          {visibleEntries.map((entry, offset) => {
-            const index = virtualWindow.startIndex + offset;
-            return (
+        <Box
+          ref={viewportRef}
+          flexDirection="column"
+          flexGrow={1}
+          flexShrink={1}
+          minHeight={0}
+          overflow="hidden"
+          contentOffsetY={offsetTop}
+        >
+          <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+            {headerNode ? (
+              <Box ref={headerRef} flexDirection="column" flexShrink={0}>
+                {headerNode}
+              </Box>
+            ) : null}
+            {virtualWindow.topSpacerRows > 0 ? (
+              <Box height={virtualWindow.topSpacerRows} flexShrink={0} />
+            ) : null}
+            {visibleEntries.map((entry, offset) => {
+              const index = virtualWindow.startIndex + offset;
+              return (
+                <TranscriptEntryView
+                  key={entry.id}
+                  entry={entry}
+                  stripChoices={
+                    entry.hideNumberedChoices === true ||
+                    (holdLastEntry && index === entries.length - 1)
+                  }
+                  linkOptions={linkOptions}
+                  clock={clock}
+                  maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+                />
+              );
+            })}
+            {virtualWindow.bottomSpacerRows > 0 ? (
+              <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} />
+            ) : null}
+            {activeTurn ? (
               <TranscriptEntryView
-                key={entry.id}
-                entry={entry}
+                key={activeTurn.id}
+                entry={activeTurn}
                 stripChoices={
-                  entry.hideNumberedChoices === true ||
-                  (holdLastEntry && index === entries.length - 1)
+                  hideTrailingChoices || activeTurn.hideNumberedChoices === true
                 }
+                isStreaming={true}
                 linkOptions={linkOptions}
                 clock={clock}
-                maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+                maxUserWidth={activeTurn.role === "user" ? maxUserWidth : undefined}
               />
-            );
-          })}
-          {virtualWindow.bottomSpacerRows > 0 ? (
-            <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} />
-          ) : null}
-          {activeTurn ? (
-            <TranscriptEntryView
-              key={activeTurn.id}
-              entry={activeTurn}
-              stripChoices={
-                hideTrailingChoices || activeTurn.hideNumberedChoices === true
-              }
-              isStreaming={true}
-              linkOptions={linkOptions}
-              clock={clock}
-              maxUserWidth={activeTurn.role === "user" ? maxUserWidth : undefined}
-            />
-          ) : null}
+            ) : null}
+          </Box>
         </Box>
+        {selectionSlices.map((slice) => (
+          <Box
+            key={`sel-${slice.row}`}
+            position="absolute"
+            top={slice.row}
+            left={slice.col}
+          >
+            <Text inverse>{slice.text}</Text>
+          </Box>
+        ))}
       </Box>
-      {selectionSlices.map((slice) => (
-        <Box
-          key={`sel-${slice.row}`}
-          position="absolute"
-          top={slice.row}
-          left={slice.col}
-        >
-          <Text inverse>{slice.text}</Text>
-        </Box>
-      ))}
       {rowsBelow > 0 ? (
         <Text color={semantic.statusWarning} wrap="truncate">
           ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier

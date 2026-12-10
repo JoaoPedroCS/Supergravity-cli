@@ -16,6 +16,7 @@ import {
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
 import { iconForPath } from "./file-icons.js";
+import { wrapTextInkCompat } from "./chat-selection.js";
 import { wrapCells } from "./text-layout.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
@@ -74,11 +75,11 @@ function estimateMarkdownRows(
       const codeWidth = Math.max(1, innerWidth - 4);
       rows += 2;
       if (block.lang.length > 0) {
-        rows += wrapCells(block.lang, codeWidth).length;
+        rows += wrapTextInkCompat(block.lang, codeWidth).length;
       }
       for (const line of block.lines) {
         if (line.length > 0) {
-          rows += wrapCells(line, codeWidth).length;
+          rows += wrapTextInkCompat(line, codeWidth).length;
         }
       }
       continue;
@@ -90,7 +91,7 @@ function estimateMarkdownRows(
       }
       const visible = formatInlineLineText(line, linkOpts);
       if (visible.length > 0) {
-        rows += wrapCells(visible, innerWidth).length;
+        rows += wrapTextInkCompat(visible, innerWidth).length;
       }
     }
   }

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DOMElement } from "ink";
+import wrapAnsi from "wrap-ansi";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
-import { extractSgrMousePointerEvents } from "./terminal.js";
-import { truncateCells, wrapCells } from "./text-layout.js";
+import {
+  extractSgrMousePointerEvents,
+  extractSgrMouseWheelEventsWithCoords,
+} from "./terminal.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 
 export interface SelectionPoint {
   row: number;
@@ -30,6 +34,8 @@ export interface UseChatMouseSelectionOptions {
   viewportRef: RefObject<DOMElement | null>;
   getVisibleLines: () => readonly SelectionLine[];
   scrollOffset?: number;
+  /** Live synchronous getter for the current scroll offset (used during same-chunk wheel + pointer events). */
+  getScrollOffset?: () => number;
   onSelectCopy?: (text: string) => void;
   /** Changing this value invalidates the cached drag-press viewport snapshot. */
   cacheKey?: unknown;
@@ -42,6 +48,7 @@ export interface ChatMouseSelectionResult {
 
 const ANSI_SGR_RE = /\u001b\[[0-9;]*m/g;
 const OSC8_LINK_RE = /\u001b\]8;;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const YOGA_DISPLAY_NONE = 1;
 const YOGA_EDGE_LEFT = 0;
 const YOGA_EDGE_TOP = 1;
@@ -49,6 +56,40 @@ const YOGA_EDGE_RIGHT = 2;
 
 function stripSelectionAnsi(text: string): string {
   return text.replace(OSC8_LINK_RE, "").replace(ANSI_SGR_RE, "");
+}
+
+function sliceLineByCells(
+  line: string,
+  startCol: number,
+  endCol: number,
+): { text: string; startCol: number } {
+  if (line.length === 0 || endCol < startCol) {
+    return { text: "", startCol };
+  }
+  let col = 0;
+  let actualStart = -1;
+  let out = "";
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(line)) {
+    const w = cellWidth(segment);
+    if (w === 0) {
+      if (actualStart !== -1 && col <= endCol + 1) {
+        out += segment;
+      }
+      continue;
+    }
+    const segEnd = col + w - 1;
+    if (segEnd >= startCol && col <= endCol) {
+      if (actualStart === -1) {
+        actualStart = col;
+      }
+      out += segment;
+    }
+    col += w;
+    if (col > endCol) {
+      break;
+    }
+  }
+  return { text: out, startCol: actualStart === -1 ? startCol : actualStart };
 }
 
 /**
@@ -123,13 +164,23 @@ export function extractSelectedText(
     let slice: string;
     if (startRow === endRow) {
       const from = Math.max(minCol, range.startCol);
-      slice = range.endCol < from ? "" : plain.slice(from, range.endCol + 1);
+      slice =
+        range.endCol < from
+          ? ""
+          : sliceLineByCells(plain, from, range.endCol).text;
     } else if (row === startRow) {
-      slice = plain.slice(Math.max(minCol, range.startCol));
+      slice = sliceLineByCells(
+        plain,
+        Math.max(minCol, range.startCol),
+        Number.POSITIVE_INFINITY,
+      ).text;
     } else if (row === endRow) {
-      slice = range.endCol < minCol ? "" : plain.slice(minCol, range.endCol + 1);
+      slice =
+        range.endCol < minCol
+          ? ""
+          : sliceLineByCells(plain, minCol, range.endCol).text;
     } else {
-      slice = plain.slice(minCol);
+      slice = sliceLineByCells(plain, minCol, Number.POSITIVE_INFINITY).text;
     }
     out.push(slice.trimEnd());
   }
@@ -165,14 +216,15 @@ export function getSelectionOverlaySlices(
   const slices: SelectionOverlaySlice[] = [];
   for (let row = startRow; row <= endRow; row += 1) {
     const { text: line, minCol } = resolveSelectionLine(lines[row]);
+    const lineWidth = cellWidth(line);
     const startCol = Math.max(minCol, row === startRow ? Math.max(0, range.startCol) : 0);
-    const endCol = row === endRow ? Math.min(line.length - 1, range.endCol) : line.length - 1;
+    const endCol = row === endRow ? Math.min(lineWidth - 1, range.endCol) : lineWidth - 1;
     if (endCol < startCol) {
       continue;
     }
-    const text = line.slice(startCol, endCol + 1);
-    if (text.length > 0) {
-      slices.push({ row, col: startCol, text });
+    const sliced = sliceLineByCells(line, startCol, endCol);
+    if (sliced.text.length > 0) {
+      slices.push({ row, col: sliced.startCol, text: sliced.text });
     }
   }
   return slices;
@@ -201,14 +253,43 @@ function squashPlainText(node: DOMElement): string {
   return stripSelectionAnsi(text.replaceAll("\r\n", "\n"));
 }
 
-function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
+/** Wrap text using the exact same wrap-ansi options as Ink's renderer. */
+export function wrapTextInkCompat(text: string, maxWidth: number): string[] {
+  const rawLines = text.split("\n");
   if (maxWidth <= 0) {
-    return text.split("\n");
+    return rawLines;
+  }
+  let maxLineWidth = 0;
+  for (const line of rawLines) {
+    const w = cellWidth(line);
+    if (w > maxLineWidth) maxLineWidth = w;
+  }
+  if (maxLineWidth <= maxWidth) {
+    return rawLines;
+  }
+  return wrapAnsi(text, maxWidth, { trim: false, hard: true }).split("\n");
+}
+
+function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
+  const rawLines = text.split("\n");
+  if (maxWidth <= 0) {
+    return rawLines;
+  }
+  let maxLineWidth = 0;
+  for (const line of rawLines) {
+    const w = cellWidth(line);
+    if (w > maxLineWidth) maxLineWidth = w;
+  }
+  if (maxLineWidth <= maxWidth) {
+    return rawLines;
   }
   if (textWrap?.startsWith("truncate")) {
-    return text.split("\n").map((line) => truncateCells(line, maxWidth));
+    return rawLines.map((line) => truncateCells(line, maxWidth));
   }
-  return wrapCells(text, maxWidth);
+  if (textWrap === "hard") {
+    return wrapAnsi(text, maxWidth, { trim: false, hard: true, wordWrap: false }).split("\n");
+  }
+  return wrapAnsi(text, maxWidth, { trim: false, hard: true }).split("\n");
 }
 
 function paintNodeToGrid(
@@ -265,11 +346,27 @@ function paintNodeToGrid(
           ? Math.min(rowMinCols[targetRow]!, Math.max(clip.x1, x + padLeft))
           : 0;
       }
-      for (let colIdx = 0; colIdx < line.length; colIdx += 1) {
-        const targetCol = x + padLeft + colIdx;
-        if (targetCol >= clip.x1 && targetCol < clip.x2) {
-          gridRow[targetCol] = line[colIdx]!;
+      let col = x + padLeft;
+      let lastWrittenCol = -1;
+      for (const { segment } of GRAPHEME_SEGMENTER.segment(line)) {
+        const w = cellWidth(segment);
+        if (w === 0) {
+          if (lastWrittenCol >= clip.x1 && lastWrittenCol < clip.x2) {
+            gridRow[lastWrittenCol] = (gridRow[lastWrittenCol] ?? "") + segment;
+          }
+          continue;
         }
+        if (col >= clip.x1 && col < clip.x2) {
+          gridRow[col] = segment;
+          lastWrittenCol = col;
+        }
+        for (let k = 1; k < w; k += 1) {
+          const contCol = col + k;
+          if (contCol >= clip.x1 && contCol < clip.x2) {
+            gridRow[contCol] = "";
+          }
+        }
+        col += w;
       }
     }
     return;
@@ -439,6 +536,7 @@ export function useChatMouseSelection({
   viewportRef,
   getVisibleLines,
   scrollOffset = 0,
+  getScrollOffset,
   onSelectCopy,
   cacheKey,
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
@@ -448,8 +546,8 @@ export function useChatMouseSelection({
   const contentLinesRef = useRef<Map<number, SelectionLine>>(new Map());
   const scrollOffsetRef = useRef(scrollOffset);
   scrollOffsetRef.current = scrollOffset;
-  const latestRef = useRef({ getVisibleLines, onSelectCopy });
-  latestRef.current = { getVisibleLines, onSelectCopy };
+  const latestRef = useRef({ getVisibleLines, onSelectCopy, getScrollOffset });
+  latestRef.current = { getVisibleLines, onSelectCopy, getScrollOffset };
 
   useEffect(() => {
     visibleLinesRef.current = null;
@@ -502,8 +600,9 @@ export function useChatMouseSelection({
         return;
       }
 
+      const wheelEvents = extractSgrMouseWheelEventsWithCoords(chunk);
       const events = extractSgrMousePointerEvents(chunk);
-      if (events.length === 0) {
+      if (events.length === 0 && wheelEvents.length === 0) {
         return;
       }
 
@@ -518,8 +617,36 @@ export function useChatMouseSelection({
         }
       };
 
+      const readOffset = (): number =>
+        latestRef.current.getScrollOffset?.() ?? scrollOffsetRef.current;
+
+      if (wheelEvents.length > 0 && dragRef.current.anchor !== null) {
+        const state = dragRef.current;
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const lastWheel = wheelEvents[wheelEvents.length - 1]!;
+          state.pointerViewport = clamp(
+            lastWheel.x - 1 - rect.left,
+            lastWheel.y - 1 - rect.top,
+          );
+        }
+        if (state.pointerViewport) {
+          const postWheelOffset = readOffset();
+          const nextCurrent: SelectionPoint = {
+            row: postWheelOffset + state.pointerViewport.row,
+            col: state.pointerViewport.col,
+          };
+          state.current = nextCurrent;
+          if (
+            nextCurrent.row !== state.anchor!.row ||
+            nextCurrent.col !== state.anchor!.col
+          ) {
+            state.isDragging = true;
+          }
+        }
+      }
+
       for (const ev of events) {
-        const currentOffset = scrollOffsetRef.current;
+        const currentOffset = readOffset();
         if (ev.kind === "press") {
           if ((ev.button & 3) !== 0 || !rect || rect.width <= 0 || rect.height <= 0) {
             clear();

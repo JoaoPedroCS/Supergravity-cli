@@ -25,6 +25,7 @@ import {
   extractPrintableInput,
   extractSgrMouseClicks,
   extractSgrMousePointerEvents,
+  extractSgrMouseWheelEvents,
   installResizeClear,
   isSgrMouseSequence,
   supportsHyperlinks,
@@ -143,6 +144,15 @@ describe("SGR mouse reporting helpers (#45)", () => {
     expect(isSgrMouseSequence("[<32;10;3M")).toBe(true);
     expect(isSgrMouseSequence("[<0;10;3m")).toBe(true);
     expect(isSgrMouseSequence("[<32;10;3M[<0;10;3m")).toBe(true);
+  });
+
+  it("ignores Shift-modified wheel events in extractSgrMouseWheelEvents", () => {
+    expect(extractSgrMouseWheelEvents("\u001b[<64;10;10M")).toEqual(["up"]);
+    expect(extractSgrMouseWheelEvents("\u001b[<65;10;10M")).toEqual(["down"]);
+    // Shift (bit 2 = 4) + wheel up (64) = 68; Shift + wheel down (65) = 69.
+    expect(extractSgrMouseWheelEvents("\u001b[<68;10;10M")).toEqual([]);
+    expect(extractSgrMouseWheelEvents("\u001b[<69;10;10M")).toEqual([]);
+    expect(extractSgrMouseWheelEvents("\u001b[<68;10;10M\u001b[<64;10;10M")).toEqual(["up"]);
   });
 });
 

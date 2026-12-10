@@ -2693,4 +2693,170 @@ describe("ChatStream viewport virtualization", () => {
       "[system] This is a long system message that wraps cleanly inside a narrow viewport",
     );
   });
+
+  it("aligns selection overlay with Ink-wrapped indented markdown and wide Unicode cells", async () => {
+    // 1. Indented markdown bullet wrapped across two lines
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "indent-1",
+        role: "assistant",
+        text: "  - item one wrapped across two lines cleanly",
+        toolCalls: [],
+      }),
+    ];
+    const onCopy = vi.fn();
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 30, height: 6, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    const baseLines = (instance.lastFrame() ?? "")
+      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
+      .split("\n");
+    const firstBulletLine = baseLines[0] ?? "";
+    const dashCol = firstBulletLine.indexOf("-");
+    expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2) = col 4
+
+    // Drag across the indented bullet on row 0 (1-based x = dashCol+1 .. dashCol+10)
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;${dashCol + 1};1M`);
+      instance.stdin.write(`\u001b[<32;${dashCol + 10};1M`);
+      await tick();
+    });
+    const dragFrame = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    const dragFirstLine = dragFrame.split("\n")[0] ?? "";
+    // Must match the exact underlying text with no shifted/duplicated characters
+    expect(dragFirstLine).toBe(firstBulletLine);
+
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;${dashCol + 10};1m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledWith("- item one");
+
+    // 2. Wide Unicode characters (2-cell CJK) align by terminal cell column, not UTF-16 offset
+    const wideLines = ["a界b界c"];
+    // Cells: a(0), 界(1-2), b(3), 界(4-5), c(6)
+    const wideRange = normalizeSelection({ row: 0, col: 3 }, { row: 0, col: 6 });
+    expect(extractSelectedText(wideLines, wideRange)).toBe("b界c");
+    expect(getSelectionOverlaySlices(wideLines, wideRange)).toEqual([
+      { row: 0, col: 3, text: "b界c" },
+    ]);
+  });
+
+  it("keeps selection highlight strictly above the scroll-below indicator when rowsBelow > 0", async () => {
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "clip-1",
+        role: "assistant",
+        text: Array.from({ length: 16 }, (_, i) => `Line_${String(i + 1).padStart(2, "0")}_content`).join("\n"),
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 60, height: 8, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: vi.fn(),
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // Scroll up so the "↓ N more lines" bar occupies the bottom row (row 7, 1-based y=8)
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;4M");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+
+    // Drag from top row down past the bottom row (y=8)
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;3;1M");
+      instance.stdin.write("\u001b[<32;20;8M");
+      await tick();
+    });
+    const rawLines = (instance.lastFrame() ?? "").split("\n");
+    const lastLineRaw = rawLines[rawLines.length - 1] ?? "";
+    const lastLinePlain = lastLineRaw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(lastLinePlain).toContain("more lines");
+    // The scroll indicator row must NEVER contain inverse video (\x1b[7m)
+    expect(lastLineRaw).not.toContain("\u001b[7m");
+  });
+
+  it("anchors selection to original content rows on same-chunk wheel-up + release", async () => {
+    const onCopy = vi.fn();
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "anchor-1",
+        role: "assistant",
+        text: Array.from({ length: 14 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_TEXT`).join("\n"),
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 50, height: 6, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+            onCopySelection: onCopy,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    // At tail: Row_14_TEXT is near the bottom of the 6-row viewport.
+    const tailPlain = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    const tailRows = tailPlain.split("\n");
+    const row14Idx = tailRows.findIndex((l) => l.includes("Row_14_TEXT"));
+    expect(row14Idx).toBeGreaterThanOrEqual(0);
+    const yPress = row14Idx + 1;
+
+    // Press on Row_14_TEXT, then in a SINGLE chunk wheel-up + release at top of viewport.
+    await act(async () => {
+      instance.stdin.write(`\u001b[<0;13;${yPress}M`);
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write(`\u001b[<64;3;1M\u001b[<0;3;1m`);
+      await tick();
+    });
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    // Must include original anchored Row_14_TEXT and earlier scrolled-in rows
+    expect(copied).toContain("Row_14_TEXT");
+    expect(copied.split("\n").length).toBeGreaterThan(2);
+  });
 });

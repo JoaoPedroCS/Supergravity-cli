@@ -35,27 +35,46 @@ export function extractPrintableInput(input: string): string {
   return input.replace(ESCAPE_SEQUENCES_RE, "").replace(CONTROL_CHARS_RE, "");
 }
 
+export interface SgrMouseWheelEvent {
+  dir: "up" | "down";
+  x: number;
+  y: number;
+}
+
 /**
- * Extract all SGR mouse wheel directions (`"up"` / `"down"`) from a raw stdin chunk.
- * Ignores non-wheel mouse events and regular keyboard bytes.
+ * Extract all SGR mouse wheel events with `1`-based `(x, y)` coordinates from a raw stdin chunk.
+ * Ignores Shift-modified wheel events (used for native terminal selection), non-wheel mouse events,
+ * and regular keyboard bytes.
  */
-export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> {
+export function extractSgrMouseWheelEventsWithCoords(chunk: string): SgrMouseWheelEvent[] {
   if (!chunk.includes("\u001b[<")) {
     return [];
   }
-  const events: Array<"up" | "down"> = [];
+  const events: SgrMouseWheelEvent[] = [];
   for (const match of chunk.matchAll(SGR_MOUSE_GLOBAL_RE)) {
     if (match[4] !== "M") {
       continue;
     }
     const button = Number(match[1]);
+    // Ignore Shift-modified wheel events (bit 2 = 4) so native Shift+drag selection never scrolls.
+    if ((button & 4) !== 0) {
+      continue;
+    }
     if ((button & 67) === 64) {
-      events.push("up");
+      events.push({ dir: "up", x: Number(match[2]), y: Number(match[3]) });
     } else if ((button & 67) === 65) {
-      events.push("down");
+      events.push({ dir: "down", x: Number(match[2]), y: Number(match[3]) });
     }
   }
   return events;
+}
+
+/**
+ * Extract all SGR mouse wheel directions (`"up"` / `"down"`) from a raw stdin chunk.
+ * Ignores Shift-modified wheel events, non-wheel mouse events, and regular keyboard bytes.
+ */
+export function extractSgrMouseWheelEvents(chunk: string): Array<"up" | "down"> {
+  return extractSgrMouseWheelEventsWithCoords(chunk).map((ev) => ev.dir);
 }
 
 export interface MouseClick {
