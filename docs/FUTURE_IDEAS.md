@@ -4,6 +4,11 @@ These ideas are not scheduled. When you pick one up, move it into [ROADMAP.md](.
 
 All entries must be classified by importance from `0` to `100` (higher = more important) and difficulty (`Easy`, `Medium`, `Hard`, `Very Hard`), ordered from highest importance to lowest.
 
+- **[65/100 | Medium] Three-level Focus view setting in `/config`:**
+  - Replace the binary focus toggle with a 3-level focus setting persisted in `config.json` (and configurable via `/config`):
+    1. **Minimal (current focus mode):** Only final answers and progress checklists (`update_steps`), hiding line-by-line tool calls and file lists.
+    2. **Balanced (middle level):** Shows concise, eye-friendly details for edited files and other important actions (needs careful UX/layout design so it stays clean and scannable without raw per-call noise).
+    3. **Detailed (full view):** Shows every thinking step, tool call, and file edit (current verbose/unfocused stream behavior).
 - **[60/100 | Very Hard] Supergravity orchestrator & model/effort balancer:**
   - Build Supergravity's own orchestration layer and load/task balancer so Supergravity handles multi-step/multi-agent orchestration directly, allowing per-task or per-role effort selection and matching/routing different models to different subtasks (via `session/set_model` and `session/set_config_option`).
 - **[55/100 | Hard] Custom live subagent runner + plugin (Claude Code-style bottom dock):**
