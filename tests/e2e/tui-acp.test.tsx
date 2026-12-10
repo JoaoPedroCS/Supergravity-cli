@@ -761,7 +761,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it("supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage", async () => {
     const dir = mkTemp("sgy-e2e-cmds-");
-    const sub = path.join(dir, "sub");
+    const sub = path.join(dir, " sub dir");
     fs.mkdirSync(sub);
     const cfgStore = createLocalConfigStore(path.join(dir, "config.json"));
     const writeClipboardText = vi.fn(async () => {});
@@ -888,11 +888,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         session: true,
       }),
     );
-    await typeAndSubmit(instance, "/add-dir sub");
+    await typeAndSubmit(instance, '/add-dir " sub dir"');
     await vi.waitFor(() =>
       expect(store.getSession(sessionId!)?.additionalDirectories).toEqual([sub]),
     );
-    await typeAndSubmit(instance, "/add-dir sub");
+    await typeAndSubmit(instance, "/add-dir \\ sub\\ dir");
     expect(instance.lastFrame() ?? "").toContain("Already added");
 
     // /usage re-renders when `r` refreshes the quota snapshot after mount
