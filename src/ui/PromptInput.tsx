@@ -43,11 +43,12 @@ import { useTheme } from "./theme.js";
 
 export { normalizeNewlines } from "./prompt-editing.js";
 
-const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;5u|\[27;5;13~)$/;
+const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[(?:13|57414);5(?::[12])?u|\[27;5;13~)$/;
+const CTRL_ENTER_RELEASE_SEQ_RE = /^(?:\u001b)?\[(?:13|57414);5:3u$/;
 const SHIFT_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[13;2(?::[12])?u|\[27;2;13~)$/;
 const SHIFT_ENTER_RELEASE_SEQ_RE = /^(?:\u001b)?\[13;2:3u$/;
 
-/** Match Ctrl+Enter CSI-u (`\u001b[13;5u`) and xterm modifyOtherKeys (`\u001b[27;5;13~`), with or without Ink-stripped ESC. */
+/** Match Ctrl+Enter CSI-u (`\u001b[13;5u`, keypad `57414`) and xterm modifyOtherKeys (`\u001b[27;5;13~`), excluding Kitty key-release (`:3u`). */
 export function isCtrlEnterSequence(input: string): boolean {
   return CTRL_ENTER_SEQ_RE.test(input);
 }
@@ -419,6 +420,14 @@ export const PromptInput = React.memo(function PromptInput({
   useInput(
     (input, key) => {
       const current = stateRef.current;
+      if (
+        key.eventType === "release" ||
+        CTRL_ENTER_RELEASE_SEQ_RE.test(input) ||
+        SHIFT_ENTER_RELEASE_SEQ_RE.test(input)
+      ) {
+        return;
+      }
+
       if (key.escape) {
         if (dropdown.handleEscape(current)) {
           return;
@@ -440,12 +449,12 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if ((key.return && key.ctrl) || isCtrlEnterSequence(input)) {
+      if (
+        (key.return && key.ctrl && !key.shift && !key.meta) ||
+        isCtrlEnterSequence(input) ||
+        (input === "\n" && !key.return && !key.ctrl && !key.shift && !key.meta)
+      ) {
         triggerForceSendRef.current();
-        return;
-      }
-
-      if (key.eventType === "release" || SHIFT_ENTER_RELEASE_SEQ_RE.test(input)) {
         return;
       }
 

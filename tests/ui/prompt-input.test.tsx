@@ -1529,8 +1529,55 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(onForceSend).toHaveBeenCalledWith("xterm force");
 
     expect(isCtrlEnterSequence("\u001b[13;5u")).toBe(true);
+    expect(isCtrlEnterSequence("[13;5u")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[13;5:1u")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[13;5:2u")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[57414;5u")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[57414;5:1u")).toBe(true);
     expect(isCtrlEnterSequence("\u001b[27;5;13~")).toBe(true);
+    expect(isCtrlEnterSequence("\u001b[13;5:3u")).toBe(false);
+    expect(isCtrlEnterSequence("[13;5:3u")).toBe(false);
+    expect(isCtrlEnterSequence("\u001b[57414;5:3u")).toBe(false);
     expect(isCtrlEnterSequence("\r")).toBe(false);
+  });
+
+  it("ignores Kitty Ctrl+Enter key-release (:3u) and supports press/repeat, lock modifiers, keypad Enter, and legacy LF", async () => {
+    const onForceSend = vi.fn();
+    const { type } = await renderInput({
+      isTurnRunning: true,
+      onForceSend,
+    });
+
+    // Press followed by release must only trigger force-send once (not re-trigger with "")
+    await type("kitty press");
+    await type("\u001b[13;5:1u");
+    await type("\u001b[13;5:3u");
+    expect(onForceSend).toHaveBeenCalledTimes(1);
+    expect(onForceSend).toHaveBeenLastCalledWith("kitty press");
+
+    // Keypad Enter + Ctrl and release
+    await type("keypad");
+    await type("\u001b[57414;5:1u");
+    await type("\u001b[57414;5:3u");
+    expect(onForceSend).toHaveBeenCalledTimes(2);
+    expect(onForceSend).toHaveBeenLastCalledWith("keypad");
+
+    // Ctrl+Enter with NumLock active (1 + 4 + 128 = 133)
+    await type("numlock");
+    await type("\u001b[13;133u");
+    expect(onForceSend).toHaveBeenCalledTimes(3);
+    expect(onForceSend).toHaveBeenLastCalledWith("numlock");
+
+    // Legacy terminals sending LF (0x0a) for Ctrl+Enter
+    await type("legacy lf");
+    await type("\n");
+    expect(onForceSend).toHaveBeenCalledTimes(4);
+    expect(onForceSend).toHaveBeenLastCalledWith("legacy lf");
+
+    // Empty input + legacy LF while running dispatches ""
+    await type("\n");
+    expect(onForceSend).toHaveBeenCalledTimes(5);
+    expect(onForceSend).toHaveBeenLastCalledWith("");
   });
 
   it("supports Shift+Enter newline insertion via Kitty CSI-u and xterm modifyOtherKeys", async () => {
