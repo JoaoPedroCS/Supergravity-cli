@@ -98,6 +98,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Files:** each is 0600, written atomically.
   - `config.json`: `quotaEnabled`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
   - `sessions.json`: local renames, colors, extra directories and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
+  - `open-sessions.json`: per-workspace list of open (non-closed) Agents-view sessions (up to 50 per workspace, read-merge-write across concurrent workspaces) so a fresh launch restores them immediately under `Idle` on `←` without calling `session/list` or `session/load` until opened.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
   - `stats.jsonl`: append-only, one record per ACP turn response.
     - Malformed or truncated lines are skipped, and an append after a truncated line starts on a new line.
@@ -115,7 +116,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `Supergravity` uses the consistent default foreground color across models, while `Model` and `Effort` values use the active model theme accent.
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
-  - Dragging across the chat viewport anchors to content rows across scrolling, excludes empty left-margin spaces on right-aligned user bubbles, highlights text, and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
+  - Dragging across the chat viewport matches Ink's exact text wrapping and terminal cell widths (preserving indentation and wide Unicode glyphs), clips the inverse highlight strictly above the `↓ N more lines` indicator, ignores Shift-modified wheel events, anchors to content rows synchronously across wheel scrolling, excludes empty left-margin spaces on right-aligned user bubbles, and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
   - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />` with a braille spinner (`⠋`–`⠏`), falling back to `· Thinking…` when inactive or static.
   - User messages are right-aligned inside a bounded rounded bubble (up to 80% of the viewport width, clamped on narrow terminals) using the model or session accent border color.
   - Sent/completed `HH:MM` local timestamps are shown under live user messages and completed assistant messages (omitted on replayed history without timestamps, in-flight turns, and system notices).
@@ -138,8 +139,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
     | Sonnet | `#F59E0B` |
     | Haiku | `#FDBA74` |
     | unknown | `#4285F4` |
+  - Model accent stays scoped to model identity and subtle chrome (`<ModelArt />`, `Header` `Model`/`Effort` values, assistant `◆` gutter, user bubble border, prompt border/`>` caret, Agents preview chrome, live `<ThinkingIndicator />`, `<EffortBar />`, active picker caret).
+  - Semantic palette (`semantic-colors.ts`, exposed as `theme.semantic`) colors in-session content by role with truecolor, ANSI16, and `NO_COLOR` (`undefined`) modes: inline code, links, file paths, shell commands, tool-call category glyphs, diffs, status badges, and neutral borders; markdown headings and fenced code bodies stay neutral default foreground.
+  - `/color` offers 12 curated truecolor accents (`coral`, `peach`, `amber`, `lime`, `mint`, `teal`, `sky`, `indigo`, `lavender`, `pink`, `rose`, `sand`) with ANSI16 fallbacks and legacy alias support (`cyan → teal`, `green → mint`, `yellow → amber`, `magenta → lavender`, `blue → sky`, `red → coral`, `white → sand`). An explicit `/color` wins on prompt borders, session pills, and checklist accents.
   - It falls back under `NO_COLOR`, `TERM=dumb` and terminals without truecolor.
-  - An explicit `/color` wins on prompt borders and session pills.
 - **Animation:** one shared, auto-stopping `AnimationClock` drives every animation. Animations are static under `NO_COLOR` and without a TTY.
 
 ### Footer
@@ -168,7 +171,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The prompt defaults to the placeholder `"/commands to see available commands"` and takes text, `/` commands, `@` mentions and images.
   - Pressing `?` on an empty input (with no images) opens `/help` without inserting `?`.
   - `Shift+Enter`, `Alt+Enter`, or `\`+Enter adds a line break.
-  - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt.
+  - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt; at the top/bottom visual line boundary, `↑` jumps to the start (`0`) and `↓` jumps to the end (`value.length`), extending selection with `Shift`.
   - Readline & selection shortcuts: `Ctrl+A`/`Ctrl+E` (line start/end), `Ctrl+U`/`Ctrl+K` (kill to line start/end), `Ctrl+W`/`Alt+Backspace`/`Ctrl+Backspace` (delete previous word), `Ctrl+Left`/`Ctrl+Right` and `Alt+B`/`Alt+F` (word jump), `Shift+Arrow` selection (`Ctrl+Shift+Left/Right` by word, replace on typing/Backspace/Delete, `Ctrl+Shift+C` copy, `Esc` clear).
   - Mouse click-to-position cursor and drag-to-select + auto-copy work inside the prompt input bar (disabled with `--no-mouse` or when an overlay is open).
   - Pastes use bracketed paste, with newlines normalized.
@@ -280,14 +283,14 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
   - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
   - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · Session X% · Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
-  - It never calls `session/list`.
+  - It never calls `session/list`. On a fresh launch, previously open workspace sessions from `open-sessions.json` appear immediately as `Idle` rows with saved model/effort/mode hover previews and are lazily loaded with `session/load` (restoring their original model, effort, and mode) only when selected.
   - The list is windowed so the selection and footer stay visible.
 - **New-session defaults:**
   - Saved in `config.json` (`/config`: Default model, Default mode (Enter cycles), Default effort) and applied by every new-session path: startup, `/new`, the Agents draft and Agents `+ New session`. The default mode is `auto`, applied only if agy advertises it; an unadvertised mode is skipped silently. A saved model agy no longer offers shows one warning banner (also at startup).
   - New sessions apply the configured defaults via `session/set_model` and `session/set_config_option`. The first failure shows a warning banner.
 - **Closing sessions:**
-  - The 1st Ctrl+X sends `session/cancel`.
-  - A 2nd press within 2 s sends `session/close` and removes the session. It stays findable via `/resume`.
+  - The 1st Ctrl+X sends `session/cancel` (for live sessions) and arms a 2 s confirmation.
+  - A 2nd press within 2 s sends `session/close` (for live sessions), removes the session from the Agents view and `open-sessions.json`, and never deletes agy disk history (it stays findable via `/resume`). `/clear` also removes the replaced session from `open-sessions.json`.
   - Esc keeps the session.
 - **`/resume [text]`:** `session/list`, filtered to the workspace, with `title · cwd` rows.
   - The workspace is `git rev-parse --show-toplevel`, else the current directory.
