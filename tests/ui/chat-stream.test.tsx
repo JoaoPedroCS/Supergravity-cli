@@ -2497,6 +2497,44 @@ describe("chat-selection and mouse drag selection", () => {
     expect(copied).toContain("Details");
     expect(copied).not.toContain("https://example.com");
   });
+
+  it("preserves blank lines in unmounted fenced code blocks", async () => {
+    const entry = assistantEntry({ text: "```ts\nconst first = 1;\n\nconst second = 2;\n```" });
+    const width = 60;
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      9,
+    );
+
+    const copied = extractSelectedText([...rows.values()], {
+      startRow: 0,
+      startCol: 0,
+      endRow: rows.size - 1,
+      endCol: width - 1,
+    });
+    expect(copied).toMatch(/const first = 1;\n\n +const second = 2;/);
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </Box>,
+      );
+    });
+    expect(rows.size).toBe((instance.lastFrame() ?? "").trimEnd().split("\n").length + 1);
+  });
 });
 
 describe("message HH:MM timestamps", () => {

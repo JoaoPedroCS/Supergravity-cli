@@ -82,9 +82,7 @@ function estimateMarkdownRows(
         rows += wrapTextInkCompat(block.lang, codeWidth).length;
       }
       for (const line of block.lines) {
-        if (line.length > 0) {
-          rows += wrapTextInkCompat(line, codeWidth).length;
-        }
+        rows += wrapTextInkCompat(line, codeWidth).length;
       }
       continue;
     }
@@ -628,9 +626,7 @@ function extractMarkdownPlainLines(
         lines.push(...wrapTextInkCompat(block.lang, codeWidth).map((line) => `  ${line}`));
       }
       for (const line of block.lines) {
-        if (line.length > 0) {
-          lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
-        }
+        lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
       }
       continue;
     }
