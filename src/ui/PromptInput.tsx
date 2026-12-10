@@ -27,21 +27,28 @@ import {
 import {
   EMPTY_STATE,
   attachImage,
-  chipId,
   collectAttachments,
   draftToState,
   expandChips,
+  expandSelectionForCopy,
   getSelectionRange,
   handleEditingKey,
   insertAt,
+  insertPasted,
   isCtrlShiftC,
+  makeChipCharWidth,
   moveCursor,
   normalizeNewlines,
   sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
-import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
+import {
+  computePromptViewport,
+  maxPromptTextRows,
+  moveCursorVerticallyVisual,
+  sliceVisualRowSegments,
+} from "./prompt-wrap.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -75,6 +82,8 @@ export interface PromptInputHandle {
   restore(draft: { text: string; images?: PromptImage[] }): boolean;
   /** Copy the selected text to the clipboard; returns false when nothing is selected. */
   copySelection(): boolean;
+  /** Whether the input currently holds any unsent draft text or attachments. */
+  hasDraft(): boolean;
 }
 
 export interface PendingDraft {
@@ -152,7 +161,7 @@ const EMPTY_HISTORY: readonly string[] = [];
 
 interface HistoryNavState {
   index: number | null;
-  savedDraft: SavedHistoryDraft | null;
+  savedDraft: (SavedHistoryDraft & { pastes: InputState["pastes"] }) | null;
 }
 
 /**
@@ -208,7 +217,10 @@ export const PromptInput = React.memo(function PromptInput({
     : (explicitSessionColor ?? (hasDraft ? (dimAccent ?? accent) : semantic.borderSubtle));
   const stateRef = useRef<InputState>(state);
   const desiredColRef = useRef<number | null>(null);
+  const scrollTopRef = useRef(0);
+  const viewportOffsetRef = useRef({ startRow: 0, topIndicatorRows: 0 });
   const historyNavRef = useRef<HistoryNavState>({ index: null, savedDraft: null });
+  const historySearchPastesRef = useRef<InputState["pastes"]>([]);
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
@@ -266,6 +278,7 @@ export const PromptInput = React.memo(function PromptInput({
         value: draft.value,
         cursor: draft.cursor,
         images: draft.images,
+        pastes: historySearchPastesRef.current,
       });
     },
   });
@@ -315,6 +328,10 @@ export const PromptInput = React.memo(function PromptInput({
         return true;
       },
       copySelection: () => copySelectedTextRef.current(),
+      hasDraft: () => {
+        const current = stateRef.current;
+        return current.value.trim().length > 0 || current.images.length > 0 || current.pastes.length > 0;
+      },
     }),
     [],
   );
@@ -368,7 +385,7 @@ export const PromptInput = React.memo(function PromptInput({
       return;
     }
     if (!isCandidateImagePath(text)) {
-      commitState(insertAt(stateRef.current, text));
+      commitState(insertPasted(stateRef.current, text));
       return;
     }
     const gen = clipboardGenRef.current;
@@ -380,7 +397,7 @@ export const PromptInput = React.memo(function PromptInput({
         if (image) {
           commitState(attachImage(stateRef.current, image));
         } else {
-          commitState(insertAt(stateRef.current, text));
+          commitState(insertPasted(stateRef.current, text));
         }
       },
       (error: unknown) => {
@@ -388,7 +405,7 @@ export const PromptInput = React.memo(function PromptInput({
           return;
         }
         onAttachError?.(error instanceof Error ? error.message : String(error));
-        commitState(insertAt(stateRef.current, text));
+        commitState(insertPasted(stateRef.current, text));
       },
     );
   };
@@ -426,10 +443,7 @@ export const PromptInput = React.memo(function PromptInput({
       return false;
     }
     const current = stateRef.current;
-    const selected =
-      current.images.length > 0
-        ? expandChips(current.value.slice(sel.start, sel.end))
-        : current.value.slice(sel.start, sel.end);
+    const selected = expandSelectionForCopy(current.value.slice(sel.start, sel.end), current);
     if (onCopySelection) {
       onCopySelection(selected);
       return true;
@@ -486,6 +500,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if (key.ctrl && !key.shift && !key.meta && input === "r") {
+        historySearchPastesRef.current = current.pastes;
         historySearch.open({
           value: current.value,
           cursor: current.cursor,
@@ -601,6 +616,7 @@ export const PromptInput = React.memo(function PromptInput({
         }
         // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text flex item.
         const innerWidth = Math.max(1, terminalColumns - 6);
+        const charWidth = makeChipCharWidth(current);
         const moved = moveCursorVerticallyVisual(
           current.value,
           current.cursor,
@@ -609,12 +625,7 @@ export const PromptInput = React.memo(function PromptInput({
           {
             desiredCol: desiredColRef.current ?? undefined,
             firstLinePrefixCols: 0,
-            ...(current.images.length > 0
-              ? {
-                  charWidth: (ch: string) =>
-                    chipId(ch) !== null ? expandChips(ch).length : 1,
-                }
-              : {}),
+            ...(charWidth ? { charWidth } : {}),
           },
         );
         if (moved !== null) {
@@ -638,6 +649,7 @@ export const PromptInput = React.memo(function PromptInput({
                 value: current.value,
                 cursor: current.cursor,
                 images: current.images,
+                pastes: current.pastes,
               },
             };
             commitState(
@@ -679,6 +691,7 @@ export const PromptInput = React.memo(function PromptInput({
                       value: draft.value,
                       cursor: draft.cursor,
                       images: draft.images,
+                      pastes: draft.pastes,
                     }
                   : EMPTY_STATE,
                 false,
@@ -768,23 +781,35 @@ export const PromptInput = React.memo(function PromptInput({
   );
 
   const selection = getSelectionRange(state);
-  const hasImages = state.images.length > 0;
-  const beforeCursor = hasImages
-    ? expandChips(state.value.slice(0, state.cursor))
-    : state.value.slice(0, state.cursor);
+  const hasChips = state.images.length > 0 || state.pastes.length > 0;
+  const renderSlice = (slice: string): string =>
+    hasChips ? expandChips(slice, state.pastes) : slice;
+  const innerWidth = Math.max(1, terminalColumns - 6);
+  const viewport = computePromptViewport(
+    state.value,
+    state.cursor,
+    innerWidth,
+    maxPromptTextRows(terminalRows),
+    scrollTopRef.current,
+    makeChipCharWidth(state),
+  );
+  scrollTopRef.current = viewport.startRow;
+  viewportOffsetRef.current = {
+    startRow: viewport.startRow,
+    topIndicatorRows: viewport.hiddenAbove > 0 ? 1 : 0,
+  };
+  const isWindowed = viewport.hiddenAbove > 0 || viewport.hiddenBelow > 0;
+
+  const beforeCursor = renderSlice(state.value.slice(0, state.cursor));
   const charAtCursor = state.value[state.cursor];
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
   const cursorChar =
-    charAtCursor === undefined || charAtCursor === "\n"
-      ? " "
-      : hasImages
-        ? expandChips(charAtCursor)
-        : charAtCursor;
+    charAtCursor === undefined || charAtCursor === "\n" ? " " : renderSlice(charAtCursor);
   const afterCursorValue =
     charAtCursor === "\n"
       ? state.value.slice(state.cursor)
       : state.value.slice(state.cursor + 1);
-  const afterCursor = hasImages ? expandChips(afterCursorValue) : afterCursorValue;
+  const afterCursor = renderSlice(afterCursorValue);
 
   const labelText = borderLabel?.text ?? "";
   const showBorderLabel =
@@ -799,6 +824,7 @@ export const PromptInput = React.memo(function PromptInput({
     boxRef: promptBoxRef,
     hasTopBorder: !showBorderLabel,
     stateRef,
+    viewportOffsetRef,
     commitState,
     onCopySelection: () => copySelectedTextRef.current(),
   });
@@ -862,29 +888,60 @@ export const PromptInput = React.memo(function PromptInput({
             {"> "}
           </Text>
         </Box>
-        <Text>
-          {selection ? (
-            <>
-              {hasImages
-                ? expandChips(state.value.slice(0, selection.start))
-                : state.value.slice(0, selection.start)}
-              <Text inverse={!disabled}>
-                {hasImages
-                  ? expandChips(state.value.slice(selection.start, selection.end))
-                  : state.value.slice(selection.start, selection.end)}
-              </Text>
-              {hasImages
-                ? expandChips(state.value.slice(selection.end))
-                : state.value.slice(selection.end)}
-            </>
-          ) : (
-            <>
-              {beforeCursor}
-              <Text inverse={!disabled}>{cursorChar}</Text>
-              {afterCursor}
-            </>
-          )}
-        </Text>
+        {isWindowed ? (
+          <Box flexDirection="column" flexGrow={1}>
+            {viewport.hiddenAbove > 0 ? (
+              <Text dimColor>{`▲ ${viewport.hiddenAbove} more`}</Text>
+            ) : null}
+            {viewport.rows.slice(viewport.startRow, viewport.endRow).map((row, offset) => {
+              const rowIdx = viewport.startRow + offset;
+              const seg = sliceVisualRowSegments(
+                state.value,
+                row,
+                rowIdx,
+                viewport.cursorRow,
+                state.cursor,
+                selection,
+              );
+              const before = renderSlice(seg.before);
+              const after = renderSlice(seg.after);
+              return (
+                <Text key={rowIdx}>
+                  {seg.highlighted !== null ? (
+                    <>
+                      {before}
+                      <Text inverse={!disabled}>{renderSlice(seg.highlighted)}</Text>
+                      {after}
+                    </>
+                  ) : (
+                    before || " "
+                  )}
+                </Text>
+              );
+            })}
+            {viewport.hiddenBelow > 0 ? (
+              <Text dimColor>{`▼ ${viewport.hiddenBelow} more`}</Text>
+            ) : null}
+          </Box>
+        ) : (
+          <Text>
+            {selection ? (
+              <>
+                {renderSlice(state.value.slice(0, selection.start))}
+                <Text inverse={!disabled}>
+                  {renderSlice(state.value.slice(selection.start, selection.end))}
+                </Text>
+                {renderSlice(state.value.slice(selection.end))}
+              </>
+            ) : (
+              <>
+                {beforeCursor}
+                <Text inverse={!disabled}>{cursorChar}</Text>
+                {afterCursor}
+              </>
+            )}
+          </Text>
+        )}
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor>{placeholder}</Text>
         ) : null}

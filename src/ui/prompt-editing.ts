@@ -5,6 +5,12 @@ interface ImageAttachment {
   image: PromptImage;
 }
 
+export interface PasteAttachment {
+  id: number;
+  text: string;
+  lineCount: number;
+}
+
 export interface InputState {
   value: string;
   cursor: number;
@@ -16,12 +22,16 @@ export interface InputState {
   suggestionNavigated: boolean;
   /** Images whose `[Image #N]` chips live in `value`. */
   images: readonly ImageAttachment[];
+  /** Long pastes whose `[Pasted N lines]` chips live in `value`. */
+  pastes: readonly PasteAttachment[];
 }
 
 export interface SelectionRange {
   start: number;
   end: number;
 }
+
+export const PASTE_FOLD_MIN_LINES = 10;
 
 export const EMPTY_STATE: InputState = {
   value: "",
@@ -32,6 +42,7 @@ export const EMPTY_STATE: InputState = {
   dropdownDismissed: false,
   suggestionNavigated: false,
   images: [],
+  pastes: [],
 };
 
 /** Normalize pasted or raw multi-char input so line breaks are always `\n`. */
@@ -40,11 +51,15 @@ export function normalizeNewlines(text: string): string {
 }
 
 /*
- * An image chip is stored in `value` as ONE private-use character (U+E000 + id), so the
- * cursor, Backspace and edits treat it as a unit and typed "[Image #1]" text can never be
- * mistaken for it. It is only expanded to `[Image #N]` for display and the transcript.
+ * Image chips (`U+E001..U+EFFF`) and folded paste chips (`U+F001..U+F8FF`) are stored in
+ * `value` as ONE private-use character each, so cursor motion, Backspace and edits treat
+ * them as atomic units and typed `[Image #1]` / `[Pasted 10 lines]` text can never be
+ * mistaken for them.
  */
 const CHIP_BASE = 0xe000;
+const CHIP_MAX = 0xefff;
+const PASTE_CHIP_BASE = 0xf000;
+const PASTE_CHIP_MAX = 0xf8ff;
 const PRIVATE_USE_REGEX = /[\ue000-\uf8ff]/g;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 
@@ -52,12 +67,24 @@ function chipChar(id: number): string {
   return String.fromCharCode(CHIP_BASE + id);
 }
 
+function pasteChipChar(id: number): string {
+  return String.fromCharCode(PASTE_CHIP_BASE + id);
+}
+
 export function chipId(char: string | undefined): number | null {
   if (char === undefined || char.length !== 1) {
     return null;
   }
   const code = char.charCodeAt(0);
-  return code > CHIP_BASE && code <= 0xf8ff ? code - CHIP_BASE : null;
+  return code > CHIP_BASE && code <= CHIP_MAX ? code - CHIP_BASE : null;
+}
+
+export function pasteChipId(char: string | undefined): number | null {
+  if (char === undefined || char.length !== 1) {
+    return null;
+  }
+  const code = char.charCodeAt(0);
+  return code > PASTE_CHIP_BASE && code <= PASTE_CHIP_MAX ? code - PASTE_CHIP_BASE : null;
 }
 
 /** Drop private-use characters from typed or pasted text so they can't pose as chips. */
@@ -65,9 +92,57 @@ export function sanitizeInput(text: string): string {
   return text.replace(PRIVATE_USE_REGEX, "");
 }
 
-/** Expand chip characters to the `[Image #N]` text the user sees. */
-export function expandChips(text: string): string {
-  return text.replace(PRIVATE_USE_REGEX, (char) => `[Image #${chipId(char) ?? "?"}]`);
+/** Expand chip characters to the `[Image #N]` / `[Pasted N lines]` labels the user sees. */
+export function expandChips(text: string, pastes: readonly PasteAttachment[] = []): string {
+  return text.replace(PRIVATE_USE_REGEX, (char) => {
+    const pId = pasteChipId(char);
+    if (pId !== null) {
+      const paste = pastes.find((item) => item.id === pId);
+      return `[Pasted ${paste?.lineCount ?? "?"} lines]`;
+    }
+    return `[Image #${chipId(char) ?? "?"}]`;
+  });
+}
+
+/** Expand a selected slice for clipboard copy: paste chips become verbatim text, image chips stay labeled. */
+export function expandSelectionForCopy(
+  slice: string,
+  state: Pick<InputState, "images" | "pastes">,
+): string {
+  if (state.images.length === 0 && state.pastes.length === 0) {
+    return slice;
+  }
+  const pasteById = new Map(state.pastes.map((item) => [item.id, item.text]));
+  return slice.replace(PRIVATE_USE_REGEX, (char) => {
+    const pId = pasteChipId(char);
+    if (pId !== null) {
+      return pasteById.get(pId) ?? "";
+    }
+    return `[Image #${chipId(char) ?? "?"}]`;
+  });
+}
+
+/** Return a `charWidth` callback when chips are present, or `undefined` on the fast path. */
+export function makeChipCharWidth(
+  state: Pick<InputState, "images" | "pastes">,
+): ((ch: string) => number) | undefined {
+  if (state.images.length === 0 && state.pastes.length === 0) {
+    return undefined;
+  }
+  return (ch: string) =>
+    chipId(ch) !== null || pasteChipId(ch) !== null ? expandChips(ch, state.pastes).length : 1;
+}
+
+/** Count logical lines in a normalized paste (ignoring a single trailing newline). */
+export function countPasteLines(text: string): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+  if (body.length === 0) {
+    return text.length;
+  }
+  return body.split("\n").length;
 }
 
 function clampCursor(value: string, cursor: number): number {
@@ -87,32 +162,46 @@ export function getSelectionRange(
   };
 }
 
-/** Replace `[start, end)` in `value`, dropping any image chips removed in that slice. */
+/** Replace `[start, end)` in `value`, dropping any image or paste chips removed in that slice. */
 function replaceRange(
   state: InputState,
   start: number,
   end: number,
   replacement = "",
   extraImages: readonly ImageAttachment[] = [],
+  extraPastes: readonly PasteAttachment[] = [],
 ): InputState {
   const from = clampCursor(state.value, Math.min(start, end));
   const to = clampCursor(state.value, Math.max(start, end));
   const removedSlice = state.value.slice(from, to);
   let nextImages = state.images;
-  if (removedSlice.length > 0 && state.images.length > 0) {
-    const removedIds = new Set<number>();
+  let nextPastes = state.pastes;
+  if (removedSlice.length > 0 && (state.images.length > 0 || state.pastes.length > 0)) {
+    const removedImageIds = new Set<number>();
+    const removedPasteIds = new Set<number>();
     for (const ch of removedSlice) {
-      const id = chipId(ch);
-      if (id !== null) {
-        removedIds.add(id);
+      const iId = chipId(ch);
+      if (iId !== null) {
+        removedImageIds.add(iId);
+        continue;
+      }
+      const pId = pasteChipId(ch);
+      if (pId !== null) {
+        removedPasteIds.add(pId);
       }
     }
-    if (removedIds.size > 0) {
-      nextImages = state.images.filter((item) => !removedIds.has(item.id));
+    if (removedImageIds.size > 0) {
+      nextImages = state.images.filter((item) => !removedImageIds.has(item.id));
+    }
+    if (removedPasteIds.size > 0) {
+      nextPastes = state.pastes.filter((item) => !removedPasteIds.has(item.id));
     }
   }
   if (extraImages.length > 0) {
     nextImages = [...nextImages, ...extraImages];
+  }
+  if (extraPastes.length > 0) {
+    nextPastes = [...nextPastes, ...extraPastes];
   }
   return {
     ...state,
@@ -122,6 +211,7 @@ function replaceRange(
     suggestionIndex: 0,
     windowStart: 0,
     images: nextImages,
+    pastes: nextPastes,
   };
 }
 
@@ -132,6 +222,28 @@ export function insertAt(state: InputState, text: string): InputState {
     return replaceRange(state, sel.start, sel.end, text);
   }
   return replaceRange(state, state.cursor, state.cursor, text);
+}
+
+/**
+ * Insert pasted text at the cursor, folding pastes with `>= PASTE_FOLD_MIN_LINES` lines
+ * into an atomic `[Pasted N lines]` chip while keeping the exact verbatim text in `pastes`.
+ */
+export function insertPasted(state: InputState, text: string): InputState {
+  const lineCount = countPasteLines(text);
+  if (lineCount < PASTE_FOLD_MIN_LINES) {
+    return insertAt(state, text);
+  }
+  const sel = getSelectionRange(state);
+  const baseState = sel ? replaceRange(state, sel.start, sel.end) : state;
+  const id = baseState.pastes.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  return replaceRange(
+    baseState,
+    baseState.cursor,
+    baseState.cursor,
+    pasteChipChar(id),
+    [],
+    [{ id, text, lineCount }],
+  );
 }
 
 /** Insert an `[Image #N] ` chip at the cursor (replacing any active selection). */
@@ -149,7 +261,7 @@ export function attachImage(state: InputState, image: PromptImage): InputState {
 /** Rebuild an input state from displayed text, turning `[Image #N]` placeholders back into chips. */
 export function draftToState(text: string, images: readonly PromptImage[]): InputState {
   const attached: ImageAttachment[] = [];
-  let value = sanitizeInput(text).replace(/\[Image #\d+\]/g, (match) => {
+  let value = sanitizeInput(normalizeNewlines(text)).replace(/\[Image #\d+\]/g, (match) => {
     const image = images[attached.length];
     if (!image) {
       return match;
@@ -163,10 +275,16 @@ export function draftToState(text: string, images: readonly PromptImage[]): Inpu
     attached.push({ id, image });
     value += `${chipChar(id)} `;
   }
+  if (attached.length === 0 && countPasteLines(value) >= PASTE_FOLD_MIN_LINES) {
+    return insertPasted(EMPTY_STATE, value);
+  }
   return { ...EMPTY_STATE, value, cursor: value.length, images: attached };
 }
 
-/** Split the input into the text sent to agy (chips removed) and the attached images. */
+/**
+ * Split the input into the verbatim text sent to agy (paste chips expanded, image chips
+ * stripped) and the attached images.
+ */
 export function collectAttachments(state: InputState): {
   text: string;
   images: PromptImage[];
@@ -174,22 +292,27 @@ export function collectAttachments(state: InputState): {
   /** True when a chip leads the input and text follows, so the image should lead the prompt. */
   imagesFirst: boolean;
 } {
-  const byId = new Map(state.images.map((item) => [item.id, item.image]));
+  const imageById = new Map(state.images.map((item) => [item.id, item.image]));
+  const pasteById = new Map(state.pastes.map((item) => [item.id, item.text]));
   const images: PromptImage[] = [];
-  const stripped = state.value.replace(/[\ue000-\uf8ff] ?/g, (match) => {
-    const image = byId.get(chipId(match[0]) ?? -1);
+  const expanded = state.value.replace(/[\ue000-\uefff] ?|[\uf000-\uf8ff]/g, (match) => {
+    const pId = pasteChipId(match[0]);
+    if (pId !== null) {
+      return pasteById.get(pId) ?? "";
+    }
+    const image = imageById.get(chipId(match[0]) ?? -1);
     if (image) {
       images.push(image);
     }
     return "";
   });
-  const text = images.length > 0 ? stripped.trim() : stripped;
+  const text = images.length > 0 ? expanded.trim() : expanded;
   const first = state.value.trimStart()[0];
-  const leadingChip = first !== undefined && byId.has(chipId(first) ?? -1);
+  const leadingChip = first !== undefined && imageById.has(chipId(first) ?? -1);
   return {
     text,
     images,
-    displayText: expandChips(state.value),
+    displayText: expandChips(state.value, state.pastes),
     imagesFirst: leadingChip && text.length > 0,
   };
 }
@@ -233,7 +356,7 @@ function isWordChar(ch: string): boolean {
 }
 
 function isChip(ch: string): boolean {
-  return chipId(ch) !== null;
+  return chipId(ch) !== null || pasteChipId(ch) !== null;
 }
 
 /** Return the previous word-start boundary before `cursor` (treating image chips as single units). */
