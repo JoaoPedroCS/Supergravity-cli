@@ -2211,3 +2211,73 @@ describe("PromptInput mouse selection", () => {
     expect(onCopySelection).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("PromptInput ArrowUp/ArrowDown boundary jump", () => {
+  it("moves to end on ArrowDown at last line and start on ArrowUp at first line (single-line, multi-line, soft-wrapped)", async () => {
+    // Single-line: "hello" with cursor at 2 -> ArrowDown jumps to 5, ArrowUp jumps to 0
+    const single = await renderInput({ columns: 40 });
+    await single.type("hello");
+    await single.type("\u001b[D\u001b[D\u001b[D"); // cursor at 2 ("he|llo")
+    await single.type("\u001b[B"); // ArrowDown -> end (5)
+    await single.type("!");
+    await single.type("\u001b[A"); // ArrowUp -> start (0)
+    await single.type(">");
+    await single.type("\r");
+    expect(single.props.onSubmit).toHaveBeenCalledWith(">hello!");
+
+    // Multi-line: "ab\ncd"
+    const multi = await renderInput({ columns: 40 });
+    await multi.type("ab");
+    await multi.type("\u001b[13;2u"); // Shift+Enter newline
+    await multi.type("cd");
+    await multi.type("\u001b[D"); // cursor at "ab\nc|d"
+    await multi.type("\u001b[B"); // ArrowDown on last line -> end ("ab\ncd|")
+    await multi.type("!");
+    await multi.type("\u001b[A"); // ArrowUp -> first line ("ab|")
+    await multi.type("\u001b[D"); // cursor at "a|b"
+    await multi.type("\u001b[A"); // ArrowUp on first line -> start ("|ab")
+    await multi.type("^");
+    await multi.type("\r");
+    expect(multi.props.onSubmit).toHaveBeenCalledWith("^ab\ncd!");
+
+    // Soft-wrapped prompt: columns=12 => innerWidth=6, "abcdefghij" wraps to "abcdef" / "ghij"
+    const wrapped = await renderInput({ columns: 12 });
+    await wrapped.type("abcdefghij");
+    await wrapped.type("\u001b[D\u001b[D"); // cursor at "abcdef|gh|ij" (index 8, on second visual line)
+    await wrapped.type("\u001b[B"); // ArrowDown on last visual line -> end (10)
+    await wrapped.type("Z");
+    await wrapped.type("\u001b[A"); // ArrowUp -> first visual line (index 5)
+    await wrapped.type("\u001b[A"); // ArrowUp on first visual line -> start (0)
+    await wrapped.type("A");
+    await wrapped.type("\r");
+    expect(wrapped.props.onSubmit).toHaveBeenCalledWith("AabcdefghijZ");
+  });
+
+  it("extends selection to end on Shift+ArrowDown at last line and to start on Shift+ArrowUp at first line", async () => {
+    const down = await renderInput({ columns: 40 });
+    await down.type("hello");
+    await down.type("\u001b[D\u001b[D\u001b[D"); // cursor at 2 ("he|llo")
+    await down.type("\u001b[1;2B"); // Shift+ArrowDown -> selects "llo"
+    await down.type("\u007f"); // Backspace deletes selection
+    await down.type("\r");
+    expect(down.props.onSubmit).toHaveBeenCalledWith("he");
+
+    const up = await renderInput({ columns: 40 });
+    await up.type("hello");
+    await up.type("\u001b[D\u001b[D"); // cursor at 3 ("hel|lo")
+    await up.type("\u001b[1;2A"); // Shift+ArrowUp -> selects "hel"
+    await up.type("\u007f"); // Backspace deletes selection
+    await up.type("\r");
+    expect(up.props.onSubmit).toHaveBeenCalledWith("lo");
+  });
+
+  it("still recalls queued item on ArrowUp when prompt is empty", async () => {
+    const onRecallQueued = vi.fn(() => true);
+    const { type } = await renderInput({
+      columns: 40,
+      onRecallQueued,
+    });
+    await type("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+  });
+});

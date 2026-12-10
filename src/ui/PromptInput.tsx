@@ -554,8 +554,13 @@ export const PromptInput = React.memo(function PromptInput({
         if (moved !== null) {
           desiredColRef.current = moved.desiredCol;
           commitState(moveCursor(current, moved.cursor, key.shift), true);
-        } else if (!key.shift && getSelectionRange(current) !== null) {
-          commitState({ ...current, selectionAnchor: null });
+        } else {
+          const boundary = direction === 1 ? current.value.length : 0;
+          if (current.cursor !== boundary) {
+            commitState(moveCursor(current, boundary, key.shift));
+          } else if (!key.shift && getSelectionRange(current) !== null) {
+            commitState({ ...current, selectionAnchor: null });
+          }
         }
         return;
       }
