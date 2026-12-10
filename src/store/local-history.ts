@@ -13,11 +13,33 @@ export interface PromptHistoryEntry {
 export interface LocalHistoryStore {
   /** Workspace-filtered (or all) entries, oldest → newest. */
   list(cwd?: string): readonly PromptHistoryEntry[];
-  /** Append trimmed non-empty prompt; deduplicates consecutive duplicates; caps at 500 entries. */
+  /** Append trimmed non-empty prompt; deduplicates consecutive duplicates; caps at 500 entries per workspace. */
   record(text: string, cwd: string): void;
 }
 
 export const MAX_HISTORY_ENTRIES = 500;
+export const MAX_TOTAL_HISTORY_ENTRIES = 5_000;
+
+function capPromptHistory(
+  entries: readonly PromptHistoryEntry[],
+): PromptHistoryEntry[] {
+  const countsByCwd = new Map<string, number>();
+  const keptReversed: PromptHistoryEntry[] = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    const count = countsByCwd.get(entry.cwd) ?? 0;
+    if (count >= MAX_HISTORY_ENTRIES) {
+      continue;
+    }
+    countsByCwd.set(entry.cwd, count + 1);
+    keptReversed.push(entry);
+    if (keptReversed.length >= MAX_TOTAL_HISTORY_ENTRIES) {
+      break;
+    }
+  }
+  keptReversed.reverse();
+  return keptReversed;
+}
 
 export function resolveHistoryPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -67,20 +89,14 @@ export function loadPromptHistory(
       entries.push(entry);
     }
   }
-  return entries.length > MAX_HISTORY_ENTRIES
-    ? entries.slice(-MAX_HISTORY_ENTRIES)
-    : entries;
+  return capPromptHistory(entries);
 }
 
 export function savePromptHistory(
   entries: readonly PromptHistoryEntry[],
   filePath: string = resolveHistoryPath(),
 ): void {
-  const capped =
-    entries.length > MAX_HISTORY_ENTRIES
-      ? entries.slice(-MAX_HISTORY_ENTRIES)
-      : entries;
-  writeJsonAtomic(filePath, capped);
+  writeJsonAtomic(filePath, capPromptHistory(entries));
 }
 
 /**
@@ -131,11 +147,7 @@ export function createLocalHistoryStore(
         entries = latest;
         return;
       }
-      const next = [...latest, { text: trimmed, ts: now(), cwd }];
-      const capped =
-        next.length > MAX_HISTORY_ENTRIES
-          ? next.slice(-MAX_HISTORY_ENTRIES)
-          : next;
+      const capped = capPromptHistory([...latest, { text: trimmed, ts: now(), cwd }]);
       savePromptHistory(capped, filePath);
       entries = capped;
     },
