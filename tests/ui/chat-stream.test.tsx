@@ -2859,4 +2859,47 @@ describe("ChatStream viewport virtualization", () => {
     expect(copied).toContain("Row_14_TEXT");
     expect(copied.split("\n").length).toBeGreaterThan(2);
   });
+
+  it("renders the scroll indicator on its own full-width row without transcript bleed-through", async () => {
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "scroll-bar-bleed",
+        role: "assistant",
+        text: Array.from(
+          { length: 18 },
+          (_, i) => `Line ${String(i + 1).padStart(2, "0")}: ${"BLEED_MARKER_".repeat(6)}`,
+        ).join("\n"),
+        toolCalls: [],
+      }),
+    ];
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width: 90, height: 8, flexDirection: "column" },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+            mouseScrollActive: true,
+          }),
+        ),
+      );
+      await tick();
+    });
+
+    await act(async () => {
+      instance.stdin.write("\u001b[<64;10;4M");
+      await tick();
+    });
+
+    const plainLines = (instance.lastFrame() ?? "")
+      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
+      .split("\n");
+    const indicatorLine = plainLines.find((line) => line.includes("more lines"));
+    expect(indicatorLine).toBeDefined();
+    expect(indicatorLine).not.toContain("BLEED_MARKER");
+  });
 });

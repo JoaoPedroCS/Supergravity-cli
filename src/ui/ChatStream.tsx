@@ -311,9 +311,22 @@ export const ChatStream = memo(function ChatStream({
         ))}
       </Box>
       {rowsBelow > 0 ? (
-        <Text color={semantic.statusWarning} wrap="truncate">
-          ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
-        </Text>
+        <Box
+          position="absolute"
+          bottom={0}
+          left={0}
+          width="100%"
+          height={1}
+          backgroundColor="black"
+        >
+          <Text
+            color={semantic.statusWarning}
+            backgroundColor="black"
+            wrap="truncate"
+          >
+            ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
+          </Text>
+        </Box>
       ) : null}
     </Box>
   );
