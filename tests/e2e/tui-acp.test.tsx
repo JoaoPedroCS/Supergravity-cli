@@ -759,6 +759,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
   }, 15_000);
 
+  it.skipIf(process.platform === "win32")("adds a folder dropped with escaped shell characters", async () => {
+    const workspace = mkTemp("sgy-add-dir-");
+    const folder = path.join(workspace, "my dir (1) & notes");
+    fs.mkdirSync(folder);
+    const { server, sessionId, instance } = await mountRealApp({}, { workspaceRoot: workspace });
+
+    await typeAndSubmit(instance, String.raw`/add-dir my\ dir\ \(1\)\ \&\ notes`);
+
+    await vi.waitFor(() => {
+      expect(server.requests).toContainEqual(expect.objectContaining({
+        method: "session/resume",
+        params: expect.objectContaining({ sessionId, additionalDirectories: [folder] }),
+      }));
+    });
+  });
+
   it("supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage", async () => {
     const dir = mkTemp("sgy-e2e-cmds-");
     const sub = path.join(dir, " sub dir");
