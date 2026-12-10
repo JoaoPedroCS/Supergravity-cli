@@ -278,10 +278,15 @@ export class AcpClient {
     return restartFlow;
   }
 
-  async createSession(cwd: string): Promise<string> {
+  async createSession(cwd: string, options?: { role?: "planner" | null }): Promise<string> {
     await this.waitForTransportReady();
     const conn = this.transport.requireConnection();
-    const { slotId, mcpServers } = await this.orchestrator.getMcpServersForNewSession();
+    const attachOrchestrator =
+      options?.role === "planner" ||
+      (options?.role === undefined && this.orchestrator.getConfig().enabled);
+    const { slotId, mcpServers } = attachOrchestrator
+      ? await this.orchestrator.getMcpServersForNewSession()
+      : { slotId: undefined, mcpServers: [] };
     let response: RawNewSessionResponse;
     try {
       response = await conn.agent.request<RawNewSessionResponse>(
@@ -297,8 +302,10 @@ export class AcpClient {
     const metadata = extractSessionMetadata(response);
     this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
     this.noteAccountTier(response);
-    this.orchestrator.bindParentSession(slotId, response.sessionId);
-    this.orchestrator.registerParentSession(response.sessionId);
+    if (attachOrchestrator) {
+      this.orchestrator.bindParentSession(slotId, response.sessionId);
+      this.orchestrator.registerParentSession(response.sessionId);
+    }
     this.orchestrator.updateAvailableModels(metadata.availableModels);
     return response.sessionId;
   }
@@ -349,9 +356,10 @@ export class AcpClient {
   async forkSession(sessionId: string): Promise<string> {
     await this.waitForSessionRecovery(sessionId);
     const isBuilder = this.orchestrator.isBuilderSession(sessionId);
-    const { slotId, mcpServers } = isBuilder
-      ? { slotId: undefined, mcpServers: [] }
-      : await this.orchestrator.getMcpServersForNewSession();
+    const isPlanner = !isBuilder && this.orchestrator.isPlannerSession(sessionId);
+    const { slotId, mcpServers } = isPlanner
+      ? await this.orchestrator.getMcpServersForNewSession()
+      : { slotId: undefined, mcpServers: [] };
     try {
       return await forkSessionLifecycle({
         conn: this.transport.requireConnection(),
@@ -364,15 +372,15 @@ export class AcpClient {
           this.runLoad(newId, cwd, { replay: "apply", additionalDirectories }),
         onResponse: (response) => {
           this.noteAccountTier(response);
-          this.orchestrator.bindParentSession(slotId, response.sessionId);
-          if (isBuilder) {
+          if (isPlanner) {
+            this.orchestrator.bindParentSession(slotId, response.sessionId);
+            this.orchestrator.registerParentSession(response.sessionId);
+          } else if (isBuilder) {
             this.store.setSessionRole(
               response.sessionId,
               "builder",
               this.store.getSession(sessionId)?.parentSessionId,
             );
-          } else {
-            this.orchestrator.registerParentSession(response.sessionId);
           }
           const metadata = extractSessionMetadata(response);
           this.orchestrator.updateAvailableModels(metadata.availableModels);

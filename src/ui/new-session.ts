@@ -51,15 +51,18 @@ export function resolveNewSessionPreview(
 export function newSessionDefaultsFromConfig(
   config: Pick<
     LocalConfig,
-    "defaultModel" | "defaultEffort" | "defaultMode" | "orchestrator"
+    "defaultModel" | "defaultEffort" | "defaultRole" | "defaultMode" | "orchestrator"
   >,
 ): NewSessionDefaults {
   const planner = config.orchestrator?.enabled ? config.orchestrator.planner : undefined;
   const modelId = config.defaultModel ?? planner?.model;
   const effort = config.defaultEffort ?? planner?.effort;
+  const role =
+    config.defaultRole === "planner" && config.orchestrator?.enabled ? "planner" : undefined;
   return {
     ...(modelId ? { modelId } : {}),
     ...(effort ? { effort } : {}),
+    ...(role ? { role } : {}),
     ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
   };
 }
@@ -75,7 +78,8 @@ export async function createSessionWithDefaults(
   cwd: string,
   defaults: NewSessionDefaults | null,
 ): Promise<CreatedSession> {
-  const sessionId = await client.createSession(cwd);
+  const role = defaults?.role === "planner" ? "planner" : null;
+  const sessionId = await client.createSession(cwd, { role });
   if (!defaults) {
     return { sessionId, warnings: [] };
   }
@@ -101,6 +105,7 @@ export async function resetCurrentSessionInPlace(
     modelId: current.modelId,
     effort: current.thoughtLevel,
     modeId: current.modeId,
+    role: current.role === "planner" ? "planner" : null,
   });
   const dirs = oldMeta?.additionalDirectories ?? current.additionalDirectories;
   const metaPatch: Partial<SessionLocalMeta> = {

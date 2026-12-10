@@ -89,6 +89,7 @@ export interface LocalConfig {
   chatDetail: ChatDetail;
   defaultModel?: string;
   defaultEffort?: EffortLevel;
+  defaultRole?: "planner";
   defaultMode: string;
   autoCompactOverride?: string;
   orchestrator?: OrchestratorConfig;
@@ -249,6 +250,7 @@ const FIELDS = {
   defaultModel: { parse: nonEmptyString },
   defaultMode: { default: "auto", parse: nonEmptyString },
   defaultEffort: { parse: (v: unknown) => (isValidEffortLevel(v) ? v : undefined) },
+  defaultRole: { parse: (v: unknown): "planner" | undefined => (v === "planner" ? "planner" : undefined) },
   autoCompactOverride: { parse: (v: unknown) => parseAutoCompactOverride(v)?.normalized },
   orchestrator: { parse: parseOrchestratorConfig },
 } as const;
@@ -283,6 +285,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
   const notifications = FIELDS.notifications.parse(raw.notifications);
   const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
   const defaultEffort = FIELDS.defaultEffort.parse(raw.defaultEffort);
+  const defaultRole = FIELDS.defaultRole.parse(raw.defaultRole);
   const autoCompactOverride = FIELDS.autoCompactOverride.parse(raw.autoCompactOverride);
   const orchestrator = FIELDS.orchestrator.parse(raw.orchestrator);
   return {
@@ -295,6 +298,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     ...(notifications !== undefined ? { notifications } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(defaultRole !== undefined ? { defaultRole } : {}),
     ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
     ...(orchestrator !== undefined ? { orchestrator } : {}),
   };
@@ -315,7 +319,9 @@ function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "heade
   return (FIELDS[key].parse(value) as LocalConfig[K] | undefined) ?? base[key];
 }
 
-function resolveOptionalField<K extends "notifications" | "defaultModel" | "defaultEffort" | "autoCompactOverride">(
+function resolveOptionalField<
+  K extends "notifications" | "defaultModel" | "defaultEffort" | "defaultRole" | "autoCompactOverride",
+>(
   key: K,
   base: LocalConfig,
   patch: LocalConfigPatch,
@@ -334,6 +340,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
   const notifications = resolveOptionalField("notifications", base, patch);
   const defaultModel = resolveOptionalField("defaultModel", base, patch);
   const defaultEffort = resolveOptionalField("defaultEffort", base, patch);
+  const defaultRole = resolveOptionalField("defaultRole", base, patch);
   const autoCompactOverride = resolveOptionalField("autoCompactOverride", base, patch);
   const orchestrator = !("orchestrator" in patch)
     ? base.orchestrator
@@ -353,6 +360,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     ...(notifications !== undefined ? { notifications } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(defaultRole !== undefined ? { defaultRole } : {}),
     ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
     ...(orchestrator !== undefined ? { orchestrator } : {}),
   };

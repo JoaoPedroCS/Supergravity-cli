@@ -232,6 +232,7 @@ export function useSessionActions({
           ? {
               defaultModel: selection.plannerModelId,
               defaultEffort: selection.plannerEffort,
+              defaultRole: "planner" as const,
             }
           : {}),
       });
@@ -268,6 +269,7 @@ export function useSessionActions({
       setBannerError(null);
       updateConfig({
         defaultModel: modelId,
+        defaultRole: undefined,
         ...(isValidEffortLevel(effort) ? { defaultEffort: effort } : {}),
       });
       reopenConfigSettings?.();

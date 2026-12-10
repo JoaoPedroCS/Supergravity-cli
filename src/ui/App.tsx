@@ -473,6 +473,7 @@ export function App({
     [
       localConfig.defaultModel,
       localConfig.defaultEffort,
+      localConfig.defaultRole,
       localConfig.defaultMode,
       localConfig.orchestrator,
     ],

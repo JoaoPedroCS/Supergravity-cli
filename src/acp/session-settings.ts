@@ -4,11 +4,12 @@ import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 
-/** Model/effort/mode applied to a session (saved defaults or a restore target). */
+/** Model/effort/mode/role applied to a session (saved defaults or a restore target). */
 export interface NewSessionDefaults {
   modelId?: string;
   effort?: string;
   modeId?: string;
+  role?: "planner" | null;
 }
 
 export interface SessionSettingsClient {
@@ -67,9 +68,13 @@ export async function applySessionSettings(
   let modelChanged = false;
 
   if (defaults.modelId && defaults.modelId !== created?.modelId) {
+    const targetBase = baseModelId(defaults.modelId);
+    const hasModelCatalog = created !== undefined && created.availableModels.length > 0;
     if (
-      created &&
-      !created.availableModels.some((m) => m.modelId === defaults.modelId)
+      hasModelCatalog &&
+      !created.availableModels.some(
+        (m) => m.modelId === defaults.modelId || baseModelId(m.modelId) === targetBase,
+      )
     ) {
       if (opts.missingModel === "warn") {
         warnings.push(
@@ -99,10 +104,13 @@ export async function applySessionSettings(
       return;
     }
     const levels = latest ? levelsFor(latest, targetModel) : null;
-    const listed =
-      levels?.includes(defaults.effort) ??
-      latest?.availableThoughtLevels.some((l) => l.value === defaults.effort) ??
-      false;
+    const hasThoughtCatalog =
+      levels !== null || (latest !== undefined && latest.availableThoughtLevels.length > 0);
+    const listed = !hasThoughtCatalog
+      ? true
+      : (levels?.includes(defaults.effort) ??
+        latest?.availableThoughtLevels.some((l) => l.value === defaults.effort) ??
+        false);
     if (!listed || (!modelChanged && defaults.effort === latest?.thoughtLevel)) {
       return;
     }
@@ -113,10 +121,11 @@ export async function applySessionSettings(
     }
   };
   const applyMode = async (): Promise<string | undefined> => {
+    const hasModeCatalog = latest !== undefined && latest.availableModes.length > 0;
     if (
       !defaults.modeId ||
       defaults.modeId === latest?.modeId ||
-      !latest?.availableModes.some((m) => m.id === defaults.modeId)
+      (hasModeCatalog && !latest.availableModes.some((m) => m.id === defaults.modeId))
     ) {
       return;
     }

@@ -607,7 +607,7 @@ describe("/new vs /clear session lifecycle", () => {
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
     await vi.waitFor(() => expect(store.getSession("s-1")).toBeUndefined());
 
-    expect(client.createSession).toHaveBeenCalledWith("/proj");
+    expect(client.createSession).toHaveBeenCalledWith("/proj", { role: null });
     expect(client.setModel).toHaveBeenCalledWith("s-2", "claude-opus-5-5");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");
@@ -665,7 +665,7 @@ describe("/new vs /clear session lifecycle", () => {
     expect(dispatchSlash(ctx, parse("/clear"))).toBe("handled");
 
     await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    expect(client.createSession).toHaveBeenCalledWith("/w");
+    expect(client.createSession).toHaveBeenCalledWith("/w", { role: null });
     expect(client.setModel).toHaveBeenCalledWith("s-2", "claude-opus-5-5");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");

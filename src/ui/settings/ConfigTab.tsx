@@ -113,7 +113,9 @@ export function buildConfigRows(
       id: "model",
       label: "Default model",
       value: localConfig.defaultModel
-        ? (model?.name ?? localConfig.defaultModel)
+        ? localConfig.defaultRole === "planner" && orchestrator.enabled
+          ? `Orchestrator (${model?.name ?? localConfig.defaultModel})`
+          : (model?.name ?? localConfig.defaultModel)
         : "agy default",
       note: "Model for new sessions",
       searchText: "default model",

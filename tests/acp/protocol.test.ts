@@ -17,6 +17,7 @@ import {
   type DelegateTaskArgs,
 } from "../../src/acp/mcp-server.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
+import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
@@ -2647,6 +2648,87 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
       slotId: undefined,
       mcpServers: [],
     });
+
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("keeps plain sessions non-planner on createSession({ role: null }) and forkSession even when orchestrator is enabled", async () => {
+    const { client, server, store } = createConnectedClient(
+      {},
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const plainId = await client.createSession("/repo", { role: null });
+    expect(store.getSession(plainId)?.role).toBeUndefined();
+    expect(store.getSessionLocalMeta(plainId)?.role).toBeUndefined();
+
+    const plainNewReq = server.requests.find((r) => r.method === "session/new");
+    expect(plainNewReq?.params.mcpServers).toEqual([]);
+
+    const forkedPlainId = await client.forkSession(plainId);
+    expect(store.getSession(forkedPlainId)?.role).toBeUndefined();
+    expect(store.getSessionLocalMeta(forkedPlainId)?.role).toBeUndefined();
+
+    const forkReq = server.requests.find((r) => r.method === "session/fork");
+    expect(forkReq?.params.mcpServers).toEqual([]);
+    const forkLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === forkedPlainId,
+    );
+    expect(forkLoadReq?.params.mcpServers).toEqual([]);
+
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("restores saved model, effort, and mode even when session/load omits catalogs or returns expanded model IDs", async () => {
+    let loadMode: "empty-catalog" | "expanded-models" = "empty-catalog";
+    const { client, server, store } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        if (loadMode === "empty-catalog") {
+          child.respond(msg.id!, {});
+          return;
+        }
+        child.respond(msg.id!, {
+          models: {
+            currentModelId: "gemini-4-neon-medium",
+            availableModels: [
+              { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+              { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
+              { modelId: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
+            ],
+          },
+        });
+      },
+    });
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    await client.loadSession("empty-cat-session", "/repo");
+    const warnings1 = await restoreSessionSettings(client, store, "empty-cat-session", {
+      modelId: "gemini-4-hydrogen",
+      thoughtLevel: "high",
+      modeId: "auto",
+    });
+    expect(warnings1).toEqual([]);
+    expect(store.getSession("empty-cat-session")?.modelId).toBe("gemini-4-hydrogen");
+    expect(store.getSession("empty-cat-session")?.thoughtLevel).toBe("high");
+    expect(store.getSession("empty-cat-session")?.modeId).toBe("auto");
+
+    loadMode = "expanded-models";
+    await client.loadSession("expanded-session", "/repo");
+    const warnings2 = await restoreSessionSettings(client, store, "expanded-session", {
+      modelId: "gemini-4-hydrogen",
+      thoughtLevel: "high",
+    });
+    expect(warnings2).toEqual([]);
+    expect(store.getSession("expanded-session")?.modelId).toBe("gemini-4-hydrogen");
+    expect(store.getSession("expanded-session")?.thoughtLevel).toBe("high");
 
     expect(server.invariantErrors).toEqual([]);
   });

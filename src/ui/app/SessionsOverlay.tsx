@@ -396,8 +396,18 @@ export function SessionsOverlay({
     fallbackSession,
   ]);
 
-  const defaultSessionPreview = useMemo<SessionPreviewInfo>(
-    () => ({
+  const defaultSessionPreview = useMemo<SessionPreviewInfo>(() => {
+    const isDefaultOrchestrator =
+      newSessionDefaults?.role === "planner" && orchestratorConfig?.enabled;
+    const orchestratorPair = isDefaultOrchestrator
+      ? {
+          plannerModelId: defaultModelId,
+          ...(defaultEffort ? { plannerEffort: defaultEffort } : {}),
+          builderModelId: orchestratorConfig.builder.model ?? defaultModelId,
+          builderEffort: orchestratorConfig.builder.effort ?? "medium",
+        }
+      : undefined;
+    return {
       modelId: defaultModelId,
       ...(defaultModelName ? { modelName: defaultModelName } : {}),
       availableModels: defaultModels,
@@ -405,17 +415,20 @@ export function SessionsOverlay({
       modeId: defaultModeId,
       ...(defaultModeName ? { modeName: defaultModeName } : {}),
       cwd: workspaceRoot,
-    }),
-    [
-      defaultModelId,
-      defaultModelName,
-      defaultModels,
-      defaultEffort,
-      defaultModeId,
-      defaultModeName,
-      workspaceRoot,
-    ],
-  );
+      ...(isDefaultOrchestrator ? { isCustomOrchestrator: true } : {}),
+      ...(orchestratorPair ? { orchestratorPair } : {}),
+    };
+  }, [
+    defaultModelId,
+    defaultModelName,
+    defaultModels,
+    defaultEffort,
+    defaultModeId,
+    defaultModeName,
+    workspaceRoot,
+    newSessionDefaults?.role,
+    orchestratorConfig,
+  ]);
 
   const handleResumeSession = useCallback(
     (sessionId: string, cwd: string) => {
@@ -500,15 +513,12 @@ export function SessionsOverlay({
           ...(newSessionDefaults?.modeId ? { modeId: newSessionDefaults.modeId } : {}),
           modelId,
           ...(effort ? { effort } : {}),
+          role: role ?? null,
         },
         onError,
-      )
-        .then((sessionId) => {
-          store.setSessionRole(sessionId, role);
-        })
-        .catch((error) => {
-          onError(`Failed to create session: ${errorMessage(error)}`);
-        });
+      ).catch((error) => {
+        onError(`Failed to create session: ${errorMessage(error)}`);
+      });
     };
     return (
       <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>

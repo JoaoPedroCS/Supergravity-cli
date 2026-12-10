@@ -82,9 +82,16 @@ export function useOpenSessions({
   }, [syncLiveSessions, activeSession]);
 
   useEffect(() => {
-    return store.subscribeBadges(() => {
+    const unsubBadges = store.subscribeBadges(() => {
       syncLiveSessions();
     });
+    const unsubMeta = store.subscribeLocalMeta(() => {
+      syncLiveSessions();
+    });
+    return () => {
+      unsubBadges();
+      unsubMeta();
+    };
   }, [store, syncLiveSessions]);
 
   const removePersistedSession = useCallback(

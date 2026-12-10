@@ -128,6 +128,7 @@ export function useConfigTab({
           const i = cycle.indexOf(localConfig.defaultModel);
           onUpdateConfig({
             defaultModel: cycle[i >= 0 ? (i + 1) % cycle.length : 1],
+            defaultRole: undefined,
           });
         }
         break;

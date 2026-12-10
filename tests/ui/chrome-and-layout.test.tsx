@@ -2825,6 +2825,39 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     ).toEqual({
       modeId: "auto",
     });
+
+    // defaultRole: "planner" is forwarded only when orchestrator is enabled.
+    expect(
+      newSessionDefaultsFromConfig({
+        defaultModel: "gemini-4-neon",
+        defaultEffort: "medium",
+        defaultRole: "planner",
+        defaultMode: "auto",
+        orchestrator: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      }),
+    ).toEqual({
+      modelId: "gemini-4-neon",
+      effort: "medium",
+      role: "planner",
+      modeId: "auto",
+    });
+    expect(
+      newSessionDefaultsFromConfig({
+        defaultModel: "gemini-4-neon",
+        defaultRole: "planner",
+        defaultMode: "auto",
+        orchestrator: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: false,
+        },
+      }),
+    ).toEqual({
+      modelId: "gemini-4-neon",
+      modeId: "auto",
+    });
   });
 
   it("only builds OrchestratorFooterStatus for role === 'planner' sessions", () => {
