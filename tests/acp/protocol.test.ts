@@ -18,6 +18,7 @@ import {
 } from "../../src/acp/mcp-server.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import {
@@ -1465,5 +1466,439 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       shim.stdin!.end();
     });
     expect(exitCode).toBe(0);
+  });
+});
+
+interface McpTestClient {
+  callDelegateTask(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  close(): void;
+}
+
+async function connectMcpClientFromNewSession(
+  newSessionParams: Record<string, unknown>,
+): Promise<McpTestClient> {
+  const mcpServers = newSessionParams.mcpServers as Array<{
+    name: string;
+    env: Array<{ name: string; value: string }>;
+  }>;
+  expect(mcpServers).toHaveLength(1);
+  const envMap = new Map(mcpServers[0]!.env.map((e) => [e.name, e.value]));
+  const port = Number(envMap.get("SUPERGRAVITY_MCP_PORT"));
+  const token = envMap.get("SUPERGRAVITY_MCP_TOKEN")!;
+  const sessionId = envMap.get("SUPERGRAVITY_PARENT_SESSION_ID")!;
+
+  const socket = net.createConnection({ host: "127.0.0.1", port });
+  socket.setEncoding("utf8");
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", () => resolve());
+    socket.once("error", reject);
+  });
+  socket.write(`${JSON.stringify({ type: "auth", token, sessionId })}\n`);
+
+  let seq = 1;
+  let buf = "";
+  const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  socket.on("data", (chunk: string) => {
+    buf += chunk;
+    let idx = buf.indexOf("\n");
+    while (idx !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line.length > 0) {
+        const msg = JSON.parse(line) as Record<string, unknown>;
+        if (typeof msg.id === "number") {
+          const resolve = pending.get(msg.id);
+          if (resolve) {
+            pending.delete(msg.id);
+            resolve(msg);
+          }
+        }
+      }
+      idx = buf.indexOf("\n");
+    }
+  });
+
+  return {
+    async callDelegateTask(args) {
+      const id = seq++;
+      const response = await new Promise<Record<string, unknown>>((resolve) => {
+        pending.set(id, resolve);
+        socket.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name: "delegate_task", arguments: args },
+          })}\n`,
+        );
+      });
+      const result = response.result as {
+        content: Array<{ type: string; text: string }>;
+      };
+      return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+    },
+    close() {
+      socket.destroy();
+    },
+  };
+}
+
+describe("OrchestratorManager runtime & AcpClient integration", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+  });
+
+  it("sends mcpServers: [] with zero overhead when orchestrator is disabled", async () => {
+    const { server, store, client } = createConnectedClient(
+      {},
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: false } },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const sessionId = await client.createSession("/repo");
+    const newReq = server.requests.find((r) => r.method === "session/new");
+    expect(newReq?.params.mcpServers).toEqual([]);
+    expect(store.getSession(sessionId)?.role).toBeUndefined();
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("attaches MCP only to parent sessions (Depth Cap = 1), applies model/effort/mode via ACP, and returns compact payload", async () => {
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-edit-1",
+              name: "edit_file",
+              title: "Edit src/foo.ts",
+              kind: "edit",
+              status: "completed",
+              locations: [{ path: "src/foo.ts" }],
+              content: [{ type: "diff", path: "src/bar.ts", oldText: "a", newText: "b" }],
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Implemented feature and tests pass." },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builder: { model: "claude-opus-5-5", effort: "low" },
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    expect(store.getSession(parentId)?.role).toBe("planner");
+
+    // Put parent into restrictive "plan" mode to verify permission ceiling on child.
+    await client.setConfigOption(parentId, "mode", "plan");
+
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const result = await mcp.callDelegateTask({
+      task: "Implement foo in src/foo.ts",
+    });
+
+    expect(result.status).toBe("completed");
+    expect(typeof result.session_id).toBe("string");
+    expect(result.reusable_for_seconds).toBe(270);
+    expect(result.summary).toBe("Implemented feature and tests pass.");
+    expect(result.files_changed).toEqual(["src/bar.ts", "src/foo.ts"]);
+    expect(result.recycled).toBeUndefined();
+
+    const childId = String(result.session_id);
+    expect(childId).not.toBe(parentId);
+
+    // Depth Cap = 1: child session/new must have mcpServers: []
+    const newReqs = server.requests.filter((r) => r.method === "session/new");
+    expect(newReqs).toHaveLength(2);
+    expect(newReqs[1]!.params.mcpServers).toEqual([]);
+
+    // Child tagged in store
+    const childSession = store.getSession(childId);
+    expect(childSession?.role).toBe("builder");
+    expect(childSession?.parentSessionId).toBe(parentId);
+    expect(childSession?.lastActivityAt).toBeGreaterThan(0);
+
+    // Model, effort, and mode applied via ACP RPCs — ZERO prompt wrapper text
+    expect(
+      server.requests.some(
+        (r) =>
+          r.method === "session/set_model" &&
+          r.params.sessionId === childId &&
+          r.params.modelId === "claude-opus-5-5",
+      ),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" &&
+          r.params.sessionId === childId &&
+          r.params.configId === "thought_level" &&
+          r.params.value === "low",
+      ),
+    ).toBe(true);
+    expect(
+      server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" &&
+          r.params.sessionId === childId &&
+          r.params.configId === "mode" &&
+          r.params.value === "plan",
+      ),
+    ).toBe(true);
+
+    const childPrompt = server.prompts.find((p) => p.sessionId === childId);
+    expect(childPrompt?.prompt).toEqual([{ type: "text", text: "Implement foo in src/foo.ts" }]);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("reuses warm builders via session_id and transparently recycles unknown or max-turn builders", async () => {
+    const { server, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `ok:${sid}` },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxBuilderTurnsBeforeRecycle: 2,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    // Turn 1: fresh builder
+    const first = await mcp.callDelegateTask({ task: "step 1" });
+    expect(first.status).toBe("completed");
+    expect(first.recycled).toBeUndefined();
+    const firstChildId = String(first.session_id);
+
+    // Turn 2: warm reuse of same builder (no new session/new)
+    const second = await mcp.callDelegateTask({ task: "step 2", session_id: firstChildId });
+    expect(second.status).toBe("completed");
+    expect(second.session_id).toBe(firstChildId);
+    expect(second.recycled).toBeUndefined();
+    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2);
+
+    // Turn 3: maxBuilderTurnsBeforeRecycle (2) reached -> transparently recycles
+    const third = await mcp.callDelegateTask({ task: "step 3", session_id: firstChildId });
+    expect(third.status).toBe("completed");
+    expect(third.session_id).not.toBe(firstChildId);
+    expect(third.recycled).toBe(true);
+    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(3);
+
+    // Unknown session_id -> transparently recycles without error
+    const fourth = await mcp.callDelegateTask({ task: "step 4", session_id: "nonexistent-id" });
+    expect(fourth.status).toBe("completed");
+    expect(fourth.recycled).toBe(true);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("enforces maxParallel concurrency limit with FIFO queueing", async () => {
+    const promptOrder: string[] = [];
+    const resolvers = new Map<string, () => void>();
+
+    const { server, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const blocks = msg.params?.prompt as Array<{ text?: string }>;
+          const text = blocks[0]?.text ?? "";
+          promptOrder.push(text);
+          resolvers.set(text, () => {
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxParallel: 2,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const p1 = mcp.callDelegateTask({ task: "task-1" });
+    const p2 = mcp.callDelegateTask({ task: "task-2" });
+    const p3 = mcp.callDelegateTask({ task: "task-3" });
+
+    await vi.waitFor(() => {
+      expect(promptOrder).toEqual(["task-1", "task-2"]);
+    });
+    expect(client.orchestrator.getActiveBuilderCount()).toBe(2);
+
+    // Finishing task-1 allows queued task-3 to start
+    resolvers.get("task-1")!();
+    await vi.waitFor(() => {
+      expect(promptOrder).toEqual(["task-1", "task-2", "task-3"]);
+    });
+
+    resolvers.get("task-2")!();
+    resolvers.get("task-3")!();
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1.status).toBe("completed");
+    expect(r2.status).toBe("completed");
+    expect(r3.status).toBe("completed");
+    expect(client.orchestrator.getActiveBuilderCount()).toBe(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("escalates after maxConsecutiveBuilderFailures consecutive failures", async () => {
+    const { server, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: `tc-${msg.id}`,
+              name: "run_command",
+              title: "npm test",
+              kind: "execute",
+              status: "completed",
+              rawOutput: { exit_code: 1 },
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Tests still failing." },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxConsecutiveBuilderFailures: 2,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const fail1 = await mcp.callDelegateTask({ task: "fix bug attempt 1" });
+    expect(fail1.status).toBe("completed");
+    expect(typeof fail1.last_error).toBe("string");
+
+    const fail2 = await mcp.callDelegateTask({
+      task: "fix bug attempt 2",
+      session_id: String(fail1.session_id),
+    });
+    expect(fail2.status).toBe("escalated");
+    expect(fail2.reusable_for_seconds).toBe(0);
+    expect(typeof fail2.last_error).toBe("string");
+    expect(fail2.last_error).toContain("exit code 1");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("cascades parent cancellation to active child builders and queued delegations", async () => {
+    const activePrompts = new Map<string, { id: number | string; child: FakeChildProcess }>();
+
+    const { server, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          activePrompts.set(sid, { id: msg.id!, child });
+        },
+        onSessionCancel: (msg) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          const entry = activePrompts.get(sid);
+          if (entry) {
+            activePrompts.delete(sid);
+            entry.child.respond(entry.id, { stopReason: "cancelled" });
+          }
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxParallel: 1,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const activeCall = mcp.callDelegateTask({ task: "long task" });
+    const queuedCall = mcp.callDelegateTask({ task: "queued task" });
+
+    await vi.waitFor(() => {
+      expect(activePrompts.size).toBe(1);
+    });
+    const childId = [...activePrompts.keys()][0]!;
+
+    await client.cancelTurn(parentId);
+
+    const [activeResult, queuedResult] = await Promise.all([activeCall, queuedCall]);
+    expect(activeResult.status).toBe("cancelled");
+    expect(queuedResult.status).toBe("cancelled");
+    expect(
+      server.notifications.some(
+        (n) => n.method === "session/cancel" && n.params.sessionId === childId,
+      ),
+    ).toBe(true);
+    expect(server.invariantErrors).toEqual([]);
   });
 });

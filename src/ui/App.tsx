@@ -12,7 +12,7 @@ import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
-import type { LocalConfigStore } from "../store/local-config.js";
+import type { LocalConfigStore, OrchestratorConfig } from "../store/local-config.js";
 import {
   mergePromptHistory,
   type LocalHistoryStore,
@@ -73,7 +73,12 @@ export type AcpClientLike = Pick<
   | "setConfigOption"
   | "resolvePermission"
 > &
-  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout" | "isLoggedOut" | "restart">>;
+  Partial<
+    Pick<
+      AcpClient,
+      "supportsImagePrompts" | "logout" | "isLoggedOut" | "restart" | "updateOrchestratorConfig"
+    >
+  >;
 
 export interface AppProps {
   store: SessionStore;
@@ -397,10 +402,17 @@ export function App({
   }, []);
   const closeOverlayKeepBanner = useCallback(() => setOverlay(null), []);
 
+  const handleOrchestratorConfigChange = useCallback(
+    (nextOrchestrator: OrchestratorConfig) => {
+      client.updateOrchestratorConfig?.(nextOrchestrator);
+    },
+    [client],
+  );
   const config = useLocalConfig({
     localConfigStore,
     quotaManager,
     setBannerError,
+    onOrchestratorConfigChange: handleOrchestratorConfigChange,
   });
   const { localConfig } = config;
   const localConfigRef = useRef(localConfig);

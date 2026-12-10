@@ -26,6 +26,7 @@ import type { QuotaManager } from "./acp/quota.js";
 import type { RemoteControlRunner } from "./acp/remote-control.js";
 import {
   createLocalConfigStore,
+  resolveOrchestratorConfig,
   type LocalConfigStore,
 } from "./store/local-config.js";
 import {
@@ -272,6 +273,7 @@ export async function main(
     debugLogger,
     isolated: flags.isolated,
     appVersion,
+    orchestratorConfig: resolveOrchestratorConfig(localConfigStore.get()),
     ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
   });
 

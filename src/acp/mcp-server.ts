@@ -168,6 +168,7 @@ export class OrchestratorMcpServer {
   private readonly token = crypto.randomBytes(32).toString("hex");
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
   private readonly clients = new Set<ClientConnectionState>();
+  private readonly sessionAliases = new Map<string, string>();
   private toolOptions: DelegateTaskToolOptions;
   private serializedTool: string;
   private server: net.Server | null = null;
@@ -251,6 +252,19 @@ export class OrchestratorMcpServer {
     }
   }
 
+  bindSession(aliasId: string, realSessionId: string): void {
+    this.sessionAliases.set(aliasId, realSessionId);
+  }
+
+  unbindSession(id: string): void {
+    this.sessionAliases.delete(id);
+    for (const [alias, real] of this.sessionAliases.entries()) {
+      if (real === id) {
+        this.sessionAliases.delete(alias);
+      }
+    }
+  }
+
   buildMcpServerEntry(parentSessionId: string): McpServerStdio {
     const port = this.getPort();
     return {
@@ -273,6 +287,7 @@ export class OrchestratorMcpServer {
       client.socket.destroy();
     }
     this.clients.clear();
+    this.sessionAliases.clear();
 
     const server = this.server;
     this.server = null;
@@ -440,7 +455,8 @@ export class OrchestratorMcpServer {
       }
 
       try {
-        const result = await this.onDelegateTask(state.sessionId, validated.value);
+        const parentSessionId = this.sessionAliases.get(state.sessionId) ?? state.sessionId;
+        const result = await this.onDelegateTask(parentSessionId, validated.value);
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [{ type: "text", text: JSON.stringify(result) }],

@@ -1,0 +1,584 @@
+import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import {
+  DEFAULT_ORCHESTRATOR_CONFIG,
+  normalizeOrchestratorConfig,
+  type OrchestratorConfig,
+} from "../store/local-config.js";
+import type { SessionStore } from "../store/session-store.js";
+import type { AvailableModel, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import { errorMessage } from "../util/guards.js";
+import {
+  OrchestratorMcpServer,
+  type DelegateTaskArgs,
+  type DelegateTaskResult,
+  type DelegateTaskToolOptions,
+} from "./mcp-server.js";
+import { applySessionSettings, type SessionSettingsClient } from "./session-settings.js";
+
+const MAX_SUMMARY_CHARS = 2000;
+const REUSABLE_TTL_SAFETY_MARGIN_SECONDS = 30;
+
+export interface BuilderRecord {
+  sessionId: string;
+  parentSessionId: string;
+  modelId: string;
+  effort: string;
+  turns: number;
+  consecutiveFailures: number;
+  lastActivityAt: number;
+  cold: boolean;
+  active: boolean;
+}
+
+export interface OrchestratorClientBridge extends SessionSettingsClient {
+  createBuilderSession(cwd: string): Promise<string>;
+  sendPrompt(sessionId: string, text: string): Promise<void>;
+  cancelTurn(sessionId: string): Promise<void>;
+  closeSession(sessionId: string): Promise<void>;
+}
+
+export interface OrchestratorManagerOptions {
+  store: SessionStore;
+  client: OrchestratorClientBridge;
+  config?: OrchestratorConfig;
+  now?: () => number;
+}
+
+interface QueuedDelegation {
+  parentSessionId: string;
+  resolve: (acquired: boolean) => void;
+}
+
+interface ActiveDelegation {
+  parentSessionId: string;
+  childSessionId?: string;
+  cancelled: boolean;
+}
+
+function truncateSummary(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= MAX_SUMMARY_CHARS) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, MAX_SUMMARY_CHARS - 1)}…`;
+}
+
+function extractChangedFiles(toolCalls: readonly ToolCallRecord[]): string[] {
+  const files = new Set<string>();
+  for (const tc of toolCalls) {
+    for (const p of tc.diffPaths ?? []) {
+      if (p) files.add(p);
+    }
+    for (const diff of tc.diffs ?? []) {
+      if (diff.path) files.add(diff.path);
+    }
+    if (tc.kind === "edit" || tc.kind === "delete" || tc.kind === "move") {
+      for (const loc of tc.locations) {
+        if (loc) files.add(loc);
+      }
+    }
+  }
+  return [...files];
+}
+
+function inspectTurnFailure(toolCalls: readonly ToolCallRecord[]): string | null {
+  let lastFailedTool: ToolCallRecord | null = null;
+  let failingExecute: ToolCallRecord | null = null;
+
+  for (const tc of toolCalls) {
+    if (tc.status === "failed") {
+      lastFailedTool = tc;
+    }
+    const isExecute = tc.kind === "execute" || tc.exitCode !== undefined;
+    if (!isExecute) continue;
+
+    if (tc.exitCode !== undefined && tc.exitCode !== 0) {
+      failingExecute = tc;
+    } else if (tc.status === "failed") {
+      failingExecute = tc;
+    } else if (tc.status === "completed" && (tc.exitCode === undefined || tc.exitCode === 0)) {
+      failingExecute = null;
+    }
+  }
+
+  if (failingExecute) {
+    const label = failingExecute.title || failingExecute.name || "Command";
+    const suffix =
+      failingExecute.exitCode !== undefined ? ` (exit code ${failingExecute.exitCode})` : "";
+    return `${label} failed${suffix}`;
+  }
+  if (lastFailedTool && lastFailedTool.kind !== "execute" && lastFailedTool.exitCode === undefined) {
+    const label = lastFailedTool.title || lastFailedTool.name || "Tool call";
+    return `${label} failed`;
+  }
+  return null;
+}
+
+function findLatestAssistantEntry(
+  entries: readonly TranscriptEntry[],
+  fromIndex: number,
+): TranscriptEntry | undefined {
+  for (let i = entries.length - 1; i >= fromIndex; i -= 1) {
+    const entry = entries[i];
+    if (entry && entry.role === "assistant") {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+export class OrchestratorManager {
+  private readonly store: SessionStore;
+  private readonly client: OrchestratorClientBridge;
+  private readonly now: () => number;
+  private config: OrchestratorConfig;
+  private mcpServer: OrchestratorMcpServer | null = null;
+  private startPromise: Promise<OrchestratorMcpServer> | null = null;
+  private availableModelIds: string[] = [];
+  private slotSeq = 0;
+  private stopped = false;
+
+  private readonly builders = new Map<string, BuilderRecord>();
+  private readonly activeDelegations = new Set<ActiveDelegation>();
+  private readonly queue: QueuedDelegation[] = [];
+  private activeSlots = 0;
+
+  constructor(options: OrchestratorManagerOptions) {
+    this.store = options.store;
+    this.client = options.client;
+    this.now = options.now ?? Date.now;
+    this.config = normalizeOrchestratorConfig(options.config ?? DEFAULT_ORCHESTRATOR_CONFIG);
+  }
+
+  getConfig(): OrchestratorConfig {
+    return this.config;
+  }
+
+  getBuilders(): BuilderRecord[] {
+    return Array.from(this.builders.values(), (record) => ({ ...record }));
+  }
+
+  getBuildersForParent(parentSessionId: string): BuilderRecord[] {
+    const out: BuilderRecord[] = [];
+    for (const record of this.builders.values()) {
+      if (record.parentSessionId === parentSessionId) {
+        out.push({ ...record });
+      }
+    }
+    return out;
+  }
+
+  getActiveBuilderCount(): number {
+    return this.activeSlots;
+  }
+
+  async getMcpServersForNewSession(): Promise<{
+    slotId: string | undefined;
+    mcpServers: McpServerStdio[];
+  }> {
+    if (!this.config.enabled || this.stopped) {
+      return { slotId: undefined, mcpServers: [] };
+    }
+    const server = await this.ensureServerStarted();
+    this.slotSeq += 1;
+    const slotId = `slot-${this.slotSeq}`;
+    return {
+      slotId,
+      mcpServers: [server.buildMcpServerEntry(slotId)],
+    };
+  }
+
+  bindParentSession(slotId: string | undefined, sessionId: string): void {
+    if (slotId && this.mcpServer) {
+      this.mcpServer.bindSession(slotId, sessionId);
+    }
+  }
+
+  registerParentSession(sessionId: string): void {
+    if (this.config.enabled) {
+      this.store.setSessionRole(sessionId, "planner");
+    }
+  }
+
+  unbindSession(sessionId: string): void {
+    this.mcpServer?.unbindSession(sessionId);
+    this.builders.delete(sessionId);
+  }
+
+  updateConfig(config: OrchestratorConfig): void {
+    const next = normalizeOrchestratorConfig(config);
+    this.config = next;
+
+    if (!next.enabled) {
+      if (this.mcpServer) {
+        const srv = this.mcpServer;
+        this.mcpServer = null;
+        void srv.close();
+      }
+      return;
+    }
+
+    if (this.mcpServer) {
+      this.mcpServer.updateToolOptions(this.buildToolOptions());
+    } else if (!this.stopped) {
+      void this.ensureServerStarted().catch(() => {});
+    }
+    this.drainQueue();
+  }
+
+  updateAvailableModels(models: readonly AvailableModel[]): void {
+    const ids = [...new Set(models.map((m) => m.modelId).filter((id) => id.length > 0))];
+    if (ids.length === 0) return;
+    this.availableModelIds = ids;
+    this.mcpServer?.updateToolOptions({ availableModels: ids });
+  }
+
+  async cancelChildrenOf(parentSessionId: string): Promise<void> {
+    this.cancelQueuedForParent(parentSessionId);
+    const cancels: Promise<void>[] = [];
+    for (const delegation of this.activeDelegations) {
+      if (delegation.parentSessionId !== parentSessionId) continue;
+      delegation.cancelled = true;
+      if (delegation.childSessionId) {
+        cancels.push(this.client.cancelTurn(delegation.childSessionId).catch(() => {}));
+      }
+    }
+    if (cancels.length > 0) {
+      await Promise.allSettled(cancels);
+    }
+  }
+
+  async closeChildrenOf(parentSessionId: string): Promise<void> {
+    await this.cancelChildrenOf(parentSessionId);
+    const children: BuilderRecord[] = [];
+    for (const record of this.builders.values()) {
+      if (record.parentSessionId === parentSessionId) {
+        children.push(record);
+      }
+    }
+    for (const child of children) {
+      this.builders.delete(child.sessionId);
+    }
+    if (children.length > 0) {
+      await Promise.allSettled(
+        children.map((child) => this.client.closeSession(child.sessionId).catch(() => {})),
+      );
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    while (this.queue.length > 0) {
+      this.queue.shift()!.resolve(false);
+    }
+    for (const delegation of this.activeDelegations) {
+      delegation.cancelled = true;
+    }
+    this.builders.clear();
+
+    const pending = this.startPromise;
+    this.startPromise = null;
+    if (pending) {
+      try {
+        const started = await pending;
+        await started.close();
+      } catch {
+        // Ignore startup errors during teardown.
+      }
+    }
+    const server = this.mcpServer;
+    this.mcpServer = null;
+    if (server) {
+      await server.close();
+    }
+  }
+
+  private buildToolOptions(): DelegateTaskToolOptions {
+    return {
+      builderModel: this.config.builder.model ?? "default",
+      builderEffort: this.config.builder.effort ?? "medium",
+      maxParallel: this.config.maxParallel,
+      availableModels: this.availableModelIds,
+    };
+  }
+
+  private async ensureServerStarted(): Promise<OrchestratorMcpServer> {
+    if (this.mcpServer) return this.mcpServer;
+    if (this.startPromise) return this.startPromise;
+
+    const server = new OrchestratorMcpServer({
+      toolOptions: this.buildToolOptions(),
+      onDelegateTask: (parentSessionId, args) =>
+        this.handleDelegateTask(parentSessionId, args),
+    });
+
+    const promise = server.start().then(() => {
+      if (this.stopped || !this.config.enabled) {
+        void server.close();
+        throw new Error("Orchestrator MCP server stopped before startup completed");
+      }
+      this.mcpServer = server;
+      return server;
+    });
+    this.startPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.startPromise === promise) {
+        this.startPromise = null;
+      }
+    }
+  }
+
+  private acquireSlot(parentSessionId: string): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false);
+    if (this.activeSlots < this.config.maxParallel) {
+      this.activeSlots += 1;
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      this.queue.push({ parentSessionId, resolve });
+    });
+  }
+
+  private releaseSlot(): void {
+    this.activeSlots = Math.max(0, this.activeSlots - 1);
+    this.drainQueue();
+  }
+
+  private drainQueue(): void {
+    while (!this.stopped && this.activeSlots < this.config.maxParallel && this.queue.length > 0) {
+      const next = this.queue.shift()!;
+      this.activeSlots += 1;
+      next.resolve(true);
+    }
+  }
+
+  private cancelQueuedForParent(parentSessionId: string): void {
+    for (let i = this.queue.length - 1; i >= 0; i -= 1) {
+      if (this.queue[i]!.parentSessionId === parentSessionId) {
+        const [removed] = this.queue.splice(i, 1);
+        removed?.resolve(false);
+      }
+    }
+  }
+
+  private reusableForSeconds(): number {
+    return Math.max(0, this.config.builderIdleTtlSeconds - REUSABLE_TTL_SAFETY_MARGIN_SECONDS);
+  }
+
+  private resolveBuilderEffort(requested?: DelegateTaskArgs["effort"]): string {
+    const configured = this.config.builder.effort;
+    const raw = requested ?? configured ?? "medium";
+    if ((raw === "xhigh" || raw === "max") && configured !== raw) {
+      return "high";
+    }
+    return raw;
+  }
+
+  private canReuseBuilder(
+    record: BuilderRecord | undefined,
+    parentSessionId: string,
+  ): record is BuilderRecord {
+    if (!record) return false;
+    if (record.parentSessionId !== parentSessionId) return false;
+    if (record.cold || record.active) return false;
+    if (!this.store.getSession(record.sessionId)) return false;
+    if (record.turns >= this.config.maxBuilderTurnsBeforeRecycle) {
+      record.cold = true;
+      return false;
+    }
+    const idleMs = this.now() - record.lastActivityAt;
+    if (idleMs > this.config.builderIdleTtlSeconds * 1000) {
+      record.cold = true;
+      return false;
+    }
+    return true;
+  }
+
+  private async handleDelegateTask(
+    parentSessionId: string,
+    args: DelegateTaskArgs,
+  ): Promise<DelegateTaskResult> {
+    if (!this.store.getSession(parentSessionId)) {
+      return { status: "error", error: `Parent session not found: ${parentSessionId}` };
+    }
+
+    const acquired = await this.acquireSlot(parentSessionId);
+    if (!acquired) {
+      return {
+        status: "cancelled",
+        error: "Delegation cancelled while queued",
+      };
+    }
+
+    const delegation: ActiveDelegation = {
+      parentSessionId,
+      cancelled: false,
+    };
+    this.activeDelegations.add(delegation);
+
+    let record: BuilderRecord | null = null;
+    try {
+      const parent = this.store.getSession(parentSessionId);
+      if (!parent || delegation.cancelled) {
+        return { status: "cancelled", error: "Parent session is no longer active" };
+      }
+
+      let recycled = false;
+      if (args.session_id) {
+        const candidate = this.builders.get(args.session_id);
+        if (this.canReuseBuilder(candidate, parentSessionId)) {
+          record = candidate;
+        } else {
+          recycled = true;
+        }
+      }
+
+      if (!record) {
+        const childId = await this.client.createBuilderSession(parent.cwd);
+        const now = this.now();
+        this.store.setSessionRole(childId, "builder", parentSessionId);
+        this.store.touchSessionActivity(childId, now);
+
+        const targetModel = args.model ?? this.config.builder.model;
+        const targetEffort = this.resolveBuilderEffort(args.effort);
+        const targetMode = parent.modeId || undefined;
+
+        await applySessionSettings(
+          this.client,
+          this.store,
+          childId,
+          {
+            ...(targetModel ? { modelId: targetModel } : {}),
+            effort: targetEffort,
+            ...(targetMode ? { modeId: targetMode } : {}),
+          },
+          { missingModel: "skip" },
+        );
+
+        const createdSession = this.store.getSession(childId);
+        record = {
+          sessionId: childId,
+          parentSessionId,
+          modelId: createdSession?.modelId ?? targetModel ?? "",
+          effort: createdSession?.thoughtLevel || targetEffort,
+          turns: 0,
+          consecutiveFailures: 0,
+          lastActivityAt: now,
+          cold: false,
+          active: true,
+        };
+        this.builders.set(childId, record);
+      } else {
+        record.active = true;
+        const updates: { modelId?: string; effort?: string; modeId?: string } = {};
+        if (args.model && args.model !== record.modelId) {
+          updates.modelId = args.model;
+        }
+        if (args.effort && args.effort !== record.effort) {
+          updates.effort = this.resolveBuilderEffort(args.effort);
+        }
+        const childSession = this.store.getSession(record.sessionId);
+        if (parent.modeId && childSession && childSession.modeId !== parent.modeId) {
+          updates.modeId = parent.modeId;
+        }
+        if (Object.keys(updates).length > 0) {
+          await applySessionSettings(this.client, this.store, record.sessionId, updates, {
+            missingModel: "skip",
+          });
+          const updated = this.store.getSession(record.sessionId);
+          if (updated) {
+            record.modelId = updated.modelId;
+            record.effort = updated.thoughtLevel || record.effort;
+          }
+        }
+      }
+
+      delegation.childSessionId = record.sessionId;
+      if (delegation.cancelled) {
+        return {
+          status: "cancelled",
+          session_id: record.sessionId,
+          reusable_for_seconds: 0,
+          summary: "",
+          files_changed: [],
+        };
+      }
+
+      const prevEntryCount = this.store.getSession(record.sessionId)?.entries.length ?? 0;
+      let promptError: string | null = null;
+      try {
+        await this.client.sendPrompt(record.sessionId, args.task);
+      } catch (err) {
+        promptError = errorMessage(err);
+      }
+
+      const completedAt = this.now();
+      record.turns += 1;
+      record.lastActivityAt = completedAt;
+      this.store.touchSessionActivity(record.sessionId, completedAt);
+
+      const afterSession = this.store.getSession(record.sessionId);
+      const assistantEntry = afterSession
+        ? findLatestAssistantEntry(afterSession.entries, prevEntryCount)
+        : undefined;
+      const summary = truncateSummary(assistantEntry?.text ?? "");
+      const filesChanged = extractChangedFiles(assistantEntry?.toolCalls ?? []);
+
+      if (delegation.cancelled || afterSession?.status === "interrupted") {
+        return {
+          status: "cancelled",
+          session_id: record.sessionId,
+          reusable_for_seconds: 0,
+          summary,
+          files_changed: filesChanged,
+        };
+      }
+
+      const turnFailure =
+        promptError ?? inspectTurnFailure(assistantEntry?.toolCalls ?? []);
+
+      if (turnFailure !== null) {
+        record.consecutiveFailures += 1;
+        if (record.consecutiveFailures >= this.config.maxConsecutiveBuilderFailures) {
+          record.cold = true;
+          return {
+            status: "escalated",
+            session_id: record.sessionId,
+            reusable_for_seconds: 0,
+            summary,
+            files_changed: filesChanged,
+            last_error: turnFailure,
+            ...(recycled ? { recycled: true } : {}),
+          };
+        }
+        return {
+          status: promptError ? "error" : "completed",
+          session_id: record.sessionId,
+          reusable_for_seconds: this.reusableForSeconds(),
+          summary,
+          files_changed: filesChanged,
+          last_error: turnFailure,
+          ...(recycled ? { recycled: true } : {}),
+        };
+      }
+
+      record.consecutiveFailures = 0;
+      return {
+        status: "completed",
+        session_id: record.sessionId,
+        reusable_for_seconds: this.reusableForSeconds(),
+        summary,
+        files_changed: filesChanged,
+        ...(recycled ? { recycled: true } : {}),
+      };
+    } finally {
+      if (record) {
+        record.active = false;
+      }
+      this.activeDelegations.delete(delegation);
+      this.releaseSlot();
+    }
+  }
+}

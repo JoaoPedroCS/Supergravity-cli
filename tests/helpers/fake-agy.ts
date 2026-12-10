@@ -438,6 +438,9 @@ export function createConnectedClient(
     ...(options.autoCompactOverride !== undefined
       ? { autoCompactOverride: options.autoCompactOverride }
       : {}),
+    ...(options.orchestratorConfig !== undefined
+      ? { orchestratorConfig: options.orchestratorConfig }
+      : {}),
   });
   return { server, store, client };
 }

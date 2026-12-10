@@ -13,6 +13,7 @@ import {
   type AgentInfo,
 } from "./agent-info.js";
 import type { DebugLogger } from "./debug-log.js";
+import { OrchestratorManager } from "./orchestrator.js";
 import { PermissionBroker } from "./permissions.js";
 import {
   extractSessionMetadata,
@@ -36,6 +37,7 @@ import {
 } from "./session-lifecycle.js";
 import { AgyTransport } from "./transport.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
+import type { OrchestratorConfig } from "../store/local-config.js";
 import { createSessionState, type SessionStore } from "../store/session-store.js";
 import type { PromptAttachments } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
@@ -54,6 +56,8 @@ export interface AcpClientOptions {
   autoCompactOverride?: ParsedAutoCompactOverride;
   /** Client version advertised in `initialize.clientInfo.version`. */
   appVersion?: string;
+  /** Initial orchestrator configuration. */
+  orchestratorConfig?: OrchestratorConfig;
 }
 
 export interface RestartOptions {
@@ -87,6 +91,7 @@ export class AcpClient {
   private readonly appVersion: string;
   private readonly transport = new AgyTransport();
   private readonly permissions: PermissionBroker;
+  readonly orchestrator: OrchestratorManager;
 
   private startPromise: Promise<void> | null = null;
   private transportReadyPromise: Promise<void> | null = null;
@@ -116,6 +121,22 @@ export class AcpClient {
     this.autoCompactOverride = options.autoCompactOverride?.normalized;
     this.appVersion = options.appVersion ?? "0.1.0";
     this.permissions = new PermissionBroker(options.store);
+    this.orchestrator = new OrchestratorManager({
+      store: this.store,
+      client: {
+        createBuilderSession: (cwd) => this.createBuilderSession(cwd),
+        sendPrompt: (sid, text) => this.sendPrompt(sid, text),
+        cancelTurn: (sid) => this.cancelTurn(sid),
+        closeSession: (sid) => this.closeSession(sid),
+        setModel: (sid, modelId) => this.setModel(sid, modelId),
+        setConfigOption: (sid, configId, value) => this.setConfigOption(sid, configId, value),
+      },
+      ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
+    });
+  }
+
+  updateOrchestratorConfig(config: OrchestratorConfig): void {
+    this.orchestrator.updateConfig(config);
   }
 
   async start(): Promise<void> {
@@ -134,6 +155,7 @@ export class AcpClient {
   /** Cancel in-flight turns, close the connection, SIGTERM `agy acp`, and SIGKILL after grace. */
   async stop(): Promise<void> {
     this.stopGeneration += 1;
+    await this.orchestrator.stop();
     if (
       this.intentionallyStopped &&
       this.transport.connection === null &&
@@ -155,6 +177,7 @@ export class AcpClient {
   stopSync(): void {
     this.stopGeneration += 1;
     this.intentionallyStopped = true;
+    void this.orchestrator.stop();
     this.transport.teardown(true);
   }
 
@@ -254,14 +277,39 @@ export class AcpClient {
   async createSession(cwd: string): Promise<string> {
     await this.waitForTransportReady();
     const conn = this.transport.requireConnection();
+    const { slotId, mcpServers } = await this.orchestrator.getMcpServersForNewSession();
+    let response: RawNewSessionResponse;
+    try {
+      response = await conn.agent.request<RawNewSessionResponse>(
+        methods.agent.session.new,
+        { cwd, mcpServers },
+      );
+    } catch (error) {
+      if (slotId) {
+        this.orchestrator.unbindSession(slotId);
+      }
+      throw error;
+    }
+    const metadata = extractSessionMetadata(response);
+    this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
+    this.noteAccountTier(response);
+    this.orchestrator.bindParentSession(slotId, response.sessionId);
+    this.orchestrator.registerParentSession(response.sessionId);
+    this.orchestrator.updateAvailableModels(metadata.availableModels);
+    return response.sessionId;
+  }
+
+  async createBuilderSession(cwd: string): Promise<string> {
+    await this.waitForTransportReady();
+    const conn = this.transport.requireConnection();
     const response = await conn.agent.request<RawNewSessionResponse>(
       methods.agent.session.new,
       { cwd, mcpServers: [] },
     );
-    this.store.upsertSession(
-      createSessionState(response.sessionId, cwd, extractSessionMetadata(response)),
-    );
+    const metadata = extractSessionMetadata(response);
+    this.store.upsertSession(createSessionState(response.sessionId, cwd, metadata));
     this.noteAccountTier(response);
+    this.orchestrator.updateAvailableModels(metadata.availableModels);
     return response.sessionId;
   }
 
@@ -381,12 +429,17 @@ export class AcpClient {
 
   async cancelTurn(sessionId: string): Promise<void> {
     this.resolvePermission(sessionId, { outcome: "cancelled" });
+    const cancelChildren = this.orchestrator.cancelChildrenOf(sessionId);
     const conn = this.transport.connection;
-    if (!conn || conn.signal.aborted) return;
-    await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+    if (conn && !conn.signal.aborted) {
+      await conn.agent.notify(methods.agent.session.cancel, { sessionId });
+    }
+    await cancelChildren;
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    await this.orchestrator.closeChildrenOf(sessionId);
+    this.orchestrator.unbindSession(sessionId);
     return closeSessionLifecycle({
       sessionId,
       store: this.store,

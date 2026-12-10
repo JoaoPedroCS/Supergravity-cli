@@ -2,9 +2,11 @@ import { useCallback, useRef, useState } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import {
   createInMemoryConfigStore,
+  resolveOrchestratorConfig,
   type LocalConfig,
   type LocalConfigPatch,
   type LocalConfigStore,
+  type OrchestratorConfig,
 } from "../../store/local-config.js";
 import { errorMessage } from "../../util/guards.js";
 
@@ -23,10 +25,12 @@ export function useLocalConfig({
   localConfigStore,
   quotaManager,
   setBannerError,
+  onOrchestratorConfigChange,
 }: {
   localConfigStore: LocalConfigStore | undefined;
   quotaManager: QuotaManager | undefined;
   setBannerError: (message: string | null) => void;
+  onOrchestratorConfigChange?: ((config: OrchestratorConfig) => void) | undefined;
 }): LocalConfigActions {
   const fallbackStoreRef = useRef<LocalConfigStore | null>(null);
   if (!localConfigStore && !fallbackStoreRef.current) {
@@ -46,12 +50,16 @@ export function useLocalConfig({
         if (patch.quotaEnabled !== undefined && quotaManager) {
           quotaManager.setEnabled(patch.quotaEnabled);
         }
-        setLocalConfig(store.update(patch));
+        const next = store.update(patch);
+        setLocalConfig(next);
+        if ("orchestrator" in patch && onOrchestratorConfigChange) {
+          onOrchestratorConfigChange(resolveOrchestratorConfig(next));
+        }
       } catch (error) {
         setBannerError(`${errorContext}: ${errorMessage(error)}`);
       }
     },
-    [store, quotaManager, setBannerError],
+    [store, quotaManager, setBannerError, onOrchestratorConfigChange],
   );
 
   const updateConfig = useCallback(

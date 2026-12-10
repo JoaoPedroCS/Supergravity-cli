@@ -13,6 +13,7 @@ import {
   type SessionLocalMeta,
   type SessionLocalMetaMap,
   type SessionMetaPatch,
+  type SessionRole,
   type SessionSettings,
 } from "./local-session-meta.js";
 import {
@@ -144,6 +145,31 @@ export class SessionStore {
       this.localMetaStore.setSessionColorOverride(sessionId, color),
       sessionId,
     );
+  }
+
+  setSessionRole(sessionId: string, role: SessionRole, parentSessionId?: string): void {
+    const patch: SessionMetaPatch = {
+      role,
+      ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+    };
+    this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch));
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      this.commitSession(session, {
+        ...session,
+        role,
+        ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        lastActivityAt: session.lastActivityAt ?? this.now(),
+      });
+    }
+  }
+
+  touchSessionActivity(sessionId: string, timestamp: number = this.now()): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.lastActivityAt === timestamp) {
+      return;
+    }
+    this.commitSession(session, { ...session, lastActivityAt: timestamp });
   }
 
   /** Batch-update local metadata fields for a session in a single store write. */
