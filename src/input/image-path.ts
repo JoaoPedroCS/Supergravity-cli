@@ -42,14 +42,15 @@ export function parsePastedPath(
     return null;
   }
   const platform = options.platform ?? process.platform;
+  const quoted = /^(['"])(.*)\1$/.exec(candidate);
+  if (quoted) {
+    candidate = quoted[2]!;
+  }
   const isWinPath =
     platform === "win32" || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\");
   const p = isWinPath ? path.win32 : path.posix;
 
-  const quoted = /^(['"])(.*)\1$/.exec(candidate);
-  if (quoted) {
-    candidate = quoted[2]!;
-  } else if (!candidate.startsWith("file://") && !isWinPath) {
+  if (!quoted && !candidate.startsWith("file://") && !isWinPath) {
     candidate = candidate.replace(/\\(.)/g, "$1");
   }
 
@@ -87,6 +88,15 @@ function resolveCandidateImagePath(
     : null;
 }
 
+function assertImageSize(filePath: string, byteLength: number): void {
+  if (byteLength > MAX_IMAGE_BYTES) {
+    throw new ClipboardError(
+      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
+      "too_large",
+    );
+  }
+}
+
 function assertValidImageStat(
   filePath: string,
   stat: fs.Stats,
@@ -98,16 +108,12 @@ function assertValidImageStat(
   if (imagesSupported === false) {
     throw new ClipboardError(IMAGES_UNSUPPORTED_MESSAGE);
   }
-  if (stat.size > MAX_IMAGE_BYTES) {
-    throw new ClipboardError(
-      `${path.basename(filePath)} is too large to attach (max 20 MB)`,
-      "too_large",
-    );
-  }
+  assertImageSize(filePath, stat.size);
   return true;
 }
 
 function decodeImageBuffer(filePath: string, buf: Buffer): PromptImage {
+  assertImageSize(filePath, buf.length);
   const detected = detectImageMimeType(buf);
   if (detected === null) {
     throw new ClipboardError(

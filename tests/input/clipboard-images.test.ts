@@ -76,6 +76,20 @@ describe("readClipboardImage", () => {
     await expect(
       readClipboardImage({ env: { WAYLAND_DISPLAY: "io-failure" }, run: ioFailed.run, platform: "linux" }),
     ).rejects.toMatchObject({ code: "failed" });
+
+    const killedTimeout = recordingRunner(() =>
+      Object.assign(new Error("timed out"), { killed: true }),
+    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "timeout-killed" }, run: killedTimeout.run, platform: "linux" }),
+    ).rejects.toMatchObject({ code: "failed" });
+
+    const sigtermTimeout = recordingRunner(() =>
+      Object.assign(new Error("timed out"), { signal: "SIGTERM" }),
+    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "timeout-sigterm" }, run: sigtermTimeout.run, platform: "linux" }),
+    ).rejects.toMatchObject({ code: "failed" });
   });
 
   it("reuses the discovered clipboard backend for later reads in the same environment", async () => {
@@ -116,11 +130,50 @@ describe("readClipboardImage", () => {
     expect(calls).toEqual([["xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]]]);
   });
 
-  it("falls back to xclip when wl-paste is not installed", async () => {
+  it("falls back to xclip when wl-paste is not installed or fails", async () => {
     const { run, calls } = recordingRunner((cmd) => (cmd === "wl-paste" ? enoent() : PNG_BYTES));
     const image = await readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" });
     expect(calls.map(([cmd]) => cmd)).toEqual(["wl-paste", "xclip"]);
     expect(image.mimeType).toBe("image/png");
+
+    const nonEnoent = recordingRunner((cmd) =>
+      cmd === "wl-paste" ? new Error("wl-paste failed") : PNG_BYTES,
+    );
+    const fallbackImg = await readClipboardImage({
+      env: { WAYLAND_DISPLAY: "w-err", DISPLAY: ":0" },
+      run: nonEnoent.run,
+      platform: "linux",
+    });
+    expect(nonEnoent.calls.map(([cmd]) => cmd)).toEqual(["wl-paste", "xclip"]);
+    expect(fallbackImg.mimeType).toBe("image/png");
+  });
+
+  it("preserves hard errors like maxBuffer and timeout when fallback does not succeed", async () => {
+    const overflowThenMissing = recordingRunner((cmd) =>
+      cmd === "wl-paste"
+        ? Object.assign(new Error("maxBuffer"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" })
+        : enoent(),
+    );
+    await expect(
+      readClipboardImage({
+        env: { WAYLAND_DISPLAY: "w-overflow", DISPLAY: ":0" },
+        run: overflowThenMissing.run,
+        platform: "linux",
+      }),
+    ).rejects.toMatchObject({ code: "too_large" });
+
+    const timeoutThenMissing = recordingRunner((cmd) =>
+      cmd === "wl-paste"
+        ? Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" })
+        : enoent(),
+    );
+    await expect(
+      readClipboardImage({
+        env: { WAYLAND_DISPLAY: "w-timeout", DISPLAY: ":0" },
+        run: timeoutThenMissing.run,
+        platform: "linux",
+      }),
+    ).rejects.toMatchObject({ code: "failed" });
   });
 
   it("reports a missing image when the tool runs but the clipboard holds no PNG", async () => {
@@ -316,7 +369,7 @@ describe("macOS clipboard (darwin)", () => {
     expect(write.calls).toEqual([["pbcopy", [], "copied"]]);
   });
 
-  it("reads a PNG image with pngpaste first and falls back to osascript on ENOENT", async () => {
+  it("reads a PNG image with pngpaste first and falls back to osascript on ENOENT or failure", async () => {
     const primary = recordingRunner(() => PNG_BYTES);
     const img1 = await readClipboardImage({ run: primary.run, platform: "darwin" });
     expect(primary.calls).toEqual([["pngpaste", ["-"]]]);
@@ -328,6 +381,15 @@ describe("macOS clipboard (darwin)", () => {
     const img2 = await readClipboardImage({ run: fallback.run, platform: "darwin" });
     expect(fallback.calls.map(([cmd]) => cmd)).toEqual(["pngpaste", "osascript"]);
     expect(img2).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
+
+    const nonEnoentFallback = recordingRunner((cmd) =>
+      cmd === "pngpaste"
+        ? new Error("pngpaste failed")
+        : Buffer.from(`${PNG_BYTES.toString("base64")}\n`, "utf8"),
+    );
+    const img3 = await readClipboardImage({ run: nonEnoentFallback.run, platform: "darwin" });
+    expect(nonEnoentFallback.calls.map(([cmd]) => cmd)).toEqual(["pngpaste", "osascript"]);
+    expect(img3).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
   });
 
   it("enforces MAX_IMAGE_BYTES, rejects non-PNG, and uses macOS-specific no_tool messages", async () => {
@@ -377,6 +439,8 @@ describe("Windows clipboard (win32)", () => {
     await writeClipboardText("win copy", { run: write.run, platform: "win32" });
     expect(write.calls.map(([cmd]) => cmd)).toEqual(["powershell.exe", "pwsh"]);
     expect(write.calls[1]?.[2]).toBe("win copy");
+    const psCommand = write.calls[0]?.[1]?.join(" ") ?? "";
+    expect(psCommand).toContain("if ($t.Length -eq 0) { Set-Clipboard -Value $null } else { Set-Clipboard -Value $t }");
   });
 
   it("reads PNG image via base64 stdout and enforces PNG signature and size", async () => {
@@ -466,6 +530,12 @@ describe("parsePastedPath", () => {
     expect(parsePastedPath(".\\shot.png", winOpts)).toBe("C:\\work\\shot.png");
     expect(parsePastedPath("~\\shot.png", winOpts)).toBe("C:\\Users\\a\\shot.png");
     expect(parsePastedPath("file:///C:/Users/a/shot.png", winOpts)).toBe("C:\\Users\\a\\shot.png");
+  });
+
+  it("recognizes quoted Windows drive and UNC paths on non-Windows platforms", () => {
+    expect(parsePastedPath('"C:\\images\\shot.png"', opts)).toBe("C:\\images\\shot.png");
+    expect(parsePastedPath("'C:\\images\\shot.png'", opts)).toBe("C:\\images\\shot.png");
+    expect(parsePastedPath('"\\\\server\\share\\img.png"', opts)).toBe("\\\\server\\share\\img.png");
   });
 
   it("rejects ordinary text and multi-line pastes", () => {
@@ -565,6 +635,36 @@ describe("20 MB image cap", () => {
     fs.writeFileSync(big, PNG_FILE_BYTES);
     fs.truncateSync(big, MAX_IMAGE_BYTES + 1);
     expect(() => imageFromPastedText(big)).toThrow(/too large to attach \(max 20 MB\)/);
+  });
+
+  it("re-verifies buffer length after readFile to guard against TOCTOU growth", async () => {
+    const file = path.join(dir, "toctou.png");
+    fs.writeFileSync(file, PNG_FILE_BYTES);
+    const oversized = Buffer.concat([PNG_FILE_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
+
+    const statSyncSpy = vi
+      .spyOn(fs, "statSync")
+      .mockReturnValueOnce({ isFile: () => true, size: PNG_FILE_BYTES.length } as fs.Stats);
+    const readSyncSpy = vi.spyOn(fs, "readFileSync").mockReturnValueOnce(oversized);
+    try {
+      expect(() => imageFromPastedText(file)).toThrow(
+        expect.objectContaining({ code: "too_large" }),
+      );
+    } finally {
+      statSyncSpy.mockRestore();
+      readSyncSpy.mockRestore();
+    }
+
+    const statAsyncSpy = vi
+      .spyOn(fs.promises, "stat")
+      .mockResolvedValueOnce({ isFile: () => true, size: PNG_FILE_BYTES.length } as fs.Stats);
+    const readAsyncSpy = vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce(oversized);
+    try {
+      await expect(imageFromPastedTextAsync(file)).rejects.toMatchObject({ code: "too_large" });
+    } finally {
+      statAsyncSpy.mockRestore();
+      readAsyncSpy.mockRestore();
+    }
   });
 });
 });

@@ -196,7 +196,7 @@ export function fuzzyFilter<T>(
   getLowerText?: (item: T) => string,
   limit?: number,
 ): T[] {
-  const maxItems = limit === undefined ? undefined : Math.max(0, limit);
+  const maxItems = limit === undefined ? undefined : Math.max(0, Math.floor(limit));
   if (maxItems === 0) {
     return [];
   }

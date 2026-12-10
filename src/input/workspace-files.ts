@@ -232,9 +232,12 @@ async function listViaReaddir(
   let head = 0;
 
   while (head < queue.length && entries.length < maxEntries && Date.now() < deadline) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
+    }
     const batch = queue.slice(head, head + 16);
     head += batch.length;
-    const remainingMs = Math.max(0, deadline - Date.now());
     const listings = await Promise.all(
       batch.map(async (relDir) => {
         const absDir =
@@ -242,6 +245,7 @@ async function listViaReaddir(
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<undefined>((resolve) => {
           timer = setTimeout(() => resolve(undefined), remainingMs);
+          timer.unref?.();
         });
         const listing = fs
           .readdir(absDir, { withFileTypes: true })

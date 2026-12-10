@@ -274,6 +274,50 @@ describe("listWorkspaceEntries", () => {
     expect(paths.some((p) => p.includes(".git"))).toBe(false);
     expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
   });
+
+  it("unrefs readdir timeout timers and skips launching a batch when deadline has expired", async () => {
+    const dir = makeTempDir("sgy-ws-deadline-");
+    writeFile(dir, "a.txt", "a");
+
+    const unrefSpies: ReturnType<typeof vi.fn>[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const timer = realSetTimeout(fn, ms, ...args);
+      const unrefSpy = vi.spyOn(timer, "unref");
+      unrefSpies.push(unrefSpy);
+      return timer;
+    }) as typeof setTimeout);
+
+    await listWorkspaceEntries(dir, { timeoutMs: 5_000 });
+    expect(unrefSpies.length).toBeGreaterThan(0);
+    expect(unrefSpies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
+    setTimeoutSpy.mockRestore();
+
+    clearWorkspaceFileCache();
+    const readdirSpy = vi.spyOn(fs.promises, "readdir");
+    let dateCalls = 0;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      dateCalls += 1;
+      if (dateCalls <= 5) {
+        return 1_000;
+      }
+      if (dateCalls === 6) {
+        return 1_004;
+      }
+      return 1_005;
+    });
+    try {
+      await expect(listWorkspaceEntries(dir, { timeoutMs: 5 })).resolves.toEqual([]);
+      expect(readdirSpy).not.toHaveBeenCalled();
+    } finally {
+      dateNowSpy.mockRestore();
+      readdirSpy.mockRestore();
+    }
+  });
 });
 
 // ---- fuzzy ----
@@ -364,6 +408,13 @@ describe("fuzzyFilter", () => {
       items.slice(0, 2),
     );
     expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 0)).toEqual([]);
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 2.7)).toEqual(
+      ranked.slice(0, 2),
+    );
+    expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 0.5)).toEqual([]);
+    expect(fuzzyFilter(items, "", (item) => item.name, undefined, 2.7)).toEqual(
+      items.slice(0, 2),
+    );
   });
 });
 

@@ -80,7 +80,7 @@ const MACOS_WRITE_CANDIDATES: readonly ClipboardCandidate[] = [{ cmd: "pbcopy", 
 const WIN_PS_TEXT_READ =
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }";
 const WIN_PS_TEXT_WRITE =
-  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t";
+  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); if ($t.Length -eq 0) { Set-Clipboard -Value $null } else { Set-Clipboard -Value $t }";
 const WIN_PS_IMAGE_READ =
   "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 1 }; $ms = New-Object System.IO.MemoryStream; try { $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray())) } finally { $ms.Dispose(); $img.Dispose() }";
 
@@ -167,8 +167,32 @@ export const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
     child.stdin?.end(input);
   });
 
+type ClipboardExecError = NodeJS.ErrnoException & {
+  killed?: boolean;
+  signal?: string;
+};
+
 function isMissingCommand(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+  return (error as ClipboardExecError | null)?.code === "ENOENT";
+}
+
+function isTimedOut(error: unknown): boolean {
+  const err = error as ClipboardExecError | null;
+  return Boolean(err?.killed || err?.signal === "SIGTERM");
+}
+
+function classifyReadError(
+  error: unknown,
+  messages: { tooLarge: string; noContent: string },
+): ClipboardError {
+  const code = (error as ClipboardExecError | null)?.code;
+  if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    return new ClipboardError(messages.tooLarge, "too_large");
+  }
+  if (code === "EACCES" || code === "EIO" || isTimedOut(error)) {
+    return new ClipboardError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
+  }
+  return new ClipboardError(messages.noContent, "no_content");
 }
 
 function selectPosixCandidates(
@@ -242,6 +266,7 @@ async function readClipboardBytes(
   run: CommandRunner,
   messages: { tooLarge: string; noContent: string; noTool: string },
 ): Promise<{ bytes: Buffer; candidate: ClipboardCandidate }> {
+  let lastError: ClipboardError | null = null;
   for (const candidate of candidates) {
     let bytes: Buffer;
     try {
@@ -250,19 +275,13 @@ async function readClipboardBytes(
       if (isMissingCommand(error)) {
         continue;
       }
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        throw new ClipboardError(messages.tooLarge, "too_large");
-      }
-      if (code === "EACCES" || code === "EIO") {
-        throw new ClipboardError(`Could not read the clipboard: ${errorMessage(error)}`, "failed");
-      }
-      throw new ClipboardError(messages.noContent, "no_content");
+      lastError = classifyReadError(error, messages);
+      continue;
     }
     rememberBackend(platform, env, candidate.cmd);
     return { bytes, candidate };
   }
-  throw new ClipboardError(messages.noTool, "no_tool");
+  throw lastError ?? new ClipboardError(messages.noTool, "no_tool");
 }
 
 /**
