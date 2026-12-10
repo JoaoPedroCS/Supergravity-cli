@@ -6,6 +6,8 @@ import type { BadgeSummary } from "../../src/types/acp.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AcpClientLike } from "../../src/ui/App.js";
 import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
+import { SessionsOverlay } from "../../src/ui/app/SessionsOverlay.js";
+import { createConnectedClient } from "../helpers/fake-agy.js";
 import { AgentsDraftBar } from "../../src/ui/AgentsDraftBar.js";
 import { AgentsHeader } from "../../src/ui/AgentsHeader.js";
 import { AgentsSessionList } from "../../src/ui/AgentsSessionList.js";
@@ -1592,6 +1594,108 @@ describe("SessionSwitcher", () => {
       expect(frame).not.toContain("88%");
       expect(frame).not.toContain("95%");
       expect(frame).not.toContain("Claude");
+    });
+  });
+
+  describe("SessionsOverlay persisted unloaded sessions", () => {
+    it("renders unloaded persisted sessions under Idle with hover preview, lazily loads on Enter, and removes on Ctrl+X x2 without touching agy", async () => {
+      const { server, store, client } = createConnectedClient();
+      await client.start();
+      try {
+        const liveId = await client.createSession("/work/repo");
+        store.setActiveSession(liveId);
+
+        const onClose = vi.fn();
+        const onError = vi.fn();
+        const onRemovePersistedSession = vi.fn();
+        const persisted = [
+          {
+            sessionId: "persisted-1",
+            cwd: "/work/repo",
+            title: "Saved API work",
+            modelId: "gemini-4-neon",
+            thoughtLevel: "high",
+            modeId: "plan",
+          },
+          {
+            sessionId: "persisted-2",
+            cwd: "/work/repo",
+            title: "Drop me",
+          },
+        ];
+
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(SessionsOverlay, {
+              store,
+              client,
+              workspaceRoot: "/work/repo",
+              activeSessionId: liveId,
+              mascotState: "idle",
+              columns: 110,
+              rows: 24,
+              localMeta: {},
+              persistedSessions: persisted,
+              onRemovePersistedSession,
+              onClose,
+              onError,
+            }),
+          );
+        });
+
+        const frame = instance.lastFrame() ?? "";
+        expect(frame).toContain("Idle");
+        expect(frame).toContain("Saved API work");
+        expect(frame).toContain("Drop me");
+        // Never calls session/list or session/load while browsing Agents view
+        expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
+        expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
+
+        // Move down to persisted-1 -> header previews its saved model/effort/mode
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        expect(instance.lastFrame() ?? "").toContain("Effort: high");
+
+        // Move down to persisted-2 and press Ctrl+X twice -> removes persisted entry without cancel/close RPC
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\u0018");
+        });
+        await act(async () => {
+          instance.stdin.write("\u0018");
+        });
+        expect(onRemovePersistedSession).toHaveBeenCalledWith("persisted-2");
+        expect(server.requests.some((r) => r.method === "session/cancel")).toBe(false);
+        expect(server.requests.some((r) => r.method === "session/close")).toBe(false);
+
+        // Move up back to persisted-1 and press Enter -> lazily calls session/load + restores settings
+        await act(async () => {
+          instance.stdin.write("\u001b[A");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+
+        await vi.waitFor(() => {
+          expect(
+            server.requests.some(
+              (r) => r.method === "session/load" && r.params?.sessionId === "persisted-1",
+            ),
+          ).toBe(true);
+        });
+        await vi.waitFor(() => {
+          expect(store.getActiveSession()?.sessionId).toBe("persisted-1");
+        });
+        expect(onClose).toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        await client.stop();
+      }
     });
   });
 

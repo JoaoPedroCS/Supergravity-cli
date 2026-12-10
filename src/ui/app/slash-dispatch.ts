@@ -53,6 +53,8 @@ export interface SlashContext {
   sendInitPrompt(): void;
   /** Checks whether `AGENTS.md` exists in `workspaceRoot` (injectable for tests). */
   agentsFileExists?: () => boolean;
+  /** Removes a closed/cleared session from persisted workspace open sessions. */
+  onRemovePersistedSession?: (sessionId: string) => void;
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -103,6 +105,7 @@ const clearCurrentSession: SessionlessSlashHandler = (ctx, args) => {
     startFreshSession(ctx, args);
     return;
   }
+  ctx.onRemovePersistedSession?.(ctx.session.sessionId);
   void resetCurrentSessionInPlace(ctx.client, ctx.store, ctx.session)
     .then(({ warnings }) => {
       if (warnings[0]) {

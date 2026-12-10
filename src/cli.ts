@@ -14,6 +14,10 @@ import {
   type LocalSessionMetaStore,
 } from "./store/local-session-meta.js";
 import {
+  createLocalOpenSessionsStore,
+  type LocalOpenSessionsStore,
+} from "./store/local-open-sessions.js";
+import {
   migrateLegacyStateDir,
   resolveStateDir,
 } from "./store/state-dir.js";
@@ -59,6 +63,7 @@ export interface MainDeps {
   stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
+  openSessionsStore?: LocalOpenSessionsStore;
   quotaManager?: QuotaManager;
   localConfigStore?: LocalConfigStore;
   statsStore?: LocalStatsStore;
@@ -231,6 +236,9 @@ export async function main(
   const localMetaStore =
     deps.localMetaStore ??
     createLocalSessionMetaStore(path.join(stateDir, "sessions.json"));
+  const openSessionsStore =
+    deps.openSessionsStore ??
+    createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
   const statsStore =
     deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
   const store = new SessionStore({
@@ -383,6 +391,7 @@ export async function main(
         quotaManager,
         remoteControl: rc,
         localConfigStore,
+        openSessionsStore,
         launchAutoCompact,
         statsStore,
         appVersion,

@@ -46,6 +46,7 @@ export interface PromptSubmissionDeps {
   showStatusNotice: (message: string) => void;
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   onRestoreDraft: (draft: Omit<PendingDraft, "id">) => void;
+  onRemovePersistedSession?: (sessionId: string) => void;
 }
 
 export interface PromptSubmissionActions {
@@ -86,6 +87,7 @@ export function usePromptSubmission({
   showStatusNotice,
   promptInputRef,
   onRestoreDraft,
+  onRemovePersistedSession,
 }: PromptSubmissionDeps): PromptSubmissionActions {
   const mountedRef = useRef(true);
   const pendingCompactRef = useRef<Map<string, { before: ContextUsage | null }>>(
@@ -221,6 +223,7 @@ export function usePromptSubmission({
       ...(writeClipboardText ? { writeClipboardText } : {}),
       newSessionDefaults: newSessionDefaultsRef.current,
       sendInitPrompt,
+      ...(onRemovePersistedSession ? { onRemovePersistedSession } : {}),
     }),
     [
       store,
@@ -237,6 +240,7 @@ export function usePromptSubmission({
       writeClipboardText,
       newSessionDefaultsRef,
       sendInitPrompt,
+      onRemovePersistedSession,
     ],
   );
 

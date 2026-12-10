@@ -13,6 +13,7 @@ import type { RemoteControl } from "../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore } from "../store/local-config.js";
+import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
@@ -46,6 +47,7 @@ import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
+import { useOpenSessions } from "./app/use-open-sessions.js";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { usePromptSubmission } from "./app/use-prompt-submission.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
@@ -89,6 +91,8 @@ export interface AppProps {
   remoteControl?: RemoteControl;
   /** Local persistent preferences (`config.json`), e.g. saved default effort. */
   localConfigStore?: LocalConfigStore;
+  /** Local persistent workspace open sessions (`open-sessions.json`). */
+  openSessionsStore?: LocalOpenSessionsStore;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
   /** Local persistent usage stats store (`stats.jsonl`). */
   statsStore?: LocalStatsStore;
@@ -160,6 +164,7 @@ export function App({
   quotaManager,
   remoteControl,
   localConfigStore,
+  openSessionsStore,
   launchAutoCompact = null,
   statsStore,
   appVersion,
@@ -326,6 +331,13 @@ export function App({
   const newSessionDefaultsRef = useRef(newSessionDefaults);
   newSessionDefaultsRef.current = newSessionDefaults;
 
+  const openSessions = useOpenSessions({
+    store,
+    ...(openSessionsStore ? { openSessionsStore } : {}),
+    workspaceRoot,
+    activeSession,
+  });
+
   const actions = useSessionActions({
     client,
     store,
@@ -353,6 +365,7 @@ export function App({
     showStatusNotice,
     promptInputRef,
     onRestoreDraft: restoreDraft,
+    onRemovePersistedSession: openSessions.removePersistedSession,
   });
 
   const handleOpenSwitcher = useCallback(() => {
@@ -519,6 +532,8 @@ export function App({
       hasMessages={hasMessages}
       localConfig={localConfig}
       localMeta={localMeta}
+      persistedSessions={openSessions.persistedSessions}
+      onRemovePersistedSession={openSessions.removePersistedSession}
       accentColor={activeAccentColor}
       launchAutoCompact={launchAutoCompact}
       quotaState={quotaState}

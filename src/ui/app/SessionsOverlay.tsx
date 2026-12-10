@@ -11,7 +11,8 @@ import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
-import type { SessionState, MascotState } from "../../types/acp.js";
+import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
+import type { BadgeSummary, SessionState, MascotState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
@@ -50,6 +51,8 @@ export interface SessionsOverlayProps {
   accountTier?: AccountTier | null;
   quotaState?: QuotaViewState | null;
   localMeta: SessionLocalMetaMap;
+  persistedSessions?: readonly PersistedOpenSession[];
+  onRemovePersistedSession?: (sessionId: string) => void;
   /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
   onClose: () => void;
@@ -78,6 +81,8 @@ export function SessionsOverlay({
   accountTier,
   quotaState,
   localMeta,
+  persistedSessions = [],
+  onRemovePersistedSession,
   newSessionDefaults = null,
   onClose,
   onError,
@@ -146,12 +151,68 @@ export function SessionsOverlay({
     };
   }, [refreshPastSessions, focus]);
 
+  const unloadedSessions = useMemo(
+    () => persistedSessions.filter((p) => !store.getSession(p.sessionId)),
+    [persistedSessions, store, badges],
+  );
+  const unloadedById = useMemo(
+    () => new Map(unloadedSessions.map((u) => [u.sessionId, u])),
+    [unloadedSessions],
+  );
+  const allBadges = useMemo<BadgeSummary[]>(() => {
+    if (unloadedSessions.length === 0) {
+      return badges;
+    }
+    const restored: BadgeSummary[] = unloadedSessions.map((u) => ({
+      sessionId: u.sessionId,
+      ...(u.title ? { title: u.title } : {}),
+      ...(localMeta[u.sessionId]?.title
+        ? { overrideTitle: localMeta[u.sessionId]!.title }
+        : {}),
+      ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
+      cwd: u.cwd,
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    return [...badges, ...restored];
+  }, [badges, unloadedSessions, localMeta]);
+
   const handleSelectSession = useCallback(
     (sessionId: string) => {
-      store.setActiveSession(sessionId);
+      if (store.getSession(sessionId)) {
+        store.setActiveSession(sessionId);
+        onClose();
+        return;
+      }
+      const unloaded = unloadedById.get(sessionId);
+      if (!unloaded) {
+        store.setActiveSession(sessionId);
+        onClose();
+        return;
+      }
+      const localSaved = store.getSessionLocalMeta(sessionId);
+      const saved = {
+        ...(unloaded.modelId ? { modelId: unloaded.modelId } : {}),
+        ...(unloaded.thoughtLevel ? { thoughtLevel: unloaded.thoughtLevel } : {}),
+        ...(unloaded.modeId ? { modeId: unloaded.modeId } : {}),
+        ...localSaved,
+      };
       onClose();
+      void client
+        .loadSession(sessionId, unloaded.cwd)
+        .then(async () => {
+          const warnings = await restoreSessionSettings(client, store, sessionId, saved);
+          store.setActiveSession(sessionId);
+          if (warnings[0]) {
+            onError(warnings[0]);
+          }
+        })
+        .catch((error) => {
+          onError(`Failed to restore session: ${errorMessage(error)}`);
+        });
     },
-    [store, onClose],
+    [store, unloadedById, client, onClose, onError],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -206,6 +267,30 @@ export function SessionsOverlay({
     ...(onSessionlessSlash ? { onSessionlessSlash } : {}),
   });
 
+  const preview = useMemo(
+    () =>
+      resolveNewSessionPreview(
+        newSessionDefaults ?? {},
+        store.getAgyNewSessionBaseline(),
+        fallbackSession,
+      ),
+    [newSessionDefaults, store, fallbackSession],
+  );
+  const defaultModelId = preview.modelId;
+  const defaultModels = useMemo(
+    () => (template ?? fallbackSession)?.availableModels ?? [],
+    [template, fallbackSession],
+  );
+  const defaultModelName =
+    defaultModels.length > 0
+      ? resolveModelDisplayName(defaultModelId, defaultModels)
+      : undefined;
+  const defaultEffort = preview.effort;
+  const defaultModeId = preview.modeId;
+  const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
+    (m) => m.id === defaultModeId,
+  )?.name;
+
   const sessionPreviews = useMemo<
     Readonly<Record<string, SessionPreviewInfo>>
   >(() => {
@@ -234,32 +319,40 @@ export function SessionsOverlay({
         ...(accentColor ? { accentColor } : {}),
       };
     }
+    const availableModes = (template ?? fallbackSession)?.availableModes ?? [];
+    for (const u of unloadedSessions) {
+      const meta = localMeta[u.sessionId];
+      const modelId = meta?.modelId ?? u.modelId ?? defaultModelId;
+      const effort = meta?.thoughtLevel ?? u.thoughtLevel;
+      const modeId = meta?.modeId ?? u.modeId ?? "default";
+      const modelName =
+        defaultModels.length > 0
+          ? resolveModelDisplayName(modelId, defaultModels)
+          : undefined;
+      const modeName = availableModes.find((m) => m.id === modeId)?.name;
+      const accentColor = resolveValidSessionColor(meta?.color);
+      map[u.sessionId] = {
+        modelId,
+        ...(modelName ? { modelName } : {}),
+        availableModels: defaultModels,
+        ...(effort ? { effort } : {}),
+        modeId,
+        ...(modeName ? { modeName } : {}),
+        cwd: u.cwd,
+        ...(accentColor ? { accentColor } : {}),
+      };
+    }
     return map;
-  }, [badges, store, localMeta]);
-
-  const preview = useMemo(
-    () =>
-      resolveNewSessionPreview(
-        newSessionDefaults ?? {},
-        store.getAgyNewSessionBaseline(),
-        fallbackSession,
-      ),
-    [newSessionDefaults, store, fallbackSession],
-  );
-  const defaultModelId = preview.modelId;
-  const defaultModels = useMemo(
-    () => (template ?? fallbackSession)?.availableModels ?? [],
-    [template, fallbackSession],
-  );
-  const defaultModelName =
-    defaultModels.length > 0
-      ? resolveModelDisplayName(defaultModelId, defaultModels)
-      : undefined;
-  const defaultEffort = preview.effort;
-  const defaultModeId = preview.modeId;
-  const defaultModeName = (template ?? fallbackSession)?.availableModes.find(
-    (m) => m.id === defaultModeId,
-  )?.name;
+  }, [
+    badges,
+    unloadedSessions,
+    store,
+    localMeta,
+    defaultModelId,
+    defaultModels,
+    template,
+    fallbackSession,
+  ]);
 
   const defaultSessionPreview = useMemo<SessionPreviewInfo>(
     () => ({
@@ -305,15 +398,22 @@ export function SessionsOverlay({
 
   const handleCancelSession = useCallback(
     (sessionId: string) => {
+      if (!store.getSession(sessionId)) {
+        return;
+      }
       void client.cancelTurn(sessionId).catch((error) => {
         onError(`Failed to cancel turn: ${errorMessage(error)}`);
       });
     },
-    [client, onError],
+    [store, client, onError],
   );
 
   const handleCloseSession = useCallback(
     (sessionId: string) => {
+      onRemovePersistedSession?.(sessionId);
+      if (!store.getSession(sessionId)) {
+        return;
+      }
       // closeSession captures the session state synchronously, so the session can
       // leave the Agents view right away while session/close completes.
       const closing = client.closeSession(sessionId);
@@ -322,7 +422,7 @@ export function SessionsOverlay({
         onError(`Failed to close session: ${errorMessage(error)}`);
       });
     },
-    [client, store, onError],
+    [client, store, onError, onRemovePersistedSession],
   );
 
   if (focus === "resume") {
@@ -376,7 +476,7 @@ export function SessionsOverlay({
 
   return (
     <SessionSwitcher
-      badges={badges}
+      badges={allBadges}
       stepProgress={stepProgressMap}
       activeSessionId={activeSessionId}
       localMeta={localMeta}

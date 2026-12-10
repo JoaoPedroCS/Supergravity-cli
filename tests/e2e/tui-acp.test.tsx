@@ -9,6 +9,7 @@ import type { QuotaManager } from "../../src/acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../src/acp/remote-control.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
+import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
@@ -1268,5 +1269,98 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "turn 3");
     await vi.waitFor(() => expect(store.getActiveSession()?.contextUsage?.used).toBe(80_000));
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("persists non-closed Agents sessions across restart and lazily restores on select with original model/effort/mode", async () => {
+    const openSessionsStore = createInMemoryOpenSessionsStore();
+    const workspaceRoot = "/workspace/app";
+
+    // Run 1: open 2 sessions with real prompts, change settings on s-1, close s-2 via Ctrl+X x2.
+    const run1 = await mountRealApp(
+      {},
+      { workspaceRoot, openSessionsStore },
+    );
+    const s1 = run1.sessionId!;
+    await typeAndSubmit(run1.instance, "/rename Keep Me");
+    await typeAndSubmit(run1.instance, "Hello from session 1");
+    await vi.waitFor(() => expect(run1.store.getSession(s1)?.status).toBe("done"));
+    await run1.client.setModel(s1, "claude-opus-5-5");
+    await run1.client.setConfigOption(s1, "thought_level", "low");
+    await run1.client.setConfigOption(s1, "mode", "plan");
+
+    await typeAndSubmit(run1.instance, "/new");
+    await vi.waitFor(() => expect(run1.store.getActiveSession()?.sessionId).toBe("s-2"));
+    await typeAndSubmit(run1.instance, "/rename Close Me");
+    await typeAndSubmit(run1.instance, "Hello from session 2");
+    await vi.waitFor(() => expect(run1.store.getSession("s-2")?.status).toBe("done"));
+
+    // Open Agents view (←), move to s-2 ("Close Me"), and close it with Ctrl+X x2.
+    await writeKeys(run1.instance, ["\u001b[D"]);
+    await vi.waitFor(() => expect(run1.instance.lastFrame() ?? "").toContain("Close Me"));
+    await writeKeys(run1.instance, ["\u001b[B"]); // move from s-1 to s-2
+    await writeKeys(run1.instance, ["\u0018", "\u0018"]);
+    await vi.waitFor(() => expect(run1.store.getSession("s-2")).toBeUndefined());
+
+    // Unmount Run 1 (simulating restart)
+    await act(async () => {
+      run1.instance.unmount();
+    });
+    expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).toEqual([s1]);
+
+    // Run 2: fresh SessionStore + same openSessionsStore, start with a new empty session (distinct UUID).
+    const run2 = await mountRealApp(
+      {
+        onSessionNew: (msg, child) => {
+          child.respond(msg.id!, defaultSessionNewPayload("s-fresh-1"));
+        },
+        onSessionLoad: (msg, child) => {
+          child.respond(
+            msg.id!,
+            defaultSessionNewPayload(String(msg.params?.sessionId ?? s1)),
+          );
+        },
+      },
+      { workspaceRoot, openSessionsStore },
+    );
+
+    // Open Agents view (←): s-1 appears immediately, s-2 does not, zero session/list or session/load calls.
+    await writeKeys(run2.instance, ["\u001b[D"]);
+    await vi.waitFor(() => expect(run2.instance.lastFrame() ?? "").toContain("Hello from session 1"));
+    expect(run2.instance.lastFrame() ?? "").not.toContain("Close Me");
+    expect(run2.server.requests.some((r) => r.method === "session/list")).toBe(false);
+    expect(run2.server.requests.some((r) => r.method === "session/load")).toBe(false);
+
+    // Select the restored s-1 row (move down from fresh active session to restored s-1, press Enter).
+    await writeKeys(run2.instance, ["\u001b[B", "\r"]);
+    await vi.waitFor(() => {
+      expect(
+        run2.server.requests.some(
+          (r) => r.method === "session/load" && r.params?.sessionId === s1,
+        ),
+      ).toBe(true);
+    });
+    await vi.waitFor(() => expect(run2.store.getActiveSession()?.sessionId).toBe(s1));
+    expect(
+      run2.server.requests.some(
+        (r) => r.method === "session/set_model" && r.params?.modelId === "claude-opus-5-5",
+      ),
+    ).toBe(true);
+    expect(
+      run2.server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" &&
+          r.params?.configId === "thought_level" &&
+          r.params?.value === "low",
+      ),
+    ).toBe(true);
+    expect(
+      run2.server.requests.some(
+        (r) =>
+          r.method === "session/set_config_option" &&
+          r.params?.configId === "mode" &&
+          r.params?.value === "plan",
+      ),
+    ).toBe(true);
+    expect(run2.server.invariantErrors).toEqual([]);
   });
 });

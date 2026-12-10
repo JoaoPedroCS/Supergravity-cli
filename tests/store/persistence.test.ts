@@ -24,6 +24,12 @@ import {
   saveSessionMeta,
 } from "../../src/store/local-session-meta.js";
 import {
+  createInMemoryOpenSessionsStore,
+  createLocalOpenSessionsStore,
+  loadOpenSessions,
+  saveOpenSessions,
+} from "../../src/store/local-open-sessions.js";
+import {
   migrateLegacyStateDir,
   resolveLegacyStateDir,
   resolveStateDir,
@@ -778,6 +784,86 @@ describe("sessions.json prototype-key guard", () => {
       const meta = loadSessionMeta(file);
       expect(Object.keys(meta)).toEqual(["s-1"]);
       expect(({} as Record<string, unknown>).title).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("local-open-sessions (open-sessions.json)", () => {
+  it("persists atomically at 0600, isolates workspaces, preserves concurrent writes, deduplicates, and handles malformed JSON", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-open-"));
+    try {
+      const file = path.join(dir, "open-sessions.json");
+      fs.writeFileSync(file, "{not-valid-json");
+      expect(loadOpenSessions(file)).toEqual({});
+
+      // Prototype-key guard
+      fs.writeFileSync(
+        file,
+        '{"__proto__":[{"sessionId":"bad","cwd":"/x"}],"/ws/a":[{"sessionId":"s-1","cwd":"/ws/a","title":"One"}]}',
+      );
+      expect(Object.keys(loadOpenSessions(file))).toEqual(["/ws/a"]);
+
+      const storeA = createLocalOpenSessionsStore(file);
+      const storeB = createLocalOpenSessionsStore(file);
+
+      storeA.upsert("/ws/a", {
+        sessionId: "s-1",
+        cwd: "/ws/a",
+        title: "Alpha",
+        modelId: "gemini-4-neon",
+        thoughtLevel: "high",
+        modeId: "plan",
+      });
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+
+      // Concurrent writer for workspace B preserves workspace A (read-merge-write)
+      storeB.upsert("/ws/b", {
+        sessionId: "s-b1",
+        cwd: "/ws/b",
+        firstPrompt: "Build beta",
+      });
+
+      const reloaded = createLocalOpenSessionsStore(file);
+      expect(reloaded.getForWorkspace("/ws/a")).toEqual([
+        {
+          sessionId: "s-1",
+          cwd: "/ws/a",
+          title: "Alpha",
+          modelId: "gemini-4-neon",
+          thoughtLevel: "high",
+          modeId: "plan",
+        },
+      ]);
+      expect(reloaded.getForWorkspace("/ws/b")).toEqual([
+        {
+          sessionId: "s-b1",
+          cwd: "/ws/b",
+          firstPrompt: "Build beta",
+        },
+      ]);
+
+      // Upsert deduplicates and moves most-recently-updated session to the front
+      reloaded.upsert("/ws/a", { sessionId: "s-2", cwd: "/ws/a", title: "Two" });
+      reloaded.upsert("/ws/a", { sessionId: "s-1", cwd: "/ws/a", title: "Alpha v2" });
+      expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
+      expect(reloaded.getForWorkspace("/ws/a")[0]?.title).toBe("Alpha v2");
+
+      // Remove deletes only the targeted session
+      reloaded.remove("/ws/a", "s-1");
+      expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-2"]);
+      expect(reloaded.getForWorkspace("/ws/b").map((s) => s.sessionId)).toEqual(["s-b1"]);
+
+      // In-memory store mirrors behavior without touching disk
+      const mem = createInMemoryOpenSessionsStore({
+        "/ws/m": [{ sessionId: "m-1", cwd: "/ws/m", title: "Mem" }],
+      });
+      expect(mem.getForWorkspace("/ws/m")).toHaveLength(1);
+      mem.remove("/ws/m", "m-1");
+      expect(mem.getForWorkspace("/ws/m")).toEqual([]);
+      saveOpenSessions({}, file);
+      expect(loadOpenSessions(file)).toEqual({});
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

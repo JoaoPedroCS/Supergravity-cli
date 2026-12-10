@@ -5,6 +5,7 @@ import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-contro
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import type { LocalConfig, LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, SessionState } from "../../types/acp.js";
@@ -91,6 +92,8 @@ export interface OverlayHostProps {
   hasMessages: boolean;
   localConfig: LocalConfig;
   localMeta: SessionLocalMetaMap;
+  persistedSessions?: readonly PersistedOpenSession[];
+  onRemovePersistedSession?: (sessionId: string) => void;
   accentColor: SessionAccentColor | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   quotaState: QuotaViewState | null;
@@ -118,6 +121,8 @@ function OverlayHostContent({
   hasMessages,
   localConfig,
   localMeta,
+  persistedSessions,
+  onRemovePersistedSession,
   accentColor,
   launchAutoCompact,
   quotaState,
@@ -147,6 +152,8 @@ function OverlayHostContent({
           accountTier={store.getAccountTier()}
           quotaState={quotaState}
           localMeta={localMeta}
+          {...(persistedSessions ? { persistedSessions } : {})}
+          {...(onRemovePersistedSession ? { onRemovePersistedSession } : {})}
           newSessionDefaults={newSessionDefaults}
           onClose={handlers.onClose}
           onError={handlers.onError}
