@@ -1503,6 +1503,44 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(await closed).toBe(true);
   });
 
+  it("skips tool-change notifications for a socket whose writable side ended", async () => {
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "default", builderEffort: "high", maxParallel: 1, availableModels: [] },
+      onDelegateTask: async () => ({ status: "ok" }),
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    cleanups.push(() => { socket.destroy(); });
+    const originalEnd = net.Socket.prototype.end;
+    const onServerError = vi.fn();
+    let notifiedAfterEnd = false;
+    const endSpy = vi.spyOn(net.Socket.prototype, "end").mockImplementation(function (
+      this: net.Socket,
+      ...args: unknown[]
+    ) {
+      const result = Reflect.apply(originalEnd, this, args);
+      if (this.localPort === port) {
+        this.on("error", onServerError);
+        notifiedAfterEnd = this.writableEnded;
+        server.notifyToolsChanged();
+      }
+      return result;
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.on("error", reject);
+        socket.on("close", () => resolve());
+        socket.resume();
+        socket.end(`${JSON.stringify({ type: "auth", token: server.getToken(), sessionId: "parent" })}\n`);
+      });
+      expect(notifiedAfterEnd).toBe(true);
+      expect(onServerError).not.toHaveBeenCalled();
+    } finally {
+      endSpy.mockRestore();
+    }
+  });
+
   it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
     const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
     const server = new OrchestratorMcpServer({

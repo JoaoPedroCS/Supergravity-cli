@@ -322,7 +322,7 @@ export class OrchestratorMcpServer {
   notifyToolsChanged(): void {
     const payload = `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`;
     for (const client of this.clients) {
-      if (client.authenticated && !client.socket.destroyed) {
+      if (client.authenticated && !client.socket.destroyed && !client.socket.writableEnded) {
         client.socket.write(payload);
       }
     }
@@ -464,7 +464,7 @@ export class OrchestratorMcpServer {
   }
 
   private sendJson(socket: net.Socket, payload: Record<string, unknown>): void {
-    if (!socket.destroyed) {
+    if (!socket.destroyed && !socket.writableEnded) {
       socket.write(`${JSON.stringify(payload)}\n`);
     }
   }
