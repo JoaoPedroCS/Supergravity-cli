@@ -49,16 +49,19 @@ describe("CLI real subprocess & terminal contract", () => {
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(stateHome, { recursive: true });
     fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      XDG_STATE_HOME: stateHome,
+      ...extra,
+    };
+    delete env.CI;
+    delete env.GITHUB_ACTIONS;
     return {
       tmp,
       stateHome,
       recordFile: path.join(tmp, "agy-record.jsonl"),
-      env: {
-        ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
-        XDG_STATE_HOME: stateHome,
-        ...extra,
-      },
+      env,
     };
   }
 
@@ -518,6 +521,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         render: (node, opts) =>
           inkRender(node, {
             ...opts,
+            interactive: true,
             stdout: stdout as unknown as NodeJS.WriteStream,
             stdin: stdin as unknown as NodeJS.ReadStream,
             patchConsole: false,
