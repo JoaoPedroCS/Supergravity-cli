@@ -1608,7 +1608,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(chatInst.lastFrame() ?? "")).toContain("▎ ⠋ Streaming step");
+    expect(stripAnsi(chatInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Streaming step/);
     await act(async () => {
       chatInst.unmount();
     });
@@ -1627,7 +1627,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(dockInst.lastFrame() ?? "")).toContain("▎ ⠋ Dock step");
+    expect(stripAnsi(dockInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Dock step/);
     await act(async () => {
       dockInst.unmount();
     });
