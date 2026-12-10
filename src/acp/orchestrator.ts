@@ -192,6 +192,14 @@ export class OrchestratorManager {
     return this.activeSlots;
   }
 
+  isBuilderSession(sessionId: string): boolean {
+    return (
+      this.builders.has(sessionId) ||
+      this.store.getSession(sessionId)?.role === "builder" ||
+      this.store.getSessionLocalMeta(sessionId)?.role === "builder"
+    );
+  }
+
   async getMcpServersForNewSession(): Promise<{
     slotId: string | undefined;
     mcpServers: McpServerStdio[];
@@ -206,6 +214,15 @@ export class OrchestratorManager {
       slotId,
       mcpServers: [server.buildMcpServerEntry(slotId)],
     };
+  }
+
+  async getMcpServersForExistingSession(sessionId: string): Promise<McpServerStdio[]> {
+    if (!this.config.enabled || this.stopped || this.isBuilderSession(sessionId)) {
+      return [];
+    }
+    const server = await this.ensureServerStarted();
+    this.registerParentSession(sessionId);
+    return [server.buildMcpServerEntry(sessionId)];
   }
 
   bindParentSession(slotId: string | undefined, sessionId: string): void {

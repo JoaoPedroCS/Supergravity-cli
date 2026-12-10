@@ -347,16 +347,42 @@ export class AcpClient {
   /** `/fork`: copy a session into a new one; returns the new session id. Sends no prompt. */
   async forkSession(sessionId: string): Promise<string> {
     await this.waitForSessionRecovery(sessionId);
-    return forkSessionLifecycle({
-      conn: this.transport.requireConnection(),
-      store: this.store,
-      info: this.agentInfo,
-      sourceId: sessionId,
-      turnActive: this.activeTurns.has(sessionId),
-      loadApply: (newId, cwd, additionalDirectories) =>
-        this.runLoad(newId, cwd, { replay: "apply", additionalDirectories }),
-      onResponse: (response) => this.noteAccountTier(response),
-    });
+    const isBuilder = this.orchestrator.isBuilderSession(sessionId);
+    const { slotId, mcpServers } = isBuilder
+      ? { slotId: undefined, mcpServers: [] }
+      : await this.orchestrator.getMcpServersForNewSession();
+    try {
+      return await forkSessionLifecycle({
+        conn: this.transport.requireConnection(),
+        store: this.store,
+        info: this.agentInfo,
+        sourceId: sessionId,
+        turnActive: this.activeTurns.has(sessionId),
+        mcpServers,
+        loadApply: (newId, cwd, additionalDirectories) =>
+          this.runLoad(newId, cwd, { replay: "apply", additionalDirectories }),
+        onResponse: (response) => {
+          this.noteAccountTier(response);
+          this.orchestrator.bindParentSession(slotId, response.sessionId);
+          if (isBuilder) {
+            this.store.setSessionRole(
+              response.sessionId,
+              "builder",
+              this.store.getSession(sessionId)?.parentSessionId,
+            );
+          } else {
+            this.orchestrator.registerParentSession(response.sessionId);
+          }
+          const metadata = extractSessionMetadata(response);
+          this.orchestrator.updateAvailableModels(metadata.availableModels);
+        },
+      });
+    } catch (error) {
+      if (slotId) {
+        this.orchestrator.unbindSession(slotId);
+      }
+      throw error;
+    }
   }
 
   isLoggedOut(): boolean {
@@ -492,24 +518,33 @@ export class AcpClient {
     this.store.setAccountTier(parseAccountTier((response as { _meta?: unknown } | null)?._meta));
   }
 
-  private runLoad(
+  private async runLoad(
     sessionId: string,
     cwd: string,
     options: { replay: "apply" | "suppress"; additionalDirectories?: string[] },
     connOverride?: ClientConnection,
   ): Promise<void> {
-    return loadSessionLifecycle({
+    const mcpServers = await this.orchestrator.getMcpServersForExistingSession(sessionId);
+    await loadSessionLifecycle({
       conn: connOverride ?? this.transport.requireConnection(),
       store: this.store,
       info: this.agentInfo,
       sessionId,
       cwd,
       replay: options.replay,
+      mcpServers,
       ...(options.additionalDirectories ? { additionalDirectories: options.additionalDirectories } : {}),
       rehydratingSessions: this.rehydratingSessions,
       closedSessions: this.closedSessions,
-      onResponse: (response) => this.noteAccountTier(response),
+      onResponse: (response) => {
+        this.noteAccountTier(response);
+        const metadata = extractSessionMetadata(response, this.store.getSession(sessionId));
+        this.orchestrator.updateAvailableModels(metadata.availableModels);
+      },
     });
+    if (mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
+      this.orchestrator.registerParentSession(sessionId);
+    }
   }
 
   private async spawnAndInitialize(): Promise<void> {

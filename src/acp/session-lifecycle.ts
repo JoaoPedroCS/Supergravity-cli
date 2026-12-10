@@ -4,6 +4,7 @@ import {
   type ClientConnection,
   type ContentBlock,
   type ListSessionsResponse,
+  type McpServer,
   type PromptResponse,
   type RequestPermissionOutcome,
   type SetSessionConfigOptionResponse,
@@ -77,6 +78,7 @@ export async function loadSessionLifecycle(args: {
   cwd: string;
   replay: "apply" | "suppress";
   additionalDirectories?: string[];
+  mcpServers?: McpServer[];
   rehydratingSessions: Set<string>;
   closedSessions: Set<string>;
   onResponse?: (response: RawLoadSessionResponse) => void;
@@ -119,7 +121,7 @@ export async function loadSessionLifecycle(args: {
       {
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers: args.mcpServers ?? [],
         ...(additionalDirectories.length > 0 && info.sessionCapabilities.additionalDirectories
           ? { additionalDirectories }
           : {}),
@@ -209,6 +211,7 @@ export async function forkSessionLifecycle(args: {
   info: AgentInfo;
   sourceId: string;
   turnActive: boolean;
+  mcpServers?: McpServer[];
   loadApply: (newId: string, cwd: string, additionalDirectories: string[]) => Promise<void>;
   onResponse?: (response: RawNewSessionResponse) => void;
 }): Promise<string> {
@@ -230,7 +233,7 @@ export async function forkSessionLifecycle(args: {
   const response = await conn.agent.request<RawNewSessionResponse>(methods.agent.session.fork, {
     sessionId: sourceId,
     cwd: source.cwd,
-    mcpServers: [],
+    mcpServers: args.mcpServers ?? [],
     ...(info.sessionCapabilities.additionalDirectories ? { additionalDirectories: dirs } : {}),
   });
   onResponse?.(response);

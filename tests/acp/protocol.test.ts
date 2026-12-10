@@ -1208,17 +1208,37 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     }
   });
 
-  it("builds dynamic delegate_task tool schema with availableModels enum, no xhigh effort, and additionalProperties: false", () => {
+  it("builds dynamic delegate_task tool schema with routing guide, excludes orchestrator presets, no xhigh effort, and additionalProperties: false", () => {
     const withModels = buildDelegateTaskTool({
       builderModel: "gemini-4-neon",
       builderEffort: "medium",
       maxParallel: 3,
-      availableModels: ["gemini-4-neon", "claude-opus-5-5"],
+      availableModels: [
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "claude-sonnet-5-5",
+        "gemini-4-carbon",
+        "claude-opus-5-5",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator-argon",
+      ],
     });
     expect(withModels.name).toBe("delegate_task");
-    expect(withModels.description).toBe(
+    expect(withModels.description).toContain(
       "Delegate multi-file coding or test loops to a Builder (default: gemini-4-neon/medium). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: 3. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.",
     );
+    expect(withModels.description).toContain("Model/effort guide (if user didn't specify):");
+    expect(withModels.description).toContain(
+      "- Quick edits, tests, searches: gemini-4-hydrogen (low/medium)",
+    );
+    expect(withModels.description).toContain(
+      "- Multi-file features/refactors: gemini-4-neon, claude-sonnet-5-5 (medium/high)",
+    );
+    expect(withModels.description).toContain(
+      "- Complex debugging/architecture: gemini-4-carbon, claude-opus-5-5 (high)",
+    );
+    expect(withModels.description).not.toContain("orchestrator");
     expect(withModels.inputSchema).toEqual({
       type: "object",
       properties: {
@@ -1232,7 +1252,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         },
         model: {
           type: "string",
-          enum: ["gemini-4-neon", "claude-opus-5-5"],
+          enum: [
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "claude-sonnet-5-5",
+            "gemini-4-carbon",
+            "claude-opus-5-5",
+          ],
           description: "Optional override; defaults to configured Builder model.",
         },
         effort: {
@@ -1248,12 +1274,22 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       builderModel: "default",
       builderEffort: "high",
       maxParallel: 2,
-      availableModels: [],
+      availableModels: ["gemini-pro-orchestrator"],
     });
     expect(withoutModels.inputSchema.properties.model).toEqual({
       type: "string",
       description: "Optional override; defaults to configured Builder model.",
     });
+    expect(withoutModels.description).toContain(
+      "- Quick edits, tests, searches: fast/light model (low/medium)",
+    );
+    expect(withoutModels.description).toContain(
+      "- Multi-file features/refactors: default builder (medium/high)",
+    );
+    expect(withoutModels.description).toContain(
+      "- Complex debugging/architecture: frontier model (high)",
+    );
+    expect(withoutModels.description).not.toContain("orchestrator");
     expect(
       (withoutModels.inputSchema.properties.effort as { enum: string[] }).enum,
     ).not.toContain("xhigh");
@@ -2232,6 +2268,131 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.prompts.filter((p) => p.sessionId === builderId)).toHaveLength(
       builderPromptsBefore,
     );
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("attaches orchestrator MCP on session/load for planner sessions and omits it for builder sessions (Depth Cap = 1)", async () => {
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionLoad: (msg, child) => {
+          child.respond(msg.id!, defaultSessionNewPayload(String(msg.params?.sessionId ?? "")));
+        },
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: String(msg.params?.sessionId ?? ""),
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "delegated from resumed session" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+
+    // 1. Loading a normal/resumed session attaches supergravity-orchestrator MCP and marks it planner
+    await client.loadSession("resumed-planner-1", "/repo");
+    const plannerLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === "resumed-planner-1",
+    )!;
+    const plannerMcps = plannerLoadReq.params.mcpServers as Array<{ name: string }>;
+    expect(plannerMcps).toHaveLength(1);
+    expect(plannerMcps[0]?.name).toBe("supergravity-orchestrator");
+    expect(store.getSession("resumed-planner-1")?.role).toBe("planner");
+
+    // Verify delegation works over the loaded session's MCP connection
+    const mcp = await connectMcpClientFromNewSession(plannerLoadReq.params);
+    cleanups.push(() => mcp.close());
+    const result = await mcp.callDelegateTask({ task: "verify resumed delegation" });
+    expect(result.status).toBe("completed");
+    expect(result.summary).toBe("delegated from resumed session");
+
+    const childBuilderId = String(result.session_id);
+    expect(store.getSession(childBuilderId)?.role).toBe("builder");
+
+    // 2. Loading an active builder session sends mcpServers: [] (Depth Cap = 1)
+    await client.loadSession(childBuilderId, "/repo");
+    const builderLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === childBuilderId,
+    )!;
+    expect(builderLoadReq.params.mcpServers).toEqual([]);
+
+    // 3. Loading a builder known only from localSessionMeta also sends mcpServers: []
+    store.setSessionRole("persisted-builder-99", "builder", "resumed-planner-1");
+    await client.loadSession("persisted-builder-99", "/repo");
+    const persistedBuilderLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === "persisted-builder-99",
+    )!;
+    expect(persistedBuilderLoadReq.params.mcpServers).toEqual([]);
+
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("attaches orchestrator MCP on session/fork, binds the forked session ID, and enforces Depth Cap = 1 on builder forks", async () => {
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: String(msg.params?.sessionId ?? ""),
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "delegated from forked session" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const forkedId = await client.forkSession(parentId);
+    expect(forkedId).not.toBe(parentId);
+    expect(store.getSession(forkedId)?.role).toBe("planner");
+
+    const forkReq = server.requests.find(
+      (r) => r.method === "session/fork" && r.params.sessionId === parentId,
+    )!;
+    const forkMcps = forkReq.params.mcpServers as Array<{ name: string }>;
+    expect(forkMcps).toHaveLength(1);
+    expect(forkMcps[0]?.name).toBe("supergravity-orchestrator");
+
+    // Verify the slotId passed to session/fork was bound to forkedId
+    const mcp = await connectMcpClientFromNewSession(forkReq.params);
+    cleanups.push(() => mcp.close());
+    const result = await mcp.callDelegateTask({ task: "verify forked delegation" });
+    expect(result.status).toBe("completed");
+    expect(result.summary).toBe("delegated from forked session");
+    const childId = String(result.session_id);
+    expect(store.getSession(childId)?.parentSessionId).toBe(forkedId);
+
+    // Forking a builder session must pass mcpServers: [] on both session/fork and session/load
+    const forkedBuilderId = await client.forkSession(childId);
+    const builderForkReq = server.requests.find(
+      (r) => r.method === "session/fork" && r.params.sessionId === childId,
+    )!;
+    expect(builderForkReq.params.mcpServers).toEqual([]);
+    const builderForkLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === forkedBuilderId,
+    )!;
+    expect(builderForkLoadReq.params.mcpServers).toEqual([]);
+
     expect(server.invariantErrors).toEqual([]);
   });
 });

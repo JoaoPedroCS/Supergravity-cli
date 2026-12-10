@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import { isOrchestratorModel } from "../domain/models.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -60,18 +61,42 @@ interface ClientConnectionState {
 
 const ALLOWED_DELEGATE_ARG_KEYS = new Set(["task", "session_id", "model", "effort"]);
 
+const FAST_MODEL_RE = /(?:^|[-_.\s])(?:hydrogen|flash|haiku|mini)(?:$|[-_.\s])/i;
+const BALANCED_MODEL_RE = /(?:^|[-_.\s])(?:neon|sonnet|pro)(?:$|[-_.\s])/i;
+const FRONTIER_MODEL_RE = /(?:^|[-_.\s])(?:carbon|opus|argon|ultra)(?:$|[-_.\s])/i;
+
+function pickModelExamples(
+  models: readonly string[],
+  pattern: RegExp,
+  fallback: string,
+): string {
+  const matches = models.filter((id) => pattern.test(id)).slice(0, 2);
+  return matches.length > 0 ? matches.join(", ") : fallback;
+}
+
 export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpToolDefinition {
+  const builderModels = options.availableModels.filter((id) => !isOrchestratorModel(id));
   const modelProperty: Record<string, unknown> = {
     type: "string",
     description: "Optional override; defaults to configured Builder model.",
   };
-  if (options.availableModels.length > 0) {
-    modelProperty.enum = [...options.availableModels];
+  if (builderModels.length > 0) {
+    modelProperty.enum = builderModels;
   }
+
+  const fastModels = pickModelExamples(builderModels, FAST_MODEL_RE, "fast/light model");
+  const balancedModels = pickModelExamples(builderModels, BALANCED_MODEL_RE, "default builder");
+  const frontierModels = pickModelExamples(builderModels, FRONTIER_MODEL_RE, "frontier model");
+  const routingGuide = [
+    "Model/effort guide (if user didn't specify):",
+    `- Quick edits, tests, searches: ${fastModels} (low/medium)`,
+    `- Multi-file features/refactors: ${balancedModels} (medium/high)`,
+    `- Complex debugging/architecture: ${frontierModels} (high)`,
+  ].join("\n");
 
   return {
     name: "delegate_task",
-    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.`,
+    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.\n${routingGuide}`,
     inputSchema: {
       type: "object",
       properties: {
