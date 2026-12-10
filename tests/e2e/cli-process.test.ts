@@ -362,7 +362,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
   it(
     "handles rapid PTY shrink/grow resizes with balanced synchronized frames and zero unsynchronized clears",
-    { timeout: 10_000 },
+    { timeout: 15_000 },
     async () => {
       const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], {
@@ -386,6 +386,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         proc.child.stdin?.write(`resize ${cols} ${rows}\n`);
         await new Promise((r) => setTimeout(r, 12));
       }
+      // Slow CI (macOS) can take well over 150ms to repaint; wait for the synchronized frame.
+      await vi.waitFor(
+        () => expect(proc.getStdout().slice(beforeOffset)).toContain(END_SYNC_OUTPUT),
+        { timeout: 4000 },
+      );
       await new Promise((r) => setTimeout(r, 150));
 
       const resizeOutput = proc.getStdout().slice(beforeOffset);
