@@ -12,6 +12,16 @@ npm i -g supergravity-cli
 
 Requires Node 24+ and `agy` (Antigravity CLI) installed and logged in (`agy acp --login`).
 
+### From source
+
+```bash
+git clone https://github.com/JoaoPedroCS/Supergravity-cli.git
+cd Supergravity-cli
+npm install
+npm run build
+npm link
+```
+
 ## Usage
 
 ```bash
@@ -36,7 +46,15 @@ sgy --version
 
 `~/.local/state/supergravity/` (respects `$XDG_STATE_HOME`). The data is migrated automatically, once, from `anti-friction/`.
 
+## Platform support
+
+Tested on Linux (Wayland, Konsole and Zed). X11 clipboard image paste, macOS, and Windows have not been verified yet.
+
 ## Disclaimers
 
 - Not affiliated with or endorsed by Google.
 - Not related to the other `supergravity` npm package (`mithun50/SuperGravity`).
+
+## License
+
+[MIT](./LICENSE)
