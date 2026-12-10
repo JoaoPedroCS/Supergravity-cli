@@ -48,10 +48,19 @@ describe("CLI real subprocess & terminal contract", () => {
     const stateHome = path.join(tmp, "state");
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(stateHome, { recursive: true });
-    fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(binDir, "agy.cmd"),
+        `@echo off\r\n"${process.execPath}" "${FAKE_AGY_BIN}" %*\r\n`,
+      );
+    } else {
+      fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "agy"));
+    }
+    const existingPathKey =
+      Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      [existingPathKey]: `${binDir}${path.delimiter}${process.env[existingPathKey] ?? ""}`,
       XDG_STATE_HOME: stateHome,
       ...extra,
     };
@@ -209,7 +218,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(performance.now() - start).toBeLessThan(120);
   });
 
-  it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
+  describe.skipIf(process.platform === "win32")("POSIX PTY terminal contract", () => {
+    it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
     const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
     fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
     saveLocalConfig(
@@ -320,6 +330,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
     },
   );
+  });
 
   it("overlaps startup checks, starts quota before agy is ready, and skips a redundant or failing defaultEffort", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-startup-"));

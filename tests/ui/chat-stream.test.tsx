@@ -1,3 +1,5 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import React, { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
@@ -529,10 +531,12 @@ describe("ChatStream", () => {
   });
 
   it("renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46)", async () => {
+    const workspaceRoot = path.resolve("workspace-root");
+    const appFileUrl = pathToFileURL(path.join(workspaceRoot, "src", "ui", "App.tsx")).href;
     const entry: TranscriptEntry = assistantEntry({
       id: "link-1",
       role: "assistant",
-      text: "See [Docs](https://example.com/docs) and [App.tsx](file:///workspace/app/src/ui/App.tsx#L10-L20). [Evil](https://x.test/\u0007\u001b[2Jpwn)",
+      text: `See [Docs](https://example.com/docs) and [App.tsx](${appFileUrl}#L10-L20). [Evil](https://x.test/\u0007\u001b[2Jpwn)`,
       toolCalls: [],
     });
 
@@ -543,7 +547,7 @@ describe("ChatStream", () => {
           entries: [entry],
           activeTurn: null,
           hideTrailingChoices: false,
-          workspaceRoot: "/workspace/app",
+          workspaceRoot,
           hyperlinksEnabled: true,
         }),
       );
@@ -555,7 +559,7 @@ describe("ChatStream", () => {
     expect(oscFrame).not.toContain("\u001b[2J");
     expect(oscFrame).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
     expect(oscFrame).toContain(
-      "\u001b]8;;file:///workspace/app/src/ui/App.tsx#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007",
+      `\u001b]8;;${appFileUrl}#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007`,
     );
 
     // Fallback when terminal does not support OSC 8.
@@ -565,7 +569,7 @@ describe("ChatStream", () => {
           entries: [entry],
           activeTurn: null,
           hideTrailingChoices: false,
-          workspaceRoot: "/workspace/app",
+          workspaceRoot,
           hyperlinksEnabled: false,
         }),
       );

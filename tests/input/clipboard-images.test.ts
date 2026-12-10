@@ -57,68 +57,68 @@ describe("readClipboardImage", () => {
   it("reports typed codes for missing tools and unsupported clipboard content", async () => {
     const missing = recordingRunner(() => enoent());
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: missing.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: missing.run, platform: "linux" }),
     ).rejects.toMatchObject({ code: "no_tool" });
 
     const text = recordingRunner(() => Buffer.from("plain text"));
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: text.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: text.run, platform: "linux" }),
     ).rejects.toMatchObject({ code: "no_content" });
 
     const failed = recordingRunner(() => new Error("reader failed"));
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run, platform: "linux" }),
     ).rejects.toBeInstanceOf(ClipboardError);
 
     const ioFailed = recordingRunner(() =>
       Object.assign(new Error("reader failed"), { code: "EIO" }),
     );
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "io-failure" }, run: ioFailed.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "io-failure" }, run: ioFailed.run, platform: "linux" }),
     ).rejects.toMatchObject({ code: "failed" });
   });
 
   it("reuses the discovered clipboard backend for later reads in the same environment", async () => {
     const env = { WAYLAND_DISPLAY: "cached-wayland", DISPLAY: ":9" };
     const first = recordingRunner(() => PNG_BYTES);
-    await readClipboardImage({ env, run: first.run });
+    await readClipboardImage({ env, run: first.run, platform: "linux" });
     const second = recordingRunner((_cmd, args) =>
       args.includes("image/png") ? Buffer.from("no image") : Buffer.from("text"),
     );
-    await readClipboardText({ env, run: second.run });
+    await readClipboardText({ env, run: second.run, platform: "linux" });
     expect(second.calls.map(([cmd]) => cmd)).toEqual(["wl-paste"]);
   });
 
   it("refuses clipboard images over 20 MB, including when the reader hits maxBuffer", async () => {
     const huge = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
     const big = recordingRunner(() => huge);
-    await expect(readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: big.run })).rejects.toThrow(
-      /too large \(max 20 MB\)/,
-    );
+    await expect(
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: big.run, platform: "linux" }),
+    ).rejects.toThrow(/too large \(max 20 MB\)/);
     const overflow = recordingRunner(() =>
       Object.assign(new Error("maxBuffer"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }),
     );
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: overflow.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: overflow.run, platform: "linux" }),
     ).rejects.toMatchObject({ code: "too_large" });
   });
 
   it("reads a PNG with wl-paste on Wayland", async () => {
     const { run, calls } = recordingRunner(() => PNG_BYTES);
-    const image = await readClipboardImage({ env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    const image = await readClipboardImage({ env: { WAYLAND_DISPLAY: "wayland-0" }, run, platform: "linux" });
     expect(calls).toEqual([["wl-paste", ["--no-newline", "--type", "image/png"]]]);
     expect(image).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
   });
 
   it("reads a PNG with xclip on X11", async () => {
     const { run, calls } = recordingRunner(() => PNG_BYTES);
-    await readClipboardImage({ env: { DISPLAY: ":0" }, run });
+    await readClipboardImage({ env: { DISPLAY: ":0" }, run, platform: "linux" });
     expect(calls).toEqual([["xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]]]);
   });
 
   it("falls back to xclip when wl-paste is not installed", async () => {
     const { run, calls } = recordingRunner((cmd) => (cmd === "wl-paste" ? enoent() : PNG_BYTES));
-    const image = await readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run });
+    const image = await readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" });
     expect(calls.map(([cmd]) => cmd)).toEqual(["wl-paste", "xclip"]);
     expect(image.mimeType).toBe("image/png");
   });
@@ -126,19 +126,19 @@ describe("readClipboardImage", () => {
   it("reports a missing image when the tool runs but the clipboard holds no PNG", async () => {
     const failing = recordingRunner(() => new Error("No suitable type of content copied"));
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: failing.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: failing.run, platform: "linux" }),
     ).rejects.toThrow("No image in the clipboard");
 
     const text = recordingRunner(() => Buffer.from("hello"));
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: text.run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w" }, run: text.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
   });
 
   it("explains how to get a clipboard tool when none is installed", async () => {
     const { run } = recordingRunner(() => enoent());
     await expect(
-      readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
+      readClipboardImage({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" }),
     ).rejects.toThrow("Install wl-clipboard (wl-paste) or xclip to paste images");
   });
 });
@@ -146,21 +146,21 @@ describe("readClipboardImage", () => {
 describe("readClipboardText", () => {
   it("reads UTF-8 text with wl-paste --no-newline on Wayland", async () => {
     const { run, calls } = recordingRunner(() => Buffer.from("hello 世界", "utf8"));
-    const text = await readClipboardText({ env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    const text = await readClipboardText({ env: { WAYLAND_DISPLAY: "wayland-0" }, run, platform: "linux" });
     expect(calls).toEqual([["wl-paste", ["--no-newline"]]]);
     expect(text).toBe("hello 世界");
   });
 
   it("reads UTF-8 text with xclip on X11 and falls back from wl-paste on ENOENT", async () => {
     const x11 = recordingRunner(() => Buffer.from("from x11", "utf8"));
-    expect(await readClipboardText({ env: { DISPLAY: ":0" }, run: x11.run })).toBe("from x11");
+    expect(await readClipboardText({ env: { DISPLAY: ":0" }, run: x11.run, platform: "linux" })).toBe("from x11");
     expect(x11.calls).toEqual([["xclip", ["-selection", "clipboard", "-o"]]]);
 
     const fallback = recordingRunner((cmd) =>
       cmd === "wl-paste" ? enoent() : Buffer.from("fallback text", "utf8"),
     );
     expect(
-      await readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: fallback.run }),
+      await readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: fallback.run, platform: "linux" }),
     ).toBe("fallback text");
     expect(fallback.calls.map(([cmd]) => cmd)).toEqual(["wl-paste", "xclip"]);
   });
@@ -168,17 +168,17 @@ describe("readClipboardText", () => {
   it("throws ClipboardImageError when clipboard is empty or no tool is installed", async () => {
     const empty = recordingRunner(() => Buffer.alloc(0));
     await expect(
-      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run }),
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
 
     const failed = recordingRunner(() => new Error("Nothing is copied"));
     await expect(
-      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run }),
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w" }, run: failed.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
 
     const missing = recordingRunner(() => enoent());
     await expect(
-      readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run }),
+      readClipboardText({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
   });
 });
@@ -186,7 +186,7 @@ describe("readClipboardText", () => {
 describe("readClipboardContent", () => {
   it("returns { kind: 'image', image } when an image is on the clipboard", async () => {
     const { run, calls } = recordingRunner(() => PNG_BYTES);
-    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run });
+    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run, platform: "linux" });
     expect(content).toEqual({
       kind: "image",
       image: { data: PNG_BYTES.toString("base64"), mimeType: "image/png" },
@@ -200,7 +200,7 @@ describe("readClipboardContent", () => {
         ? new Error("No suitable type of content copied")
         : Buffer.from("pasted text", "utf8"),
     );
-    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run });
+    const content = await readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run, platform: "linux" });
     expect(content).toEqual({ kind: "text", text: "pasted text" });
     expect(calls).toEqual([
       ["wl-paste", ["--no-newline", "--type", "image/png"]],
@@ -211,18 +211,18 @@ describe("readClipboardContent", () => {
   it("throws when both image and text fail or when image exceeds 20 MB", async () => {
     const empty = recordingRunner(() => new Error("Nothing is copied"));
     await expect(
-      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run }),
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: empty.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
 
     const missing = recordingRunner(() => enoent());
     await expect(
-      readClipboardContent({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run }),
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run: missing.run, platform: "linux" }),
     ).rejects.toThrow(ClipboardImageError);
 
     const huge = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
     const big = recordingRunner(() => huge);
     await expect(
-      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: big.run }),
+      readClipboardContent({ env: { WAYLAND_DISPLAY: "w" }, run: big.run, platform: "linux" }),
     ).rejects.toThrow(/too large \(max 20 MB\)/);
   });
 });
@@ -244,44 +244,150 @@ function recordingWriteRunner(
 describe("writeClipboardText", () => {
   it("writes text with wl-copy when WAYLAND_DISPLAY is set", async () => {
     const { run, calls } = recordingWriteRunner(() => undefined);
-    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "wayland-0" }, run, platform: "linux" });
     expect(calls).toEqual([["wl-copy", [], "hi"]]);
   });
 
   it("writes text with xclip -selection clipboard when only DISPLAY is set", async () => {
     const { run, calls } = recordingWriteRunner(() => undefined);
-    await writeClipboardText("hi", { env: { DISPLAY: ":0" }, run });
+    await writeClipboardText("hi", { env: { DISPLAY: ":0" }, run, platform: "linux" });
     expect(calls).toEqual([["xclip", ["-selection", "clipboard"], "hi"]]);
   });
 
   it("falls back to xclip when wl-copy fails with ENOENT", async () => {
     const { run, calls } = recordingWriteRunner((cmd) => (cmd === "wl-copy" ? enoent() : undefined));
-    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run });
+    await writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" });
     expect(calls.map(([cmd]) => cmd)).toEqual(["wl-copy", "xclip"]);
   });
 
   it("throws ClipboardWriteError with install hint when both fail with ENOENT", async () => {
     const { run } = recordingWriteRunner(() => enoent());
     await expect(
-      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
+      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" }),
     ).rejects.toThrow(ClipboardWriteError);
     await expect(
-      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run }),
+      writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" }),
     ).rejects.toThrow("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
+  });
+});
+
+describe("macOS clipboard (darwin)", () => {
+  it("reads and writes UTF-8 text with pbpaste and pbcopy", async () => {
+    const read = recordingRunner(() => Buffer.from("mac text", "utf8"));
+    expect(await readClipboardText({ run: read.run, platform: "darwin" })).toBe("mac text");
+    expect(read.calls).toEqual([["pbpaste", []]]);
+
+    const write = recordingWriteRunner(() => undefined);
+    await writeClipboardText("copied", { run: write.run, platform: "darwin" });
+    expect(write.calls).toEqual([["pbcopy", [], "copied"]]);
+  });
+
+  it("reads a PNG image with pngpaste first and falls back to osascript on ENOENT", async () => {
+    const primary = recordingRunner(() => PNG_BYTES);
+    const img1 = await readClipboardImage({ run: primary.run, platform: "darwin" });
+    expect(primary.calls).toEqual([["pngpaste", ["-"]]]);
+    expect(img1).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
+
+    const fallback = recordingRunner((cmd) =>
+      cmd === "pngpaste" ? enoent() : Buffer.from(`${PNG_BYTES.toString("base64")}\n`, "utf8"),
+    );
+    const img2 = await readClipboardImage({ run: fallback.run, platform: "darwin" });
+    expect(fallback.calls.map(([cmd]) => cmd)).toEqual(["pngpaste", "osascript"]);
+    expect(img2).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
+  });
+
+  it("enforces MAX_IMAGE_BYTES, rejects non-PNG, and uses macOS-specific no_tool messages", async () => {
+    const huge = Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]);
+    const big = recordingRunner(() => huge);
+    await expect(readClipboardImage({ run: big.run, platform: "darwin" })).rejects.toMatchObject({
+      code: "too_large",
+    });
+
+    const nonPng = recordingRunner((cmd) =>
+      cmd === "pngpaste" ? enoent() : Buffer.from(Buffer.from("not png").toString("base64"), "utf8"),
+    );
+    await expect(readClipboardImage({ run: nonPng.run, platform: "darwin" })).rejects.toMatchObject({
+      code: "no_content",
+    });
+
+    const missing = recordingRunner(() => enoent());
+    await expect(readClipboardImage({ run: missing.run, platform: "darwin" })).rejects.toMatchObject({
+      code: "no_tool",
+    });
+    await expect(readClipboardImage({ run: missing.run, platform: "darwin" })).rejects.not.toThrow(
+      /wl-clipboard|xclip/,
+    );
+    await expect(readClipboardText({ run: missing.run, platform: "darwin" })).rejects.not.toThrow(
+      /wl-clipboard|xclip/,
+    );
+    const missingWrite = recordingWriteRunner(() => enoent());
+    await expect(
+      writeClipboardText("x", { run: missingWrite.run, platform: "darwin" }),
+    ).rejects.not.toThrow(/wl-clipboard|xclip/);
+  });
+});
+
+describe("Windows clipboard (win32)", () => {
+  it("reads and writes UTF-8 text with powershell.exe and falls back to pwsh on ENOENT", async () => {
+    const read = recordingRunner(() => Buffer.from("win text\r\nline2", "utf8"));
+    expect(await readClipboardText({ run: read.run, platform: "win32" })).toBe("win text\r\nline2");
+    expect(read.calls[0]?.[0]).toBe("powershell.exe");
+
+    const fallbackRead = recordingRunner((cmd) =>
+      cmd === "powershell.exe" ? enoent() : Buffer.from("pwsh text", "utf8"),
+    );
+    expect(await readClipboardText({ run: fallbackRead.run, platform: "win32" })).toBe("pwsh text");
+    expect(fallbackRead.calls.map(([cmd]) => cmd)).toEqual(["powershell.exe", "pwsh"]);
+
+    const write = recordingWriteRunner((cmd) => (cmd === "powershell.exe" ? enoent() : undefined));
+    await writeClipboardText("win copy", { run: write.run, platform: "win32" });
+    expect(write.calls.map(([cmd]) => cmd)).toEqual(["powershell.exe", "pwsh"]);
+    expect(write.calls[1]?.[2]).toBe("win copy");
+  });
+
+  it("reads PNG image via base64 stdout and enforces PNG signature and size", async () => {
+    const valid = recordingRunner(() => Buffer.from(PNG_BYTES.toString("base64"), "utf8"));
+    const img = await readClipboardImage({ run: valid.run, platform: "win32" });
+    expect(valid.calls[0]?.[0]).toBe("powershell.exe");
+    expect(img).toEqual({ data: PNG_BYTES.toString("base64"), mimeType: "image/png" });
+
+    const empty = recordingRunner(() => Buffer.from("   ", "utf8"));
+    await expect(readClipboardImage({ run: empty.run, platform: "win32" })).rejects.toMatchObject({
+      code: "no_content",
+    });
+
+    const missing = recordingRunner(() => enoent());
+    await expect(readClipboardImage({ run: missing.run, platform: "win32" })).rejects.toMatchObject({
+      code: "no_tool",
+    });
+    await expect(readClipboardImage({ run: missing.run, platform: "win32" })).rejects.toThrow(
+      /PowerShell/i,
+    );
   });
 });
 
 describe("defaultWriteRunner (real child process)", () => {
   it("resolves when the command exits even if a background child keeps stdio open (xclip)", async () => {
     const started = Date.now();
-    // Like xclip: read stdin, then fork a long-lived child that inherits stdout/stderr.
-    await defaultWriteRunner("sh", ["-c", "cat >/dev/null; sleep 3 &"], "copied");
+    // Like xclip: exit immediately while a detached grandchild keeps running.
+    await defaultWriteRunner(
+      process.execPath,
+      [
+        "-e",
+        "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit', detached: true }).unref();",
+      ],
+      "copied",
+    );
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("rejects on a non-zero exit and survives EPIPE on a command that ignores stdin", async () => {
-    await expect(defaultWriteRunner("sh", ["-c", "exit 3"], "x")).rejects.toThrow(/code 3/);
-    await expect(defaultWriteRunner("true", [], "y".repeat(1 << 20))).resolves.toBeUndefined();
+    await expect(
+      defaultWriteRunner(process.execPath, ["-e", "process.exit(3)"], "x"),
+    ).rejects.toThrow(/code 3/);
+    await expect(
+      defaultWriteRunner(process.execPath, ["-e", "process.exit(0)"], "y".repeat(1 << 20)),
+    ).resolves.toBeUndefined();
   });
 });
 
@@ -305,7 +411,7 @@ afterEach(() => {
 });
 
 describe("parsePastedPath", () => {
-  const opts = { cwd: "/work", home: "/home/me" };
+  const opts = { cwd: "/work", home: "/home/me", platform: "linux" as const };
 
   it("accepts absolute, home, relative and file:// paths, quoted or shell-escaped", () => {
     expect(parsePastedPath("/tmp/a.png", opts)).toBe("/tmp/a.png");
@@ -316,6 +422,16 @@ describe("parsePastedPath", () => {
     expect(parsePastedPath("file:///tmp/my%20shot.png", opts)).toBe("/tmp/my shot.png");
     expect(parsePastedPath("~/Pictures/a.png", opts)).toBe("/home/me/Pictures/a.png");
     expect(parsePastedPath("./shots/a.png", opts)).toBe("/work/shots/a.png");
+  });
+
+  it("parses Windows drive, UNC, relative, tilde, and file:// paths without corrupting backslashes", () => {
+    const winOpts = { cwd: "C:\\work", home: "C:\\Users\\a", platform: "win32" as const };
+    expect(parsePastedPath("C:\\Users\\a\\shot.png", winOpts)).toBe("C:\\Users\\a\\shot.png");
+    expect(parsePastedPath('"C:\\Users\\my shot.png"', winOpts)).toBe("C:\\Users\\my shot.png");
+    expect(parsePastedPath("\\\\server\\share\\shot.png", winOpts)).toBe("\\\\server\\share\\shot.png");
+    expect(parsePastedPath(".\\shot.png", winOpts)).toBe("C:\\work\\shot.png");
+    expect(parsePastedPath("~\\shot.png", winOpts)).toBe("C:\\Users\\a\\shot.png");
+    expect(parsePastedPath("file:///C:/Users/a/shot.png", winOpts)).toBe("C:\\Users\\a\\shot.png");
   });
 
   it("rejects ordinary text and multi-line pastes", () => {

@@ -5,12 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runAgyCommand, type AgyCommandResult } from "../../src/acp/agy-command.js";
+import {
+  resolveAgySpawn,
+  runAgyCommand,
+  type AgyCommandResult,
+} from "../../src/acp/agy-command.js";
 import { checkAgyAvailability } from "../../src/acp/client.js";
+import { AgyTransport } from "../../src/acp/transport.js";
 import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
   filterSessionsByRoot,
+  isResolvedPathUnderRoot,
   isUnderRoot,
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
@@ -168,6 +174,139 @@ describe("runAgyCommand", () => {
     expect(result).toMatchObject({ kind: "exit", stdout: "🚀ok" });
     if (result.kind === "exit") {
       expect(result.stdout).not.toContain("\uFFFD");
+    }
+  });
+});
+
+describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
+  it("returns direct agy on POSIX without modifying args", () => {
+    expect(resolveAgySpawn(["acp"], { platform: "linux", env: { PATH: "/usr/bin" } })).toEqual({
+      cmd: "agy",
+      args: ["acp"],
+      wrapped: false,
+      windowsHide: false,
+    });
+  });
+
+  it("prefers agy.exe over agy.cmd, resolves .cmd/.bat via ComSpec, and respects case-insensitive Path", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-path-"));
+    try {
+      const binExe = path.join(tmp, "bin-exe");
+      const binCmd = path.join(tmp, "bin-cmd");
+      const binBat = path.join(tmp, "bin-bat");
+      fs.mkdirSync(binExe);
+      fs.mkdirSync(binCmd);
+      fs.mkdirSync(binBat);
+
+      fs.writeFileSync(path.join(binExe, "agy.cmd"), "@echo off\n");
+      fs.writeFileSync(path.join(binExe, "agy.exe"), "");
+      expect(
+        resolveAgySpawn(["usage", "--json"], {
+          platform: "win32",
+          env: { Path: binExe },
+        }),
+      ).toEqual({
+        cmd: path.join(binExe, "agy.exe"),
+        args: ["usage", "--json"],
+        wrapped: false,
+        windowsHide: true,
+      });
+
+      fs.writeFileSync(path.join(binCmd, "agy.cmd"), "@echo off\n");
+      expect(
+        resolveAgySpawn(["acp"], {
+          platform: "win32",
+          env: { Path: binCmd, ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        }),
+      ).toEqual({
+        cmd: "C:\\Windows\\System32\\cmd.exe",
+        args: ["/d", "/c", path.join(binCmd, "agy.cmd"), "acp"],
+        wrapped: true,
+        windowsHide: true,
+      });
+
+      fs.writeFileSync(path.join(binBat, "agy.bat"), "@echo off\n");
+      expect(
+        resolveAgySpawn(["acp"], {
+          platform: "win32",
+          env: { PATH: binBat },
+        }),
+      ).toEqual({
+        cmd: "cmd.exe",
+        args: ["/d", "/c", path.join(binBat, "agy.bat"), "acp"],
+        wrapped: true,
+        windowsHide: true,
+      });
+
+      expect(
+        resolveAgySpawn(["acp"], {
+          platform: "win32",
+          env: { PATH: path.join(tmp, "empty") },
+        }),
+      ).toEqual({
+        cmd: "agy",
+        args: ["acp"],
+        wrapped: false,
+        windowsHide: true,
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("wires resolveAgySpawn into runAgyCommand and AgyTransport.spawnAndInitialize", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-spawn-"));
+    try {
+      const cmdPath = path.join(tmp, "agy.cmd");
+      fs.writeFileSync(cmdPath, "@echo off\n");
+
+      const child = new FakeChild();
+      const calls: Array<{ cmd: string; args: readonly string[]; opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean } }> = [];
+      const spawnImpl = ((cmd: string, args: readonly string[], opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean }) => {
+        calls.push({ cmd, args, opts });
+        return child as unknown as ChildProcess;
+      }) as unknown as typeof spawn;
+
+      const { promise } = runAgyCommand(["usage", "--json"], {
+        output: { maxBytes: 1024, onOverflow: "fail" },
+        env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+        platform: "win32",
+        spawnImpl,
+      });
+      child.emit("close", 0, null);
+      await promise;
+      expect(calls[0]?.cmd).toBe("C:\\cmd.exe");
+      expect(calls[0]?.args).toEqual(["/d", "/c", cmdPath, "usage", "--json"]);
+      expect(calls[0]?.opts.windowsHide).toBe(true);
+      expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+      expect(calls[0]?.opts.env?.BROWSER).toBe("false");
+
+      const transportCalls: Array<{ cmd: string; args: readonly string[]; opts: { windowsHide?: boolean } }> = [];
+      const transport = new AgyTransport();
+      const fakeTransportChild = new FakeChild();
+      const transportSpawn = ((cmd: string, args: readonly string[], opts: { windowsHide?: boolean }) => {
+        transportCalls.push({ cmd, args, opts });
+        return fakeTransportChild as unknown as ChildProcess;
+      }) as unknown as typeof spawn;
+      await expect(
+        transport.spawnAndInitialize({
+          isolated: false,
+          spawnFn: transportSpawn,
+          debugLogger: createDebugLogger({ enabled: false }),
+          appVersion: "0.1.0",
+          onSessionUpdate: () => {},
+          onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+          onUnexpectedExit: () => {},
+          isStopped: () => true,
+          env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+          platform: "win32",
+        }),
+      ).rejects.toThrow();
+      expect(transportCalls[0]?.cmd).toBe("C:\\cmd.exe");
+      expect(transportCalls[0]?.args).toEqual(["/d", "/c", cmdPath, "acp"]);
+      expect(transportCalls[0]?.opts.windowsHide).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
@@ -379,7 +518,9 @@ describe("debug-log", () => {
     logger.log("in", { jsonrpc: "2.0", id: 1 });
     logger.close();
     const stat = fs.statSync(target);
-    expect(stat.mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(stat.mode & 0o777).toBe(0o600);
+    }
     expect(fs.readFileSync(target, "utf8")).toContain('"direction":"in"');
     fs.unlinkSync(target);
   });
@@ -390,8 +531,10 @@ describe("debug-log", () => {
       const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
       const generatedPath = logger.filePath!;
       expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
-      expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
+      }
       logger.log("out", { method: "session/new" });
       logger.close();
       logger.close();
@@ -409,12 +552,24 @@ describe("debug-log", () => {
       const existing = path.join(dir, "existing.jsonl");
       fs.writeFileSync(existing, "", { mode: 0o644 });
       expect(() => createDebugLogger({ enabled: true, filePath: existing })).toThrow(/EEXIST/);
-      expect(fs.statSync(existing).mode & 0o777).toBe(0o644);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(existing).mode & 0o777).toBe(0o644);
+      }
 
       const link = path.join(dir, "link.jsonl");
-      fs.symlinkSync(path.join(dir, "target"), link);
-      expect(() => createDebugLogger({ enabled: true, filePath: link })).toThrow(/EEXIST/);
-      expect(fs.existsSync(path.join(dir, "target"))).toBe(false);
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(path.join(dir, "target"), link);
+        symlinkCreated = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EPERM" || process.platform !== "win32") {
+          throw err;
+        }
+      }
+      if (symlinkCreated) {
+        expect(() => createDebugLogger({ enabled: true, filePath: link })).toThrow(/EEXIST/);
+        expect(fs.existsSync(path.join(dir, "target"))).toBe(false);
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -456,7 +611,9 @@ describe("debug-log", () => {
       expect(writeSyncSpy).not.toHaveBeenCalled();
 
       logger.close();
-      expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+      }
       const content = fs.readFileSync(target, "utf8");
       const lines = content.trim().split("\n");
       expect(lines).toHaveLength(51);
@@ -492,7 +649,7 @@ describe("workspace root & filtering", () => {
     const link = path.join(linkParent, "ws");
     try {
       fs.mkdirSync(path.join(real, "sub"));
-      fs.symlinkSync(real, link);
+      fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
       expect(isUnderRoot(path.join(link, "sub"), real)).toBe(true);
       expect(isUnderRoot(real, link)).toBe(true);
       expect(isUnderRoot(path.join(linkParent, "missing"), real)).toBe(false);
@@ -527,5 +684,11 @@ describe("workspace root & filtering", () => {
     expect(filterSessionsByRoot(sessions, root)).toEqual([
       { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
     ]);
+  });
+
+  it("matches Windows drive letters case-insensitively in isResolvedPathUnderRoot", () => {
+    expect(isResolvedPathUnderRoot("c:\\proj\\src", "C:\\proj", "win32")).toBe(true);
+    expect(isResolvedPathUnderRoot("C:\\proj", "c:\\proj", "win32")).toBe(true);
+    expect(isResolvedPathUnderRoot("c:\\proj-other", "C:\\proj", "win32")).toBe(false);
   });
 });

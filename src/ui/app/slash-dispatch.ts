@@ -219,7 +219,12 @@ const forkHandler: SlashHandler = (ctx) => {
 /** Resolve `~` and relative paths (against the session workspace) to an absolute path. */
 function resolveAddDirPath(raw: string, cwd: string): string {
   const home = os.homedir();
-  const expanded = raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw;
+  const expanded =
+    raw === "~"
+      ? home
+      : raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))
+        ? path.join(home, raw.slice(2))
+        : raw;
   return path.resolve(cwd, expanded);
 }
 

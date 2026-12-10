@@ -2517,3 +2517,14 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
     expect(server.invariantErrors).toEqual([]);
   }
 });
+
+describe("supportsTruecolor", () => {
+  it("recognizes WT_SESSION, iTerm.app, and COLORTERM while keeping Apple_Terminal on fallback", () => {
+    expect(supportsTruecolor({ COLORTERM: "truecolor" })).toBe(true);
+    expect(supportsTruecolor({ COLORTERM: "24bit" })).toBe(true);
+    expect(supportsTruecolor({ WT_SESSION: "1" })).toBe(true);
+    expect(supportsTruecolor({ TERM_PROGRAM: "iTerm.app" })).toBe(true);
+    expect(supportsTruecolor({ TERM_PROGRAM: "Apple_Terminal" })).toBe(false);
+    expect(supportsTruecolor({})).toBe(false);
+  });
+});

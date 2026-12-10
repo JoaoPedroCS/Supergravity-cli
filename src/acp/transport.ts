@@ -14,7 +14,7 @@ import {
   type SessionNotification,
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
-import { terminateChildProcess } from "./agy-command.js";
+import { markWrappedChild, resolveAgySpawn, terminateChildProcess } from "./agy-command.js";
 import type { DebugLogger } from "./debug-log.js";
 import { formatStartupError } from "./startup-errors.js";
 import { isRecord } from "../util/guards.js";
@@ -151,6 +151,8 @@ export interface AgyTransportOptions {
   debugLogger: DebugLogger;
   appVersion: string;
   autoCompactOverride?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   onSessionUpdate: (notification: SessionNotification) => void;
   onRequestPermission: (
     params: RequestPermissionRequest,
@@ -228,14 +230,20 @@ export class AgyTransport {
 
   async spawnAndInitialize(options: AgyTransportOptions): Promise<InitializeResponse> {
     const args = options.isolated ? ["acp", "--process-per-session"] : ["acp"];
+    const baseEnv = options.env ?? process.env;
+    const resolved = resolveAgySpawn(args, {
+      platform: options.platform ?? process.platform,
+      env: baseEnv,
+    });
     let child: ChildProcess;
     try {
-      child = options.spawnFn("agy", args, {
+      child = options.spawnFn(resolved.cmd, resolved.args, {
         stdio: ["pipe", "pipe", "pipe"],
+        ...(resolved.windowsHide ? { windowsHide: true } : {}),
         ...(options.autoCompactOverride
           ? {
               env: {
-                ...process.env,
+                ...baseEnv,
                 AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride,
               },
             }
@@ -243,6 +251,9 @@ export class AgyTransport {
       });
     } catch (error) {
       throw formatStartupError(error);
+    }
+    if (resolved.wrapped) {
+      markWrappedChild(child);
     }
 
     if (!child.stdin || !child.stdout) {

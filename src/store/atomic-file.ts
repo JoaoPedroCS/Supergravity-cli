@@ -29,6 +29,21 @@ export function withEnsuredDir<T>(dir: string, fn: () => T): T {
   }
 }
 
+function renameSyncWithRetry(tmpPath: string, filePath: string): void {
+  const maxAttempts = process.platform === "win32" ? 4 : 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= maxAttempts || (code !== "EPERM" && code !== "EBUSY")) {
+        throw error;
+      }
+    }
+  }
+}
+
 /**
  * Write a whole file atomically (temp file + rename). The directory is created
  * `0o700` and the file `0o600`; the temp file is opened with `O_EXCL`.
@@ -47,7 +62,7 @@ export function writeFileAtomic(filePath: string, data: string): void {
     fs.writeSync(fd, data, null, "utf8");
     fs.closeSync(fd);
     fd = null;
-    fs.renameSync(tmpPath, filePath);
+    renameSyncWithRetry(tmpPath, filePath);
   } catch (error) {
     if (fd !== null) {
       try {

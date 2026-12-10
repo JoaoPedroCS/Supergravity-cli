@@ -801,7 +801,9 @@ describe("ACP protocol & AcpClient", () => {
     const sid = await first.client.createSession("/ws");
     await first.client.addDirectory(sid, "/a");
     await first.client.stop();
-    expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(metaFile).mode & 0o777).toBe(0o600);
+    }
 
     const second = make();
     track(second.client, second.server);

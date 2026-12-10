@@ -80,11 +80,22 @@ export function isUnderRoot(candidateCwd: string, root: string): boolean {
   return isResolvedPathUnderRoot(safeRealpath(candidateCwd), safeRealpath(root));
 }
 
-function isResolvedPathUnderRoot(candidateCwd: string, root: string): boolean {
-  const rel = path.relative(root, candidateCwd);
+function normalizeDriveLetter(p: string): string {
+  return /^[A-Za-z]:/.test(p) ? `${p[0]!.toUpperCase()}${p.slice(1)}` : p;
+}
+
+export function isResolvedPathUnderRoot(
+  candidateCwd: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const normCandidate = platform === "win32" ? normalizeDriveLetter(candidateCwd) : candidateCwd;
+  const normRoot = platform === "win32" ? normalizeDriveLetter(root) : root;
+  const rel = p.relative(normRoot, normCandidate);
   return (
     rel === "" ||
-    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+    (rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel))
   );
 }
 

@@ -105,8 +105,10 @@ describe("local-stats", () => {
     appendLocalStat(a, filePath);
     appendLocalStat(b, filePath);
 
-    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
-    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    }
     expect(fs.readdirSync(dir)).toEqual(["stats.jsonl"]);
     expect(fs.readFileSync(filePath, "utf8").split("\n")).toHaveLength(3);
     expect(loadLocalStats(filePath)).toEqual([a, b]);
@@ -120,7 +122,9 @@ describe("local-stats", () => {
     fs.writeFileSync(legacyPath, legacyBytes);
 
     expect(loadLocalStats(filePath)).toHaveLength(2);
-    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    }
     expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacyBytes);
 
     // Second load reads the jsonl; new turns do not resurrect or modify the legacy file.
@@ -610,14 +614,18 @@ describe("local-stats", () => {
     expect(loadLocalStats(filePath)).toEqual([]);
     store.flushSync();
 
-    expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+    }
     expect(loadLocalStats(filePath).map((r) => r.sessionId)).toEqual(["s-1", "s-2"]);
 
     const freshPath = path.join(dir, "fresh-stats.jsonl");
     const freshStore = createLocalStatsStore(freshPath);
     freshStore.recordTurn(makeEvent({ ts: 7000, sessionId: "s-fresh" }));
     freshStore.flushSync?.();
-    expect(fs.statSync(freshPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(freshPath).mode & 0o777).toBe(0o600);
+    }
     expect(loadLocalStats(freshPath).map((r) => r.sessionId)).toEqual(["s-fresh"]);
   });
 });

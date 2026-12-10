@@ -1,4 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { errorMessage } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
@@ -7,6 +9,91 @@ const DEFAULT_KILL_GRACE_MS = 2000;
 const EXIT_WITHOUT_CLOSE_MS = 25;
 const MINIMUM_AGY_VERSION = "1.5.0";
 const AVAILABILITY_TIMEOUT_MS = 10_000;
+const WINDOWS_AGY_EXTENSIONS = [".exe", ".com", ".cmd", ".bat"] as const;
+const wrappedChildren = new WeakSet<ChildProcess>();
+
+export interface ResolvedAgySpawn {
+  cmd: string;
+  args: string[];
+  wrapped: boolean;
+  windowsHide: boolean;
+}
+
+function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lower) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function mergeEnv(
+  base: NodeJS.ProcessEnv,
+  override: NodeJS.ProcessEnv | undefined,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  if (!override || platform !== "win32") {
+    return { ...base, ...override };
+  }
+  const merged: NodeJS.ProcessEnv = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const lower = key.toLowerCase();
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === lower && existing !== key) {
+        delete merged[existing];
+      }
+    }
+    merged[key] = value;
+  }
+  return merged;
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function markWrappedChild(child: ChildProcess): void {
+  wrappedChildren.add(child);
+}
+
+/**
+ * Resolve how to spawn `agy` with `args` across platforms.
+ * On Windows, resolves `.exe`/`.com`/`.cmd`/`.bat` on `PATH` and wraps batch shims via `cmd.exe`.
+ */
+export function resolveAgySpawn(
+  args: readonly string[],
+  { platform = process.platform, env = process.env }: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+): ResolvedAgySpawn {
+  if (platform !== "win32") {
+    return { cmd: "agy", args: [...args], wrapped: false, windowsHide: false };
+  }
+  const pathValue = getEnvCaseInsensitive(env, "PATH") ?? "";
+  const dirs = pathValue
+    .split(";")
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+
+  for (const dir of dirs) {
+    for (const ext of WINDOWS_AGY_EXTENSIONS) {
+      const candidate = path.join(dir, `agy${ext}`);
+      if (!isRegularFile(candidate)) {
+        continue;
+      }
+      if (ext === ".cmd" || ext === ".bat") {
+        const comspec = getEnvCaseInsensitive(env, "ComSpec")?.trim() || "cmd.exe";
+        return { cmd: comspec, args: ["/d", "/c", candidate, ...args], wrapped: true, windowsHide: true };
+      }
+      return { cmd: candidate, args: [...args], wrapped: false, windowsHide: true };
+    }
+  }
+  return { cmd: "agy", args: [...args], wrapped: false, windowsHide: true };
+}
 
 export interface AgyCommandOptions {
   /** Hard deadline; omitted means no timeout. */
@@ -17,6 +104,7 @@ export interface AgyCommandOptions {
    */
   output: { maxBytes: number; onOverflow: "tail" | "fail" };
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   /** Test seam; defaults to `child_process.spawn`. */
   spawnImpl?: typeof spawn;
   /** Delay between SIGTERM and SIGKILL (default 2000ms). */
@@ -43,11 +131,19 @@ function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
+function taskkillTree(pid: number): void {
+  execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+}
+
 /**
  * Send SIGTERM, then SIGKILL if the process is still alive after `graceMs`.
- * Resolves once the process exits/closes or right after SIGKILL.
+ * On Windows, uses `taskkill /T /F` for wrapped `.cmd`/`.bat` trees or stubborn processes.
  */
-export function terminateChildProcess(child: ChildProcess, graceMs: number): Promise<void> {
+export function terminateChildProcess(
+  child: ChildProcess,
+  graceMs: number,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
   if (hasChildExited(child)) {
     return Promise.resolve();
   }
@@ -67,6 +163,9 @@ export function terminateChildProcess(child: ChildProcess, graceMs: number): Pro
     };
     child.once("exit", onDone);
     child.once("close", onDone);
+    if (platform === "win32" && wrappedChildren.has(child) && child.pid != null) {
+      taskkillTree(child.pid);
+    }
     try {
       child.kill("SIGTERM");
     } catch {
@@ -79,6 +178,9 @@ export function terminateChildProcess(child: ChildProcess, graceMs: number): Pro
     timer = setTimeout(() => {
       timer = undefined;
       if (!hasChildExited(child)) {
+        if (platform === "win32" && child.pid != null) {
+          taskkillTree(child.pid);
+        }
         try {
           child.kill("SIGKILL");
         } catch {
@@ -137,25 +239,30 @@ export function runAgyCommand(
 ): { promise: Promise<AgyCommandResult>; abort(): void } {
   const spawnFn = options.spawnImpl ?? spawn;
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const platform = options.platform ?? process.platform;
   const { maxBytes, onOverflow } = options.output;
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...options.env,
+    ...mergeEnv(process.env, options.env, platform),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: "false",
   };
+  const resolved = resolveAgySpawn(args, { platform, env });
 
   let child: ChildProcess;
   try {
-    child = spawnFn("agy", [...args], {
+    child = spawnFn(resolved.cmd, resolved.args, {
       stdio: ["ignore", "pipe", "pipe"],
       env,
+      ...(resolved.windowsHide ? { windowsHide: true } : {}),
     });
   } catch (error) {
     return {
       promise: Promise.resolve({ kind: "spawn_error", error, sync: true }),
       abort: () => {},
     };
+  }
+  if (resolved.wrapped) {
+    markWrappedChild(child);
   }
 
   let settle!: (result: AgyCommandResult) => void;
@@ -225,7 +332,7 @@ export function runAgyCommand(
     finish(result);
     if (!exited && !terminating) {
       terminating = true;
-      void terminateChildProcess(child, killGraceMs);
+      void terminateChildProcess(child, killGraceMs, platform);
     }
   };
 

@@ -145,7 +145,13 @@ export function supportsTruecolor(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const colorterm = env.COLORTERM?.trim().toLowerCase();
-  return colorterm === "truecolor" || colorterm === "24bit";
+  if (colorterm === "truecolor" || colorterm === "24bit") {
+    return true;
+  }
+  if (env.WT_SESSION) {
+    return true;
+  }
+  return env.TERM_PROGRAM?.trim() === "iTerm.app";
 }
 
 /**

@@ -35,34 +35,43 @@ export function detectImageMimeType(
  */
 export function parsePastedPath(
   text: string,
-  options: { cwd?: string; home?: string } = {},
+  options: { cwd?: string; home?: string; platform?: NodeJS.Platform } = {},
 ): string | null {
   let candidate = text.trim();
   if (candidate.length === 0 || candidate.includes("\n")) {
     return null;
   }
+  const platform = options.platform ?? process.platform;
+  const isWinPath =
+    platform === "win32" || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\");
+  const p = isWinPath ? path.win32 : path.posix;
+
   const quoted = /^(['"])(.*)\1$/.exec(candidate);
   if (quoted) {
     candidate = quoted[2]!;
-  } else if (!candidate.startsWith("file://")) {
+  } else if (!candidate.startsWith("file://") && !isWinPath) {
     candidate = candidate.replace(/\\(.)/g, "$1");
   }
 
   if (candidate.startsWith("file://")) {
     try {
-      return fileURLToPath(candidate);
+      return fileURLToPath(candidate, { windows: isWinPath });
     } catch {
       return null;
     }
   }
-  if (candidate.startsWith("~/")) {
-    return path.join(options.home ?? os.homedir(), candidate.slice(2));
+  if (candidate.startsWith("~/") || (isWinPath && candidate.startsWith("~\\"))) {
+    return p.join(options.home ?? os.homedir(), candidate.slice(2));
   }
-  if (path.isAbsolute(candidate)) {
+  if (p.isAbsolute(candidate)) {
     return candidate;
   }
-  if (candidate.startsWith("./") || candidate.startsWith("../")) {
-    return path.resolve(options.cwd ?? process.cwd(), candidate);
+  if (
+    candidate.startsWith("./") ||
+    candidate.startsWith("../") ||
+    (isWinPath && (candidate.startsWith(".\\") || candidate.startsWith("..\\")))
+  ) {
+    return p.resolve(options.cwd ?? process.cwd(), candidate);
   }
 
   return null;

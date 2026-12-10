@@ -9,44 +9,66 @@ export type StateMigrationResult = {
   warning?: string;
 };
 
-function resolveStateHome(env: NodeJS.ProcessEnv, homeDir?: string): string {
-  const effectiveHome = homeDir ?? (env.HOME?.trim() || os.homedir());
-  const xdg = env.XDG_STATE_HOME?.trim();
-  return xdg && path.isAbsolute(xdg)
-    ? xdg
-    : path.join(effectiveHome, ".local", "state");
+function pathApi(platform: NodeJS.Platform): typeof path {
+  return platform === "win32" ? path.win32 : path;
 }
 
-/** `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity`). */
+function resolveStateHome(
+  env: NodeJS.ProcessEnv,
+  homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const p = pathApi(platform);
+  const xdg = env.XDG_STATE_HOME?.trim();
+  if (xdg && p.isAbsolute(xdg)) {
+    return xdg;
+  }
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA?.trim();
+    if (localAppData && p.isAbsolute(localAppData)) {
+      return localAppData;
+    }
+    const effectiveHome = homeDir ?? (env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir());
+    return p.join(effectiveHome, "AppData", "Local");
+  }
+  const effectiveHome = homeDir ?? (env.HOME?.trim() || os.homedir());
+  return p.join(effectiveHome, ".local", "state");
+}
+
+/** `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity` or `%LOCALAPPDATA%\supergravity`). */
 export function resolveStateDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  return path.join(resolveStateHome(env, homeDir), "supergravity");
+  return pathApi(platform).join(resolveStateHome(env, homeDir, platform), "supergravity");
 }
 
 /** `<stateDir>/quota-cache.json`: last successful quota snapshot. */
 export function resolveQuotaCachePath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  return path.join(resolveStateDir(env, homeDir), "quota-cache.json");
+  return pathApi(platform).join(resolveStateDir(env, homeDir, platform), "quota-cache.json");
 }
 
 /** `<stateDir>/stats.jsonl`: policy-safe local turn & token usage stats (append-only). */
 export function resolveStatsPath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  return path.join(resolveStateDir(env, homeDir), "stats.jsonl");
+  return pathApi(platform).join(resolveStateDir(env, homeDir, platform), "stats.jsonl");
 }
 
 /** Pre-rename state directory: `<stateHome>/anti-friction`. */
 export function resolveLegacyStateDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  return path.join(resolveStateHome(env, homeDir), "anti-friction");
+  return pathApi(platform).join(resolveStateHome(env, homeDir, platform), "anti-friction");
 }
 
 /**

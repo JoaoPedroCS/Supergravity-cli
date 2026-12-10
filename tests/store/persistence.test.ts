@@ -50,8 +50,10 @@ afterEach(() => {
     const file = path.join(root, "state", "a.json");
     writeFileAtomic(file, "hello");
     expect(fs.readFileSync(file, "utf8")).toBe("hello");
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    }
   });
 
   it("overwrites an existing file", () => {
@@ -93,8 +95,12 @@ describe("state-dir", () => {
   });
 
   it("resolves under absolute XDG_STATE_HOME", () => {
-    expect(resolveStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/supergravity");
-    expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe("/x/state/anti-friction");
+    expect(resolveStateDir({ XDG_STATE_HOME: "/x/state" })).toBe(
+      path.join("/x/state", "supergravity"),
+    );
+    expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe(
+      path.join("/x/state", "anti-friction"),
+    );
     expect(resolveStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
       path.join("/x/state", "supergravity", "stats.jsonl"),
     );
@@ -102,16 +108,35 @@ describe("state-dir", () => {
 
   it("falls back to ~/.local/state when unset, blank or relative", () => {
     const expected = path.join("/home/a", ".local", "state", "supergravity");
-    expect(resolveStateDir({}, "/home/a")).toBe(expected);
-    expect(resolveStateDir({ XDG_STATE_HOME: "  " }, "/home/a")).toBe(expected);
-    expect(resolveStateDir({ XDG_STATE_HOME: "rel" }, "/home/a")).toBe(expected);
-    expect(resolveStateDir({ HOME: "/home/b" })).toBe(
+    expect(resolveStateDir({}, "/home/a", "linux")).toBe(expected);
+    expect(resolveStateDir({ XDG_STATE_HOME: "  " }, "/home/a", "linux")).toBe(expected);
+    expect(resolveStateDir({ XDG_STATE_HOME: "rel" }, "/home/a", "linux")).toBe(expected);
+    expect(resolveStateDir({ HOME: "/home/b" }, undefined, "linux")).toBe(
       path.join("/home/b", ".local", "state", "supergravity"),
     );
-    expect(resolveStatsPath({}, "/home/a")).toBe(path.join(expected, "stats.jsonl"));
-    expect(resolveStatsPath({ HOME: "/home/b" })).toBe(
+    expect(resolveStatsPath({}, "/home/a", "linux")).toBe(path.join(expected, "stats.jsonl"));
+    expect(resolveStatsPath({ HOME: "/home/b" }, undefined, "linux")).toBe(
       path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl"),
     );
+  });
+
+  it("resolves Windows state dir via XDG_STATE_HOME, LOCALAPPDATA, or USERPROFILE fallback", () => {
+    expect(
+      resolveStateDir(
+        { XDG_STATE_HOME: "D:\\xdg-state", LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
+        undefined,
+        "win32",
+      ),
+    ).toBe("D:\\xdg-state\\supergravity");
+    expect(
+      resolveStateDir({ LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" }, undefined, "win32"),
+    ).toBe("C:\\Users\\Alice\\AppData\\Local\\supergravity");
+    expect(
+      resolveStateDir({ USERPROFILE: "C:\\Users\\Alice" }, undefined, "win32"),
+    ).toBe("C:\\Users\\Alice\\AppData\\Local\\supergravity");
+    expect(
+      resolveLegacyStateDir({ LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" }, undefined, "win32"),
+    ).toBe("C:\\Users\\Alice\\AppData\\Local\\anti-friction");
   });
 
   it("migrates old-only directory", () => {
@@ -379,7 +404,9 @@ describe("local-config", () => {
     const store = createLocalConfigStore(f);
     store.setFileIcons("nerd");
     store.setChatDetail("focused");
-    expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    }
     expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "nerd", chatDetail: "focused" });
   });
 
@@ -392,7 +419,9 @@ describe("local-config", () => {
 
     const store = createLocalConfigStore(f);
     expect(store.setHeaderSize("small")).toMatchObject({ headerSize: "small" });
-    expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    }
     expect(loadLocalConfig(f)).toMatchObject({ headerSize: "small" });
 
     // Invalid value passed to setter is ignored without clobbering saved "small".
@@ -608,7 +637,9 @@ describe("local-session-meta additionalDirectories", () => {
     store.setSessionAdditionalDirectories("s1", ["/a", "/b"]);
     store.setSessionColorOverride("s1", "red");
     store.setSessionColorOverride("s1", undefined);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
     expect(loadSessionMeta(file).s1).toEqual({ additionalDirectories: ["/a", "/b"] });
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -816,7 +847,9 @@ describe("local-open-sessions (open-sessions.json)", () => {
         thoughtLevel: "high",
         modeId: "plan",
       });
-      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
 
       // Concurrent writer for workspace B preserves workspace A (read-merge-write)
       storeB.upsert("/ws/b", {

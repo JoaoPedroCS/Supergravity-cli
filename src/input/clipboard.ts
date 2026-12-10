@@ -46,14 +46,61 @@ export { IMAGES_UNSUPPORTED_MESSAGE };
 const CLIPBOARD_TIMEOUT_MS = 5000;
 /** Largest image we attach; bigger ones are refused instead of sent. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_READ_BUFFER_BYTES = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const WL_PASTE: [string, string[]] = ["wl-paste", ["--no-newline", "--type", "image/png"]];
-const XCLIP: [string, string[]] = ["xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]];
-const WL_PASTE_TEXT: [string, string[]] = ["wl-paste", ["--no-newline"]];
-const XCLIP_TEXT: [string, string[]] = ["xclip", ["-selection", "clipboard", "-o"]];
-const WL_COPY: [string, string[]] = ["wl-copy", []];
-const XCLIP_WRITE: [string, string[]] = ["xclip", ["-selection", "clipboard"]];
+const WL_PASTE: ClipboardCandidate = { cmd: "wl-paste", args: ["--no-newline", "--type", "image/png"] };
+const XCLIP: ClipboardCandidate = { cmd: "xclip", args: ["-selection", "clipboard", "-t", "image/png", "-o"] };
+const WL_PASTE_TEXT: ClipboardCandidate = { cmd: "wl-paste", args: ["--no-newline"] };
+const XCLIP_TEXT: ClipboardCandidate = { cmd: "xclip", args: ["-selection", "clipboard", "-o"] };
+const WL_COPY: ClipboardCandidate = { cmd: "wl-copy", args: [] };
+const XCLIP_WRITE: ClipboardCandidate = { cmd: "xclip", args: ["-selection", "clipboard"] };
+
+const MACOS_IMAGE_JXA = [
+  'ObjC.import("AppKit");',
+  "const pb = $.NSPasteboard.generalPasteboard;",
+  "let data = pb.dataForType($.NSPasteboardTypePNG);",
+  "if (!data || data.isNil()) {",
+  "  const tiff = pb.dataForType($.NSPasteboardTypeTIFF);",
+  "  if (tiff && !tiff.isNil()) {",
+  "    const rep = $.NSBitmapImageRep.imageRepWithData(tiff);",
+  "    if (rep && !rep.isNil()) data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());",
+  "  }",
+  "}",
+  'data && !data.isNil() && data.length > 0 ? data.base64EncodedStringWithOptions(0).js : "";',
+].join(" ");
+
+const MACOS_IMAGE_CANDIDATES: readonly ClipboardCandidate[] = [
+  { cmd: "pngpaste", args: ["-"] },
+  { cmd: "osascript", args: ["-l", "JavaScript", "-e", MACOS_IMAGE_JXA], base64: true },
+];
+const MACOS_TEXT_CANDIDATES: readonly ClipboardCandidate[] = [{ cmd: "pbpaste", args: [] }];
+const MACOS_WRITE_CANDIDATES: readonly ClipboardCandidate[] = [{ cmd: "pbcopy", args: [] }];
+
+const WIN_PS_TEXT_READ =
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }";
+const WIN_PS_TEXT_WRITE =
+  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t";
+const WIN_PS_IMAGE_READ =
+  "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 1 }; $ms = New-Object System.IO.MemoryStream; try { $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray())) } finally { $ms.Dispose(); $img.Dispose() }";
+
+const WIN_IMAGE_CANDIDATES: readonly ClipboardCandidate[] = [
+  { cmd: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_IMAGE_READ], base64: true },
+  { cmd: "pwsh", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_IMAGE_READ], base64: true },
+];
+const WIN_TEXT_CANDIDATES: readonly ClipboardCandidate[] = [
+  { cmd: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_TEXT_READ] },
+  { cmd: "pwsh", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_TEXT_READ] },
+];
+const WIN_WRITE_CANDIDATES: readonly ClipboardCandidate[] = [
+  { cmd: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_TEXT_WRITE] },
+  { cmd: "pwsh", args: ["-NoProfile", "-NonInteractive", "-Command", WIN_PS_TEXT_WRITE] },
+];
+
+type ClipboardCandidate = { cmd: string; args: readonly string[]; base64?: boolean };
+export type ClipboardOptions = { env?: NodeJS.ProcessEnv; run?: CommandRunner; platform?: NodeJS.Platform };
+export type ClipboardWriteOptions = { env?: NodeJS.ProcessEnv; run?: WriteCommandRunner; platform?: NodeJS.Platform };
+
 const clipboardBackends = new Map<string, "wayland" | "x11">();
 
 export function clearClipboardBackendCache(): void {
@@ -65,14 +112,14 @@ const defaultRunner: CommandRunner = (cmd, args) =>
     execFile(
       cmd,
       [...args],
-      { encoding: "buffer", maxBuffer: MAX_IMAGE_BYTES + 1, timeout: CLIPBOARD_TIMEOUT_MS },
+      { encoding: "buffer", maxBuffer: MAX_READ_BUFFER_BYTES, timeout: CLIPBOARD_TIMEOUT_MS, windowsHide: true },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
 
 export const defaultWriteRunner: WriteCommandRunner = (cmd, args, input) =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     let settled = false;
     const finish = (error?: unknown): void => {
       if (settled) {
@@ -118,12 +165,12 @@ function isMissingCommand(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
 }
 
-function selectClipboardCandidates(
+function selectPosixCandidates(
   env: NodeJS.ProcessEnv,
-  wayland: [string, string[]],
-  x11: [string, string[]],
-): Array<[string, string[]]> {
-  const candidates: Array<[string, string[]]> = [];
+  wayland: ClipboardCandidate,
+  x11: ClipboardCandidate,
+): ClipboardCandidate[] {
+  const candidates: ClipboardCandidate[] = [];
   if (env.WAYLAND_DISPLAY) candidates.push(wayland);
   if (env.DISPLAY) candidates.push(x11);
   if (candidates.length === 0) candidates.push(wayland, x11);
@@ -141,20 +188,58 @@ function backendCacheKey(env: NodeJS.ProcessEnv): string {
   return `${env.WAYLAND_DISPLAY ?? ""}\0${env.DISPLAY ?? ""}`;
 }
 
-function rememberBackend(env: NodeJS.ProcessEnv, cmd: string): void {
+function rememberBackend(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, cmd: string): void {
+  if (platform === "darwin" || platform === "win32") return;
   clipboardBackends.set(backendCacheKey(env), cmd === "wl-paste" || cmd === "wl-copy" ? "wayland" : "x11");
 }
 
+function candidatesFor(
+  kind: "image" | "text" | "write",
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): readonly ClipboardCandidate[] {
+  if (platform === "darwin") {
+    if (kind === "image") return MACOS_IMAGE_CANDIDATES;
+    return kind === "text" ? MACOS_TEXT_CANDIDATES : MACOS_WRITE_CANDIDATES;
+  }
+  if (platform === "win32") {
+    if (kind === "image") return WIN_IMAGE_CANDIDATES;
+    return kind === "text" ? WIN_TEXT_CANDIDATES : WIN_WRITE_CANDIDATES;
+  }
+  if (kind === "image") return selectPosixCandidates(env, WL_PASTE, XCLIP);
+  return kind === "text"
+    ? selectPosixCandidates(env, WL_PASTE_TEXT, XCLIP_TEXT)
+    : selectPosixCandidates(env, WL_COPY, XCLIP_WRITE);
+}
+
+function noToolMessage(kind: "image" | "text" | "write", platform: NodeJS.Platform): string {
+  if (platform === "darwin") {
+    if (kind === "image") return "Clipboard image paste requires pngpaste or osascript";
+    return kind === "text" ? "Clipboard paste requires pbpaste" : "Clipboard copy requires pbcopy";
+  }
+  if (platform === "win32") {
+    if (kind === "image") return "PowerShell (powershell.exe or pwsh) is required to paste images from the clipboard";
+    return kind === "text"
+      ? "PowerShell (powershell.exe or pwsh) is required to paste from the clipboard"
+      : "PowerShell (powershell.exe or pwsh) is required to copy to the clipboard";
+  }
+  if (kind === "image") return "Install wl-clipboard (wl-paste) or xclip to paste images";
+  return kind === "text"
+    ? "Install wl-clipboard (wl-paste) or xclip to paste from clipboard"
+    : "Install wl-clipboard (wl-copy) or xclip to copy to clipboard";
+}
+
 async function readClipboardBytes(
-  candidates: readonly [string, string[]][],
+  candidates: readonly ClipboardCandidate[],
+  platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
   run: CommandRunner,
   messages: { tooLarge: string; noContent: string; noTool: string },
-): Promise<Buffer> {
-  for (const [cmd, args] of candidates) {
+): Promise<{ bytes: Buffer; candidate: ClipboardCandidate }> {
+  for (const candidate of candidates) {
     let bytes: Buffer;
     try {
-      bytes = await run(cmd, args);
+      bytes = await run(candidate.cmd, candidate.args);
     } catch (error) {
       if (isMissingCommand(error)) {
         continue;
@@ -168,30 +253,40 @@ async function readClipboardBytes(
       }
       throw new ClipboardError(messages.noContent, "no_content");
     }
-    rememberBackend(env, cmd);
-    return bytes;
+    rememberBackend(platform, env, candidate.cmd);
+    return { bytes, candidate };
   }
   throw new ClipboardError(messages.noTool, "no_tool");
 }
 
 /**
- * Read a PNG image from the system clipboard with `wl-paste` (Wayland) or `xclip` (X11).
+ * Read a PNG image from the system clipboard.
  * Throws a `ClipboardError` with a user-facing message when there is no image or no tool.
  */
 export async function readClipboardImage({
   env = process.env,
   run = defaultRunner,
-}: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {}): Promise<PromptImage> {
-  const bytes = await readClipboardBytes(
-    selectClipboardCandidates(env, WL_PASTE, XCLIP),
+  platform = process.platform,
+}: ClipboardOptions = {}): Promise<PromptImage> {
+  const { bytes: rawBytes, candidate } = await readClipboardBytes(
+    candidatesFor("image", platform, env),
+    platform,
     env,
     run,
     {
       tooLarge: "The clipboard image is too large (max 20 MB)",
       noContent: "No image in the clipboard",
-      noTool: "Install wl-clipboard (wl-paste) or xclip to paste images",
+      noTool: noToolMessage("image", platform),
     },
   );
+  let bytes = rawBytes;
+  if (candidate.base64) {
+    const encoded = rawBytes.toString("utf8").trim();
+    if (!encoded) {
+      throw new ClipboardError("No image in the clipboard", "no_content");
+    }
+    bytes = Buffer.from(encoded, "base64");
+  }
   if (bytes.length > MAX_IMAGE_BYTES) {
     throw new ClipboardError("The clipboard image is too large (max 20 MB)", "too_large");
   }
@@ -202,21 +297,23 @@ export async function readClipboardImage({
 }
 
 /**
- * Read UTF-8 text from the system clipboard with `wl-paste` (Wayland) or `xclip` (X11).
+ * Read UTF-8 text from the system clipboard.
  * Throws a `ClipboardError` when the clipboard is empty or no tool is available.
  */
 export async function readClipboardText({
   env = process.env,
   run = defaultRunner,
-}: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {}): Promise<string> {
-  const bytes = await readClipboardBytes(
-    selectClipboardCandidates(env, WL_PASTE_TEXT, XCLIP_TEXT),
+  platform = process.platform,
+}: ClipboardOptions = {}): Promise<string> {
+  const { bytes } = await readClipboardBytes(
+    candidatesFor("text", platform, env),
+    platform,
     env,
     run,
     {
       tooLarge: "Clipboard content is too large",
       noContent: "Clipboard is empty",
-      noTool: "Install wl-clipboard (wl-paste) or xclip to paste from clipboard",
+      noTool: noToolMessage("text", platform),
     },
   );
   const text = bytes.toString("utf8");
@@ -231,7 +328,7 @@ export async function readClipboardText({
  * Throws a `ClipboardError` only when neither image nor text can be read.
  */
 export async function readClipboardContent(
-  options: { env?: NodeJS.ProcessEnv; run?: CommandRunner } = {},
+  options: ClipboardOptions = {},
 ): Promise<ClipboardContent> {
   try {
     const image = await readClipboardImage(options);
@@ -249,19 +346,19 @@ export async function readClipboardContent(
 }
 
 /**
- * Write UTF-8 text to the system clipboard with `wl-copy` (Wayland) or `xclip` (X11).
+ * Write UTF-8 text to the system clipboard.
  * Throws a `ClipboardWriteError` when no tool is available or writing fails.
  */
 export async function writeClipboardText(
   text: string,
-  { env = process.env, run = defaultWriteRunner }: { env?: NodeJS.ProcessEnv; run?: WriteCommandRunner } = {},
+  { env = process.env, run = defaultWriteRunner, platform = process.platform }: ClipboardWriteOptions = {},
 ): Promise<void> {
-  const candidates = selectClipboardCandidates(env, WL_COPY, XCLIP_WRITE);
+  const candidates = candidatesFor("write", platform, env);
 
-  for (const [cmd, args] of candidates) {
+  for (const candidate of candidates) {
     try {
-      await run(cmd, args, text);
-      rememberBackend(env, cmd);
+      await run(candidate.cmd, candidate.args, text);
+      rememberBackend(platform, env, candidate.cmd);
       return;
     } catch (error) {
       if (isMissingCommand(error)) {
@@ -270,5 +367,5 @@ export async function writeClipboardText(
       throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(error)}`);
     }
   }
-  throw new ClipboardWriteError("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
+  throw new ClipboardWriteError(noToolMessage("write", platform));
 }
