@@ -2,6 +2,7 @@ import React from "react";
 import { Text } from "ink";
 import {
   getSessionPillForeground,
+  resolveSessionColorInk,
   resolveValidSessionColor,
 } from "./session-colors.js";
 import { useTheme } from "./theme.js";
@@ -20,12 +21,15 @@ export function SessionLabel({
   isPlaceholder = false,
   selected = false,
 }: SessionLabelProps): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   const valid = resolveValidSessionColor(color);
   if (valid) {
+    if (colorMode === "none") {
+      return <Text bold>{text}</Text>;
+    }
     return (
       <Text
-        backgroundColor={valid}
+        backgroundColor={resolveSessionColorInk(valid, colorMode)}
         color={getSessionPillForeground(valid)}
         bold
       >

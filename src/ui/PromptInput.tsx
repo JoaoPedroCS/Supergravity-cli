@@ -11,7 +11,7 @@ import {
   imageFromPastedTextAsync,
   isCandidateImagePath,
 } from "../input/image-path.js";
-import { resolveValidSessionColor } from "./session-colors.js";
+import { resolveSessionColorInk } from "./session-colors.js";
 import {
   listWorkspaceEntries as listWorkspaceFiles,
   type WorkspaceEntry,
@@ -175,10 +175,10 @@ export const PromptInput = React.memo(function PromptInput({
   loadPastedImage = imageFromPastedTextAsync,
   ref,
 }: PromptInputProps): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   const effectiveBorderColor = disabled
     ? "gray"
-    : (resolveValidSessionColor(accentColor) ?? accent);
+    : (resolveSessionColorInk(accentColor, colorMode) ?? accent);
   const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns);
   const { stdin } = useStdin();
 

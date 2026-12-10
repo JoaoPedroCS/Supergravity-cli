@@ -9,6 +9,10 @@ import {
 } from "./animation-clock.js";
 import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
 import { useTheme, type ColorMode } from "./theme.js";
+import {
+  resolveSessionColorInk,
+  resolveValidSessionColor,
+} from "./session-colors.js";
 
 export interface TaskChecklistProps {
   steps: TaskStep[];
@@ -157,7 +161,11 @@ export function TaskChecklist({
   const tick = useAnimationTick(Boolean(running && hasInProgress), clock);
   if (!visibleChecklist) return null;
 
-  const activeColor = accentColor ?? accent;
+  const resolvedAccentOverride =
+    resolveValidSessionColor(accentColor) !== undefined
+      ? resolveSessionColorInk(accentColor, colorMode)
+      : accentColor;
+  const activeColor = resolvedAccentOverride ?? accent;
   const activeGlyph =
     running && clockEnabled
       ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!

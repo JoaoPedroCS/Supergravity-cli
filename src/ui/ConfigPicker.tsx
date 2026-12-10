@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import type { SessionState } from "../types/acp.js";
 import {
+  resolveSessionColorInk,
   resolveValidSessionColor,
   SESSION_ACCENT_COLORS,
   type SessionAccentColor,
@@ -93,7 +94,7 @@ export function ConfigPicker({
     0,
     options.findIndex((option) => option.id === currentValue),
   );
-  const { accent } = useTheme();
+  const { accent, colorMode } = useTheme();
   const nav = useWindowedList({
     itemCount: options.length,
     maxVisible,
@@ -131,7 +132,7 @@ export function ConfigPicker({
                   {selected ? "❯" : " "} {option.label}
                 </Text>
                 {option.swatchColor ? (
-                  <Text color={option.swatchColor}>●</Text>
+                  <Text color={resolveSessionColorInk(option.swatchColor, colorMode)}>●</Text>
                 ) : null}
                 {current ? <Text color="green">(current)</Text> : null}
                 {option.description ? (

@@ -273,7 +273,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Payments refactor");
     expect(instance.lastFrame() ?? "").toContain("Payments refactor");
     await typeAndSubmit(instance, "/color magenta");
-    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("magenta");
+    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("lavender");
+    await typeAndSubmit(instance, "/color coral");
+    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral");
     await typeAndSubmit(instance, "/help");
     expect(instance.lastFrame() ?? "").toContain("/compact");
     for (const overlay of ["/usage", "/context"]) {

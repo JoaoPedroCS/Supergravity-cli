@@ -5,7 +5,7 @@ import { ModelArt } from "../mascot/ModelArt.js";
 import type { BadgeSummary, MascotState, AvailableModel } from "../types/acp.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { resolveModelDisplayName } from "../domain/models.js";
-import { resolveValidSessionColor } from "./session-colors.js";
+import { resolveSessionColorInk } from "./session-colors.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 
 export interface SessionPreviewInfo {
@@ -70,7 +70,8 @@ export const AgentsHeader = React.memo(function AgentsHeader({
     [preview.modelId, preview.effort, currentTheme.colorMode],
   );
   const headerTint =
-    resolveValidSessionColor(preview.accentColor) ?? hoveredTheme.accent;
+    resolveSessionColorInk(preview.accentColor, currentTheme.colorMode) ??
+    hoveredTheme.accent;
   const folderName = formatWorkspaceFolderName(preview.cwd);
   const tierName = accountTier?.name?.replace(/\s+/g, " ").trim();
   const versionTierText = [

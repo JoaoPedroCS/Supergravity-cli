@@ -19,6 +19,13 @@ import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/As
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import {
+  getSessionPillForeground,
+  normalizeSessionColor,
+  resolveSessionColorInk,
+  resolveValidSessionColor,
+  SESSION_ACCENT_COLORS,
+} from "../../src/ui/session-colors.js";
+import {
   ContextPanel,
   contextPanelUsageColor,
 } from "../../src/ui/ContextPanel.js";
@@ -1409,7 +1416,42 @@ describe("ConfigPicker", () => {
     expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
   });
 
-  it("renders ConfigPicker for kind='color' with default and palette options and calls onSelectColor (#38)", async () => {
+  it("renders ConfigPicker for kind='color' with 12 curated accents, legacy alias mapping, and colorMode resolution (#38)", async () => {
+    expect(SESSION_ACCENT_COLORS).toEqual([
+      "coral",
+      "peach",
+      "amber",
+      "lime",
+      "mint",
+      "teal",
+      "sky",
+      "indigo",
+      "lavender",
+      "pink",
+      "rose",
+      "sand",
+    ]);
+
+    // Legacy aliases resolve to canonical names
+    expect(normalizeSessionColor("cyan")).toBe("teal");
+    expect(normalizeSessionColor("green")).toBe("mint");
+    expect(normalizeSessionColor("yellow")).toBe("amber");
+    expect(normalizeSessionColor("magenta")).toBe("lavender");
+    expect(normalizeSessionColor("blue")).toBe("sky");
+    expect(normalizeSessionColor("red")).toBe("coral");
+    expect(normalizeSessionColor("white")).toBe("sand");
+    expect(resolveValidSessionColor("cyan")).toBe("teal");
+    expect(getSessionPillForeground("rose")).toBe("white");
+    expect(getSessionPillForeground("coral")).toBe("black");
+
+    // Ink color resolution across color modes
+    expect(resolveSessionColorInk("coral", "truecolor")).toBe("#FB7185");
+    expect(resolveSessionColorInk("coral", "ansi16")).toBe("redBright");
+    expect(resolveSessionColorInk("coral", "none")).toBeUndefined();
+    expect(resolveSessionColorInk("cyan", "truecolor")).toBe("#2DD4BF");
+    expect(resolveSessionColorInk("cyan", "ansi16")).toBe("cyan");
+    expect(resolveSessionColorInk(undefined, "truecolor")).toBeUndefined();
+
     const session = pickerSession();
     const onSelectColor = vi.fn();
     const onSelectConfig = vi.fn();
@@ -1420,7 +1462,7 @@ describe("ConfigPicker", () => {
         React.createElement(ConfigPicker, {
           kind: "color",
           session,
-          currentColor: "cyan",
+          currentColor: "cyan", // legacy alias for "teal"
           onSelectConfig,
           onSelectColor,
           onClose: vi.fn(),
@@ -1430,12 +1472,10 @@ describe("ConfigPicker", () => {
 
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Select session color");
-    expect(frame).toContain("default");
-    expect(frame).toContain("cyan");
-    expect(frame).toContain("magenta");
+    expect(frame).toContain("teal");
     expect(frame).toContain("(current)");
 
-    // Current is cyan (index 1); press Down twice -> green -> yellow, press Enter.
+    // Current is teal (index 6); press Down twice -> sky -> indigo, press Enter.
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -1446,7 +1486,7 @@ describe("ConfigPicker", () => {
       instance.stdin.write("\r");
     });
 
-    expect(onSelectColor).toHaveBeenCalledWith("yellow");
+    expect(onSelectColor).toHaveBeenCalledWith("indigo");
     expect(onSelectConfig).not.toHaveBeenCalled();
   });
 });
