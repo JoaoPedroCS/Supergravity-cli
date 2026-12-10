@@ -258,7 +258,8 @@ export class OrchestratorManager {
   noteRealPromptActivity(sessionId: string): void {
     const state = this.keepaliveStates.get(sessionId);
     if (state) {
-      state.pingsSent = 0;
+      state.attempts = 0;
+      delete state.lastAttemptAt;
     }
   }
 

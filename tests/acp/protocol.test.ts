@@ -2239,6 +2239,47 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("backs off failed planner keepalives and counts them against the attempt cap", async () => {
+    let now = 4_000_000;
+    const { server, store, client } = createConnectedClient({}, {
+      now: () => now,
+      orchestratorConfig: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        enabled: true,
+        plannerCacheKeepalive: {
+          enabled: true,
+          onlyWhileBuildersActive: false,
+          intervalSeconds: 240,
+          maxPings: 2,
+          minContextTokens: 20_000,
+        },
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    store.applySessionUpdate(parentId, { sessionUpdate: "usage_update", used: 25_000, size: 200_000 });
+    const lastActivityAt = store.getSession(parentId)?.lastActivityAt;
+    const send = vi.spyOn(client, "sendPrompt").mockRejectedValue(new Error("offline"));
+    cleanups.push(() => { send.mockRestore(); });
+
+    now += 240_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.getSession(parentId)?.lastActivityAt).toBe(lastActivityAt);
+    now += 15_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    now += 225_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(2);
+    now += 240_000;
+    await client.orchestrator.sweep();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("keeps planner cache keepalive off by default and honors opt-in gates, caps, reset, and hidden entries", async () => {
     let nowMs = 4_000_000;
     const builderResolvers = new Map<string, () => void>();
