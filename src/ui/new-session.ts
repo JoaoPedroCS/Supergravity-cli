@@ -111,6 +111,14 @@ export async function resetCurrentSessionInPlace(
   if (Object.keys(metaPatch).length > 0) {
     store.setSessionMetaBatch(created.sessionId, metaPatch);
   }
+  const createdSession = store.getSession(created.sessionId);
+  const desiredParent = current.role === "builder" ? current.parentSessionId : undefined;
+  if (
+    createdSession?.role !== current.role ||
+    (current.role === "builder" && createdSession?.parentSessionId !== desiredParent)
+  ) {
+    store.setSessionRole(created.sessionId, current.role, desiredParent);
+  }
   store.setActiveSession(created.sessionId);
   const closing = client.closeSession(current.sessionId).catch(() => {});
   store.removeSession(current.sessionId);

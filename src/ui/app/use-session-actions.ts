@@ -55,8 +55,12 @@ export function useSessionActions({
           return;
         }
       }
-      if (session.role !== role) {
-        store.setSessionRole(sessionId, role);
+      if ((session.role ?? store.getSessionLocalMeta(sessionId)?.role) !== role) {
+        try {
+          store.setSessionRole(sessionId, role);
+        } catch (error) {
+          setBannerError(`Failed to save session role: ${errorMessage(error)}`);
+        }
       }
       if (effort && effort.length > 0 && (modelChanged || effort !== session.thoughtLevel)) {
         try {

@@ -32,7 +32,7 @@ export function extractCopyTargets(
   const recentReplies: TranscriptEntry[] = [];
   for (let i = entries.length - 1; i >= 0 && recentReplies.length < limit; i -= 1) {
     const entry = entries[i]!;
-    if (entry.role === "assistant" && entry.text.trim().length > 0) {
+    if (!entry.hidden && entry.role === "assistant" && entry.text.trim().length > 0) {
       recentReplies.push(entry);
     }
   }

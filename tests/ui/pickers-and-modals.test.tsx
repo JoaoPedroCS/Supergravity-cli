@@ -11,7 +11,7 @@ import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stat
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
 import { App } from "../../src/ui/App.js";
-import { applySessionSettings } from "../../src/ui/new-session.js";
+import { applySessionSettings, resetCurrentSessionInPlace } from "../../src/ui/new-session.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
@@ -753,6 +753,34 @@ describe("new-session settings", () => {
 
     expect(configIds).toEqual(expect.arrayContaining(["thought_level", "mode"]));
     expect(bothStarted).toBe(true);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("resetCurrentSessionInPlace reconciles replacement role with the cleared session", async () => {
+    const { server, store, client } = createConnectedClient(
+      {},
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      },
+    );
+    await client.start();
+    try {
+      const plainId = await client.createSession("/workspace/app");
+      // Demote to plain session (no role)
+      store.setSessionRole(plainId, undefined);
+      const plainSession = store.getSession(plainId)!;
+      expect(plainSession.role).toBeUndefined();
+
+      // /clear on a plain session while orchestrator is enabled must keep it plain (not planner)
+      const replacement = await resetCurrentSessionInPlace(client, store, plainSession);
+      expect(store.getSession(replacement.sessionId)?.role).toBeUndefined();
+      expect(store.getSessionLocalMeta(replacement.sessionId)?.role).toBeUndefined();
+    } finally {
+      await client.stop();
+    }
     expect(server.invariantErrors).toEqual([]);
   });
 });

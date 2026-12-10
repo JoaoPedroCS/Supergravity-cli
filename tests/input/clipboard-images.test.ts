@@ -633,4 +633,16 @@ describe("extractCopyTargets", () => {
       ["response", "Previous reply #3", "second"],
     ]);
   });
+
+  it("ignores hidden keepalive assistant entries", () => {
+    const entries: TranscriptEntry[] = [
+      entry("u1", "user", "real prompt"),
+      entry("a1", "assistant", "real answer"),
+      { ...entry("u2", "user", "keepalive ping"), hidden: true },
+      { ...entry("a2", "assistant", "OK"), hidden: true },
+    ];
+    const targets = extractCopyTargets(entries);
+    expect(targets).toHaveLength(1);
+    expect(targets[0]?.text).toBe("real answer");
+  });
 });

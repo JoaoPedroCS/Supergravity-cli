@@ -537,7 +537,7 @@ export function App({
     const sessionPrompts: string[] = [];
     if (activeSession) {
       for (const entry of activeSession.entries) {
-        if (entry.role === "user") {
+        if (entry.role === "user" && !entry.hidden) {
           sessionPrompts.push(entry.text);
         }
       }

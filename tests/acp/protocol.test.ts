@@ -2400,4 +2400,254 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("deduplicates concurrent OrchestratorMcpServer.start() calls and rejects if closed mid-start", async () => {
+    const mcp = new OrchestratorMcpServer({
+      toolOptions: {
+        builderModel: "gemini-4-hydrogen",
+        builderEffort: "medium",
+        maxParallel: 3,
+        availableModels: ["gemini-4-hydrogen"],
+      },
+      onDelegateTask: () => ({ status: "completed" }),
+    });
+    cleanups.push(() => mcp.close());
+
+    const [p1, p2] = await Promise.all([mcp.start(), mcp.start()]);
+    expect(p1).toBeGreaterThan(0);
+    expect(p2).toBe(p1);
+    await mcp.close();
+
+    const racing = new OrchestratorMcpServer({
+      toolOptions: {
+        builderModel: "gemini-4-hydrogen",
+        builderEffort: "medium",
+        maxParallel: 3,
+        availableModels: ["gemini-4-hydrogen"],
+      },
+      onDelegateTask: () => ({ status: "completed" }),
+    });
+    const startP = racing.start();
+    const closeP = racing.close();
+    await expect(startP).rejects.toThrow(/closed/i);
+    await closeP;
+  });
+
+  it("preserves MCP servers on /add-dir for planner sessions and hydrates role/parentSessionId on session/load", async () => {
+    const { server, store, client } = createConnectedClient(
+      {
+        capabilities: {
+          sessionCapabilities: {
+            list: {},
+            load: {},
+            resume: {},
+            additionalDirectories: {},
+          },
+        },
+        onSessionLoad: (msg, child) => {
+          child.respond(msg.id!, defaultSessionNewPayload(String(msg.params?.sessionId ?? "")));
+        },
+        onSessionResume: (msg, child) => {
+          child.respond(msg.id!, {});
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const plannerId = await client.createSession("/repo");
+    await client.addDirectory(plannerId, "/extra-dir");
+
+    const resumeReq = server.requests.find(
+      (r) => r.method === "session/resume" && r.params.sessionId === plannerId,
+    )!;
+    const resumeMcps = resumeReq.params.mcpServers as Array<{ name: string }>;
+    expect(resumeMcps).toHaveLength(1);
+    expect(resumeMcps[0]?.name).toBe("supergravity-orchestrator");
+
+    // Hydrate persisted builder role + parentSessionId on session/load
+    store.setSessionRole("persisted-child-7", "builder", plannerId);
+    await client.loadSession("persisted-child-7", "/repo");
+    expect(store.getSession("persisted-child-7")?.role).toBe("builder");
+    expect(store.getSession("persisted-child-7")?.parentSessionId).toBe(plannerId);
+
+    // /add-dir on builder omits MCP servers
+    await client.addDirectory("persisted-child-7", "/extra-dir-2");
+    const builderResumeReq = server.requests.find(
+      (r) => r.method === "session/resume" && r.params.sessionId === "persisted-child-7",
+    )!;
+    expect(builderResumeReq.params.mcpServers).toEqual([]);
+
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("enforces permission ceiling, cleans up cancelled builder creation, flushes queue on disable/restart, and handles unbindSession", async () => {
+    let blockNextSessionNew: (() => void) | null = null;
+    let failModeOption = false;
+    let promptGate: (() => void) | null = null;
+    let childPromptCount = 0;
+
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionNew: (msg, child) => {
+          const id = `s-orch-${server.requests.filter((r) => r.method === "session/new").length}`;
+          if (blockNextSessionNew) {
+            const release = blockNextSessionNew;
+            blockNextSessionNew = null;
+            // Defer response until test triggers release
+            const prevRelease = release;
+            blockNextSessionNew = () => {
+              blockNextSessionNew = null;
+              child.respond(msg.id!, defaultSessionNewPayload(id));
+              prevRelease();
+            };
+            return;
+          }
+          child.respond(msg.id!, defaultSessionNewPayload(id));
+        },
+        onSetConfigOption: (msg, child) => {
+          if (failModeOption && msg.params?.configId === "mode") {
+            child.respondError(msg.id!, -32000, "mode rejected");
+            return;
+          }
+          child.respond(msg.id!, {
+            configOptions: [
+              {
+                id: String(msg.params?.configId ?? ""),
+                name: String(msg.params?.configId ?? ""),
+                type: "select",
+                currentValue: String(msg.params?.value ?? ""),
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "plan", name: "Plan" },
+                  { value: "auto", name: "Auto" },
+                ],
+              },
+            ],
+          });
+        },
+        onSessionPrompt: (msg, child) => {
+          childPromptCount += 1;
+          const sid = String(msg.params?.sessionId ?? "");
+          if (promptGate) {
+            const done = promptGate;
+            promptGate = () => {
+              promptGate = null;
+              child.notify("session/update", {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "done" },
+                },
+              });
+              child.respond(msg.id!, { stopReason: "end_turn" });
+              done();
+            };
+            return;
+          }
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          maxParallel: 1,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    await client.setConfigOption(parentId, "mode", "plan");
+
+    const parentNewReq = server.requests.find(
+      (r) => r.method === "session/new",
+    )!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    // 1. Permission ceiling: when mode cannot be enforced on builder, abort without sendPrompt
+    failModeOption = true;
+    const ceilingRes = await mcp.callDelegateTask({ task: "must not run with wrong mode" });
+    expect(ceilingRes.status).toBe("error");
+    expect(ceilingRes.reusable_for_seconds).toBe(0);
+    expect(childPromptCount).toBe(0);
+    failModeOption = false;
+
+    // 2. Cancellation during createBuilderSession closes & removes child without registering it
+    let createdReleased = false;
+    blockNextSessionNew = () => {
+      createdReleased = true;
+    };
+    const cancelledCreateP = mcp.callDelegateTask({ task: "cancel mid-create" });
+    await vi.waitFor(() => {
+      expect(server.requests.filter((r) => r.method === "session/new").length).toBeGreaterThanOrEqual(3);
+    });
+    await client.orchestrator.cancelChildrenOf(parentId);
+    // Release the blocked session/new response
+    (blockNextSessionNew as (() => void) | null)?.();
+    const cancelledCreateRes = await cancelledCreateP;
+    expect(createdReleased).toBe(true);
+    expect(cancelledCreateRes.status).toBe("cancelled");
+    expect(cancelledCreateRes.reusable_for_seconds).toBe(0);
+    const orphanId = String(cancelledCreateRes.session_id);
+    expect(client.orchestrator.getBuilders().some((b) => b.sessionId === orphanId)).toBe(false);
+
+    // 3. Queued delegation flushes with cancelled on cancelAllDelegations()
+    const promptsBefore3 = childPromptCount;
+    promptGate = () => {};
+    const activeP = mcp.callDelegateTask({ task: "occupy slot" });
+    await vi.waitFor(() => {
+      expect(childPromptCount).toBeGreaterThan(promptsBefore3);
+    });
+    const queuedP = mcp.callDelegateTask({ task: "queued task" });
+    await new Promise((r) => setTimeout(r, 20));
+    client.orchestrator.cancelAllDelegations();
+    const queuedRes = await queuedP;
+    expect(queuedRes.status).toBe("cancelled");
+    (promptGate as (() => void) | null)?.();
+    const cancelledActiveRes = await activeP;
+    expect(cancelledActiveRes.status).toBe("cancelled");
+
+    // 4. unbindSession on an active child marks delegation cancelled at completion
+    const promptsBefore4 = childPromptCount;
+    promptGate = () => {};
+    const unbindP = mcp.callDelegateTask({ task: "unbind mid-turn" });
+    await vi.waitFor(() => {
+      expect(childPromptCount).toBeGreaterThan(promptsBefore4);
+    });
+    const activeChildId = client.orchestrator.getBuilders().find((b) => b.active)!.sessionId;
+    client.orchestrator.unbindSession(activeChildId);
+    (promptGate as (() => void) | null)?.();
+    const unbindRes = await unbindP;
+    expect(unbindRes.status).toBe("cancelled");
+    expect(unbindRes.reusable_for_seconds).toBe(0);
+
+    // 5. Disabling orchestrator closes MCP server and returns empty MCP list
+    client.updateOrchestratorConfig({
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: false,
+    });
+    expect(await client.orchestrator.getMcpServersForNewSession()).toEqual({
+      slotId: undefined,
+      mcpServers: [],
+    });
+
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

@@ -97,10 +97,11 @@ export async function loadSessionLifecycle(args: {
   const existingBefore = store.getSession(sessionId);
   const isExisting = existingBefore !== undefined;
   const suppressReplay = isExisting && replay === "suppress";
+  const localMeta = store.getSessionLocalMeta(sessionId);
   const additionalDirectories =
     args.additionalDirectories ??
     existingBefore?.additionalDirectories ??
-    store.getSessionLocalMeta(sessionId)?.additionalDirectories ??
+    localMeta?.additionalDirectories ??
     [];
 
   if (suppressReplay) {
@@ -109,6 +110,8 @@ export async function loadSessionLifecycle(args: {
     store.upsertSession({
       ...createSessionState(sessionId, cwd),
       additionalDirectories,
+      ...(localMeta?.role ? { role: localMeta.role } : {}),
+      ...(localMeta?.parentSessionId ? { parentSessionId: localMeta.parentSessionId } : {}),
     });
   } else {
     store.resetTranscript(sessionId);
@@ -276,6 +279,7 @@ export async function addDirectoryLifecycle(args: {
   sessionId: string;
   absPath: string;
   turnActive: boolean;
+  mcpServers?: McpServer[];
 }): Promise<void> {
   const { conn, store, info, sessionId, absPath, turnActive } = args;
   if (!info.sessionCapabilities.resume || !info.sessionCapabilities.additionalDirectories) {
@@ -296,7 +300,7 @@ export async function addDirectoryLifecycle(args: {
   await conn.agent.request(methods.agent.session.resume, {
     sessionId,
     cwd: session.cwd,
-    mcpServers: [],
+    mcpServers: args.mcpServers ?? [],
     additionalDirectories: next,
   });
   store.setSessionAdditionalDirectories(sessionId, next);

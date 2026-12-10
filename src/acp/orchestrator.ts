@@ -248,6 +248,11 @@ export class OrchestratorManager {
     this.mcpServer?.unbindSession(sessionId);
     this.builders.delete(sessionId);
     this.keepaliveStates.delete(sessionId);
+    for (const delegation of this.activeDelegations) {
+      if (delegation.childSessionId === sessionId) {
+        delegation.cancelled = true;
+      }
+    }
   }
 
   noteRealPromptActivity(sessionId: string): void {
@@ -291,6 +296,9 @@ export class OrchestratorManager {
 
     if (!next.enabled) {
       this.clearSweepTimer();
+      while (this.queue.length > 0) {
+        this.queue.shift()!.resolve(false);
+      }
       if (this.mcpServer) {
         const srv = this.mcpServer;
         this.mcpServer = null;
@@ -357,15 +365,19 @@ export class OrchestratorManager {
     }
   }
 
-  async stop(): Promise<void> {
-    this.stopped = true;
-    this.clearSweepTimer();
+  cancelAllDelegations(): void {
     while (this.queue.length > 0) {
       this.queue.shift()!.resolve(false);
     }
     for (const delegation of this.activeDelegations) {
       delegation.cancelled = true;
     }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.clearSweepTimer();
+    this.cancelAllDelegations();
     this.builders.clear();
     this.keepaliveStates.clear();
 
@@ -448,7 +460,7 @@ export class OrchestratorManager {
   }
 
   private acquireSlot(parentSessionId: string): Promise<boolean> {
-    if (this.stopped) return Promise.resolve(false);
+    if (this.stopped || !this.config.enabled) return Promise.resolve(false);
     if (this.activeSlots < this.config.maxParallel) {
       this.activeSlots += 1;
       return Promise.resolve(true);
@@ -464,7 +476,12 @@ export class OrchestratorManager {
   }
 
   private drainQueue(): void {
-    while (!this.stopped && this.activeSlots < this.config.maxParallel && this.queue.length > 0) {
+    while (
+      !this.stopped &&
+      this.config.enabled &&
+      this.activeSlots < this.config.maxParallel &&
+      this.queue.length > 0
+    ) {
       const next = this.queue.shift()!;
       this.activeSlots += 1;
       next.resolve(true);
@@ -562,6 +579,16 @@ export class OrchestratorManager {
 
       if (!record) {
         const childId = await this.client.createBuilderSession(parent.cwd);
+        if (this.stopped || delegation.cancelled || !this.store.getSession(parentSessionId)) {
+          void this.closeBuilderSession(childId).catch(() => {});
+          return {
+            status: "cancelled",
+            session_id: childId,
+            reusable_for_seconds: 0,
+            summary: "",
+            files_changed: [],
+          };
+        }
         const now = this.now();
         this.store.setSessionRole(childId, "builder", parentSessionId);
         this.store.touchSessionActivity(childId, now);
@@ -581,6 +608,17 @@ export class OrchestratorManager {
           },
           { missingModel: "skip" },
         );
+
+        if (this.stopped || delegation.cancelled || !this.store.getSession(parentSessionId)) {
+          void this.closeBuilderSession(childId).catch(() => {});
+          return {
+            status: "cancelled",
+            session_id: childId,
+            reusable_for_seconds: 0,
+            summary: "",
+            files_changed: [],
+          };
+        }
 
         const createdSession = this.store.getSession(childId);
         record = {
@@ -631,6 +669,22 @@ export class OrchestratorManager {
         };
       }
 
+      const childBeforePrompt = this.store.getSession(record.sessionId);
+      if (
+        parent.modeId &&
+        childBeforePrompt &&
+        childBeforePrompt.availableModes.some((m) => m.id === parent.modeId) &&
+        childBeforePrompt.modeId !== parent.modeId
+      ) {
+        record.cold = true;
+        return {
+          status: "error",
+          session_id: record.sessionId,
+          reusable_for_seconds: 0,
+          error: `Failed to enforce parent permission mode "${parent.modeId}" on builder`,
+        };
+      }
+
       const prevEntryCount = this.store.getSession(record.sessionId)?.entries.length ?? 0;
       let promptError: string | null = null;
       try {
@@ -651,7 +705,12 @@ export class OrchestratorManager {
       const summary = truncateSummary(assistantEntry?.text ?? "");
       const filesChanged = extractChangedFiles(assistantEntry?.toolCalls ?? []);
 
-      if (delegation.cancelled || afterSession?.status === "interrupted") {
+      if (
+        delegation.cancelled ||
+        afterSession?.status === "interrupted" ||
+        !afterSession ||
+        !this.builders.has(record.sessionId)
+      ) {
         return {
           status: "cancelled",
           session_id: record.sessionId,

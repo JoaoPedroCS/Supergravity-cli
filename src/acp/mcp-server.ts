@@ -205,6 +205,7 @@ export class OrchestratorMcpServer {
   private toolOptions: DelegateTaskToolOptions;
   private serializedTool: string;
   private server: net.Server | null = null;
+  private startPromise: Promise<number> | null = null;
   private port: number | null = null;
   private closed = false;
 
@@ -224,18 +225,65 @@ export class OrchestratorMcpServer {
     if (this.port !== null) {
       return this.port;
     }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+
+    const promise = this.startListening();
+    this.startPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.startPromise === promise) {
+        this.startPromise = null;
+      }
+    }
+  }
+
+  private async startListening(): Promise<number> {
     const server = net.createServer((socket) => {
       this.handleConnection(socket);
     });
     this.server = server;
 
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onListening = () => {
+          server.off("error", onError);
+          server.off("close", onClose);
+          resolve();
+        };
+        const onError = (err: Error) => {
+          server.off("listening", onListening);
+          server.off("close", onClose);
+          reject(err);
+        };
+        const onClose = () => {
+          server.off("listening", onListening);
+          server.off("error", onError);
+          reject(new Error("OrchestratorMcpServer is closed"));
+        };
+        server.once("listening", onListening);
+        server.once("error", onError);
+        server.once("close", onClose);
+        server.listen(0, "127.0.0.1");
       });
-    });
+    } catch (err) {
+      if (this.server === server) {
+        this.server = null;
+      }
+      throw err;
+    }
+
+    if (this.closed) {
+      if (this.server === server) {
+        this.server = null;
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      throw new Error("OrchestratorMcpServer is closed");
+    }
 
     const address = server.address();
     if (!address || typeof address === "string") {

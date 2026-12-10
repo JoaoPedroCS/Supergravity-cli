@@ -1408,4 +1408,34 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       expect(replayedThought.endedAt).toBeUndefined();
     }
   });
+
+  test("setSessionRole clears parentSessionId for non-builder roles and setSessionMetaBatch mirrors role/parentSessionId", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-role"));
+    store.setSessionRole("s-role", "builder", "parent-1");
+    expect(store.getSession("s-role")?.role).toBe("builder");
+    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-1");
+    expect(store.getSessionLocalMeta("s-role")?.parentSessionId).toBe("parent-1");
+    expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-1");
+
+    // Switching to planner (or undefined) without parentSessionId strips parentSessionId everywhere
+    store.setSessionRole("s-role", "planner");
+    expect(store.getSession("s-role")?.role).toBe("planner");
+    expect(store.getSession("s-role")?.parentSessionId).toBeUndefined();
+    expect(store.getSessionLocalMeta("s-role")?.parentSessionId).toBeUndefined();
+    expect(store.getBadgeSummaries()[0]?.role).toBe("planner");
+    expect(store.getBadgeSummaries()[0]?.parentSessionId).toBeUndefined();
+
+    // setSessionMetaBatch mirrors role & parentSessionId onto SessionState and invalidates badges
+    store.setSessionMetaBatch("s-role", { role: "builder", parentSessionId: "parent-2" });
+    expect(store.getSession("s-role")?.role).toBe("builder");
+    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-2");
+    expect(store.getBadgeSummaries()[0]?.role).toBe("builder");
+    expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-2");
+
+    // Changing only parentSessionId via setSessionMetaBatch invalidates badge cache
+    store.setSessionMetaBatch("s-role", { parentSessionId: "parent-3" });
+    expect(store.getSession("s-role")?.parentSessionId).toBe("parent-3");
+    expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-3");
+  });
 });

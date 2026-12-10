@@ -158,15 +158,15 @@ export class AcpClient {
   /** Cancel in-flight turns, close the connection, SIGTERM `agy acp`, and SIGKILL after grace. */
   async stop(): Promise<void> {
     this.stopGeneration += 1;
-    await this.orchestrator.stop();
-    if (
+    const alreadyStopped =
       this.intentionallyStopped &&
       this.transport.connection === null &&
-      this.transport.child === null
-    ) {
+      this.transport.child === null;
+    this.intentionallyStopped = true;
+    await this.orchestrator.stop();
+    if (alreadyStopped) {
       return;
     }
-    this.intentionallyStopped = true;
     const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
     await this.transport.cancelInFlightAndStop(
       inFlight,
@@ -198,6 +198,7 @@ export class AcpClient {
 
     const gen = this.stopGeneration;
     this.intentionallyStopped = true;
+    this.orchestrator.cancelAllDelegations();
     const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
     const previousRecovery = this.recoveryPromise;
 
@@ -409,6 +410,7 @@ export class AcpClient {
   /** `/add-dir`: attach another folder to an open session via `session/resume`. */
   async addDirectory(sessionId: string, absPath: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
+    const mcpServers = await this.orchestrator.getMcpServersForExistingSession(sessionId);
     return addDirectoryLifecycle({
       conn: this.transport.requireConnection(),
       store: this.store,
@@ -416,6 +418,7 @@ export class AcpClient {
       sessionId,
       absPath,
       turnActive: this.activeTurns.has(sessionId),
+      mcpServers,
     });
   }
 
@@ -586,6 +589,7 @@ export class AcpClient {
   }
 
   private handleUnexpectedExit(deadChild: ChildProcess, deadConn: ClientConnection): void {
+    this.orchestrator.cancelAllDelegations();
     this.clearInFlightState();
     this.store.markAllInFlightInterrupted(
       "agy acp exited unexpectedly; restarting and reloading sessions...",

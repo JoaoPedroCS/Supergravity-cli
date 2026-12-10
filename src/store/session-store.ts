@@ -152,18 +152,29 @@ export class SessionStore {
     role: SessionRole | undefined,
     parentSessionId?: string,
   ): void {
+    const clearParent = role !== "builder" && parentSessionId === undefined;
     const patch: SessionMetaPatch = {
       role,
-      ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+      ...(parentSessionId !== undefined
+        ? { parentSessionId }
+        : clearParent
+          ? { parentSessionId: undefined }
+          : {}),
     };
     this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch), sessionId);
     const session = this.sessions.get(sessionId);
     if (session) {
-      const { role: _prevRole, ...rest } = session;
+      const { role: _prevRole, parentSessionId: prevParentSessionId, ...rest } = session;
+      const nextParent =
+        parentSessionId !== undefined
+          ? parentSessionId
+          : clearParent
+            ? undefined
+            : prevParentSessionId;
       this.commitSession(session, {
         ...rest,
         ...(role !== undefined ? { role } : {}),
-        ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        ...(nextParent !== undefined ? { parentSessionId: nextParent } : {}),
         lastActivityAt: session.lastActivityAt ?? this.now(),
       });
     }
@@ -180,20 +191,53 @@ export class SessionStore {
   /** Batch-update local metadata fields for a session in a single store write. */
   setSessionMetaBatch(sessionId: string, patch: SessionMetaPatch): void {
     const badgeSessionId =
-      "title" in patch || "color" in patch ? sessionId : undefined;
+      "title" in patch ||
+      "color" in patch ||
+      "role" in patch ||
+      "parentSessionId" in patch
+        ? sessionId
+        : undefined;
     const nextMap = this.localMetaStore.setSessionMeta(sessionId, patch);
     this.updateLocalMeta(nextMap, badgeSessionId);
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+    let next = session;
+    let changed = false;
+    const saved = nextMap[sessionId];
+
     if ("additionalDirectories" in patch) {
-      const session = this.sessions.get(sessionId);
-      if (session) {
-        const dirs = nextMap[sessionId]?.additionalDirectories ?? [];
-        const unchanged =
-          session.additionalDirectories.length === dirs.length &&
-          session.additionalDirectories.every((d, i) => d === dirs[i]);
-        if (!unchanged) {
-          this.commitSession(session, { ...session, additionalDirectories: [...dirs] });
-        }
+      const dirs = saved?.additionalDirectories ?? [];
+      const unchanged =
+        next.additionalDirectories.length === dirs.length &&
+        next.additionalDirectories.every((d, i) => d === dirs[i]);
+      if (!unchanged) {
+        next = { ...next, additionalDirectories: [...dirs] };
+        changed = true;
       }
+    }
+
+    if ("role" in patch) {
+      const nextRole = saved?.role;
+      if (next.role !== nextRole) {
+        const { role: _prevRole, ...rest } = next;
+        next = nextRole !== undefined ? { ...rest, role: nextRole } : rest;
+        changed = true;
+      }
+    }
+
+    if ("parentSessionId" in patch) {
+      const nextParent = saved?.parentSessionId;
+      if (next.parentSessionId !== nextParent) {
+        const { parentSessionId: _prevParent, ...rest } = next;
+        next = nextParent !== undefined ? { ...rest, parentSessionId: nextParent } : rest;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.commitSession(session, next);
     }
   }
 
@@ -609,6 +653,7 @@ export class SessionStore {
       prev.cwd !== stored.cwd ||
       prev.status !== stored.status ||
       prev.role !== stored.role ||
+      prev.parentSessionId !== stored.parentSessionId ||
       prev.taskSteps !== stored.taskSteps;
     if (badgeChanged) {
       this.invalidateBadges();
