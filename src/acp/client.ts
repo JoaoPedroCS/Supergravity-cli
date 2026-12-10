@@ -56,6 +56,11 @@ export interface AcpClientOptions {
   appVersion?: string;
 }
 
+export interface RestartOptions {
+  /** Updated `AGY_CLI_AUTO_COMPACT_OVERRIDE` to apply to the respawned `agy acp` process. */
+  autoCompactOverride?: ParsedAutoCompactOverride | null;
+}
+
 const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
 const DEFAULT_KILL_GRACE_MS = 2000;
@@ -78,7 +83,7 @@ export class AcpClient {
   private readonly isolated: boolean;
   private readonly spawnFn: typeof spawn;
   private readonly killGraceMs: number;
-  private readonly autoCompactOverride: string | undefined;
+  private autoCompactOverride: string | undefined;
   private readonly appVersion: string;
   private readonly transport = new AgyTransport();
   private readonly permissions: PermissionBroker;
@@ -86,8 +91,10 @@ export class AcpClient {
   private startPromise: Promise<void> | null = null;
   private transportReadyPromise: Promise<void> | null = null;
   private recoveryPromise: Promise<void> | null = null;
+  private restartPromise: Promise<void> | null = null;
   private readonly sessionRecoveryPromises = new Map<string, Promise<void>>();
   private intentionallyStopped = false;
+  private stopGeneration = 0;
   private consecutiveCrashCount = 0;
   private lastCrashAt = 0;
 
@@ -126,6 +133,7 @@ export class AcpClient {
 
   /** Cancel in-flight turns, close the connection, SIGTERM `agy acp`, and SIGKILL after grace. */
   async stop(): Promise<void> {
+    this.stopGeneration += 1;
     if (
       this.intentionallyStopped &&
       this.transport.connection === null &&
@@ -145,8 +153,101 @@ export class AcpClient {
 
   /** Synchronous last-resort teardown for the process `exit` handler. */
   stopSync(): void {
+    this.stopGeneration += 1;
     this.intentionallyStopped = true;
     this.transport.teardown(true);
+  }
+
+  /**
+   * `/restart`: cleanly stop `agy acp`, spawn and initialize a fresh process
+   * (picking up any updated `autoCompactOverride`), and reload open sessions with replay.
+   */
+  restart(options?: RestartOptions): Promise<void> {
+    if (this.restartPromise) {
+      return this.restartPromise;
+    }
+    if (options?.autoCompactOverride !== undefined) {
+      this.autoCompactOverride = options.autoCompactOverride?.normalized;
+    }
+
+    const gen = this.stopGeneration;
+    this.intentionallyStopped = true;
+    const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
+    const previousRecovery = this.recoveryPromise;
+
+    const transportReady = (async () => {
+      await this.transport.cancelInFlightAndStop(
+        inFlight,
+        this.killGraceMs,
+        () => {
+          this.clearInFlightState();
+          if (inFlight.size > 0) {
+            this.store.markAllInFlightInterrupted("Restarting agy acp...");
+          }
+        },
+        previousRecovery,
+      );
+      if (this.stopGeneration !== gen) {
+        return;
+      }
+      this.consecutiveCrashCount = 0;
+      this.lastCrashAt = 0;
+      this.loggedOutMessage = null;
+      this.intentionallyStopped = false;
+      try {
+        await this.spawnAndInitialize();
+      } catch (error) {
+        if (!this.intentionallyStopped) {
+          const message = errorMessage(error);
+          for (const session of this.store.listSessions()) {
+            this.store.setSessionError(session.sessionId, message);
+          }
+        }
+        throw error;
+      }
+    })().finally(() => {
+      if (this.transportReadyPromise === transportReady) {
+        this.transportReadyPromise = null;
+      }
+    });
+    this.transportReadyPromise = transportReady;
+
+    const restartFlow = transportReady
+      .then(async () => {
+        const recoveryConn = this.transport.connection;
+        if (
+          this.intentionallyStopped ||
+          this.stopGeneration !== gen ||
+          !recoveryConn ||
+          recoveryConn.signal.aborted
+        ) {
+          return;
+        }
+        await rehydrateSessionsLifecycle({
+          store: this.store,
+          closedSessions: this.closedSessions,
+          sessionRecoveryPromises: this.sessionRecoveryPromises,
+          isRecoveryActive: () =>
+            !this.intentionallyStopped &&
+            this.transport.connection === recoveryConn &&
+            !recoveryConn.signal.aborted,
+          loadSession: (session) =>
+            this.runLoad(session.sessionId, session.cwd, { replay: "apply" }, recoveryConn),
+          restoreOnError: true,
+        });
+      })
+      .finally(() => {
+        if (this.recoveryPromise === restartFlow) {
+          this.recoveryPromise = null;
+        }
+        if (this.restartPromise === restartFlow) {
+          this.restartPromise = null;
+        }
+      });
+
+    this.recoveryPromise = restartFlow;
+    this.restartPromise = restartFlow;
+    return restartFlow;
   }
 
   async createSession(cwd: string): Promise<string> {
@@ -439,7 +540,7 @@ export class AcpClient {
             !this.intentionallyStopped &&
             this.transport.connection === recoveryConn &&
             !recoveryConn.signal.aborted,
-          loadSuppress: (session) =>
+          loadSession: (session) =>
             this.runLoad(session.sessionId, session.cwd, { replay: "suppress" }, recoveryConn),
         });
       })

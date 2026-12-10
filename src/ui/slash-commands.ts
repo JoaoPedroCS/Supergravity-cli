@@ -161,6 +161,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description:
       "Rebuild this session's transcript from agy's history",
   },
+  { name: "restart", description: "Restart agy acp and reload open sessions" },
   { name: "logout", description: "Log out of agy (asks first)" },
   { name: "init", description: "Inspect the repo and write or update AGENTS.md" },
   {

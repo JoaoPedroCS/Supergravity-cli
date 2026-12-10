@@ -1363,4 +1363,68 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     ).toBe(true);
     expect(run2.server.invariantErrors).toEqual([]);
   });
+
+  it("/restart respawns agy acp, confirms y/N when a turn is running, and works without an active session", async () => {
+    let holdPrompt = false;
+    let loadCount = 0;
+    const { server, store, sessionId, instance } = await mountRealApp({
+      onSessionPrompt: (msg, child) => {
+        if (holdPrompt) {
+          return;
+        }
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+      onSessionLoad: (msg, child) => {
+        loadCount += 1;
+        const sid = String(msg.params?.sessionId ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `reloaded-${loadCount}` },
+          },
+        });
+        child.respond(msg.id!, defaultSessionNewPayload(sid));
+      },
+    });
+
+    // 1. Idle /restart respawns immediately without confirmation.
+    await typeAndSubmit(instance, "/restart");
+    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(2));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-1"));
+    expect(instance.lastFrame() ?? "").toContain("Restarted agy acp");
+
+    // 2. Running turn asks y/N: 'n' cancels without respawning; 'y' interrupts and restarts.
+    holdPrompt = true;
+    await typeAndSubmit(instance, "in-flight question");
+    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("thinking"));
+
+    await typeAndSubmit(instance, "/restart");
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+    );
+    await writeKeys(instance, ["n"]);
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp? y/N"),
+    );
+    expect(server.spawnCalls).toHaveLength(2);
+
+    await typeAndSubmit(instance, "/restart");
+    await vi.waitFor(() =>
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+    );
+    await writeKeys(instance, ["y"]);
+    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(3));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-2"));
+
+    // 3. Sessionless /restart (no active session) still works.
+    await act(async () => {
+      store.removeSession(sessionId!);
+    });
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
+    await typeAndSubmit(instance, "/restart");
+    await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(4));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Restarted agy acp"));
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

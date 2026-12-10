@@ -72,6 +72,7 @@ export interface OverlayHandlers {
   onRestorePrompt: (text: string) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
+  onConfirmRestart: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
 }
 
@@ -243,6 +244,25 @@ function OverlayHostContent({
           onCancel={handlers.onClose}
         />
       );
+    case "restart_confirm": {
+      const turnLabel =
+        overlay.activeTurnCount === 1
+          ? "1 turn is still running"
+          : `${overlay.activeTurnCount} turns are still running`;
+      return (
+        <LazyConfirmPrompt
+          key="restart_confirm"
+          title={`${turnLabel}. Interrupt and restart agy acp? y/N`}
+          detail="y Restart · n/Esc Cancel"
+          confirmHint="y"
+          onConfirm={() => {
+            handlers.onClose();
+            handlers.onConfirmRestart();
+          }}
+          onCancel={handlers.onClose}
+        />
+      );
+    }
     case "copy":
       return (
         <LazyCopyPicker

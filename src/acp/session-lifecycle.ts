@@ -415,17 +415,25 @@ export async function sendPromptLifecycle(args: {
 }
 
 /**
- * Concurrently reload all non-closed sessions after crash recovery, isolating
- * per-session load errors so one broken session never blocks or fails others.
+ * Concurrently reload all non-closed sessions after crash recovery or `/restart`,
+ * isolating per-session load errors so one broken session never blocks or fails others.
  */
 export async function rehydrateSessionsLifecycle(args: {
   store: SessionStore;
   closedSessions: Set<string>;
   sessionRecoveryPromises: Map<string, Promise<void>>;
   isRecoveryActive: () => boolean;
-  loadSuppress: (session: SessionState) => Promise<void>;
+  loadSession: (session: SessionState) => Promise<void>;
+  restoreOnError?: boolean;
 }): Promise<void> {
-  const { store, closedSessions, sessionRecoveryPromises, isRecoveryActive, loadSuppress } = args;
+  const {
+    store,
+    closedSessions,
+    sessionRecoveryPromises,
+    isRecoveryActive,
+    loadSession,
+    restoreOnError = false,
+  } = args;
   const sessions = store.listSessions().filter((s) => !closedSessions.has(s.sessionId));
   await Promise.allSettled(
     sessions.map((session) => {
@@ -433,11 +441,21 @@ export async function rehydrateSessionsLifecycle(args: {
         if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
           return;
         }
+        const snapshot = restoreOnError
+          ? {
+              entries: session.entries,
+              activeTurn: session.activeTurn,
+              taskSteps: session.taskSteps,
+            }
+          : null;
         try {
-          await loadSuppress(session);
+          await loadSession(session);
         } catch (error) {
           if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
             return;
+          }
+          if (snapshot) {
+            store.restoreTranscript(session.sessionId, snapshot);
           }
           store.setSessionError(session.sessionId, errorMessage(error));
         }

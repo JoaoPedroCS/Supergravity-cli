@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl } from "../../acp/remote-control.js";
-import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
+import {
+  parseAutoCompactOverride,
+  type ParsedAutoCompactOverride,
+} from "../../store/auto-compact.js";
 import type { LocalConfig, LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
@@ -38,6 +41,8 @@ export interface PromptSubmissionDeps {
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
+  hasLocalConfigStore?: boolean;
+  onAutoCompactApplied?: (next: ParsedAutoCompactOverride | null) => void;
   writeClipboardText?: ((text: string) => Promise<void>) | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
@@ -53,6 +58,7 @@ export interface PromptSubmissionActions {
   queues: PromptQueues;
   isQueuePaused: (sessionId: string) => boolean;
   sendInitPrompt: () => void;
+  restartBackend: () => void;
   handleSubmitPrompt: (text: string, attachments?: PromptAttachments) => void;
   handleForceSend: (text: string, attachments?: PromptAttachments) => void;
   handleSubmitEmpty: () => void;
@@ -79,6 +85,8 @@ export function usePromptSubmission({
   quotaManager,
   remoteControl,
   launchAutoCompact,
+  hasLocalConfigStore = false,
+  onAutoCompactApplied,
   writeClipboardText,
   setOverlay,
   setBannerError,
@@ -115,6 +123,44 @@ export function usePromptSubmission({
       }
     });
   }, [activeSessionRef, client, setBannerError]);
+
+  const restartBackend = useCallback(() => {
+    if (!client.restart) {
+      setBannerError("Restart is unavailable");
+      return;
+    }
+    const nextAutoCompact = hasLocalConfigStore
+      ? parseAutoCompactOverride(localConfigRef.current.autoCompactOverride)
+      : launchAutoCompact;
+    setBannerError(null);
+    showStatusNotice("Restarting agy acp…");
+    void client
+      .restart({ autoCompactOverride: nextAutoCompact })
+      .then(() => {
+        if (!mountedRef.current) return;
+        onAutoCompactApplied?.(nextAutoCompact);
+        showStatusNotice("Restarted agy acp");
+        const activeId = activeSessionRef.current?.sessionId;
+        if (activeId) {
+          store.appendSystemMessage(activeId, "Restarted agy acp.");
+        }
+      })
+      .catch((error) => {
+        if (mountedRef.current) {
+          setBannerError(`Failed to restart agy acp: ${errorMessage(error)}`);
+        }
+      });
+  }, [
+    activeSessionRef,
+    client,
+    hasLocalConfigStore,
+    launchAutoCompact,
+    localConfigRef,
+    onAutoCompactApplied,
+    setBannerError,
+    showStatusNotice,
+    store,
+  ]);
 
   /** Sends one prompt verbatim; resolves false when it never reached agy. */
   const sendPromptNow = useCallback(
@@ -223,6 +269,7 @@ export function usePromptSubmission({
       ...(writeClipboardText ? { writeClipboardText } : {}),
       newSessionDefaults: newSessionDefaultsRef.current,
       sendInitPrompt,
+      restartBackend,
       ...(onRemovePersistedSession ? { onRemovePersistedSession } : {}),
     }),
     [
@@ -240,6 +287,7 @@ export function usePromptSubmission({
       writeClipboardText,
       newSessionDefaultsRef,
       sendInitPrompt,
+      restartBackend,
       onRemovePersistedSession,
     ],
   );
@@ -389,6 +437,7 @@ export function usePromptSubmission({
     queues: promptQueue.queues,
     isQueuePaused: promptQueue.isPaused,
     sendInitPrompt,
+    restartBackend,
     handleSubmitPrompt,
     handleForceSend,
     handleSubmitEmpty,

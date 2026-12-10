@@ -69,7 +69,7 @@ export type AcpClientLike = Pick<
   | "setConfigOption"
   | "resolvePermission"
 > &
-  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout" | "isLoggedOut">>;
+  Partial<Pick<AcpClient, "supportsImagePrompts" | "logout" | "isLoggedOut" | "restart">>;
 
 export interface AppProps {
   store: SessionStore;
@@ -210,6 +210,9 @@ export function App({
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(startupWarning ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [activeAutoCompact, setActiveAutoCompact] = useState<ParsedAutoCompactOverride | null>(
+    launchAutoCompact,
+  );
   const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
   const nextDraftIdRef = useRef(0);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -356,7 +359,9 @@ export function App({
     workspaceRoot,
     quotaManager,
     remoteControl,
-    launchAutoCompact,
+    launchAutoCompact: activeAutoCompact,
+    hasLocalConfigStore: Boolean(localConfigStore),
+    onAutoCompactApplied: setActiveAutoCompact,
     writeClipboardText,
     setOverlay,
     setBannerError,
@@ -470,6 +475,7 @@ export function App({
       onRestorePrompt: restorePrompt,
       onCopyTarget: handleCopyTarget,
       onConfirmInit: submission.sendInitPrompt,
+      onConfirmRestart: submission.restartBackend,
       onSessionlessSlash: submission.runSessionlessSlash,
     }),
     [
@@ -483,6 +489,7 @@ export function App({
       restorePrompt,
       handleCopyTarget,
       submission.sendInitPrompt,
+      submission.restartBackend,
       submission.runSessionlessSlash,
     ],
   );
@@ -535,7 +542,7 @@ export function App({
       persistedSessions={openSessions.persistedSessions}
       onRemovePersistedSession={openSessions.removePersistedSession}
       accentColor={activeAccentColor}
-      launchAutoCompact={launchAutoCompact}
+      launchAutoCompact={activeAutoCompact}
       quotaState={quotaState}
       remoteControl={remoteControl}
       remoteStatus={remoteStatus}
@@ -713,7 +720,7 @@ export function App({
           isTurnRunning={isTurnRunning}
           quotaState={quotaState}
           remoteActive={remoteStatus?.state === "active"}
-          launchAutoCompact={launchAutoCompact}
+          launchAutoCompact={activeAutoCompact}
           columns={columns}
         />
       </Box>

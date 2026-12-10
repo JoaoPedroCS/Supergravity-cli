@@ -148,7 +148,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Footer
 - **`Ctx:` measures against `min(model window, auto-compact window)`:**
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
-  - The value is parsed once at launch. Editing it in `/config` shows "Applies on next launch".
+  - The value is parsed once at launch (and refreshed on `/restart`). Editing it in `/config` shows "Applies on next launch".
   - The footer, `/context`, `/usage` and `/compact` feedback all share this calculation, and the footer colors `Ctx:` by step of the auto-compact window: ≤25% plain, ≤50% yellow, below 90% orange, ≥90% red. `/context` keeps the 80% / 95% severity colors.
 - **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. The footer is always 1 row, so the bottom chrome is 4 rows (prompt 3 + footer 1). Segments drop in order cycle hint, remote, usage, then the default hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. A transient notice is never dropped: if it does not fit with the mode, the mode is hidden and the notice is truncated with `…` next to Ctx. Effort is not in the footer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
@@ -196,7 +196,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Slash commands
 - **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x".
-  - `/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
+  - `/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/restart`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
 - **Slash menu:**
   - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**. Every advertised command is shown (except hidden local aliases like `/mode`).
   - At most 8 rows, with fixed columns.
@@ -222,7 +222,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
     - The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
   - `/reload`: clears the transcript and replays agy's in-process history via `session/load`.
     - It is refused while a turn runs. If the load fails, the old transcript stays.
-    - Turns from another agy window appear only after restarting Supergravity (see the baseline).
+    - Turns from another agy window appear after `/restart` or restarting Supergravity (see the baseline).
+  - `/restart`: stops `agy acp` in-place, respawns and re-initializes it (picking up updated `autoCompactOverride`, new skills/commands, and external turns), and reloads every open non-closed session with replay (restoring a session's transcript if its load fails).
+    - Works without an active session (from the empty screen and Agents view).
+    - Asks `y/N` confirmation first when any session has a running turn; confirming cancels in-flight turns before restarting.
   - `/logout`: only when agy advertises `auth.logout`. It asks `y/N`, then sends ACP `logout`. Every session becomes `error`, and prompts are blocked with a hint to log in and restart.
   - `/remote-control [start|status|stop]`: runs the first-party `agy remote-control` (30 s timeout, 64 KiB cap that fails on overflow). No prompt text is sent.
 - **`/compact`** (from agy) is forwarded unchanged. When it ends with `end_turn`, a local `[system]` line follows: `Conversation compacted · context X% → Y%` when `after.used < before.used`, or `Conversation compacted · context updates on next turn` otherwise.

@@ -991,4 +991,114 @@ describe("ACP protocol & AcpClient", () => {
     const init = server.requests.find((r) => r.method === "initialize");
     expect(init?.params.clientInfo).toEqual({ name: "supergravity-cli", version: "9.8.7" });
   });
+
+  it("restart() respawns agy acp, applies updated autoCompactOverride, reloads open sessions with replay, and skips closed ones", async () => {
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "fresh-skill", description: "Fresh skill" }],
+          },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "external prompt" },
+          },
+        });
+        child.notify("session/update", {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "external reply" },
+          },
+        });
+        child.respond(msg.id!, { sessionId: sid });
+      },
+    });
+    track(client, server);
+    await client.start();
+
+    const s1 = await client.createSession("/ws");
+    const s2 = await client.createSession("/ws");
+    await client.closeSession(s2);
+    store.removeSession(s2);
+
+    expect(server.spawnCalls).toHaveLength(1);
+
+    await client.restart({
+      autoCompactOverride: parseAutoCompactOverride("250K"),
+    });
+
+    expect(server.spawnCalls).toHaveLength(2);
+    const secondOpts = server.spawnCalls[1]?.opts as { env?: Record<string, string> } | undefined;
+    expect(secondOpts?.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("250K");
+
+    const initCalls = server.requests.filter((r) => r.method === "initialize");
+    expect(initCalls).toHaveLength(2);
+
+    const loadCalls = server.requests.filter((r) => r.method === "session/load");
+    expect(loadCalls.map((r) => r.params.sessionId)).toEqual([s1]);
+
+    const reloaded = store.getSession(s1);
+    expect(reloaded?.status).toBe("idle");
+    expect(reloaded?.availableCommands.map((c) => c.name)).toEqual(["fresh-skill"]);
+    expect(reloaded?.entries.map((e) => e.text)).toContain("external prompt");
+    expect(reloaded?.entries.map((e) => e.text)).toContain("external reply");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("restart() cancels in-flight turns, clears logged-out state, restores transcript on load failure, and deduplicates concurrent calls", async () => {
+    let promptPending = false;
+    const { server, store, client } = createConnectedClient({
+      capabilities: {
+        loadSession: true,
+        auth: { logout: true },
+      },
+      onSessionPrompt: () => {
+        promptPending = true;
+      },
+      onSessionLoad: (msg, child) => {
+        const sid = String(msg.params?.sessionId ?? "");
+        if (sid === "s-2") {
+          child.respondError(msg.id!, -32001, "load failed");
+          return;
+        }
+        child.respond(msg.id!, { sessionId: sid });
+      },
+    });
+    track(client, server);
+    await client.start();
+
+    const s1 = await client.createSession("/ws");
+    const s2 = await client.createSession("/ws");
+    store.appendSystemMessage(s2, "keep me on load error");
+
+    const turnPromise = client.sendPrompt(s1, "long running");
+    await vi.waitFor(() => expect(promptPending).toBe(true));
+
+    await Promise.all([client.restart(), client.restart()]);
+    await turnPromise;
+
+    expect(server.spawnCalls).toHaveLength(2);
+    expect(
+      server.notifications.some(
+        (n) => n.method === "session/cancel" && n.params.sessionId === s1,
+      ),
+    ).toBe(true);
+    expect(store.getSession(s1)?.status).toBe("idle");
+    expect(store.getSession(s2)?.status).toBe("error");
+    expect(store.getSession(s2)?.entries.map((e) => e.text)).toContain("keep me on load error");
+
+    // Verify logout is cleared by a subsequent restart.
+    await client.logout();
+    expect(client.isLoggedOut()).toBe(true);
+    await client.restart();
+    expect(client.isLoggedOut()).toBe(false);
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

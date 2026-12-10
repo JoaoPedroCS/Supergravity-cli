@@ -586,3 +586,50 @@ describe("/new vs /clear session lifecycle", () => {
     expect(client.closeSession).not.toHaveBeenCalled();
   });
 });
+
+describe("/restart slash command", () => {
+  function makeRestartCtx(statuses: Array<SessionState["status"]>, activeIndex: number | null) {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    const sessions = statuses.map((status, i) => {
+      const s = createSessionState(`s-${i + 1}`, "/w");
+      s.status = status;
+      store.upsertSession(s);
+      return s;
+    });
+    const active = activeIndex === null ? null : sessions[activeIndex] ?? null;
+    if (active) store.setActiveSession(active.sessionId);
+    const opened: Overlay[] = [];
+    const restartBackend = vi.fn();
+    const ctx = {
+      session: active,
+      store,
+      client: { restart: vi.fn(async () => {}) },
+      workspaceRoot: "/w",
+      openOverlay: (o: Overlay) => opened.push(o),
+      setBannerError: vi.fn(),
+      setQuotaEnabled: vi.fn(),
+      toggleChatDetail: vi.fn(() => "focused" as const),
+      showStatusNotice: vi.fn(),
+      sendInitPrompt: vi.fn(),
+      restartBackend,
+    } as unknown as SessionlessSlashContext;
+    return { ctx, opened, restartBackend };
+  }
+
+  it("is sessionless, appears in slash suggestions, and restarts immediately when no turn is running", () => {
+    expect(isSessionlessSlashCommand("restart")).toBe(true);
+    expect(buildSlashSuggestions("res", []).map((s) => s.name)).toContain("restart");
+
+    const { ctx, opened, restartBackend } = makeRestartCtx(["idle"], null);
+    expect(dispatchSlash(ctx, parse("/restart"))).toBe("handled");
+    expect(restartBackend).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([]);
+  });
+
+  it("opens restart_confirm overlay with running turn count when any session has a running turn", () => {
+    const { ctx, opened, restartBackend } = makeRestartCtx(["idle", "working", "thinking"], 0);
+    expect(dispatchSlash(ctx, parse("/restart"))).toBe("handled");
+    expect(restartBackend).not.toHaveBeenCalled();
+    expect(opened).toEqual([{ kind: "restart_confirm", activeTurnCount: 2 }]);
+  });
+});

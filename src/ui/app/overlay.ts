@@ -12,6 +12,7 @@ export type Overlay =
   | { kind: "context" }
   | { kind: "logout" }
   | { kind: "init_confirm" }
+  | { kind: "restart_confirm"; activeTurnCount: number }
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "sessions"; focus: "open" | "resume"; resumeFilter?: string };
 

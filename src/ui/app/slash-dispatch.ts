@@ -51,6 +51,8 @@ export interface SlashContext {
   newSessionDefaults?: NewSessionDefaults | null;
   /** Sends `INIT_PROMPT` for `/init`. */
   sendInitPrompt(): void;
+  /** Restarts the `agy acp` backend process in-place (`/restart`). */
+  restartBackend(): void;
   /** Checks whether `AGENTS.md` exists in `workspaceRoot` (injectable for tests). */
   agentsFileExists?: () => boolean;
   /** Removes a closed/cleared session from persisted workspace open sessions. */
@@ -375,6 +377,22 @@ const configHandler: SessionlessSlashHandler = (ctx) => {
   ctx.openOverlay({ kind: "settings", tab: "config" });
 };
 
+const restartHandler: SessionlessSlashHandler = (ctx) => {
+  if (!ctx.client.restart) {
+    ctx.setBannerError("Restart is unavailable");
+    return;
+  }
+  const activeTurnCount = ctx.store
+    .listSessions()
+    .filter((s) => isSessionTurnRunning(s.status)).length;
+  ctx.setBannerError(null);
+  if (activeTurnCount > 0) {
+    ctx.openOverlay({ kind: "restart_confirm", activeTurnCount });
+    return;
+  }
+  ctx.restartBackend();
+};
+
 const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = {
   clear: clearCurrentSession,
   new: startFreshSession,
@@ -384,6 +402,7 @@ const SESSIONLESS_HANDLERS: Readonly<Record<string, SessionlessSlashHandler>> = 
   quota: quotaHandler,
   config: configHandler,
   resume: openResumeOverlay,
+  restart: restartHandler,
   logout: logoutHandler,
   "remote-control": remoteControlHandler,
 };
