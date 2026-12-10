@@ -13,6 +13,7 @@ import type {
 } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
+  HYDROGEN_MODEL_RE,
   OrchestratorMcpServer,
   type DelegateTaskArgs,
   type DelegateTaskResult,
@@ -483,10 +484,18 @@ export class OrchestratorManager {
     return Math.floor(computeSoftCutoffMs(this.config) / 1000);
   }
 
-  private resolveBuilderEffort(requested?: DelegateTaskArgs["effort"]): string {
+  private resolveBuilderEffort(
+    requested?: DelegateTaskArgs["effort"],
+    targetModel?: string,
+  ): string {
     const configured = this.config.builder.effort;
     const raw = requested ?? configured ?? "medium";
-    if ((raw === "xhigh" || raw === "max") && configured !== raw) {
+    if (
+      (raw === "xhigh" || raw === "max") &&
+      configured !== raw &&
+      targetModel &&
+      HYDROGEN_MODEL_RE.test(targetModel)
+    ) {
       return "high";
     }
     return raw;
@@ -558,7 +567,7 @@ export class OrchestratorManager {
         this.store.touchSessionActivity(childId, now);
 
         const targetModel = args.model ?? this.config.builder.model;
-        const targetEffort = this.resolveBuilderEffort(args.effort);
+        const targetEffort = this.resolveBuilderEffort(args.effort, targetModel);
         const targetMode = parent.modeId || undefined;
 
         await applySessionSettings(
@@ -593,7 +602,7 @@ export class OrchestratorManager {
           updates.modelId = args.model;
         }
         if (args.effort && args.effort !== record.effort) {
-          updates.effort = this.resolveBuilderEffort(args.effort);
+          updates.effort = this.resolveBuilderEffort(args.effort, args.model ?? record.modelId);
         }
         const childSession = this.store.getSession(record.sessionId);
         if (parent.modeId && childSession && childSession.modeId !== parent.modeId) {

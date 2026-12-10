@@ -11,7 +11,7 @@ const MCP_SERVER_NAME = "supergravity-orchestrator";
 const MCP_SERVER_VERSION = "0.1.0";
 const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
 
-export const DELEGATE_TASK_EFFORTS = ["low", "medium", "high"] as const;
+export const DELEGATE_TASK_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DelegateTaskEffort = (typeof DELEGATE_TASK_EFFORTS)[number];
 
 export interface DelegateTaskArgs {
@@ -61,17 +61,15 @@ interface ClientConnectionState {
 
 const ALLOWED_DELEGATE_ARG_KEYS = new Set(["task", "session_id", "model", "effort"]);
 
-const FAST_MODEL_RE = /(?:^|[-_.\s])(?:hydrogen|flash|haiku|mini)(?:$|[-_.\s])/i;
-const BALANCED_MODEL_RE = /(?:^|[-_.\s])(?:neon|sonnet|pro)(?:$|[-_.\s])/i;
-const FRONTIER_MODEL_RE = /(?:^|[-_.\s])(?:carbon|opus|argon|ultra)(?:$|[-_.\s])/i;
+export const HYDROGEN_MODEL_RE = /(?:^|[-_.\s])hydrogen(?:$|[-_.\s])/i;
+const NEON_MODEL_RE = /(?:^|[-_.\s])neon(?:$|[-_.\s])/i;
 
-function pickModelExamples(
+function resolveGuideModelId(
   models: readonly string[],
   pattern: RegExp,
   fallback: string,
 ): string {
-  const matches = models.filter((id) => pattern.test(id)).slice(0, 2);
-  return matches.length > 0 ? matches.join(", ") : fallback;
+  return models.find((id) => pattern.test(id)) ?? fallback;
 }
 
 export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpToolDefinition {
@@ -84,14 +82,18 @@ export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpTool
     modelProperty.enum = builderModels;
   }
 
-  const fastModels = pickModelExamples(builderModels, FAST_MODEL_RE, "fast/light model");
-  const balancedModels = pickModelExamples(builderModels, BALANCED_MODEL_RE, "default builder");
-  const frontierModels = pickModelExamples(builderModels, FRONTIER_MODEL_RE, "frontier model");
+  const hydro = resolveGuideModelId(builderModels, HYDROGEN_MODEL_RE, "gemini-4-hydrogen");
+  const neon = resolveGuideModelId(builderModels, NEON_MODEL_RE, "gemini-4-neon");
   const routingGuide = [
-    "Model/effort guide (if user didn't specify):",
-    `- Quick edits, tests, searches: ${fastModels} (low/medium)`,
-    `- Multi-file features/refactors: ${balancedModels} (medium/high)`,
-    `- Complex debugging/architecture: ${frontierModels} (high)`,
+    "Subagent routing (if user didn't specify; pick lowest tier that finishes in one pass; require concise digests only: files, findings, verification):",
+    `- ${hydro} (low): grep, file discovery, log/test triage, large cold-cache summaries.`,
+    `- ${hydro} (medium): input-heavy mechanical work, boilerplate, docs, bulk edits/extraction.`,
+    `- ${neon} (low): lightweight judgment, codebase Q&A, quick triage, small intuitive fixes.`,
+    `- ${hydro} (high): pre-planned implementation, unit tests, scoped multi-file edits (exact spec).`,
+    `- ${neon} (medium): ambiguous specs, cross-module features, non-trivial debugging.`,
+    `- ${neon} (high): complex refactors, architecture, hard root-cause debugging.`,
+    `- ${neon} (xhigh): last resort only after ${neon} (high) fails.`,
+    `Rules: hydro-med (large/cold-cache input) vs neon-low (judgment); hydro-high (exact spec) vs neon-med (debugging or uncertain path); never use ${hydro} (xhigh) — escalate to ${neon} (medium); escalate on failure only; lean context (minimal paths/constraints; Neon input costs 2x Hydrogen).`,
   ].join("\n");
 
   return {
@@ -121,7 +123,7 @@ export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpTool
 }
 
 function isDelegateTaskEffort(value: unknown): value is DelegateTaskEffort {
-  return value === "low" || value === "medium" || value === "high";
+  return value === "low" || value === "medium" || value === "high" || value === "xhigh";
 }
 
 function parseDelegateTaskArgs(
@@ -159,7 +161,13 @@ function parseDelegateTaskArgs(
 
   if (raw.effort !== undefined) {
     if (!isDelegateTaskEffort(raw.effort)) {
-      return { ok: false, error: "effort must be one of: low, medium, high" };
+      return { ok: false, error: "effort must be one of: low, medium, high, xhigh" };
+    }
+    if (raw.effort === "xhigh" && parsed.model && HYDROGEN_MODEL_RE.test(parsed.model)) {
+      return {
+        ok: false,
+        error: "never use xhigh on hydrogen; escalate to neon (medium) instead",
+      };
     }
     parsed.effort = raw.effort;
   }

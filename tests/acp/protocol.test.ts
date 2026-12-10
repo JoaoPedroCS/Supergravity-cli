@@ -1208,7 +1208,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     }
   });
 
-  it("builds dynamic delegate_task tool schema with routing guide, excludes orchestrator presets, no xhigh effort, and additionalProperties: false", () => {
+  it("builds dynamic delegate_task tool schema with Hydrogen/Neon routing guide, excludes orchestrator presets, and sets additionalProperties: false", () => {
     const withModels = buildDelegateTaskTool({
       builderModel: "gemini-4-neon",
       builderEffort: "medium",
@@ -1228,16 +1228,22 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(withModels.description).toContain(
       "Delegate multi-file coding or test loops to a Builder (default: gemini-4-neon/medium). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: 3. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.",
     );
-    expect(withModels.description).toContain("Model/effort guide (if user didn't specify):");
     expect(withModels.description).toContain(
-      "- Quick edits, tests, searches: gemini-4-hydrogen (low/medium)",
+      "Subagent routing (if user didn't specify; pick lowest tier that finishes in one pass; require concise digests only: files, findings, verification):",
+    );
+    expect(withModels.description).toContain("- gemini-4-hydrogen (low):");
+    expect(withModels.description).toContain("- gemini-4-hydrogen (medium):");
+    expect(withModels.description).toContain("- gemini-4-neon (low):");
+    expect(withModels.description).toContain("- gemini-4-hydrogen (high):");
+    expect(withModels.description).toContain("- gemini-4-neon (medium):");
+    expect(withModels.description).toContain("- gemini-4-neon (high):");
+    expect(withModels.description).toContain(
+      "- gemini-4-neon (xhigh): last resort only after gemini-4-neon (high) fails.",
     );
     expect(withModels.description).toContain(
-      "- Multi-file features/refactors: gemini-4-neon, claude-sonnet-5-5 (medium/high)",
+      "never use gemini-4-hydrogen (xhigh) — escalate to gemini-4-neon (medium)",
     );
-    expect(withModels.description).toContain(
-      "- Complex debugging/architecture: gemini-4-carbon, claude-opus-5-5 (high)",
-    );
+    expect(withModels.description).toContain("Neon input costs 2x Hydrogen");
     expect(withModels.description).not.toContain("orchestrator");
     expect(withModels.inputSchema).toEqual({
       type: "object",
@@ -1263,7 +1269,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         },
         effort: {
           type: "string",
-          enum: ["low", "medium", "high"],
+          enum: ["low", "medium", "high", "xhigh"],
         },
       },
       required: ["task"],
@@ -1280,19 +1286,9 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       type: "string",
       description: "Optional override; defaults to configured Builder model.",
     });
-    expect(withoutModels.description).toContain(
-      "- Quick edits, tests, searches: fast/light model (low/medium)",
-    );
-    expect(withoutModels.description).toContain(
-      "- Multi-file features/refactors: default builder (medium/high)",
-    );
-    expect(withoutModels.description).toContain(
-      "- Complex debugging/architecture: frontier model (high)",
-    );
+    expect(withoutModels.description).toContain("- gemini-4-hydrogen (low):");
+    expect(withoutModels.description).toContain("- gemini-4-neon (medium):");
     expect(withoutModels.description).not.toContain("orchestrator");
-    expect(
-      (withoutModels.inputSchema.properties.effort as { enum: string[] }).enum,
-    ).not.toContain("xhigh");
   });
 
   it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
@@ -1451,14 +1447,14 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       isError: true,
     });
 
-    // Reject xhigh effort and empty task
+    // Reject hydro-xhigh and unknown effort
     sendFrame({
       jsonrpc: "2.0",
       id: 6,
       method: "tools/call",
       params: {
         name: "delegate_task",
-        arguments: { task: "Work", effort: "xhigh" },
+        arguments: { task: "Work", model: "gemini-4-hydrogen", effort: "xhigh" },
       },
     });
     const invalidEffort = await nextMessage((m) => m.id === 6);
