@@ -30,6 +30,7 @@ import {
 import {
   computeVirtualWindow,
   estimateEntryRows,
+  extractUnmountedVirtualRows,
 } from "../../src/ui/chat-virtual.js";
 import {
   clipContentSelectionToViewport,
@@ -2465,6 +2466,36 @@ describe("chat-selection and mouse drag selection", () => {
     const renderedLines = (instance.lastFrame() ?? "").trimEnd().split("\n");
     // The frame omits the trailing marginBottom(1) row.
     expect(estimated).toBe(renderedLines.length + 1);
+  });
+
+  it("copies the displayed table rows and linked labels when selection skips an unmounted entry", () => {
+    const entry = assistantEntry({
+      id: "unmounted-markdown",
+      role: "assistant",
+      text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)",
+      toolCalls: [],
+    });
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 8,
+        headerRows: 0,
+        width: 60,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        hyperlinksEnabled: true,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      9,
+    );
+
+    const copied = [...rows.values()].map(({ text }) => text).join("\n");
+    expect(copied).toMatch(/│ Item\s+│ 42\s+│/);
+    expect(copied).toContain("Details");
+    expect(copied).not.toContain("https://example.com");
   });
 });
 

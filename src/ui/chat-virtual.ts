@@ -617,7 +617,7 @@ function extractMarkdownPlainLines(
   const mdBlocks = splitMarkdownBlocks(text);
   const linkOpts = {
     workspaceRoot: options.workspaceRoot,
-    hyperlinksEnabled: false,
+    hyperlinksEnabled: Boolean(options.hyperlinksEnabled),
   };
   const lines: string[] = [];
 
@@ -625,20 +625,33 @@ function extractMarkdownPlainLines(
     if (block.kind === "code") {
       const codeWidth = Math.max(1, innerWidth - 2);
       if (block.lang.length > 0) {
-        lines.push(...wrapTextInkCompat(block.lang, codeWidth));
+        lines.push(...wrapTextInkCompat(block.lang, codeWidth).map((line) => `  ${line}`));
       }
       for (const line of block.lines) {
         if (line.length > 0) {
-          lines.push(...wrapTextInkCompat(line, codeWidth));
+          lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
         }
       }
       continue;
     }
 
     if (block.kind === "table") {
-      lines.push(block.headers.map((h) => formatInlineLineText(h, linkOpts)).join(" | "));
-      for (const row of block.rows) {
-        lines.push(row.map((c) => formatInlineLineText(c, linkOpts)).join(" | "));
+      const layout = layoutMarkdownTable(
+        block.headers,
+        block.alignments,
+        block.rows,
+        innerWidth,
+        (cell) => formatInlineLineText(cell, linkOpts),
+      );
+      if (layout.mode === "cards") {
+        for (const line of layout.lines) {
+          const header = line.header ? `${line.header}: ` : "";
+          lines.push(line.isSpacer ? "" : `▎ ${header}${line.value}`);
+        }
+      } else {
+        for (const line of layout.lines) {
+          lines.push(line.kind === "border" ? line.text : `│ ${line.cells.join(" │ ")} │`);
+        }
       }
       continue;
     }
