@@ -23,6 +23,7 @@ import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
 import type { AvailableCommand, PromptImage, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
+import { stripTerminalControls } from "../util/sanitize.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
   type ClipboardContent,
@@ -464,7 +465,10 @@ export function App({
       return;
     }
     lastBellAtRef.current = now;
-    const label = alertBadge.overrideTitle || alertBadge.title || "Background session";
+    const label =
+      stripTerminalControls(alertBadge.overrideTitle ?? "").trim() ||
+      stripTerminalControls(alertBadge.title ?? "").trim() ||
+      "Background session";
     const reason = alertBadge.status === "waiting_approval" ? "needs approval" : "needs input";
     process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
   }, [badges, localConfig.notifications]);
@@ -868,6 +872,7 @@ export function App({
               maxDetailRows={permissionDetailRows}
               columns={columns}
               rows={rows}
+              hasPromptDraft={promptInputRef.current?.hasDraft() ?? false}
               onSelect={actions.selectPermission}
               onCancel={actions.cancelPermission}
             />

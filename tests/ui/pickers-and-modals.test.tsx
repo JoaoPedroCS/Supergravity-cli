@@ -192,6 +192,114 @@ describe("PermissionModal", () => {
     expect(instance.lastFrame() ?? "").toContain("Prepared permission detail");
     expect(instance.lastFrame() ?? "").not.toContain("unprepared command");
   });
+
+  it("displays queue position when multiple permissions are queued", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ queuePosition: 1, queueLength: 2 }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toContain("1 of 2");
+
+    await act(async () => {
+      instance.rerender(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ queuePosition: 1, queueLength: 1 }),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("1 of 1");
+  });
+
+  it("ignores Enter during confirmDelayMs, allows deliberate Enter after delay, resets on request change, and cancels instantly on Esc", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ toolCallId: "tc-1", requestId: "req-1" }),
+          confirmDelayMs: 60,
+          onSelect,
+          onCancel,
+        }),
+      );
+    });
+
+    // Enter immediately after open is ignored
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Deliberate Enter after guard window approves
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("allow_once");
+
+    // Next queued request resets the confirm guard
+    await act(async () => {
+      instance.rerender(
+        React.createElement(PermissionModal, {
+          permission: makePermission({ toolCallId: "tc-2", requestId: "req-2" }),
+          confirmDelayMs: 120,
+          onSelect,
+          onCancel,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+
+    // Esc still cancels immediately during the guard window
+    await pressEsc(instance.stdin);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts unselected when hasPromptDraft is true until an arrow key selects an option", async () => {
+    const onSelect = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission(),
+          hasPromptDraft: true,
+          confirmDelayMs: 0,
+          onSelect,
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").not.toContain("▎ Allow once");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    expect(instance.lastFrame() ?? "").toContain("▎ Allow once");
+
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("allow_once");
+  });
 });
 
 describe("PermissionModal narrow width", () => {

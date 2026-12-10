@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PendingPermission } from "../types/acp.js";
 import {
@@ -17,10 +17,15 @@ export interface PermissionModalProps {
   maxDetailRows?: number;
   columns?: number;
   rows?: number;
+  /** Minimum delay after opening (or switching to the next queued request) before Enter is accepted. */
+  confirmDelayMs?: number;
+  /** When true, start with no option selected so stray Enter does not approve until ↑/↓ is pressed. */
+  hasPromptDraft?: boolean;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
 const MODAL_HORIZONTAL_CHROME = 6;
+const DEFAULT_CONFIRM_DELAY_MS = 500;
 
 const DETAIL_RAIL_BORDER = {
   topLeft: "",
@@ -44,19 +49,30 @@ export function PermissionModal({
   maxDetailRows,
   columns: overrideColumns,
   rows: overrideRows,
+  confirmDelayMs = DEFAULT_CONFIRM_DELAY_MS,
+  hasPromptDraft = false,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const requestKey = permission.requestId ?? permission.toolCallId;
+  const initialSelectedIndex = hasPromptDraft ? -1 : 0;
+  const [selectedIndex, setSelectedIndex] = useState(initialSelectedIndex);
+
+  const openedAtRef = useRef(Date.now());
+  const lastRequestKeyRef = useRef(requestKey);
+  if (lastRequestKeyRef.current !== requestKey) {
+    lastRequestKeyRef.current = requestKey;
+    openedAtRef.current = Date.now();
+  }
 
   useEffect(() => {
-    setSelectedIndex(0);
-  }, [permission.toolCallId]);
+    setSelectedIndex(hasPromptDraft ? -1 : 0);
+  }, [requestKey, hasPromptDraft]);
 
   const options = permission.options;
   const clampedIndex =
-    options.length > 0
+    selectedIndex >= 0 && options.length > 0
       ? ((selectedIndex % options.length) + options.length) % options.length
-      : 0;
+      : -1;
 
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
@@ -75,7 +91,7 @@ export function PermissionModal({
   const [scrollTop, setScrollTop] = useState(0);
   useEffect(() => {
     setScrollTop(0);
-  }, [permission.toolCallId]);
+  }, [requestKey]);
   const clampedScroll = Math.min(scrollTop, maxScroll);
 
   useInput((_input, key) => {
@@ -101,22 +117,35 @@ export function PermissionModal({
     }
 
     if (key.upArrow) {
-      setSelectedIndex((prev) => (prev - 1 + options.length) % options.length);
+      setSelectedIndex((prev) =>
+        prev < 0 ? options.length - 1 : (prev - 1 + options.length) % options.length,
+      );
       return;
     }
 
     if (key.downArrow) {
-      setSelectedIndex((prev) => (prev + 1) % options.length);
+      setSelectedIndex((prev) => (prev < 0 ? 0 : (prev + 1) % options.length));
       return;
     }
 
     if (key.return) {
+      if (confirmDelayMs > 0 && Date.now() - openedAtRef.current < confirmDelayMs) {
+        return;
+      }
+      if (clampedIndex < 0) {
+        return;
+      }
       const chosen = options[clampedIndex];
       if (chosen) {
         onSelect(chosen.optionId);
       }
     }
   });
+
+  const queueLabel =
+    permission.queueLength !== undefined && permission.queueLength > 1
+      ? ` (${permission.queuePosition ?? 1} of ${permission.queueLength})`
+      : "";
 
   return (
     <Box
@@ -130,7 +159,7 @@ export function PermissionModal({
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
         <Box flexShrink={0}>
           <Text bold color={semantic.statusWarning}>
-            {`◆ ${permission.title ?? "Approval Required"}`}
+            {`◆ ${permission.title ?? "Approval Required"}${queueLabel}`}
           </Text>
         </Box>
         <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">

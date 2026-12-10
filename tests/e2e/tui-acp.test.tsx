@@ -639,6 +639,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
     expect(instance.lastFrame() ?? "").toContain("Allow once");
+    await new Promise((resolve) => setTimeout(resolve, 550));
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
@@ -1550,5 +1551,60 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("sanitizes session titles and local overrideTitle before emitting OSC 9 background alerts", async () => {
+    const writes: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+      writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write);
+    const origIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    Object.defineProperty(process.stdout, "isTTY", {
+      value: true,
+      configurable: true,
+    });
+
+    try {
+      const { server, store, client } = await mountRealApp();
+      const bgId = await client.createSession("/workspace/app");
+      await act(async () => {
+        // Inject a malicious local overrideTitle containing BEL + OSC 52 clipboard write + C1 controls.
+        store.setSessionLocalTitle(
+          bgId,
+          "Build\u0007\u001b]52;c;aGVsbG8=\u0007\u009b31m\u0085Job",
+        );
+        store.applySessionUpdate(bgId, {
+          sessionUpdate: "session_info_update",
+          title: "Server\u0007\u001b]52;c;cHdu\u0007\u009d0;bad\u009c",
+        });
+        store.setPendingPermission(bgId, {
+          sessionId: bgId,
+          toolCallId: "tc-1",
+          title: "Run command",
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(writes.some((w) => w.includes("\x1b]9;Supergravity:"))).toBe(true);
+      });
+
+      const alertWrite = writes.find((w) => w.includes("\x1b]9;Supergravity:"))!;
+      expect(alertWrite).toBe("\x07\x1b]9;Supergravity: BuildJob needs approval\x07");
+      // Only the single outer OSC 9 sequence should be present (no injected ESC, BEL, or C1).
+      expect(alertWrite.match(/\u001b/g)).toHaveLength(1);
+      expect(alertWrite.match(/\u0007/g)).toHaveLength(2);
+      expect(alertWrite).not.toMatch(/[\u0080-\u009f]/);
+      expect(store.getSession(bgId)?.title).toBe("Server");
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      writeSpy.mockRestore();
+      if (origIsTTY) {
+        Object.defineProperty(process.stdout, "isTTY", origIsTTY);
+      } else {
+        delete (process.stdout as { isTTY?: boolean }).isTTY;
+      }
+    }
   });
 });

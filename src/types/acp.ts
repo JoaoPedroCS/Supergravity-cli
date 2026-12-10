@@ -139,11 +139,17 @@ export type PermissionContent =
 export interface PendingPermission {
   sessionId: string;
   toolCallId: string;
+  /** Unique per-request identity assigned by `PermissionBroker` (disambiguates queued requests). */
+  requestId?: string;
   title?: string;
   name?: string;
   rawInput?: unknown;
   content?: PermissionContent[];
   options: PermissionOption[];
+  /** 1-based position of this request in the session's pending queue. */
+  queuePosition?: number;
+  /** Total pending permission requests queued for this session. */
+  queueLength?: number;
 }
 
 export type TurnBlock =
