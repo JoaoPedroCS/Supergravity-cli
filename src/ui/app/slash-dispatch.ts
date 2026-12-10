@@ -4,7 +4,15 @@ import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
-import type { ChatDetail } from "../../store/local-config.js";
+import { isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
+import {
+  resolveOrchestratorConfig,
+  type ChatDetail,
+  type LocalConfig,
+  type LocalConfigPatch,
+  type OrchestratorConfig,
+  type OrchestratorConfigPatch,
+} from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
@@ -58,6 +66,10 @@ export interface SlashContext {
   agentsFileExists?: () => boolean;
   /** Removes a closed/cleared session from persisted workspace open sessions. */
   onRemovePersistedSession?: (sessionId: string) => void;
+  /** Current local config snapshot for `/config get`. */
+  localConfig?: LocalConfig;
+  /** Persists a partial local config update for `/config set`. */
+  updateConfig?: (patch: LocalConfigPatch) => void;
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -395,8 +407,181 @@ const helpHandler: SessionlessSlashHandler = (ctx) => {
   }
 };
 
-const configHandler: SessionlessSlashHandler = (ctx) => {
-  ctx.openOverlay({ kind: "settings", tab: "config" });
+const CONFIG_USAGE = "Usage: /config [get <key> | set <key> <value>]";
+
+type ConfigKey =
+  | "orchestrator.enabled"
+  | "orchestrator.maxParallel"
+  | "orchestrator.planner.model"
+  | "orchestrator.planner.effort"
+  | "orchestrator.builder.model"
+  | "orchestrator.builder.effort"
+  | "orchestrator.builderIdleTtlSeconds"
+  | "orchestrator.plannerCacheKeepalive.enabled";
+
+const CONFIG_KEY_ALIASES: Readonly<Record<string, ConfigKey>> = {
+  "orchestrator.enabled": "orchestrator.enabled",
+  "orchestrator.maxParallel": "orchestrator.maxParallel",
+  "subagents.maxParallel": "orchestrator.maxParallel",
+  "orchestrator.planner.model": "orchestrator.planner.model",
+  "orchestrator.planner.effort": "orchestrator.planner.effort",
+  "orchestrator.builder.model": "orchestrator.builder.model",
+  "orchestrator.builder.effort": "orchestrator.builder.effort",
+  "orchestrator.builderIdleTtlSeconds": "orchestrator.builderIdleTtlSeconds",
+  "orchestrator.plannerCacheKeepalive.enabled": "orchestrator.plannerCacheKeepalive.enabled",
+};
+
+function parseConfigBoolean(raw: string): boolean | undefined {
+  const lower = raw.toLowerCase();
+  if (lower === "true" || lower === "on") return true;
+  if (lower === "false" || lower === "off") return false;
+  return undefined;
+}
+
+function parseConfigInt(raw: string, min: number): number | undefined {
+  if (!/^\d+$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= min ? n : undefined;
+}
+
+function isClearToken(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return lower === "default" || lower === "unset" || lower === "none";
+}
+
+function formatConfigValue(orch: OrchestratorConfig, key: ConfigKey): string {
+  switch (key) {
+    case "orchestrator.enabled":
+      return String(orch.enabled);
+    case "orchestrator.maxParallel":
+      return String(orch.maxParallel);
+    case "orchestrator.planner.model":
+      return orch.planner.model ?? "(default)";
+    case "orchestrator.planner.effort":
+      return orch.planner.effort ?? "(default)";
+    case "orchestrator.builder.model":
+      return orch.builder.model ?? "(default)";
+    case "orchestrator.builder.effort":
+      return orch.builder.effort ?? "(default)";
+    case "orchestrator.builderIdleTtlSeconds":
+      return String(orch.builderIdleTtlSeconds);
+    case "orchestrator.plannerCacheKeepalive.enabled":
+      return String(orch.plannerCacheKeepalive.enabled);
+  }
+}
+
+function parseOrchestratorSetPatch(
+  key: ConfigKey,
+  rawValue: string,
+): { patch: OrchestratorConfigPatch; formatted: string; note?: string } | { error: string } {
+  switch (key) {
+    case "orchestrator.enabled": {
+      const val = parseConfigBoolean(rawValue);
+      if (val === undefined) return { error: `${key} expects true|false|on|off` };
+      return { patch: { enabled: val }, formatted: String(val) };
+    }
+    case "orchestrator.maxParallel": {
+      const val = parseConfigInt(rawValue, 1);
+      if (val === undefined) return { error: `${key} expects an integer >= 1` };
+      return { patch: { maxParallel: val }, formatted: String(val) };
+    }
+    case "orchestrator.builderIdleTtlSeconds": {
+      const val = parseConfigInt(rawValue, 60);
+      if (val === undefined) return { error: `${key} expects an integer >= 60` };
+      return { patch: { builderIdleTtlSeconds: val }, formatted: String(val) };
+    }
+    case "orchestrator.plannerCacheKeepalive.enabled": {
+      const val = parseConfigBoolean(rawValue);
+      if (val === undefined) return { error: `${key} expects true|false|on|off` };
+      return { patch: { plannerCacheKeepalive: { enabled: val } }, formatted: String(val) };
+    }
+    case "orchestrator.planner.model":
+    case "orchestrator.builder.model": {
+      const role = key === "orchestrator.planner.model" ? "planner" : "builder";
+      const val = isClearToken(rawValue) ? undefined : rawValue;
+      return {
+        patch: { [role]: { model: val } },
+        formatted: val ?? "(default)",
+      };
+    }
+    case "orchestrator.planner.effort":
+    case "orchestrator.builder.effort": {
+      const role = key === "orchestrator.planner.effort" ? "planner" : "builder";
+      if (isClearToken(rawValue)) {
+        return { patch: { [role]: { effort: undefined } }, formatted: "(default)" };
+      }
+      const lower = rawValue.toLowerCase();
+      if (!isValidEffortLevel(lower)) {
+        return { error: `${key} expects ${VALID_EFFORT_LEVELS.join("|")}|default` };
+      }
+      return {
+        patch: { [role]: { effort: lower } },
+        formatted: lower,
+        ...(role === "builder" && lower === "xhigh"
+          ? { note: "Warning: xhigh on builders can erase tier-spread savings." }
+          : {}),
+      };
+    }
+  }
+}
+
+function reportConfigFeedback(ctx: SessionlessSlashContext, message: string): void {
+  if (ctx.session) {
+    ctx.store.appendSystemMessage(ctx.session.sessionId, message);
+  } else {
+    ctx.showStatusNotice(message);
+  }
+}
+
+function resolveConfigKey(rawKey: string): ConfigKey | undefined {
+  return Object.hasOwn(CONFIG_KEY_ALIASES, rawKey)
+    ? CONFIG_KEY_ALIASES[rawKey]
+    : undefined;
+}
+
+const configHandler: SessionlessSlashHandler = (ctx, args) => {
+  const trimmed = args.trim();
+  if (!trimmed) {
+    ctx.openOverlay({ kind: "settings", tab: "config" });
+    return;
+  }
+  const tokens = trimmed.split(/\s+/);
+  const sub = tokens[0]?.toLowerCase();
+  if (sub === "get" && tokens.length === 2) {
+    const rawKey = tokens[1]!;
+    const resolved = resolveConfigKey(rawKey);
+    if (!resolved) {
+      ctx.setBannerError(`Unknown config key: ${rawKey}`);
+      return;
+    }
+    const orch = resolveOrchestratorConfig(ctx.localConfig ?? {});
+    ctx.setBannerError(null);
+    reportConfigFeedback(ctx, `${rawKey} = ${formatConfigValue(orch, resolved)}`);
+    return;
+  }
+  if (sub === "set" && tokens.length >= 3) {
+    const rawKey = tokens[1]!;
+    const resolved = resolveConfigKey(rawKey);
+    if (!resolved) {
+      ctx.setBannerError(`Unknown config key: ${rawKey}`);
+      return;
+    }
+    if (!ctx.updateConfig) {
+      ctx.setBannerError("Config updates are unavailable");
+      return;
+    }
+    const parsed = parseOrchestratorSetPatch(resolved, tokens.slice(2).join(" "));
+    if ("error" in parsed) {
+      ctx.setBannerError(parsed.error);
+      return;
+    }
+    ctx.setBannerError(null);
+    ctx.updateConfig({ orchestrator: parsed.patch });
+    const suffix = parsed.note ? ` (${parsed.note})` : "";
+    reportConfigFeedback(ctx, `Set ${rawKey} = ${parsed.formatted}${suffix}`);
+    return;
+  }
+  ctx.setBannerError(CONFIG_USAGE);
 };
 
 const restartHandler: SessionlessSlashHandler = (ctx) => {

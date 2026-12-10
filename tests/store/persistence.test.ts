@@ -13,7 +13,9 @@ import {
 import {
   createInMemoryConfigStore,
   createLocalConfigStore,
+  DEFAULT_ORCHESTRATOR_CONFIG,
   loadLocalConfig,
+  normalizeOrchestratorConfig,
   resolveConfigPath,
   saveLocalConfig,
 } from "../../src/store/local-config.js";
@@ -463,6 +465,107 @@ describe("local-config", () => {
     expect(mem.get().defaultMode).toBe("plan");
     expect(mem.update({ defaultEffort: "high" }).defaultEffort).toBe("high");
   });
+
+  it("normalizes, clamps, persists orchestrator config and skips no-op writes", () => {
+    expect(DEFAULT_ORCHESTRATOR_CONFIG).toEqual({
+      enabled: false,
+      planner: {},
+      builder: {},
+      maxParallel: 3,
+      maxConsecutiveBuilderFailures: 2,
+      builderIdleTtlSeconds: 300,
+      maxBuilderTurnsBeforeRecycle: 12,
+      plannerCacheKeepalive: {
+        enabled: false,
+        onlyWhileBuildersActive: true,
+        intervalSeconds: 240,
+        maxPings: 2,
+        minContextTokens: 20_000,
+      },
+    });
+
+    expect(
+      normalizeOrchestratorConfig({
+        enabled: true,
+        planner: { model: "claude-opus", effort: "high" },
+        builder: { model: "   ", effort: "turbo" },
+        maxParallel: 0,
+        maxConsecutiveBuilderFailures: -5,
+        builderIdleTtlSeconds: 10,
+        maxBuilderTurnsBeforeRecycle: 0.9,
+        plannerCacheKeepalive: {
+          enabled: true,
+          onlyWhileBuildersActive: false,
+          intervalSeconds: 5,
+          maxPings: -2,
+          minContextTokens: -100,
+        },
+      }),
+    ).toEqual({
+      enabled: true,
+      planner: { model: "claude-opus", effort: "high" },
+      builder: {},
+      maxParallel: 1,
+      maxConsecutiveBuilderFailures: 1,
+      builderIdleTtlSeconds: 60,
+      maxBuilderTurnsBeforeRecycle: 1,
+      plannerCacheKeepalive: {
+        enabled: true,
+        onlyWhileBuildersActive: false,
+        intervalSeconds: 30,
+        maxPings: 0,
+        minContextTokens: 0,
+      },
+    });
+
+    const f = path.join(mk(), "config.json");
+    // Existing config without orchestrator loads cleanly without an orchestrator key.
+    fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true }));
+    expect(loadLocalConfig(f).orchestrator).toBeUndefined();
+
+    // Invalid orchestrator value in JSON is ignored.
+    fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true, orchestrator: "nope" }));
+    expect(loadLocalConfig(f).orchestrator).toBeUndefined();
+
+    const store = createLocalConfigStore(f);
+    const updated = store.setOrchestrator?.({
+      enabled: true,
+      maxParallel: 5,
+      builder: { model: "gemini-flash", effort: "low" },
+      plannerCacheKeepalive: { enabled: true },
+    });
+    expect(updated?.orchestrator).toEqual({
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      maxParallel: 5,
+      builder: { model: "gemini-flash", effort: "low" },
+      plannerCacheKeepalive: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive,
+        enabled: true,
+      },
+    });
+    expect(createLocalConfigStore(f).get().orchestrator).toEqual(updated?.orchestrator);
+
+    // Identical nested update skips disk write.
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    store.setOrchestrator?.({
+      enabled: true,
+      maxParallel: 5,
+      builder: { model: "gemini-flash", effort: "low" },
+      plannerCacheKeepalive: { enabled: true },
+    });
+    expect(renameSpy).not.toHaveBeenCalled();
+    renameSpy.mockRestore();
+
+    // Partial update merges without clobbering sibling orchestrator fields.
+    store.setOrchestrator?.({ planner: { effort: "xhigh" } });
+    expect(createLocalConfigStore(f).get().orchestrator).toMatchObject({
+      enabled: true,
+      maxParallel: 5,
+      planner: { effort: "xhigh" },
+      builder: { model: "gemini-flash", effort: "low" },
+    });
+  });
 });
 
 // ---- local-session-meta ----
@@ -578,6 +681,37 @@ describe("local-session-meta", () => {
         JSON.stringify({ s2: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] } }),
       );
       expect(loadSessionMeta(file)).toEqual({ s2: { title: "t" } });
+    });
+
+    it("persists and sanitizes session role and parentSessionId and skips no-op writes", () => {
+      const dir = makeTempDir();
+      const file = path.join(dir, "supergravity", "sessions.json");
+      const store = createLocalSessionMetaStore(file);
+
+      store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+      expect(createLocalSessionMetaStore(file).getSessionMeta("b-1")).toEqual({
+        role: "builder",
+        parentSessionId: "p-1",
+      });
+
+      const renameSpy = vi.spyOn(fs, "renameSync");
+      store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+      expect(renameSpy).not.toHaveBeenCalled();
+      renameSpy.mockRestore();
+
+      store.setSessionMeta("b-1", { role: undefined, parentSessionId: undefined });
+      expect(createLocalSessionMetaStore(file).getSessionMeta("b-1")).toBeUndefined();
+
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          "s-ok": { role: "planner", parentSessionId: "root-1" },
+          "s-bad": { role: "worker", parentSessionId: "   " },
+        }),
+      );
+      expect(loadSessionMeta(file)).toEqual({
+        "s-ok": { role: "planner", parentSessionId: "root-1" },
+      });
     });
   });
 });

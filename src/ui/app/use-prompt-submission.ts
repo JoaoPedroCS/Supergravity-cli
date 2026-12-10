@@ -285,6 +285,8 @@ export function usePromptSubmission({
       sendInitPrompt,
       restartBackend,
       ...(onRemovePersistedSession ? { onRemovePersistedSession } : {}),
+      localConfig: localConfigRef.current,
+      updateConfig,
     }),
     [
       store,

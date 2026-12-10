@@ -3,7 +3,12 @@ import { Box, Text } from "ink";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
 import type { AvailableMode, AvailableModel } from "../../types/acp.js";
-import type { ChatDetail, FileIconMode, LocalConfig } from "../../store/local-config.js";
+import {
+  resolveOrchestratorConfig,
+  type ChatDetail,
+  type FileIconMode,
+  type LocalConfig,
+} from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { useTheme } from "../theme.js";
 
@@ -78,7 +83,11 @@ export interface ConfigSettingRow {
     | "headersize"
     | "fileicons"
     | "chatdetail"
-    | "autocompact";
+    | "autocompact"
+    | "orchestrator"
+    | "orchestrator_max_parallel"
+    | "orchestrator_builder_effort"
+    | "orchestrator_keepalive";
   label: string;
   value: string;
   note?: string;
@@ -97,6 +106,8 @@ export function buildConfigRows(
 ): ConfigSettingRow[] {
   const model = catalog.models.find((m) => m.modelId === localConfig.defaultModel);
   const mode = catalog.modes.find((m) => m.id === localConfig.defaultMode);
+  const orchestrator = resolveOrchestratorConfig(localConfig);
+  const builderEffort = orchestrator.builder.effort ?? "medium";
   return [
     {
       id: "model",
@@ -171,6 +182,41 @@ export function buildConfigRows(
       value: localConfig.notifications !== false ? "on" : "off",
       note: "Terminal bell/alert when a background session needs attention",
       searchText: "notifications bell alert background attention",
+    },
+    {
+      id: "orchestrator",
+      label: "Orchestrator",
+      value: orchestrator.enabled ? "on" : "off",
+      note: "Planner/builder sub-agent orchestration",
+      searchText: "orchestrator subagents planner builder",
+    },
+    {
+      id: "orchestrator_max_parallel",
+      label: "Max parallel builders",
+      value: String(orchestrator.maxParallel),
+      note: "Concurrent builder sessions (1-8)",
+      searchText: "max parallel builders subagents concurrency",
+    },
+    {
+      id: "orchestrator_builder_effort",
+      label: "Builder effort",
+      value: builderEffort,
+      note:
+        builderEffort === "xhigh"
+          ? "Warning: xhigh on builders can erase tier-spread savings"
+          : "Reasoning effort for builder sub-agents",
+      searchText: "builder effort orchestrator subagents reasoning",
+    },
+    {
+      id: "orchestrator_keepalive",
+      label: "Planner keepalive",
+      value: orchestrator.plannerCacheKeepalive.enabled
+        ? orchestrator.plannerCacheKeepalive.onlyWhileBuildersActive
+          ? "on (while builders active)"
+          : "on"
+        : "off",
+      note: "Keep planner cache warm during long builder runs",
+      searchText: "planner cache keepalive orchestrator",
     },
   ];
 }
@@ -290,6 +336,7 @@ export function ConfigTabView({
             const isSelected = actualIndex === selectedIndex;
             const showNote =
               item.id === "autocompact" ||
+              item.id === "orchestrator_builder_effort" ||
               (contentBudget === null || contentBudget >= 5);
             return (
               <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">

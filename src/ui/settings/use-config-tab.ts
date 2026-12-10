@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import type { Key } from "ink";
+import { VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import {
   CHAT_DETAIL_CYCLE,
+  resolveOrchestratorConfig,
   type LocalConfig,
   type LocalConfigPatch,
 } from "../../store/local-config.js";
@@ -166,6 +168,37 @@ export function useConfigTab({
         setEditError(null);
         setEditingAutoCompact(true);
         break;
+      case "orchestrator": {
+        const orch = resolveOrchestratorConfig(localConfig);
+        onUpdateConfig({ orchestrator: { enabled: !orch.enabled } });
+        break;
+      }
+      case "orchestrator_max_parallel": {
+        const orch = resolveOrchestratorConfig(localConfig);
+        const next = orch.maxParallel >= 8 ? 1 : orch.maxParallel + 1;
+        onUpdateConfig({ orchestrator: { maxParallel: next } });
+        break;
+      }
+      case "orchestrator_builder_effort": {
+        const orch = resolveOrchestratorConfig(localConfig);
+        const current = orch.builder.effort ?? "medium";
+        const i = VALID_EFFORT_LEVELS.indexOf(current);
+        const next = VALID_EFFORT_LEVELS[(i + 1) % VALID_EFFORT_LEVELS.length]!;
+        onUpdateConfig({ orchestrator: { builder: { effort: next } } });
+        break;
+      }
+      case "orchestrator_keepalive": {
+        const orch = resolveOrchestratorConfig(localConfig);
+        onUpdateConfig({
+          orchestrator: {
+            plannerCacheKeepalive: {
+              enabled: !orch.plannerCacheKeepalive.enabled,
+              onlyWhileBuildersActive: true,
+            },
+          },
+        });
+        break;
+      }
     }
   };
 

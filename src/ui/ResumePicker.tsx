@@ -58,6 +58,7 @@ export function ResumePicker({
 
   const items = useMemo(() => {
     return pastSessions
+      .filter((session) => localMeta?.[session.sessionId]?.role !== "builder")
       .map((session) => ({
         session,
         color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),

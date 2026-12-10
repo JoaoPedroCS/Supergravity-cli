@@ -222,6 +222,9 @@ export interface SessionState extends SessionMetadata {
   sessionUsage?: SessionUsageTotals;
   contextUsage: ContextUsage | null;
   errorMessage?: string;
+  role?: "planner" | "builder";
+  parentSessionId?: string;
+  lastActivityAt?: number;
 }
 
 export type SessionBadge =

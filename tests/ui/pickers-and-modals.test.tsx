@@ -34,6 +34,7 @@ import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-d
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
+import { ResumePicker } from "../../src/ui/ResumePicker.js";
 import {
   SettingsModal,
   type SettingsModalProps,
@@ -2348,6 +2349,97 @@ describe("<SettingsModal />", () => {
       instance.stdin.write("\u001b[C");
     });
     expect(instance.lastFrame() ?? "").toContain("All time");
+  });
+
+  it("renders orchestrator controls on Config tab, toggles them, and warns when builder effort is xhigh", async () => {
+    const onUpdateConfig = vi.fn();
+    const props = makeProps({
+      initialTab: "config",
+      onUpdateConfig,
+      localConfig: {
+        fileIcons: "unicode",
+        chatDetail: "detailed",
+        defaultMode: "auto",
+        quotaEnabled: true,
+        stickyHeader: true,
+        headerSize: "full",
+        orchestrator: {
+          enabled: false,
+          planner: {},
+          builder: { effort: "xhigh" },
+          maxParallel: 3,
+          maxConsecutiveBuilderFailures: 2,
+          builderIdleTtlSeconds: 300,
+          maxBuilderTurnsBeforeRecycle: 12,
+          plannerCacheKeepalive: {
+            enabled: false,
+            onlyWhileBuildersActive: true,
+            intervalSeconds: 240,
+            maxPings: 2,
+            minContextTokens: 20_000,
+          },
+        },
+      },
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Orchestrator");
+    expect(frame).toContain("Max parallel builders");
+    expect(frame).toContain("Builder effort");
+    expect(frame).toContain("tier-spread savings");
+    expect(frame).toContain("Planner keepalive");
+
+    // Filter to Orchestrator and press Enter to enable it.
+    await act(async () => {
+      instance.stdin.write("orchestrator");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      orchestrator: { enabled: true },
+    });
+  });
+});
+
+describe("<ResumePicker />", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("excludes sessions tagged as builder in localMeta from the resume list", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ResumePicker, {
+          pastSessions: [
+            { sessionId: "s-planner", cwd: "/w/app", title: "Planner session" },
+            { sessionId: "s-builder", cwd: "/w/app", title: "Ephemeral builder" },
+            { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
+          ],
+          localMeta: {
+            "s-planner": { role: "planner" },
+            "s-builder": { role: "builder", parentSessionId: "s-planner" },
+          },
+          loading: false,
+          rows: 20,
+          columns: 80,
+          onResume: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Planner session");
+    expect(frame).toContain("Normal session");
+    expect(frame).not.toContain("Ephemeral builder");
   });
 });
 

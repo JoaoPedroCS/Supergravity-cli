@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import type { SessionState } from "../../src/types/acp.js";
 import type { NewSessionDefaults } from "../../src/ui/new-session.js";
@@ -188,6 +189,80 @@ describe("dispatchSlash", () => {
       expect(dispatchSlash(ctx, parse(cmd)), cmd).toBe("handled");
       expect(opened, cmd).toEqual([{ kind: "picker", picker: "mode" }]);
     }
+  });
+
+  it("supports /config get and /config set for orchestrator keys and subagents.maxParallel alias", () => {
+    const configStore = createInMemoryConfigStore();
+    const { ctx, opened } = makeCtx();
+    ctx.showStatusNotice = vi.fn();
+    ctx.updateConfig = (patch) => {
+      ctx.localConfig = configStore.update(patch);
+    };
+    ctx.localConfig = configStore.get();
+
+    // /config get defaults
+    expect(dispatchSlash(ctx, parse("/config get orchestrator.enabled"))).toBe("handled");
+    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
+      "s-1",
+      "orchestrator.enabled = false",
+    );
+    expect(dispatchSlash(ctx, parse("/config get subagents.maxParallel"))).toBe("handled");
+    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
+      "s-1",
+      "subagents.maxParallel = 3",
+    );
+
+    // /config set valid values
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.enabled true"))).toBe("handled");
+    expect(configStore.get().orchestrator?.enabled).toBe(true);
+
+    expect(dispatchSlash(ctx, parse("/config set subagents.maxParallel 5"))).toBe("handled");
+    expect(configStore.get().orchestrator?.maxParallel).toBe(5);
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.planner.model claude-opus"))).toBe("handled");
+    expect(configStore.get().orchestrator?.planner.model).toBe("claude-opus");
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.planner.effort high"))).toBe("handled");
+    expect(configStore.get().orchestrator?.planner.effort).toBe("high");
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.model gemini-flash"))).toBe("handled");
+    expect(configStore.get().orchestrator?.builder.model).toBe("gemini-flash");
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.effort xhigh"))).toBe("handled");
+    expect(configStore.get().orchestrator?.builder.effort).toBe("xhigh");
+    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
+      "s-1",
+      expect.stringContaining("tier-spread savings"),
+    );
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.builderIdleTtlSeconds 600"))).toBe("handled");
+    expect(configStore.get().orchestrator?.builderIdleTtlSeconds).toBe(600);
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.plannerCacheKeepalive.enabled on"))).toBe("handled");
+    expect(configStore.get().orchestrator?.plannerCacheKeepalive.enabled).toBe(true);
+
+    // Clearing optional value with "default"
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.model default"))).toBe("handled");
+    expect(configStore.get().orchestrator?.builder.model).toBeUndefined();
+
+    // Validation errors
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.maxParallel 0"))).toBe("handled");
+    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
+      expect.stringContaining("integer >= 1"),
+    );
+    expect(configStore.get().orchestrator?.maxParallel).toBe(5);
+
+    expect(dispatchSlash(ctx, parse("/config set orchestrator.builderIdleTtlSeconds 30"))).toBe("handled");
+    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
+      expect.stringContaining("integer >= 60"),
+    );
+
+    expect(dispatchSlash(ctx, parse("/config get unknown.key"))).toBe("handled");
+    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
+      expect.stringContaining("Unknown config key"),
+    );
+
+    expect(opened).toEqual([]);
   });
 });
 

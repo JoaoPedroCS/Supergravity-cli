@@ -3,6 +3,8 @@ import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
 import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
 
+export type SessionRole = "planner" | "builder";
+
 export interface SessionLocalMeta {
   title?: string;
   color?: string;
@@ -12,6 +14,8 @@ export interface SessionLocalMeta {
   modelId?: string;
   thoughtLevel?: string;
   modeId?: string;
+  role?: SessionRole;
+  parentSessionId?: string;
 }
 
 export type LocalSessionMetaEntry = SessionLocalMeta;
@@ -46,6 +50,10 @@ export interface LocalSessionMetaStore {
 const SETTINGS_KEYS = ["modelId", "thoughtLevel", "modeId"] as const;
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isValidSessionRole(value: unknown): value is SessionRole {
+  return value === "planner" || value === "builder";
+}
 
 /**
  * Resolve the path to the local session metadata store:
@@ -83,6 +91,12 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
     if (dirs.length > 0) {
       meta.additionalDirectories = dirs;
     }
+  }
+  if (isValidSessionRole(entry.role)) {
+    meta.role = entry.role;
+  }
+  if (typeof entry.parentSessionId === "string" && entry.parentSessionId.trim().length > 0) {
+    meta.parentSessionId = entry.parentSessionId.trim();
   }
   return Object.keys(meta).length > 0 ? meta : null;
 }
@@ -153,6 +167,8 @@ function entriesEqual(
     a.modelId === b.modelId &&
     a.thoughtLevel === b.thoughtLevel &&
     a.modeId === b.modeId &&
+    a.role === b.role &&
+    a.parentSessionId === b.parentSessionId &&
     arraysEqual(a.additionalDirectories, b.additionalDirectories)
   );
 }
@@ -209,6 +225,25 @@ function applyMetaPatchToEntry(
       delete next[key];
     } else if (typeof value === "string" && value.length > 0) {
       next[key] = value;
+    }
+  }
+
+  if ("role" in patch) {
+    if (patch.role === undefined) {
+      delete next.role;
+    } else if (isValidSessionRole(patch.role)) {
+      next.role = patch.role;
+    }
+  }
+
+  if ("parentSessionId" in patch) {
+    if (patch.parentSessionId === undefined) {
+      delete next.parentSessionId;
+    } else if (typeof patch.parentSessionId === "string") {
+      const trimmed = patch.parentSessionId.trim();
+      if (trimmed.length > 0) {
+        next.parentSessionId = trimmed;
+      }
     }
   }
 
