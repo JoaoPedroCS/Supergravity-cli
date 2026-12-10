@@ -187,3 +187,9 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 8 | Windows environment overrides replace existing keys regardless of case. Synchronous teardown only invokes `taskkill` on Windows. | `d9c5ea5` |
 | 9 | A completed session load clears only its own in-flight entry. | `534c274` |
 | 10 | `/add-dir` decodes unquoted POSIX shell escapes. Copies from virtual transcript rows retain blank code lines. | `f573bea`, `9c06959` |
+
+| PR #1 follow-up | Fix | Commit |
+|---|---|---|
+| 1 | A reused builder that rejects a requested setting reports an error and receives no follow-up prompt. | `5bab82a` |
+| 2 | An unavailable configured or requested builder model stops setup before prompting, consistently for fresh and reused builders. | `df03cbd` |
+| 3 | Narrow Markdown table record spacers occupy the same row in the rendered transcript and virtual copy representation. | `cb9f4cb` |
