@@ -255,19 +255,7 @@ function squashPlainText(node: DOMElement): string {
 
 /** Wrap text using the exact same wrap-ansi options as Ink's renderer. */
 export function wrapTextInkCompat(text: string, maxWidth: number): string[] {
-  const rawLines = text.split("\n");
-  if (maxWidth <= 0) {
-    return rawLines;
-  }
-  let maxLineWidth = 0;
-  for (const line of rawLines) {
-    const w = cellWidth(line);
-    if (w > maxLineWidth) maxLineWidth = w;
-  }
-  if (maxLineWidth <= maxWidth) {
-    return rawLines;
-  }
-  return wrapAnsi(text, maxWidth, { trim: false, hard: true }).split("\n");
+  return formatTextLines(text, maxWidth);
 }
 
 function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
