@@ -1411,6 +1411,24 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(withoutModels.description).not.toContain("orchestrator");
   });
 
+  it("closes authenticated sockets with oversized incomplete frames", async () => {
+    const server = new OrchestratorMcpServer({
+      toolOptions: { builderModel: "default", builderEffort: "high", maxParallel: 1, availableModels: [] },
+      onDelegateTask: async () => ({ status: "ok" }),
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    const entry = server.buildMcpServerEntry("oversized");
+    const token = entry.env.find(({ name }) => name === "SUPERGRAVITY_MCP_TOKEN")?.value;
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    cleanups.push(() => { socket.destroy(); });
+    socket.on("error", () => {});
+    const closed = new Promise<boolean>((resolve) => socket.once("close", () => resolve(true)));
+    socket.write(JSON.stringify({ type: "auth", token, sessionId: "oversized" }) + "\n");
+    socket.write("x".repeat(1024 * 1024 + 1));
+    expect(await closed).toBe(true);
+  });
+
   it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
     const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
     const server = new OrchestratorMcpServer({
@@ -1612,12 +1630,16 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(updatedDesc).toContain("claude-opus-5-5/medium");
     expect(updatedDesc).toContain("Max parallel: 5.");
 
-    // 5. Closing stdin makes the shim exit cleanly with code 0
-    const exitCode = await new Promise<number | null>((resolve) => {
-      shim.once("exit", (code) => resolve(code));
-      shim.stdin!.end();
+    const exited = new Promise<number | null>((resolve) => shim.once("exit", resolve));
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "delegate_task", arguments: { task: "drain at EOF" } },
     });
-    expect(exitCode).toBe(0);
+    shim.stdin!.end();
+    expect((await nextMessage((message) => message.id === 99)).result).toBeDefined();
+    expect(await exited).toBe(0);
   });
 });
 

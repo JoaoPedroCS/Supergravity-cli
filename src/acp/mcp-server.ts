@@ -10,6 +10,7 @@ const MCP_PROTOCOL_VERSION = "2024-11-05";
 const MCP_SERVER_NAME = "supergravity-orchestrator";
 const MCP_SERVER_VERSION = "0.1.0";
 const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
+const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 export const DELEGATE_TASK_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DelegateTaskEffort = (typeof DELEGATE_TASK_EFFORTS)[number];
@@ -242,7 +243,7 @@ export class OrchestratorMcpServer {
   }
 
   private async startListening(): Promise<number> {
-    const server = net.createServer((socket) => {
+    const server = net.createServer({ allowHalfOpen: true }, (socket) => {
       this.handleConnection(socket);
     });
     this.server = server;
@@ -401,20 +402,34 @@ export class OrchestratorMcpServer {
       socket.destroy();
     });
 
+    let pending = 0;
+    let inputEnded = false;
+    const endWhenDrained = () => {
+      if (inputEnded && pending === 0) socket.end();
+    };
+    socket.on("end", () => {
+      inputEnded = true;
+      endWhenDrained();
+    });
+
     socket.on("data", (chunk: string) => {
       state.buffer += chunk;
-      if (!state.authenticated && state.buffer.length > MAX_UNAUTH_BUFFER_BYTES) {
-        socket.destroy();
-        return;
-      }
-
-      let newlineIdx = state.buffer.indexOf("\n");
-      while (newlineIdx !== -1) {
-        const line = state.buffer.slice(0, newlineIdx).trim();
-        state.buffer = state.buffer.slice(newlineIdx + 1);
-        newlineIdx = state.buffer.indexOf("\n");
-
-        if (line.length === 0) continue;
+      let start = 0;
+      while (true) {
+        const newline = state.buffer.indexOf("\n", start);
+        const limit = state.authenticated ? MAX_MESSAGE_BYTES : MAX_UNAUTH_BUFFER_BYTES;
+        const frame = newline === -1 ? state.buffer.slice(start) : state.buffer.slice(start, newline);
+        if (Buffer.byteLength(frame) > limit) {
+          socket.destroy();
+          return;
+        }
+        if (newline === -1) {
+          state.buffer = frame;
+          return;
+        }
+        start = newline + 1;
+        const line = frame.trim();
+        if (!line) continue;
 
         if (!state.authenticated) {
           if (!this.authenticate(state, line)) {
@@ -424,7 +439,13 @@ export class OrchestratorMcpServer {
           continue;
         }
 
-        void this.handleJsonRpcLine(state, line);
+        pending += 1;
+        void this.handleJsonRpcLine(state, line)
+          .catch(() => socket.destroy())
+          .finally(() => {
+            pending -= 1;
+            endWhenDrained();
+          });
       }
     });
   }

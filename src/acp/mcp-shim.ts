@@ -24,6 +24,8 @@ export function runMcpShim(
   let exited = false;
   let hadError = false;
   let connected = false;
+  let outputPending = 0;
+  let socketClosed = false;
   const finish = (code: number) => {
     if (exited) return;
     exited = true;
@@ -39,31 +41,45 @@ export function runMcpShim(
   socket.write(`${JSON.stringify({ type: "auth", token, sessionId })}\n`);
 
   io.stdin.on("data", (chunk: Buffer | string) => {
-    if (!socket.destroyed) {
-      socket.write(chunk);
+    if (!socket.destroyed && !socket.write(chunk)) {
+      io.stdin.pause();
     }
   });
-  io.stdin.on("end", () => {
+  socket.on("drain", () => io.stdin.resume());
+  const endInput = () => {
+    if (!socket.destroyed && !socket.writableEnded) socket.end();
+  };
+  io.stdin.on("end", endInput);
+  io.stdin.on("close", endInput);
+  io.stdin.on("error", () => {
+    hadError = true;
     socket.destroy();
-    finish(0);
-  });
-  io.stdin.on("close", () => {
-    socket.destroy();
-    finish(0);
   });
 
+  const finishWhenDrained = () => {
+    if (socketClosed && outputPending === 0) finish(hadError ? 1 : 0);
+  };
   socket.on("data", (chunk: Buffer | string) => {
-    io.stdout.write(chunk);
+    outputPending += 1;
+    if (!io.stdout.write(chunk, (error?: Error | null) => {
+      outputPending -= 1;
+      if (!error) finishWhenDrained();
+    })) {
+      socket.pause();
+    }
   });
+  io.stdout.on("drain", () => socket.resume());
   io.stdout.on("error", () => {
     socket.destroy();
     finish(0);
   });
   socket.on("error", () => {
-    hadError = true;
+    if (!connected) hadError = true;
   });
   socket.on("close", () => {
-    finish(hadError && !connected ? 1 : 0);
+    io.stdin.pause();
+    socketClosed = true;
+    finishWhenDrained();
   });
 
   return socket;
