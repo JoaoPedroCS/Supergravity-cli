@@ -23,7 +23,6 @@ export function runMcpShim(
 
   let exited = false;
   let hadError = false;
-  let connected = false;
   let outputPending = 0;
   let socketClosed = false;
   const finish = (code: number) => {
@@ -34,9 +33,6 @@ export function runMcpShim(
 
   const socket = net.createConnection({ host: "127.0.0.1", port });
   socket.setNoDelay(true);
-  socket.on("connect", () => {
-    connected = true;
-  });
 
   socket.write(`${JSON.stringify({ type: "auth", token, sessionId })}\n`);
 
@@ -74,7 +70,7 @@ export function runMcpShim(
     finish(0);
   });
   socket.on("error", () => {
-    if (!connected) hadError = true;
+    hadError = true;
   });
   socket.on("close", () => {
     io.stdin.pause();

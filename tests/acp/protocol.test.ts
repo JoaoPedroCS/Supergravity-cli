@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgyTransport, createLoggedStream } from "../../src/acp/transport.js";
 import {
@@ -17,6 +18,7 @@ import {
   OrchestratorMcpServer,
   type DelegateTaskArgs,
 } from "../../src/acp/mcp-server.js";
+import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
 import * as sessionSettings from "../../src/acp/session-settings.js";
@@ -1539,6 +1541,33 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     } finally {
       endSpy.mockRestore();
     }
+  });
+
+  it("exits with failure when the MCP socket resets after connecting", async () => {
+    const server = net.createServer((socket) => {
+      socket.once("data", () => socket.resetAndDestroy());
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); }));
+    const address = server.address() as net.AddressInfo;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const exitCode = await new Promise<number>((resolve) => {
+      const socket = runMcpShim({
+        SUPERGRAVITY_MCP_PORT: String(address.port),
+        SUPERGRAVITY_MCP_TOKEN: "token",
+        SUPERGRAVITY_PARENT_SESSION_ID: "parent",
+      }, { stdin, stdout, exit: resolve });
+      cleanups.push(() => {
+        socket?.destroy();
+        stdin.destroy();
+        stdout.destroy();
+      });
+    });
+    expect(exitCode).toBe(1);
   });
 
   it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
