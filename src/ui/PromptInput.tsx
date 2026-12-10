@@ -178,14 +178,19 @@ export const PromptInput = React.memo(function PromptInput({
   loadPastedImage = imageFromPastedTextAsync,
   ref,
 }: PromptInputProps): React.JSX.Element {
-  const { accent, colorMode } = useTheme();
-  const effectiveBorderColor = disabled
-    ? "gray"
-    : (resolveSessionColorInk(accentColor, colorMode) ?? accent);
+  const { accent, dimAccent, colorMode, semantic } = useTheme();
+  const explicitSessionColor = resolveSessionColorInk(accentColor, colorMode);
   const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns, rows);
   const { stdin } = useStdin();
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);
+  const hasDraft = state.value.length > 0 || state.images.length > 0;
+  const caretColor = disabled
+    ? semantic.borderSubtle
+    : (explicitSessionColor ?? accent);
+  const effectiveBorderColor = disabled
+    ? semantic.borderSubtle
+    : (explicitSessionColor ?? (hasDraft ? (dimAccent ?? accent) : semantic.borderSubtle));
   const stateRef = useRef<InputState>(state);
   const desiredColRef = useRef<number | null>(null);
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
@@ -682,7 +687,7 @@ export const PromptInput = React.memo(function PromptInput({
         windowStart={dropdown.windowStart}
         columns={terminalColumns}
         maxHeightRows={Math.max(1, terminalRows - 3)}
-        accentColor={effectiveBorderColor}
+        accentColor={caretColor}
       />
 
       {showBorderLabel ? (
@@ -706,7 +711,7 @@ export const PromptInput = React.memo(function PromptInput({
         paddingX={1}
       >
         <Box flexShrink={0}>
-          <Text color={effectiveBorderColor} bold>
+          <Text color={caretColor} bold>
             {"> "}
           </Text>
         </Box>

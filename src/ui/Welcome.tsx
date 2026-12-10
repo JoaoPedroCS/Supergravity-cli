@@ -11,7 +11,9 @@ import { useTheme } from "./theme.js";
 
 export interface WelcomeProps {
   modelId: string;
+  modelName?: string;
   effort?: string;
+  workspaceName?: string;
   columns?: number;
   mascotState: MascotState;
   /** Whether the terminal is wide enough for the mascot at all. */
@@ -20,22 +22,26 @@ export interface WelcomeProps {
   mouseEnabled?: boolean;
 }
 
-// Title + hint lines shown under the sprite.
+// Title + subtitle rows shown under the sprite.
 const WELCOME_TEXT_ROWS = 3;
+const WELCOME_SHORTCUT_GRID_ROWS = 3;
+const WELCOME_SHORTCUT_MIN_COLS = 58;
 
 /**
  * Welcome screen for a session without messages: the Big 64×9 model wordmark
- * (when it fits) above a short hint. Fills the transcript area.
+ * (when it fits) above a contextual subtitle and compact shortcut grid.
  */
 export function Welcome({
   modelId,
+  modelName,
   effort,
+  workspaceName,
   columns,
   mascotState,
   showMascot,
   mouseEnabled,
 }: WelcomeProps): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, dimAccent, semantic } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
@@ -46,6 +52,12 @@ export function Welcome({
         ? MODEL_NORMAL_ROWS
         : 1;
   const spriteFits = hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
+  const shortcutsFit =
+    hasMeasured &&
+    effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
+    height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
+
+  const displayModel = modelName || modelId;
 
   return (
     <Box
@@ -72,9 +84,45 @@ export function Welcome({
           Supergravity
         </Text>
       </Box>
-      <Text dimColor wrap="truncate">
-        Type a message to start · / for commands · /compact · ← for sessions
-      </Text>
+      {displayModel ? (
+        <Text wrap="truncate">
+          <Text color={accent}>{displayModel}</Text>
+          {effort ? (
+            <>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={dimAccent ?? accent}>{effort}</Text>
+            </>
+          ) : null}
+          {workspaceName ? (
+            <>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textMuted}>{workspaceName}</Text>
+            </>
+          ) : null}
+        </Text>
+      ) : (
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
+          Type a message to start · / for commands · ← for sessions
+        </Text>
+      )}
+      {shortcutsFit ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text wrap="truncate">
+            <Text color={accent}>/model  </Text>
+            <Text color={semantic.textMuted}>Switch model &amp; effort</Text>
+            <Text>     </Text>
+            <Text color={accent}>←  </Text>
+            <Text color={semantic.textMuted}>Agents view</Text>
+          </Text>
+          <Text wrap="truncate">
+            <Text color={accent}>/resume </Text>
+            <Text color={semantic.textMuted}>Resume past session  </Text>
+            <Text>     </Text>
+            <Text color={accent}>?  </Text>
+            <Text color={semantic.textMuted}>All shortcuts</Text>
+          </Text>
+        </Box>
+      ) : null}
     </Box>
   );
 }

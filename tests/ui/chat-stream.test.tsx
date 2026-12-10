@@ -1504,7 +1504,7 @@ describe("TaskChecklist active spinner and styling", () => {
     const initialLines = stripAnsi(inst.lastFrame() ?? "").split("\n");
     expect(initialLines).toHaveLength(6);
     for (const line of initialLines) {
-      expect(line).toMatch(/^[│┃] /);
+      expect(line).toMatch(/^[│┃▎] /);
     }
     const initialFrame = initialLines.join("\n");
     expect(initialFrame).toContain("1/5 steps");
@@ -1578,7 +1578,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(0);
-    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("│ ⠋ Frozen step");
+    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ⠋ Frozen step");
     await act(async () => {
       frozenInst.unmount();
     });
@@ -1597,7 +1597,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(chatInst.lastFrame() ?? "")).toContain("│ ⠋ Streaming step");
+    expect(stripAnsi(chatInst.lastFrame() ?? "")).toContain("▎ ⠋ Streaming step");
     await act(async () => {
       chatInst.unmount();
     });
@@ -1616,7 +1616,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(dockInst.lastFrame() ?? "")).toContain("│ ⠋ Dock step");
+    expect(stripAnsi(dockInst.lastFrame() ?? "")).toContain("▎ ⠋ Dock step");
     await act(async () => {
       dockInst.unmount();
     });

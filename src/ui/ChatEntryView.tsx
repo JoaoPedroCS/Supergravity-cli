@@ -211,6 +211,17 @@ function rawCommand(toolCall: ToolCallRecord): string {
   return toolCall.title || toolCall.name;
 }
 
+const CODE_RAIL_BORDER = {
+  topLeft: "",
+  top: "",
+  topRight: "",
+  right: "",
+  bottomRight: "",
+  bottom: "",
+  bottomLeft: "",
+  left: "▎",
+} as const;
+
 export const FormattedMarkdown = memo(function FormattedMarkdown({
   text,
   linkOptions,
@@ -228,12 +239,20 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
             <Box
               key={`b-${bIdx}`}
               flexDirection="column"
-              borderStyle="single"
-              borderColor={semantic.border}
-              paddingX={1}
+              borderStyle={CODE_RAIL_BORDER}
+              borderLeft={true}
+              borderTop={false}
+              borderRight={false}
+              borderBottom={false}
+              borderLeftColor={semantic.borderSubtle}
+              paddingLeft={1}
               marginY={0}
             >
-              {block.lang ? <Text dimColor>{block.lang}</Text> : null}
+              {block.lang ? (
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                  {block.lang}
+                </Text>
+              ) : null}
               {block.lines.map((line, lIdx) => (
                 <Text key={`c-${lIdx}`}>{line}</Text>
               ))}
@@ -308,7 +327,7 @@ export const ToolCallPill = memo(function ToolCallPill({
             ✗ exit {toolCall.exitCode}
           </Text>
         ) : null}
-        <Text color={style.badgeColor} dimColor={style.badgeDim}>
+        <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
           [{toolCall.status}]
         </Text>
       </Box>
@@ -474,7 +493,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
       <Box width="100%" flexDirection="column" alignItems="flex-end" marginBottom={1}>
         <Box
           borderStyle="round"
-          borderColor={userBar ?? accent ?? dimAccent}
+          borderColor={dimAccent ?? userBar ?? accent}
           paddingX={1}
           maxWidth={maxUserWidth}
         >

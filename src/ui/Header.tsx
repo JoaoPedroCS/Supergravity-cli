@@ -36,24 +36,24 @@ export interface HeaderProps {
 function resolveStatusMeta(
   status: SessionStatus,
   semantic: SemanticPalette,
-): { label: string; color?: string } {
+): { icon: string; label: string; color?: string } {
   switch (status) {
     case "idle":
-      return { label: "Idle", color: semantic.border };
+      return { icon: "○", label: "Idle", color: semantic.textFaint };
     case "thinking":
-      return { label: "Thinking..." };
+      return { icon: "◐", label: "Thinking" };
     case "working":
-      return { label: "Working...", color: semantic.statusWorking };
+      return { icon: "●", label: "Working", color: semantic.statusWorking };
     case "waiting_approval":
-      return { label: "Needs Approval", color: semantic.statusWarning };
+      return { icon: "◆", label: "Needs Approval", color: semantic.statusWarning };
     case "waiting_input":
-      return { label: "Needs Input", color: semantic.statusInput };
+      return { icon: "◈", label: "Needs Input", color: semantic.statusInput };
     case "done":
-      return { label: "Done", color: semantic.statusSuccess };
+      return { icon: "✓", label: "Done", color: semantic.statusSuccess };
     case "interrupted":
-      return { label: "Interrupted", color: semantic.statusWarning };
+      return { icon: "○", label: "Interrupted", color: semantic.statusWarning };
     case "error":
-      return { label: "Error", color: semantic.statusError };
+      return { icon: "✕", label: "Error", color: semantic.statusError };
   }
 }
 
@@ -65,15 +65,15 @@ function HeaderTitleRow({
 }: {
   displayTitle: { text: string; isPlaceholder: boolean };
   accentColor: string | undefined;
-  statusMeta: { label: string; color?: string };
+  statusMeta: { icon: string; label: string; color?: string };
 }): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, semantic } = useTheme();
   return (
     <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
       <Box flexShrink={1}>
         <Text wrap="truncate">
           <Text bold>Supergravity</Text>
-          <Text dimColor> · </Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
           <SessionLabel
             text={displayTitle.text}
             color={accentColor}
@@ -83,7 +83,7 @@ function HeaderTitleRow({
       </Box>
       <Box flexShrink={0}>
         <Text color={statusMeta.color ?? accent} bold>
-          {statusMeta.label}
+          {`${statusMeta.icon} ${statusMeta.label}`}
         </Text>
       </Box>
     </Box>
@@ -125,7 +125,7 @@ export const Header = React.memo(function Header({
   columns,
   mouseEnabled,
 }: HeaderProps): React.JSX.Element {
-  const { accent, semantic } = useTheme();
+  const { accent, dimAccent, semantic } = useTheme();
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
@@ -142,8 +142,8 @@ export const Header = React.memo(function Header({
 
   const effortSegment = session.thoughtLevel ? (
     <>
-      <Text dimColor> · Effort: </Text>
-      <Text color={accent}>{session.thoughtLevel}</Text>
+      <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+      <Text color={dimAccent ?? accent}>{session.thoughtLevel}</Text>
     </>
   ) : null;
 
@@ -155,7 +155,7 @@ export const Header = React.memo(function Header({
         flexShrink={0}
         height={HEADER_COMPACT_ROWS}
         borderStyle="round"
-        borderColor={semantic.border}
+        borderColor={semantic.borderSubtle}
         paddingX={1}
         gap={1}
       >
@@ -180,11 +180,10 @@ export const Header = React.memo(function Header({
             </Text>
           ) : (
             <Text wrap="truncate">
-              <Text dimColor>Model: </Text>
               <Text color={accent}>{modelName}</Text>
               {effortSegment}
-              <Text dimColor> · </Text>
-              <Text>{folderName}</Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textMuted}>{folderName}</Text>
             </Text>
           )}
         </Box>
@@ -200,7 +199,7 @@ export const Header = React.memo(function Header({
       flexShrink={0}
       minHeight={minHeight}
       borderStyle="round"
-      borderColor="gray"
+      borderColor={semantic.borderSubtle}
       paddingX={1}
       gap={2}
     >
@@ -221,15 +220,16 @@ export const Header = React.memo(function Header({
         />
 
         <Text wrap="truncate">
-          <Text dimColor>Model: </Text>
           <Text color={accent}>{modelName}</Text>
           {effortSegment}
         </Text>
 
         <Text wrap="truncate-middle">
-          <Text>{folderName}</Text>
+          <Text color={semantic.textMuted}>{folderName}</Text>
           {(session.additionalDirectories?.length ?? 0) > 0 ? (
-            <Text dimColor>{`  +${session.additionalDirectories.length} dirs`}</Text>
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+              {`  +${session.additionalDirectories.length} dirs`}
+            </Text>
           ) : null}
         </Text>
 

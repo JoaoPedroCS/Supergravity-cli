@@ -242,8 +242,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const effort = store.getSession(sessionId!)?.thoughtLevel;
     expect(effort).toBeTruthy();
     const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Effort:");
-    expect(frame.split(effort!).length - 1).toBe(1);
+    const lines = frame.split("\n");
+    const promptBorderLine = lines.find((line, i) => line.startsWith("╭") && (lines[i + 1] ?? "").includes(">"));
+    expect(promptBorderLine).toBeDefined();
+    expect(promptBorderLine).not.toContain(effort!);
+    expect(frame).toContain(`· ${effort!}`);
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -1121,14 +1124,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
       expect(frame).toContain("Supergravity · Agents");
-      expect(frame).toContain("Model: Gemini 4 Neon · Mode: Default · Effort: medium");
+      expect(frame).toContain("Gemini 4 Neon · medium · Default");
     });
 
     // Arrow down to s-2 -> header updates to Claude Opus 5.5 / Plan / high while draft bar keeps default Gemini 4 Neon
     await writeKeys(instance, ["\u001b[B"]);
     await vi.waitFor(() => {
       const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Model: Claude Opus 5.5 · Mode: Plan · Effort: high");
+      expect(frame).toContain("Claude Opus 5.5 · high · Plan");
       expect(frame).toContain("New chat with Gemini 4 Neon");
       expect(frame).toContain("▸ default");
       expect(frame).toContain("effort: medium");

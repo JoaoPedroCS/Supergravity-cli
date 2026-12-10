@@ -146,6 +146,9 @@ export function scaleEffortHex(
   const [h, s, l] = hsl;
 
   if (normalized === "low") {
+    if (l > 0.88) {
+      return hslToHex(h, Math.min(1, s * 0.92), Math.max(0.68, l - 0.14));
+    }
     return hslToHex(h, s * 0.72, Math.max(0.08, l - 0.11));
   }
 

@@ -1258,7 +1258,7 @@ describe("SessionSwitcher", () => {
 
       const initialFrame = instance.lastFrame() ?? "";
       expect(initialFrame).toContain("Supergravity · Agents · alpha");
-      expect(initialFrame).toContain("Model: Gemini 4 Neon · Mode: Default · Effort: medium");
+      expect(initialFrame).toContain("Gemini 4 Neon · medium · Default");
       expect(initialFrame).toContain("Neon");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-alpha"]);
 
@@ -1269,7 +1269,7 @@ describe("SessionSwitcher", () => {
 
       const nextFrame = instance.lastFrame() ?? "";
       expect(nextFrame).toContain("Supergravity · Agents · beta");
-      expect(nextFrame).toContain("Model: Claude Opus 5.5 · Mode: Plan · Effort: high");
+      expect(nextFrame).toContain("Claude Opus 5.5 · high · Plan");
       expect(nextFrame).toContain("Opus");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
       expect(onSelectSession).not.toHaveBeenCalled();
@@ -1308,7 +1308,7 @@ describe("SessionSwitcher", () => {
 
       const newFrame = instance.lastFrame() ?? "";
       expect(newFrame).toContain("› + New session");
-      expect(newFrame).toContain("Model: Gemini 4 Neon · Mode: accept-edits · Effort: medium");
+      expect(newFrame).toContain("Gemini 4 Neon · medium · accept-edits");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
 
       await act(async () => {
@@ -1341,7 +1341,7 @@ describe("SessionSwitcher", () => {
 
       const emptyFrame = emptyInstance.lastFrame() ?? "";
       expect(emptyFrame).toContain("Supergravity · Agents · alpha");
-      expect(emptyFrame).toContain("Model: Gemini 4 Neon · Mode: accept-edits · Effort: medium");
+      expect(emptyFrame).toContain("Gemini 4 Neon · medium · accept-edits");
       expect(emptyFrame).toContain("0 sessions");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
     });
@@ -1656,7 +1656,7 @@ describe("SessionSwitcher", () => {
         await act(async () => {
           instance.stdin.write("\u001b[B");
         });
-        expect(instance.lastFrame() ?? "").toContain("Effort: high");
+        expect(instance.lastFrame() ?? "").toContain("Gemini 4 Neon · high");
 
         // Move down to persisted-2 and press Ctrl+X twice -> removes persisted entry without cancel/close RPC
         await act(async () => {

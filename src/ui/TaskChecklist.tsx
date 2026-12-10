@@ -149,6 +149,42 @@ function renderStep(
   );
 }
 
+const LEFT_RAIL_BORDER = {
+  topLeft: "",
+  top: "",
+  topRight: "",
+  right: "",
+  bottomRight: "",
+  bottom: "",
+  bottomLeft: "",
+  left: "▎",
+} as const;
+
+const PROGRESS_BAR_WIDTH = 8;
+
+function renderMicroProgressBar(
+  done: number,
+  total: number,
+  fillColor: string | undefined,
+  trackColor: string | undefined,
+): React.JSX.Element {
+  const ratio = total > 0 ? Math.max(0, Math.min(1, done / total)) : 0;
+  const filled = Math.round(ratio * PROGRESS_BAR_WIDTH);
+  const empty = PROGRESS_BAR_WIDTH - filled;
+  const fullPart = "━".repeat(filled);
+  const emptyPart = empty > 0 ? `${filled > 0 ? "╺" : "━"}${"━".repeat(empty - 1)}` : "";
+  return (
+    <>
+      {fullPart ? <Text color={fillColor}>{fullPart}</Text> : null}
+      {emptyPart ? (
+        <Text color={trackColor} dimColor={!trackColor}>
+          {emptyPart}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 export function TaskChecklist({
   steps,
   maxRows,
@@ -156,7 +192,7 @@ export function TaskChecklist({
   accentColor,
   clock = sharedAnimationClock,
 }: TaskChecklistProps): React.JSX.Element | null {
-  const { colorMode, semantic } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const visibleChecklist = steps.length > 0 && maxRows >= 1;
   const hasInProgress =
     visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
@@ -168,10 +204,10 @@ export function TaskChecklist({
     resolveValidSessionColor(accentColor) !== undefined
       ? resolveSessionColorInk(accentColor, colorMode)
       : accentColor;
-  const borderColor =
-    resolvedAccentOverride ?? (running ? semantic.statusWorking : semantic.border);
+  const railColor =
+    resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : semantic.borderSubtle);
   const headerColor =
-    resolvedAccentOverride ?? (running ? semantic.statusWorking : undefined);
+    resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
   const activeGlyph =
     running && clockEnabled
       ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!
@@ -185,35 +221,41 @@ export function TaskChecklist({
     <Box
       flexDirection="column"
       flexShrink={0}
-      borderStyle="single"
+      borderStyle={LEFT_RAIL_BORDER}
       borderLeft={true}
       borderTop={false}
       borderRight={false}
       borderBottom={false}
-      borderLeftColor={borderColor}
+      borderLeftColor={railColor}
       paddingLeft={1}
     >
       <Text wrap="truncate-end">
+        <Text bold color={headerColor}>Tasks</Text>
+        {"  "}
+        {renderMicroProgressBar(done, total, headerColor, semantic.borderSubtle)}
+        {"  "}
         <Text bold color={headerColor}>
           {`${done}/${total} steps`}
         </Text>
-        <Text dimColor>
-          {running ? " · Working..." : ""}
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+          {running ? " · Working" : ""}
           {maxRows === 2 && omitted > 0 ? ` · +${omitted} hidden` : ""}
         </Text>
       </Text>
       {hidden > 0 && maxRows >= 3 ? (
-        <Text dimColor wrap="truncate-end">
+        <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate-end">
           {maxRows === 3 && later > 0
             ? `⋮ ${hidden} earlier · ${later} more`
             : `⋮ ${hidden} earlier`}
         </Text>
       ) : null}
       {visible.map((step, i) =>
-        renderStep(step, `${hidden + i}`, resolvedAccentOverride, activeGlyph, colorMode),
+        renderStep(step, `${hidden + i}`, resolvedAccentOverride ?? accent, activeGlyph, colorMode),
       )}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
-        <Text dimColor wrap="truncate-end">{`⋮ ${later} more`}</Text>
+        <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate-end">
+          {`⋮ ${later} more`}
+        </Text>
       ) : null}
     </Box>
   );

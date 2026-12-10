@@ -767,7 +767,7 @@ describe("PromptDropdown", () => {
       .split("\n")
       .filter((l) => l.length > 0);
     expect(lines.length).toBeLessThanOrEqual(8);
-    expect(lines.join("\n")).toContain("❯ /item-4");
+    expect(lines.join("\n")).toContain("▎ /item-4");
   });
 
   it("dismisses the slash dropdown on Esc in PromptInput without clearing '/hel' text", async () => {
@@ -896,7 +896,7 @@ describe("PromptInput @ mentions", () => {
     await flushAsync();
 
     const openFrame = stripMentionAnsi(instance.lastFrame() ?? "");
-    expect(openFrame).toContain("❯ src/");
+    expect(openFrame).toContain("▎ src/");
     expect(openFrame).toContain("README.md");
 
     // Move down to README.md (index 4).
@@ -905,7 +905,7 @@ describe("PromptInput @ mentions", () => {
         instance.stdin.write("\u001b[B");
       });
     }
-    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ README.md");
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("▎ README.md");
 
     // Tab inserts @README.md  and closes dropdown without submitting.
     await act(async () => {
@@ -921,7 +921,7 @@ describe("PromptInput @ mentions", () => {
       instance.stdin.write("@cli");
     });
     await flushAsync();
-    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ src/cli.ts");
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("▎ src/cli.ts");
 
     await act(async () => {
       instance.stdin.write("\r");
@@ -941,7 +941,7 @@ describe("PromptInput @ mentions", () => {
     await flushAsync();
 
     const frame = stripMentionAnsi(instance.lastFrame() ?? "");
-    expect(frame).toContain("❯ src/ui/");
+    expect(frame).toContain("▎ src/ui/");
 
     await act(async () => {
       instance.stdin.write("\r");
@@ -962,7 +962,7 @@ describe("PromptInput @ mentions", () => {
       instance.stdin.write("inspect @src/cli.ts");
     });
     await flushAsync();
-    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("❯ src/cli.ts");
+    expect(stripMentionAnsi(instance.lastFrame() ?? "")).toContain("▎ src/cli.ts");
 
     await act(async () => {
       instance.stdin.write("\u001b");

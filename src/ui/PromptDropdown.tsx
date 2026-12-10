@@ -85,10 +85,10 @@ export const PromptDropdown = React.memo(function PromptDropdown({
         flexShrink={0}
         width={columns}
         borderStyle="round"
-        borderColor="gray"
+        borderColor={semantic.borderStrong}
         paddingX={1}
       >
-        <Text dimColor>{emptyLabel}</Text>
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>{emptyLabel}</Text>
       </Box>
     );
   }
@@ -166,16 +166,20 @@ export const PromptDropdown = React.memo(function PromptDropdown({
       flexShrink={0}
       width={columns}
       borderStyle="round"
-      borderColor={semantic.border}
+      borderColor={semantic.borderStrong}
       paddingX={1}
     >
-      {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}
+      {aboveCount > 0 ? (
+        <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+          {`↑ ${aboveCount} more`}
+        </Text>
+      ) : null}
       {visibleItems.map((item, index) => {
         const isSelected = effectiveWindowStart + index === clampedSelected;
         const showGroupHeader =
           item.group !== undefined &&
           (index === 0 || item.group !== visibleItems[index - 1]!.group);
-        const prefix = isSelected ? "❯ " : "  ";
+        const prefix = isSelected ? "▎ " : "  ";
 
         if (!hasDescriptions) {
           const singleLabel = truncateCells(
@@ -184,7 +188,11 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           );
           return (
             <Box key={item.id} flexDirection="column">
-              {showGroupHeader ? <Text dimColor>{item.group}</Text> : null}
+              {showGroupHeader ? (
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                  {item.group}
+                </Text>
+              ) : null}
               <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
                 {prefix}
                 {singleLabel}
@@ -207,7 +215,11 @@ export const PromptDropdown = React.memo(function PromptDropdown({
 
         return (
           <Box key={item.id} flexDirection="column">
-            {showGroupHeader ? <Text dimColor>{item.group}</Text> : null}
+            {showGroupHeader ? (
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                {item.group}
+              </Text>
+            ) : null}
             <Box flexDirection="row">
               <Box flexShrink={0}>
                 <Text color={isSelected ? resolvedAccentColor : undefined} bold={isSelected}>
@@ -219,14 +231,21 @@ export const PromptDropdown = React.memo(function PromptDropdown({
                 <Text>{COLUMN_GAP}</Text>
               </Box>
               <Box flexShrink={0}>
-                <Text dimColor={!isSelected} wrap="truncate">
+                <Text
+                  color={!isSelected ? semantic.textMuted : undefined}
+                  dimColor={!isSelected && !semantic.textMuted}
+                  wrap="truncate"
+                >
                   {descLines[0]}
                 </Text>
               </Box>
             </Box>
             {descLines.slice(1).map((line, lineIdx) => (
               <Box key={lineIdx} flexDirection="row">
-                <Text dimColor={!isSelected}>
+                <Text
+                  color={!isSelected ? semantic.textMuted : undefined}
+                  dimColor={!isSelected && !semantic.textMuted}
+                >
                   {descIndent}
                   {line}
                 </Text>
@@ -235,7 +254,11 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           </Box>
         );
       })}
-      {belowCount > 0 ? <Text dimColor>{`↓ ${belowCount} more`}</Text> : null}
+      {belowCount > 0 ? (
+        <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+          {`↓ ${belowCount} more`}
+        </Text>
+      ) : null}
     </Box>
   );
 });

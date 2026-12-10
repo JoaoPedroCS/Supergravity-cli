@@ -87,13 +87,15 @@ export const AgentsHeader = React.memo(function AgentsHeader({
   const modeLabel = preview.modeName ?? (preview.modeId || "default");
   const effortLabel = preview.effort || "default";
 
+  const { semantic } = currentTheme;
+
   return (
     <Box
       flexDirection="row"
       flexShrink={0}
       height={5}
       borderStyle="round"
-      borderColor={headerTint ?? "gray"}
+      borderColor={headerTint ?? semantic.borderSubtle}
       paddingX={1}
       gap={2}
     >
@@ -118,27 +120,34 @@ export const AgentsHeader = React.memo(function AgentsHeader({
               <Text bold color={headerTint}>
                 Supergravity
               </Text>
-              <Text dimColor> · Agents</Text>
-              {folderName ? <Text dimColor>{` · ${folderName}`}</Text> : null}
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textMuted}>Agents</Text>
+              {folderName ? (
+                <>
+                  <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                  <Text color={semantic.textMuted}>{folderName}</Text>
+                </>
+              ) : null}
             </Text>
           </Box>
           {versionTierText ? (
             <Box flexShrink={0}>
-              <Text dimColor wrap="truncate">
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
                 {versionTierText}
               </Text>
             </Box>
           ) : null}
         </Box>
         <Text wrap="truncate">
-          <Text dimColor>Model: </Text>
-          <Text>{modelLabel}</Text>
-          <Text dimColor> · Mode: </Text>
-          <Text>{modeLabel}</Text>
-          <Text dimColor> · Effort: </Text>
-          <Text>{effortLabel}</Text>
+          <Text color={hoveredTheme.accent}>{modelLabel}</Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={hoveredTheme.dimAccent ?? hoveredTheme.accent}>{effortLabel}</Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={semantic.textMuted}>{modeLabel}</Text>
         </Text>
-        <Text wrap="truncate">{formatAgentsSessionCounts(badges)}</Text>
+        <Text color={semantic.textMuted} wrap="truncate">
+          {formatAgentsSessionCounts(badges)}
+        </Text>
       </Box>
     </Box>
   );

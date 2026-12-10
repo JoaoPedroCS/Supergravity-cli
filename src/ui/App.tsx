@@ -27,7 +27,7 @@ import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import type { AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
 import type { CopyTarget } from "./copy-targets.js";
-import { Header } from "./Header.js";
+import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
@@ -120,12 +120,22 @@ const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
-function NoSessionBrandTitle(): React.JSX.Element {
-  const { accent } = useTheme();
+function NoSessionBanner(): React.JSX.Element {
+  const { accent, semantic } = useTheme();
   return (
-    <Text bold color={accent}>
-      Supergravity
-    </Text>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={semantic.borderSubtle}
+      paddingX={1}
+    >
+      <Text bold color={accent}>
+        Supergravity
+      </Text>
+      <Text dimColor>
+        No active session. Press ← to open Sessions or create a new one.
+      </Text>
+    </Box>
   );
 }
 
@@ -137,14 +147,15 @@ function ErrorBanner({
   /** Keep the banner from shrinking when the terminal is short. */
   fixedHeight?: boolean;
 }): React.JSX.Element {
+  const { semantic } = useTheme();
   return (
     <Box
       {...(fixedHeight ? { flexShrink: 0 } : {})}
       borderStyle="round"
-      borderColor="red"
+      borderColor={semantic.statusError}
       paddingX={1}
     >
-      <Text color="red">Error: {message}</Text>
+      <Text color={semantic.statusError}>Error: {message}</Text>
     </Box>
   );
 }
@@ -277,7 +288,7 @@ export function App({
         ? []
         : buildPermissionDetailLines(
             pendingPermission,
-            Math.max(10, columns - 4),
+            Math.max(10, columns - 6),
           ),
     [pendingPermission, columns],
   );
@@ -571,17 +582,7 @@ export function App({
           {bannerError ? (
             <ErrorBanner message={bannerError} fixedHeight={false} />
           ) : null}
-          <Box
-            flexDirection="column"
-            borderStyle="round"
-            borderColor="gray"
-            paddingX={1}
-          >
-            <NoSessionBrandTitle />
-            <Text dimColor>
-              No active session. Press ← to open Sessions or create a new one.
-            </Text>
-          </Box>
+          <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
           <PromptInput
             ref={promptInputRef}
@@ -639,7 +640,11 @@ export function App({
         ) : (
           <Welcome
             modelId={activeSession.modelId}
+            modelName={
+              activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
+            }
             effort={activeSession.thoughtLevel}
+            workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
             columns={columns}
             mascotState={activeMascotState}
             showMascot={true}

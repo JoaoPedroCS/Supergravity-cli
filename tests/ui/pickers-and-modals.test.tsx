@@ -88,7 +88,7 @@ describe("PermissionModal", () => {
         }),
       );
     });
-    const compact = (instance.lastFrame() ?? "").replace(/[│\s]/g, "");
+    const compact = (instance.lastFrame() ?? "").replace(/[│▎\s]/g, "");
     expect(compact).toContain(longCommand.replace(/\s/g, ""));
     expect(compact).toContain("&&rm-rf/tmp/danger");
   });
@@ -888,7 +888,7 @@ describe("ModelPicker", () => {
     });
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+    expect(instance.lastFrame() ?? "").toContain("▎ [Op] Claude Opus 5.5");
     expect(instance.lastFrame() ?? "").toContain("high");
 
     // Press Enter again -> confirmation, then Esc -> returns to list
@@ -902,7 +902,7 @@ describe("ModelPicker", () => {
     });
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("❯ Claude Opus 5.5");
+    expect(instance.lastFrame() ?? "").toContain("▎ [Op] Claude Opus 5.5");
 
     // Press Enter -> confirmation, then 'y' -> calls onSelect
     await act(async () => {
@@ -1029,7 +1029,7 @@ describe("ModelPicker", () => {
     expect(onSelect).not.toHaveBeenCalled();
     frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Select Model");
-    expect(frame).toContain("❯ Orchestrator");
+    expect(frame).toContain("▎ [OR] Orchestrator");
 
     // Re-enter with Enter, then exit back to top-level list with Esc (without calling onClose)
     await act(async () => {
@@ -1043,7 +1043,7 @@ describe("ModelPicker", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("Select Model");
-    expect(instance.lastFrame() ?? "").toContain("❯ Orchestrator");
+    expect(instance.lastFrame() ?? "").toContain("▎ [OR] Orchestrator");
   });
 
   it("confirms mid-session switch in Orchestrator preset sub-view, returning to sub-view on Esc/n and selecting on Enter/y", async () => {

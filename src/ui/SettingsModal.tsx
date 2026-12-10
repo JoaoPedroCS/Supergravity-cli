@@ -17,6 +17,7 @@ import {
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
 import { useTerminalColumns } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
@@ -146,6 +147,7 @@ export function SettingsModal({
   onRefreshQuota,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
+  const { accent, semantic } = useTheme();
   const safeColumns = useTerminalColumns(columns);
 
   const layout = resolveOuterLayout(maxHeightRows);
@@ -243,12 +245,14 @@ export function SettingsModal({
           ? "←/→ Tab · Enter Toggle · Esc Close"
           : "←/→ Tab · Esc Close";
 
+  const dividerWidth = Math.max(1, safeColumns - 2 - (layout.showBorder ? 2 : 0));
+
   return (
     <Box
       flexShrink={0}
       flexDirection="column"
       {...(layout.showBorder
-        ? { borderStyle: "round" as const, borderColor: "gray" }
+        ? { borderStyle: "round" as const, borderColor: semantic.borderSubtle }
         : {})}
       paddingX={1}
       paddingY={0}
@@ -266,11 +270,16 @@ export function SettingsModal({
             const isActive = tab === activeTab;
             return (
               <React.Fragment key={tab}>
-                {idx > 0 ? <Text dimColor> | </Text> : null}
+                {idx > 0 ? (
+                  <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+                    {"  "}
+                  </Text>
+                ) : null}
                 <Text
                   bold={isActive}
                   underline={isActive}
-                  dimColor={!isActive}
+                  color={isActive ? accent : semantic.textMuted}
+                  dimColor={!isActive && !semantic.textMuted}
                 >
                   {TAB_LABELS[tab]}
                 </Text>
@@ -279,16 +288,21 @@ export function SettingsModal({
           })}
         </Box>
         <Box flexShrink={1} overflow="hidden">
-          <Text dimColor wrap="truncate">
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
             {rightHeaderHint}
           </Text>
         </Box>
       </Box>
 
+      {layout.contentBudget !== 0 && layout.showSpacer ? (
+        <Text color={semantic.borderSubtle} dimColor={!semantic.borderSubtle} wrap="truncate">
+          {"─".repeat(dividerWidth)}
+        </Text>
+      ) : null}
+
       {layout.contentBudget === 0 ? null : (
         <Box
           flexDirection="column"
-          marginTop={layout.showSpacer ? 1 : 0}
           overflow="hidden"
         >
           {activeTab === "status" ? (

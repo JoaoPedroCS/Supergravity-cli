@@ -69,7 +69,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Startup, recovery, exit
 - **Startup:**
   - `--help` and `--version` return before loading the React/Ink app or starting agy. Normal startup dynamically loads the UI and session helpers; large overlays are loaded only when opened.
-  - Startup checks `agy acp --help`. A missing agy, an agy older than 1.5.0 or no login exits with code 1 and a hint to run `agy acp --login`.
+  - Startup checks `agy acp --help`. A missing agy, an agy older than 1.5.0 or no login exits with code 1 and a hint to run `agy acp --login`. On Windows, `agy` is resolved on `PATH` (`.exe`/`.com` preferred over `.cmd`/`.bat`, running batch shims via `ComSpec` with `windowsHide: true`).
   - The quota probe starts in parallel with agy startup.
 - **Crash recovery:**
   1. In-flight turns become `interrupted`, and their permission prompts clear.
@@ -79,7 +79,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Terminal:**
   - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse (clicks, wheel, and button-event drag `?1002h`) on unless `--no-mouse` is given.
   - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
-- **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s.
+- **Shutdown:** `session/cancel` for in-flight turns, then SIGTERM, then SIGKILL after about 2 s (using `taskkill /PID <pid> /T /F` on Windows for wrapped `.cmd`/`.bat` trees or stubborn processes).
 - **Ctrl+C:**
   - With a prompt selection, Ctrl+C (legacy `\x03`) copies it and never clears the draft or arms exit.
   - Otherwise the 1st press clears a non-empty input, images included. Clearing doesn't count toward exiting.
@@ -93,9 +93,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The path is printed to stderr.
   - Base64 image `data` is redacted.
 
-### State dir (`$XDG_STATE_HOME/supergravity/`)
+### State dir (`$XDG_STATE_HOME/supergravity/` on POSIX, `%LOCALAPPDATA%\supergravity` on Windows)
+- **Resolution:** on Linux/macOS, `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity`). On Windows, `$XDG_STATE_HOME` if set and absolute, else `%LOCALAPPDATA%\supergravity` (fallback `USERPROFILE\AppData\Local\supergravity`).
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
-- **Files:** each is 0600, written atomically.
+- **Files:** each is 0600, written atomically (retrying transient `EPERM`/`EBUSY` renames on Windows).
   - `config.json`: `quotaEnabled`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
   - `sessions.json`: local renames, colors, extra directories and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `open-sessions.json`: per-workspace list of open (non-closed) Agents-view sessions (up to 50 per workspace, read-merge-write across concurrent workspaces) so a fresh launch restores them immediately under `Idle` on `←` without calling `session/list` or `session/load` until opened.
@@ -112,8 +113,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Rendering:** Ink incremental rendering is enabled. `<ChatStream />` virtualizes the transcript and caches measured row heights by terminal width for long-chat scrolling.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript. When the header scrolls with the chat, the effort is shown as a label on the prompt's top border instead.
-  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + status, `Model: <name> · Effort: <level>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` model tile (hidden on narrow terminals).
-  - `Supergravity` uses the consistent default foreground color across models, while `Model` and `Effort` values use the active model theme accent.
+  - `headerSize` (`full` default, or `small`) sets the preferred header mode. The full header shows `Supergravity · <title>` + geometric status badge (`○ Idle`, `◐ Thinking`, `● Working`, `◆ Needs Approval`, `◈ Needs Input`, `✓ Done`, `✕ Error`), `<model> · <effort>`, and the workspace folder basename (`+N dirs` when extra directories are attached) with the `normal` `11×3` model tile in 5 rows (`6` with an error line). `small` or tight vertical space (fewer than 8 chat rows) uses the 4-row compact header with the `small` `5×2` model tile (hidden on narrow terminals).
+  - `Supergravity` uses the consistent default foreground color across models, while model and effort values use the active model theme accent and dim accent.
 - **Transcript:**
   - It scrolls with PgUp/PgDn and the mouse wheel (3 lines) and follows the tail while streaming.
   - Dragging across the chat viewport matches Ink's exact text wrapping and terminal cell widths (preserving indentation and wide Unicode glyphs), clips the inverse highlight strictly above the `↓ N more lines` indicator, ignores Shift-modified wheel events, anchors to content rows synchronously across wheel scrolling, excludes empty left-margin spaces on right-aligned user bubbles, and auto-copies the plain selection on mouse release (`Copied selection`), while clicks without drag and wheel scrolling work normally.
@@ -129,20 +130,20 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
     | Model | Color |
     |---|---|
-    | Neon | `#FF2E4D` |
-    | Hydrogen | `#EEF3FF` |
-    | Argon | `#A970FF` |
-    | Carbon | `#7A8491` |
-    | Orchestrator | `#F7BC1B` |
-    | Opus | `#D9622B` |
-    | Fable | `#E8735A` |
+    | Neon | `#FF2E54` |
+    | Hydrogen | `#E2F1FF` |
+    | Argon | `#A855F7` |
+    | Carbon | `#94A3B8` |
+    | Orchestrator | `#F5B82E` |
+    | Opus | `#E06D3B` |
+    | Fable | `#F4726A` |
     | Sonnet | `#F59E0B` |
-    | Haiku | `#FDBA74` |
+    | Haiku | `#FB923C` |
     | unknown | `#4285F4` |
-  - Model accent stays scoped to model identity and subtle chrome (`<ModelArt />`, `Header` `Model`/`Effort` values, assistant `◆` gutter, user bubble border, prompt border/`>` caret, Agents preview chrome, live `<ThinkingIndicator />`, `<EffortBar />`, active picker caret).
-  - Semantic palette (`semantic-colors.ts`, exposed as `theme.semantic`) colors in-session content by role with truecolor, ANSI16, and `NO_COLOR` (`undefined`) modes: inline code, links, file paths, shell commands, tool-call category glyphs, diffs, status badges, and neutral borders; markdown headings and fenced code bodies stay neutral default foreground.
+  - Model accent stays scoped to model identity and subtle chrome (`<ModelArt />`, `Header` model/effort values, assistant `◆` gutter, user bubble border in `dimAccent`, prompt border in `borderSubtle`/`dimAccent` and `>` caret, Agents preview chrome, live `<ThinkingIndicator />`, `<EffortBar />`, active picker/dropdown `▎` rail, active Settings tab).
+  - Semantic palette (`semantic-colors.ts`, exposed as `theme.semantic`) colors in-session content and structural chrome by role with truecolor, ANSI16, and `NO_COLOR` (`undefined`) modes: inline code, links, file paths, shell commands, tool-call category glyphs, diffs, status badges, subtle/strong borders (`borderSubtle`, `borderStrong`), muted/faint text (`textMuted`, `textFaint`), and code surfaces (`surfaceCode`); markdown headings and fenced code bodies (framed by a `▎` left-rail) stay neutral default foreground.
   - `/color` offers 12 curated truecolor accents (`coral`, `peach`, `amber`, `lime`, `mint`, `teal`, `sky`, `indigo`, `lavender`, `pink`, `rose`, `sand`) with ANSI16 fallbacks and legacy alias support (`cyan → teal`, `green → mint`, `yellow → amber`, `magenta → lavender`, `blue → sky`, `red → coral`, `white → sand`). An explicit `/color` wins on prompt borders, session pills, and checklist accents.
-  - It falls back under `NO_COLOR`, `TERM=dumb` and terminals without truecolor.
+  - It falls back under `NO_COLOR`, `TERM=dumb` and terminals without truecolor. Truecolor is enabled for `COLORTERM=truecolor|24bit`, `WT_SESSION` (Windows Terminal), and `TERM_PROGRAM=iTerm.app` (macOS `Terminal.app` falls back to ANSI16/256-color).
 - **Animation:** one shared, auto-stopping `AnimationClock` drives every animation. Animations are static under `NO_COLOR` and without a TTY.
 
 ### Footer
@@ -314,9 +315,9 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Images
 - **Attaching:**
-  - `Ctrl+V` reads clipboard content (`readClipboardContent`): attaches a PNG via `wl-paste` or `xclip` when present, falling back to UTF-8 text paste. An empty bracketed paste reads a clipboard image.
+  - `Ctrl+V` reads clipboard content (`readClipboardContent`): attaches a PNG when present, falling back to UTF-8 text paste. Backends: Linux (`wl-paste`/`wl-copy` or `xclip`), macOS (`pbpaste`/`pbcopy` for text; `pngpaste` with `osascript` JXA fallback for PNG), and Windows (`powershell.exe` with `pwsh` fallback and `windowsHide: true`). An empty bracketed paste reads a clipboard image.
   - A paste that is a single path to a `.png`, `.jpg`, `.jpeg` or `.webp` file is attached.
-    - The path can be absolute, or start with `~/`, `./`, `../` or `file://`. It can be quoted or escaped.
+    - The path can be absolute (including Windows drive and UNC paths), or start with `~/`, `~\`, `./`, `.\`, `../`, `..\` or `file://`. It can be quoted or escaped.
     - A bare `a.png` stays text, and multi-file drops are not split.
   - The MIME type comes from magic bytes. Nothing is read when agy lacks `promptCapabilities.image`; a banner says images aren't supported.
 - **Chips:**
@@ -333,11 +334,11 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Model art
 - The former genie sprite assets are removed. The generated `ModelArt` logo uses compact palette run-length encoding.
 - **Sizes (`<ModelArt />`):**
-  - `small`: 4×2 text tile on a colored background, shown in the compact header when width allows.
-  - `normal`: 8×3 periodic-table / model tile, shown in the full session header and the Agents view header.
-  - `big`: 64×9 pixel-art logo from `model-art.generated.ts`, shown on the welcome screen (empty session); falls back to the `normal` tile or plain symbol on narrower terminals.
-- **Colors and fallbacks:** uses each model's theme color with truecolor and `ansi256` frames (`COLORTERM`), falling back to plain text under `NO_COLOR` or `TERM=dumb`.
-- **Animation:** pulses while working (stronger at `high`/`xhigh` effort) and flickers when clicked (SGR mouse), driven by the shared `AnimationClock` (static under `NO_COLOR` or without a TTY).
+  - `small`: `5×2` compact pill with left-rail `▎` (`|` in `NO_COLOR`), atomic number and symbol, shown in the compact header when width allows.
+  - `normal`: `11×3` Modern Lab Badge with left-rail `▎`, atomic number + rounded atomic mass (or short tag), centered peak-contrast symbol (`symbolHex`), and element name, shown in the full session header and the Agents view header.
+  - `big`: 64×9 pixel-art logo from `model-art.generated.ts` (including dedicated `argon` sprite), shown on the welcome screen (empty session) above a contextual model/effort/workspace subtitle and compact 2-column shortcut grid; falls back to the `normal` tile or plain symbol on narrower terminals.
+- **Colors and fallbacks:** uses each model's calibrated theme color with truecolor and `ansi256` frames (`COLORTERM`), preserving Hydrogen's ice-blue hue at `low` effort, and falling back to plain text (`|` rail, no background) under `NO_COLOR` or `TERM=dumb`.
+- **Animation:** pulses the left-rail and central symbol while working (keeping tile background and metadata stable; stronger at `high`/`xhigh` effort) and flickers when clicked (SGR mouse), driven by the shared `AnimationClock` (static under `NO_COLOR` or without a TTY).
 
 ## Rulings
 | Ruling | Why | Cost if wrong |
@@ -357,5 +358,4 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   3. On exit, return to full screen and `session/load` the session.
 - "Show all projects" and a custom-directory picker for sessions.
 - An inventory of native agy commands (pass-through, can be done locally, or not available).
-- Clipboard support on macOS and Windows.
 - Excluded commands and features: [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).

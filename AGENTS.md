@@ -91,4 +91,5 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - Work on `master`. Never create branches or worktrees.
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
+- After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
 - Plans: save plan files directly in `docs/` (no subfolders inside `docs/`). Once a plan is finished, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan file.

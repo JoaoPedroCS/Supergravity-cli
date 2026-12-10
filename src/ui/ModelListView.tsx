@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import { resolveModelSpec } from "../domain/models.js";
 import type {
   AvailableModel,
   AvailableThoughtLevel,
@@ -8,7 +9,7 @@ import type {
 import { EffortBar } from "./EffortBar.js";
 import { getModelUseCase } from "./effort-catalog.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTheme } from "./theme.js";
+import { useTheme, type ColorMode } from "./theme.js";
 import type { OrchestratorPresetEntry } from "./OrchestratorPresetView.js";
 
 export type ModelPickerItem =
@@ -55,6 +56,31 @@ function ScrollIndicators({
   return text ? <Text dimColor wrap="truncate">{text}</Text> : null;
 }
 
+function ElementBadge({
+  modelId,
+  symbolOverride,
+  colorMode,
+}: {
+  modelId: string;
+  symbolOverride?: string;
+  colorMode: ColorMode;
+}): React.JSX.Element {
+  const spec = resolveModelSpec(modelId);
+  const sym = (symbolOverride ?? spec.tileSymbol).slice(0, 2).padStart(2, " ");
+  const fg =
+    colorMode === "none"
+      ? undefined
+      : colorMode === "truecolor"
+        ? (spec.symbolHex ?? spec.accentHex)
+        : spec.ansi16;
+  const bg = colorMode === "truecolor" ? spec.bgHex : undefined;
+  return (
+    <Text color={fg} backgroundColor={bg} bold={colorMode !== "none"}>
+      {`[${sym}]`}
+    </Text>
+  );
+}
+
 export function ModelListView({
   items,
   session,
@@ -82,7 +108,7 @@ export function ModelListView({
   effortBarMaxWidth: number;
   compactEffortBar: boolean;
 }): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const focused = items[selectedIndex];
   const focusedModel = focused?.kind === "model" ? focused.model : undefined;
   return (
@@ -103,23 +129,32 @@ export function ModelListView({
               .slice(windowStart, windowStart + layout.maxVisibleItems)
               .map((item, index) => {
                 const selected = windowStart + index === selectedIndex;
+                const rail = selected ? "▎" : " ";
                 if (item.kind === "orchestrator") {
                   return (
                     <Box key="__orchestrator__" flexDirection="row" gap={1}>
                       <Box flexShrink={0}>
+                        <Text color={selected ? accent : undefined}>{`${rail} `}</Text>
+                        <ElementBadge
+                          modelId="gemini-pro-orchestrator"
+                          symbolOverride="OR"
+                          colorMode={colorMode}
+                        />
                         <Text bold={selected} color={selected ? accent : undefined}>
-                          {`${selected ? "❯" : " "} Orchestrator`}
+                          {" Orchestrator"}
                         </Text>
                       </Box>
                       {currentOrchestratorBadge ? (
                         <Box flexShrink={0}>
-                          <Text color="green">{currentOrchestratorBadge}</Text>
+                          <Text color={semantic.statusSuccess}>{currentOrchestratorBadge}</Text>
                         </Box>
                       ) : null}
                       <Box flexShrink={1} overflow="hidden">
-                        <Text dimColor wrap="truncate">— Planner + Executor presets</Text>
+                        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
+                          — Planner + Executor presets
+                        </Text>
                       </Box>
-                      <Text color={selected ? accent : undefined} dimColor={!selected}>→</Text>
+                      <Text color={selected ? accent : semantic.textFaint} dimColor={!selected}>▸</Text>
                     </Box>
                   );
                 }
@@ -130,18 +165,22 @@ export function ModelListView({
                 return (
                   <Box key={item.model.modelId} flexDirection="row" gap={1}>
                     <Box flexShrink={0}>
+                      <Text color={selected ? accent : undefined}>{`${rail} `}</Text>
+                      <ElementBadge modelId={item.model.modelId} colorMode={colorMode} />
                       <Text bold={selected} color={selected ? accent : undefined}>
-                        {`${selected ? "❯" : " "} ${modelName}`}
+                        {` ${modelName}`}
                       </Text>
                     </Box>
                     {item.model.modelId === session.modelId ? (
                       <Box flexShrink={0}>
-                        <Text color="green">(current)</Text>
+                        <Text color={semantic.statusSuccess}>● active</Text>
                       </Box>
                     ) : null}
                     {useCase ? (
                       <Box flexShrink={1} overflow="hidden">
-                        <Text dimColor wrap="truncate">— {useCase}</Text>
+                        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
+                          — {useCase}
+                        </Text>
                       </Box>
                     ) : null}
                   </Box>

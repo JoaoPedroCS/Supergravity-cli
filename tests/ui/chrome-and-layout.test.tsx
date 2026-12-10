@@ -27,7 +27,7 @@ import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode } from "../../src/ui/theme.js";
+import { resolveColorMode, scaleEffortHex } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -166,7 +166,7 @@ describe("tight terminals (real <App /> over JSON-RPC)", () => {
     ["/mode", "Select Mode"],
     ["/permissions-mode", "Select Mode"],
     ["/context", "Context Usage"],
-    ["/config", "Status | Config | Usage | Stats"],
+    ["/config", "Status  Config  Usage  Stats"],
     ["/usage", "Account quota"],
   ])("%s keeps the prompt and status line on screen", async (command, title) => {
     const tty = await mount();
@@ -511,7 +511,7 @@ describe("Footer rotating hint (#43)", () => {
     });
     const frame = instance.lastFrame() ?? "";
     expect(frame.split("\n").length).toBeLessThanOrEqual(24);
-    expect(frame).toContain("1/3 steps · Working...");
+    expect(frame).toContain("1/3 steps · Working");
     expect(frame).toContain("⠋ beta");
     expect(frame).not.toContain("Run update_steps");
   });
@@ -605,12 +605,20 @@ describe("TaskChecklist", () => {
 
   it("collapses earlier steps: 8 steps at maxRows 4", async () => {
     const out = await checklistFrame(<TaskChecklist maxRows={4} steps={eight} />);
-    expect(out.split("\n")).toEqual(["│ 6/8 steps", "│ ⋮ 6 earlier", "│ ⠋ s7", "│ ○ s8"]);
+    expect(out.split("\n")).toEqual([
+      "▎ Tasks  ━━━━━━╺━  6/8 steps",
+      "▎ ⋮ 6 earlier",
+      "▎ ⠋ s7",
+      "▎ ○ s8",
+    ]);
   });
 
   it("keeps the in-progress step visible even when it does not fit", async () => {
     const out = await checklistFrame(<TaskChecklist maxRows={2} steps={eight} />);
-    expect(out.split("\n")).toEqual(["│ 6/8 steps · +7 hidden", "│ ⠋ s7"]);
+    expect(out.split("\n")).toEqual([
+      "▎ Tasks  ━━━━━━╺━  6/8 steps · +7 hidden",
+      "▎ ⠋ s7",
+    ]);
   });
 
   it("indicates omitted steps at maxRows 2 and maxRows 3", async () => {
@@ -619,10 +627,17 @@ describe("TaskChecklist", () => {
       status: i < 2 ? "done" : i === 2 ? "in_progress" : "pending",
     }));
     const out2 = await checklistFrame(<TaskChecklist maxRows={2} steps={five} />);
-    expect(out2.split("\n")).toEqual(["│ 2/5 steps · +4 hidden", "│ ⠋ step-3"]);
+    expect(out2.split("\n")).toEqual([
+      "▎ Tasks  ━━━╺━━━━  2/5 steps · +4 hidden",
+      "▎ ⠋ step-3",
+    ]);
 
     const out3 = await checklistFrame(<TaskChecklist maxRows={3} steps={five} />);
-    expect(out3.split("\n")).toEqual(["│ 2/5 steps", "│ ⋮ 2 earlier · 2 more", "│ ⠋ step-3"]);
+    expect(out3.split("\n")).toEqual([
+      "▎ Tasks  ━━━╺━━━━  2/5 steps",
+      "▎ ⋮ 2 earlier · 2 more",
+      "▎ ⠋ step-3",
+    ]);
   });
 });
 
@@ -640,12 +655,12 @@ describe("TaskChecklist row cap", () => {
     }));
     const lines = (await checklistFrame(<TaskChecklist maxRows={6} steps={steps} />)).split("\n");
     expect(lines).toEqual([
-      "│ 1/20 steps",
-      "│ ⋮ 1 earlier",
-      "│ ⠋ p1",
-      "│ ○ p2",
-      "│ ○ p3",
-      "│ ⋮ 16 more",
+      "▎ Tasks  ━━━━━━━━  1/20 steps",
+      "▎ ⋮ 1 earlier",
+      "▎ ⠋ p1",
+      "▎ ○ p2",
+      "▎ ○ p3",
+      "▎ ⋮ 16 more",
     ]);
   });
 
@@ -657,7 +672,7 @@ describe("TaskChecklist row cap", () => {
     }
     expect(await checklistFrame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
     expect((await checklistFrame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(
-      ["│ 6/8 steps"],
+      ["▎ Tasks  ━━━━━━╺━  6/8 steps"],
     );
   });
 });
@@ -1742,15 +1757,16 @@ describe("model-art.generated", () => {
   it("MODEL_BIG_ART has 9-row static and 4-phase pulse frames for every key in truecolor and ansi256", () => {
     expect(MODEL_BIG_COLS).toBe(64);
     expect(MODEL_BIG_ROWS).toBe(9);
-    expect(MODEL_NORMAL_COLS).toBe(8);
+    expect(MODEL_NORMAL_COLS).toBe(11);
     expect(MODEL_NORMAL_ROWS).toBe(3);
-    expect(MODEL_SMALL_COLS).toBe(4);
+    expect(MODEL_SMALL_COLS).toBe(5);
     expect(MODEL_SMALL_ROWS).toBe(2);
 
     const keys: ModelArtKey[] = [
       "neon",
       "carbon",
       "hydrogen",
+      "argon",
       "orch-neon",
       "orch-carbon",
       "orch-argon",
@@ -1783,7 +1799,7 @@ describe("ModelArt", () => {
     while (cleanups.length > 0) await cleanups.pop()!();
   });
 
-  it("size=\"small\" renders a 2-row, 4-col element tile", () => {
+  it("size=\"small\" renders a 2-row, 5-col element tile", () => {
     const cases: Array<{ modelId: string; top: string; bottom: string }> = [
       { modelId: "gemini-4-neon", top: "10", bottom: "Ne" },
       { modelId: "gemini-pro-orchestrator-neon", top: "OR", bottom: "Ne" },
@@ -1799,21 +1815,29 @@ describe("ModelArt", () => {
       const lines = stripAnsi(lastFrame() ?? "").split("\n");
       expect(lines).toHaveLength(2);
       for (const line of lines) {
-        expect(line.length).toBeLessThanOrEqual(4);
+        expect(line.length).toBeLessThanOrEqual(5);
       }
       expect(lines[0]).toContain(top);
       expect(lines[1]).toContain(bottom);
     }
   });
 
-  it("size=\"normal\" renders a 3-row, 8-col periodic tile", () => {
-    const cases: Array<{ modelId: string; top: string; symbol: string; name: string }> = [
-      { modelId: "gemini-4-neon", top: "10", symbol: "Ne", name: "Neon" },
-      { modelId: "gemini-4-hydrogen", top: "1", symbol: "H", name: "Hydrogen" },
-      { modelId: "claude-opus-5-5", top: "5.5", symbol: "Op", name: "Opus" },
+  it("size=\"normal\" renders a 3-row, 11-col periodic tile with rounded atomic mass", () => {
+    const cases: Array<{
+      modelId: string;
+      top: string;
+      mass: string;
+      symbol: string;
+      name: string;
+    }> = [
+      { modelId: "gemini-4-neon", top: "10", mass: "20.18", symbol: "Ne", name: "Neon" },
+      { modelId: "gemini-4-hydrogen", top: "1", mass: "1.01", symbol: "H", name: "Hydrogen" },
+      { modelId: "gemini-4-carbon", top: "6", mass: "12.01", symbol: "C", name: "Carbon" },
+      { modelId: "gemini-4-argon", top: "18", mass: "39.95", symbol: "Ar", name: "Argon" },
+      { modelId: "claude-opus-5-5", top: "5.5", mass: "CLD", symbol: "Op", name: "Opus" },
     ];
 
-    for (const { modelId, top, symbol, name } of cases) {
+    for (const { modelId, top, mass, symbol, name } of cases) {
       const { lastFrame } = render(
         <ThemeProvider modelId={modelId} colorMode="truecolor">
           <ModelArt modelId={modelId} state="idle" size="normal" />
@@ -1822,12 +1846,31 @@ describe("ModelArt", () => {
       const lines = stripAnsi(lastFrame() ?? "").split("\n");
       expect(lines).toHaveLength(3);
       for (const line of lines) {
-        expect(line.length).toBeLessThanOrEqual(8);
+        expect(line.length).toBeLessThanOrEqual(11);
       }
       expect(lines[0]).toContain(top);
+      expect(lines[0]).toContain(mass);
       expect(lines[1]).toContain(symbol);
       expect(lines[2]).toContain(name);
     }
+  });
+
+  it("preserves ice-blue hue for Hydrogen at low effort and renders | rail in NO_COLOR mode", () => {
+    const lowHydrogen = scaleEffortHex("#E2F1FF", "low");
+    const r = parseInt(lowHydrogen.slice(1, 3), 16);
+    const g = parseInt(lowHydrogen.slice(3, 5), 16);
+    const b = parseInt(lowHydrogen.slice(5, 7), 16);
+    expect(b).toBeGreaterThan(r);
+    expect(b).toBeGreaterThan(g);
+
+    const { lastFrame } = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ModelArt modelId="gemini-4-neon" state="idle" size="small" />
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).not.toContain("\x1b[");
+    expect(frame.split("\n")).toEqual(["|10", "|Ne"]);
   });
 
   it("size=\"big\" renders 9-row Big logo at >=64 cols, Normal at <64 cols, and plain symbol at <40 cols", () => {
@@ -1982,7 +2025,7 @@ describe("<Header /> ModelArt integration", () => {
     expect(plain).toContain("Neon");
     expect(plain).toContain("Supergravity");
     expect(plain).toContain("Refactor header");
-    expect(plain).toContain("Model: Gemini 4 Neon");
+    expect(plain).toContain("Gemini 4 Neon");
     expect(plain).toContain("Anti-friction");
     expect(plain).not.toContain("/home/");
     expect(plain).not.toContain("Mode:");
@@ -2008,7 +2051,7 @@ describe("<Header /> ModelArt integration", () => {
         </ThemeProvider>,
       );
       const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-      expect(plain).toContain("Model: Gemini 4 Neon · Effort: high");
+      expect(plain).toContain("Gemini 4 Neon · high");
     }
   });
 
@@ -2031,7 +2074,7 @@ describe("<Header /> ModelArt integration", () => {
     expect(plain).toContain("Ne");
     expect(plain).toContain("Supergravity");
     expect(plain).toContain("Refactor header");
-    expect(plain).toContain("Model: Gemini 4 Neon");
+    expect(plain).toContain("Gemini 4 Neon");
     expect(plain).toContain("Anti-friction");
     expect(plain).not.toContain("/home/");
     expect(plain).not.toContain("Mode:");
@@ -2138,10 +2181,11 @@ describe("<Header /> ModelArt integration", () => {
       const argonModelPrefix = extractPrefix(argonFrame, "Gemini 4 Argon");
       const argonEffortPrefix = extractPrefix(argonFrame, "high");
       expect(neonModelPrefix).toContain("38;2;");
-      expect(neonEffortPrefix).toBe(neonModelPrefix);
+      expect(neonEffortPrefix).toContain("38;2;");
       expect(argonModelPrefix).toContain("38;2;");
-      expect(argonEffortPrefix).toBe(argonModelPrefix);
+      expect(argonEffortPrefix).toContain("38;2;");
       expect(neonModelPrefix).not.toBe(argonModelPrefix);
+      expect(neonEffortPrefix).not.toBe(argonEffortPrefix);
     }
 
     const orchSession = {
@@ -2168,7 +2212,7 @@ describe("<Header /> ModelArt integration", () => {
     expect(noneFrame).not.toContain("38;2;");
     expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain("Supergravity");
     expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain(
-      "Model: Gemini 4 Neon · Effort: high",
+      "Gemini 4 Neon · high",
     );
     } finally {
       chalk.level = prevLevel;

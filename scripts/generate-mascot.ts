@@ -364,8 +364,8 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
   const startX = 5;
   const startY = 2;
   const stepX = 14;
-  const tubeOuter = hexToRgb("#FF2E4D");
-  const tubeInner = hexToRgb("#FFB8C4");
+  const tubeOuter = hexToRgb("#FF2E54");
+  const tubeInner = hexToRgb("#FF758F");
   const tubeDark = hexToRgb("#4A0712");
   const glow = hexToRgb("#C81432");
 
@@ -411,10 +411,10 @@ function drawNeonWordmark(canvas: PixelCanvas): void {
 }
 
 function drawCarbonLogo(canvas: PixelCanvas): void {
-  const light = hexToRgb("#DCE4EE");
-  const mid = hexToRgb("#7A8491");
-  const dark = hexToRgb("#3A414C");
-  const shadow = hexToRgb("#222730");
+  const light = hexToRgb("#E2E8F0");
+  const mid = hexToRgb("#94A3B8");
+  const dark = hexToRgb("#475569");
+  const shadow = hexToRgb("#17191E");
 
   const hexPts: Array<[number, number]> = [
     [8, 2],
@@ -450,9 +450,9 @@ function drawCarbonLogo(canvas: PixelCanvas): void {
 
 function drawHydrogenLogo(canvas: PixelCanvas): void {
   const pureWhite = hexToRgb("#FFFFFF");
-  const ice = hexToRgb("#EEF3FF");
+  const ice = hexToRgb("#E2F1FF");
   const corona = hexToRgb("#7FA6FF");
-  const deepBlue = hexToRgb("#283C68");
+  const deepBlue = hexToRgb("#162336");
 
   const cx = 8;
   const cy = 8;
@@ -484,12 +484,43 @@ function drawHydrogenLogo(canvas: PixelCanvas): void {
   canvas.addOuterGlow(corona, 2, 0.32);
 }
 
+function drawArgonLogo(canvas: PixelCanvas): void {
+  const violet = hexToRgb("#A855F7");
+  const lavender = hexToRgb("#DDD6FE");
+  const deep = hexToRgb("#4C1D95");
+  const uvBg = hexToRgb("#1F1336");
+
+  const cx = 9;
+  const cy = 8;
+  for (let deg = 0; deg < 360; deg += 5) {
+    const rad = (deg * Math.PI) / 180;
+    const rx = cx + 5.8 * Math.cos(rad);
+    const ry = cy + 5.8 * Math.sin(rad);
+    canvas.set(rx, ry, deg % 20 === 0 ? lavender : violet);
+    const ix = cx + 3.2 * Math.cos(rad);
+    const iy = cy + 3.2 * Math.sin(rad);
+    canvas.set(ix, iy, mixRgb(violet, deep, 0.4));
+  }
+  canvas.fillRect(cx - 1, cy - 1, 3, 3, uvBg);
+  canvas.set(cx, cy, lavender);
+  canvas.set(cx - 5, cy - 4, lavender);
+  canvas.set(cx + 5, cy + 4, lavender);
+
+  drawWord(canvas, "ARGON", FONT_5X9, 21, 4, 1, (_gx, gy, h) => {
+    if (gy <= 1) return lavender;
+    if (gy >= h - 2) return mixRgb(violet, deep, 0.5);
+    return violet;
+  });
+
+  canvas.addOuterGlow(deep, 2, 0.45);
+}
+
 function drawOrchestratorLogo(
   canvas: PixelCanvas,
   execSymbol: string,
   execHex: string,
 ): void {
-  const gold = hexToRgb("#F7BC1B");
+  const gold = hexToRgb("#F5B82E");
   const goldBright = hexToRgb("#FFE680");
   const goldDim = hexToRgb("#6E5008");
   const goldFill = hexToRgb("#1E1706");
@@ -539,8 +570,8 @@ function drawOrchestratorLogo(
 }
 
 function drawOpusLogo(canvas: PixelCanvas): void {
-  const terra = hexToRgb("#D9622B");
-  const peach = hexToRgb("#FFB088");
+  const terra = hexToRgb("#E06D3B");
+  const peach = hexToRgb("#FDBA8C");
   const ember = hexToRgb("#6B2409");
 
   const cx = 9;
@@ -629,9 +660,10 @@ const MODEL_BIG_DRAWERS: Record<ModelArtKey, (canvas: PixelCanvas) => void> = {
   neon: drawNeonWordmark,
   carbon: drawCarbonLogo,
   hydrogen: drawHydrogenLogo,
-  "orch-neon": (c) => drawOrchestratorLogo(c, "Ne", "#FF2E4D"),
-  "orch-carbon": (c) => drawOrchestratorLogo(c, "C", "#7A8491"),
-  "orch-argon": (c) => drawOrchestratorLogo(c, "Ar", "#A970FF"),
+  argon: drawArgonLogo,
+  "orch-neon": (c) => drawOrchestratorLogo(c, "Ne", "#FF2E54"),
+  "orch-carbon": (c) => drawOrchestratorLogo(c, "C", "#94A3B8"),
+  "orch-argon": (c) => drawOrchestratorLogo(c, "Ar", "#A855F7"),
   opus: drawOpusLogo,
   sonnet: drawSonnetLogo,
   default: drawDefaultLogo,
@@ -697,9 +729,9 @@ export type { ModelArtKey };
 
 export const MODEL_BIG_COLS = ${MODEL_BIG_WIDTH};
 export const MODEL_BIG_ROWS = ${MODEL_BIG_HEIGHT / 2};
-export const MODEL_NORMAL_COLS = 8;
+export const MODEL_NORMAL_COLS = 11;
 export const MODEL_NORMAL_ROWS = 3;
-export const MODEL_SMALL_COLS = 4;
+export const MODEL_SMALL_COLS = 5;
 export const MODEL_SMALL_ROWS = 2;
 
 export type ModelArtColorMode = "truecolor" | "ansi256" | "none";
@@ -899,6 +931,7 @@ export const MODEL_BIG_ART: Record<ModelArtKey, ModelBigSprites> = {
   neon: makeLazySprites("neon"),
   carbon: makeLazySprites("carbon"),
   hydrogen: makeLazySprites("hydrogen"),
+  argon: makeLazySprites("argon"),
   "orch-neon": makeLazySprites("orch-neon"),
   "orch-carbon": makeLazySprites("orch-carbon"),
   "orch-argon": makeLazySprites("orch-argon"),

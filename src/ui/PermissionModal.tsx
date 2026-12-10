@@ -19,8 +19,19 @@ export interface PermissionModalProps {
   rows?: number;
 }
 
-// Round border (2 columns) + paddingX={1} (2 columns).
-const MODAL_HORIZONTAL_CHROME = 4;
+// Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
+const MODAL_HORIZONTAL_CHROME = 6;
+
+const DETAIL_RAIL_BORDER = {
+  topLeft: "",
+  top: "",
+  topRight: "",
+  right: "",
+  bottomRight: "",
+  bottom: "",
+  bottomLeft: "",
+  left: "▎",
+} as const;
 
 /**
  * Render a dynamic permission prompt modal using the options provided by `agy`.
@@ -119,23 +130,33 @@ export function PermissionModal({
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
         <Box flexShrink={0}>
           <Text bold color={semantic.statusWarning}>
-            {permission.title ?? "Permission Required"}
+            {`◆ ${permission.title ?? "Approval Required"}`}
           </Text>
         </Box>
-        <Text dimColor wrap="truncate-end">
-          ↑/↓ Navigate · Enter Select · Esc Cancel{overflows ? " · PgUp/PgDn Scroll" : ""}
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+          [↑/↓] Select · [Enter] Confirm · [Esc] Deny{overflows ? " · [PgUp/PgDn] Scroll" : ""}
         </Text>
       </Box>
 
       {permission.name ? (
         <Box marginTop={1}>
-          <Text dimColor>Tool: </Text>
+          <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
           <Text bold>{permission.name}</Text>
         </Box>
       ) : null}
 
       {detailLines.length > 0 ? (
-        <Box flexDirection="column" marginTop={1}>
+        <Box
+          flexDirection="column"
+          marginTop={1}
+          borderStyle={DETAIL_RAIL_BORDER}
+          borderLeft={true}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+          borderLeftColor={semantic.statusWarning}
+          paddingLeft={1}
+        >
           {overflows ? (
             <Text color={semantic.statusWarning}>
               {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
@@ -166,7 +187,9 @@ export function PermissionModal({
 
       {options.length === 0 ? (
         <Box marginTop={1}>
-          <Text dimColor>No permission options provided.</Text>
+          <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+            No permission options provided.
+          </Text>
         </Box>
       ) : (
         <Box flexDirection="column" marginTop={1}>
@@ -175,7 +198,7 @@ export function PermissionModal({
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? semantic.statusWarning : undefined} bold={isSelected}>
-                  {isSelected ? "❯" : " "} {opt.name}
+                  {isSelected ? "▎" : " "} {opt.name}
                 </Text>
               </Box>
             );

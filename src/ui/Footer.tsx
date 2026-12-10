@@ -226,6 +226,9 @@ export const Footer = React.memo(function Footer({
     ctxText,
   });
 
+  const sepColor = theme.semantic.textFaint;
+  const mutedColor = theme.semantic.textMuted;
+
   return (
     <Box
       flexDirection="row"
@@ -240,16 +243,25 @@ export const Footer = React.memo(function Footer({
             {plan.modeText}
           </Text>
         ) : null}
-        {plan.showCycle ? <Text dimColor>{CYCLE_TEXT}</Text> : null}
+        {plan.showCycle ? (
+          <Text color={sepColor} dimColor={!sepColor}>{CYCLE_TEXT}</Text>
+        ) : null}
         {plan.showHint ? (
-          <Text dimColor>{`${plan.showMode ? SEP : ""}${plan.hintText}`}</Text>
+          <>
+            {plan.showMode ? (
+              <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+            ) : null}
+            <Text color={notice !== null ? undefined : mutedColor} dimColor={notice === null && !mutedColor}>
+              {plan.hintText}
+            </Text>
+          </>
         ) : null}
       </Text>
       <Text wrap="truncate">
         {plan.showRemote ? (
           <>
             <Text color={theme.semantic.statusSuccess}>{REMOTE_TEXT}</Text>
-            <Text dimColor>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
           </>
         ) : null}
         {plan.showUsage && quota ? (
@@ -257,7 +269,7 @@ export const Footer = React.memo(function Footer({
             <Text color={usageColor(quota.percent, theme.colorMode)} dimColor={quota.dim}>
               {quota.text}
             </Text>
-            <Text dimColor>{SEP}</Text>
+            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
           </>
         ) : null}
         <Text color={contextLevelColor(ctxLevel, theme.colorMode)} dimColor={false}>

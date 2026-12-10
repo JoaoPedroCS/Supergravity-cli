@@ -33,12 +33,19 @@ export interface ModelArtProps {
 
 export interface ModelTileSpec {
   small: { top: string; bottom: string };
-  normal: { top: string; symbol: string; name: string };
+  normal: { top: string; mass: string; symbol: string; name: string };
   symbolOnly: string;
   accentHex: string;
+  symbolHex?: string;
   secondaryHex?: string;
   bgHex: string;
 }
+
+/** Width (in columns) of the `normal` periodic tile (`11×3`). */
+export const MODEL_TILE_NORMAL_COLS = MODEL_NORMAL_COLS;
+
+/** Width (in columns) of the `small` compact tile (`5×2`). */
+export const MODEL_TILE_SMALL_COLS = MODEL_SMALL_COLS;
 
 /** Duration (in animation clock ticks) of the click-triggered flicker burst. */
 export const MODEL_ART_CLICK_BURST_TICKS = 16;
@@ -52,9 +59,15 @@ export const MODEL_ART_NORMAL_MIN_COLS = 40;
 function tileSpecFromModelSpec(spec: ReturnType<typeof resolveModelSpec>): ModelTileSpec {
   return {
     small: { top: spec.tileNumber, bottom: spec.tileSymbol },
-    normal: { top: spec.tileNormalTop, symbol: spec.tileSymbol, name: spec.tileLabel },
+    normal: {
+      top: spec.tileNormalTop,
+      mass: spec.tileAtomicMass ?? "",
+      symbol: spec.tileSymbol,
+      name: spec.tileLabel,
+    },
     symbolOnly: spec.tileSymbol,
     accentHex: spec.accentHex,
+    ...(spec.symbolHex ? { symbolHex: spec.symbolHex } : {}),
     ...(spec.secondaryHex ? { secondaryHex: spec.secondaryHex } : {}),
     bgHex: spec.bgHex,
   };
@@ -67,10 +80,22 @@ export function resolveModelTileSpec(modelId: string): ModelTileSpec {
   return tileSpecFromModelSpec(resolveModelSpec(modelId));
 }
 
-function fitTileRow(text: string, width: number, leadingPad = 1): string {
-  const truncated = text.slice(0, width);
-  const pad = truncated.length + leadingPad <= width ? " ".repeat(leadingPad) : "";
-  return `${pad}${truncated}`.padEnd(width, " ");
+function fitLeftRightRow(left: string, right: string, width: number): string {
+  const safeLeft = left.slice(0, width);
+  if (!right) {
+    return safeLeft.padEnd(width, " ");
+  }
+  const remaining = width - safeLeft.length;
+  if (remaining <= 1) {
+    return safeLeft.padEnd(width, " ");
+  }
+  const safeRight = right.slice(0, remaining - 1);
+  const gap = Math.max(1, width - safeLeft.length - safeRight.length);
+  return `${safeLeft}${" ".repeat(gap)}${safeRight}`.slice(0, width);
+}
+
+function fitCompactRow(text: string, width: number): string {
+  return text.slice(0, width).padEnd(width, " ");
 }
 
 function centerTileRow(text: string, width: number): string {
@@ -156,19 +181,32 @@ export function ModelArt({
   const truecolorSupported = useMemo(() => supportsTruecolor(), []);
   const effectiveSize = resolveEffectiveSize(size, columns);
 
-  const fgColor = colorDisabled
+  const staticAccent = colorDisabled
+    ? undefined
+    : theme.supportsTint
+      ? spec.accentHex
+      : theme.accent;
+  const pulsedAccent = colorDisabled
     ? undefined
     : shouldAnimate && theme.shimmerPalette.length > 0
       ? theme.shimmerPalette[tick % theme.shimmerPalette.length]
-      : theme.supportsTint
-        ? spec.accentHex
-        : theme.accent;
+      : staticAccent;
+  const staticSymbolFg = colorDisabled
+    ? undefined
+    : theme.supportsTint
+      ? (spec.symbolHex ?? spec.secondaryHex ?? spec.accentHex)
+      : theme.accent;
+  const symbolFg =
+    !colorDisabled && shouldAnimate && theme.shimmerPalette.length > 0
+      ? theme.shimmerPalette[tick % theme.shimmerPalette.length]
+      : staticSymbolFg;
   const bgColor = !colorDisabled && theme.supportsTint ? spec.bgHex : undefined;
+  const railChar = colorDisabled ? "|" : "▎";
 
   if (effectiveSize === "symbol") {
     return (
       <Box ref={boxRef} flexShrink={0}>
-        <Text color={fgColor} bold={!colorDisabled}>
+        <Text color={symbolFg} bold={!colorDisabled}>
           {spec.symbolOnly}
         </Text>
       </Box>
@@ -176,42 +214,61 @@ export function ModelArt({
   }
 
   if (effectiveSize === "small") {
-    const topRow = fitTileRow(spec.small.top, MODEL_SMALL_COLS);
-    const bottomRow = fitTileRow(spec.small.bottom, MODEL_SMALL_COLS);
-    const symbolFg =
-      !colorDisabled && theme.supportsTint && spec.secondaryHex
-        ? spec.secondaryHex
-        : fgColor;
+    const innerWidth = Math.max(1, MODEL_TILE_SMALL_COLS - 1);
+    const topRow = fitCompactRow(spec.small.top, innerWidth);
+    const bottomRow = fitCompactRow(spec.small.bottom, innerWidth);
     return (
       <Box ref={boxRef} flexDirection="column" flexShrink={0}>
-        <Text color={fgColor} backgroundColor={bgColor} dimColor={!colorDisabled} wrap="truncate">
-          {topRow}
+        <Text wrap="truncate">
+          <Text color={pulsedAccent} backgroundColor={bgColor}>
+            {railChar}
+          </Text>
+          <Text color={staticAccent} backgroundColor={bgColor} dimColor={!colorDisabled}>
+            {topRow}
+          </Text>
         </Text>
-        <Text color={symbolFg} backgroundColor={bgColor} bold={!colorDisabled} wrap="truncate">
-          {bottomRow}
+        <Text wrap="truncate">
+          <Text color={pulsedAccent} backgroundColor={bgColor}>
+            {railChar}
+          </Text>
+          <Text color={symbolFg} backgroundColor={bgColor} bold={!colorDisabled}>
+            {bottomRow}
+          </Text>
         </Text>
       </Box>
     );
   }
 
   if (effectiveSize === "normal") {
-    const topRow = fitTileRow(spec.normal.top, MODEL_NORMAL_COLS);
-    const symbolRow = centerTileRow(spec.normal.symbol, MODEL_NORMAL_COLS);
-    const nameRow = fitTileRow(spec.normal.name, MODEL_NORMAL_COLS);
-    const symbolFg =
-      !colorDisabled && theme.supportsTint && spec.secondaryHex
-        ? spec.secondaryHex
-        : fgColor;
+    const innerWidth = Math.max(1, MODEL_TILE_NORMAL_COLS - 1);
+    const topRow = fitLeftRightRow(spec.normal.top, spec.normal.mass, innerWidth);
+    const symbolRow = centerTileRow(spec.normal.symbol, innerWidth);
+    const nameRow = centerTileRow(spec.normal.name, innerWidth);
     return (
       <Box ref={boxRef} flexDirection="column" flexShrink={0}>
-        <Text color={fgColor} backgroundColor={bgColor} dimColor={!colorDisabled} wrap="truncate">
-          {topRow}
+        <Text wrap="truncate">
+          <Text color={pulsedAccent} backgroundColor={bgColor}>
+            {railChar}
+          </Text>
+          <Text color={staticAccent} backgroundColor={bgColor} dimColor={!colorDisabled}>
+            {topRow}
+          </Text>
         </Text>
-        <Text color={symbolFg} backgroundColor={bgColor} bold={!colorDisabled} wrap="truncate">
-          {symbolRow}
+        <Text wrap="truncate">
+          <Text color={pulsedAccent} backgroundColor={bgColor}>
+            {railChar}
+          </Text>
+          <Text color={symbolFg} backgroundColor={bgColor} bold={!colorDisabled}>
+            {symbolRow}
+          </Text>
         </Text>
-        <Text color={fgColor} backgroundColor={bgColor} wrap="truncate">
-          {nameRow}
+        <Text wrap="truncate">
+          <Text color={pulsedAccent} backgroundColor={bgColor}>
+            {railChar}
+          </Text>
+          <Text color={staticAccent} backgroundColor={bgColor}>
+            {nameRow}
+          </Text>
         </Text>
       </Box>
     );
