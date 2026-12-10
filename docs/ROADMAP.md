@@ -5,6 +5,8 @@
 ## Open Bugs
 When you fix one, move it to [BUGS_FIXED.md](./BUGS_FIXED.md) with its commit.
 
+- **Orchestrator model spawning native `invoke_subagent` alongside `delegate_task`:** When running in Custom Orchestrator mode (`Orchestrator · Planner → Builder`), the Planner can still invoke native `invoke_subagent` calls (shown as `◇ ... · working` alongside `● Builder ...` in `<SubagentStrip />`) instead of sticking strictly to the `delegate_task` orchestrator workflow and configured builder model/effort. Ensure the orchestrator instructions/routing keep the Planner on the orchestrator `delegate_task` workflow only (without spawning extra native subagents unless explicitly requested).
+
 ### Needs a person at a real terminal
 These can't be checked in a pty:
 - Ctrl+V image paste on X11 (verified on Wayland).
@@ -19,13 +21,15 @@ These ideas are not scheduled. All entries are classified by importance from `0`
 
 1. **[70/100 | Easy] Real-terminal manual verification on macOS and Windows:**
   - Run manual smoke checks on **macOS Terminal.app**, **macOS iTerm2**, and **Windows Terminal (PowerShell)**: `agy.cmd`/`agy.exe` launch, `%LOCALAPPDATA%\supergravity` state files, `WT_SESSION`/`iTerm.app` truecolor & `Terminal.app` fallback, `Ctrl+V` text & image paste (`pbpaste`/`pngpaste`/`osascript`, PowerShell), `/copy` & drag-selection, drag-drop paths, OSC 8 `file://` links, and `Ctrl+C` ×2 clean exit/restore without orphaned `agy` processes.
-2. **[45/100 | Medium] `/handoff` command:**
+2. **[65/100 | Medium] Talk to parent models while subagents/orchestrator builders are running:**
+  - Allow chatting with a parent/orchestrator model while it is waiting on delegated subagent or builder tasks instead of queuing user messages until the outer turn finishes, so the model can respond mid-delegation while waiting.
+3. **[45/100 | Medium] `/handoff` command:**
   - Add a `/handoff [focus]` slash command that distills the current session's relevant context (goal, key decisions, touched files, and next steps, optionally steered by `[focus]`) and starts a fresh session (`session/new`) pre-filled or seeded with the handoff summary, keeping the `AGENTS.md` invariants (no hidden prompt overhead; local-only slash handling unless `agy acp` advertises it).
-3. **[40/100 | Easy] Setting to hide hints:**
+4. **[40/100 | Easy] Setting to hide hints:**
   - A `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
-4. **[30/100 | Hard] Voice input (speech-to-text):**
+5. **[30/100 | Hard] Voice input (speech-to-text):**
   - Explore adding voice input / transcription directly in the TUI, evaluating feasibility, runtime/startup weight, and local vs. external dependencies.
-5. **[30/100 | Very Hard] Custom secure web remote-control UI:**
+6. **[30/100 | Very Hard] Custom secure web remote-control UI:**
   - Explore building our own web interface for remote control (replacing/supplementing `agy`'s current remote control UI) hosted from the user's PC and accessible from mobile devices, with a strong focus on authentication, transport security, and safe command exposure.
 
 ## Shipped
