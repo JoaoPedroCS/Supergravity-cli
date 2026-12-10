@@ -172,12 +172,19 @@ export function SessionSwitcher({
   });
   const [windowStart, setWindowStart] = useState(0);
 
+  const isOrchestratorPreview = Boolean(
+    hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair,
+  );
+  const hoveredThemeModelId = isOrchestratorPreview
+    ? "orchestrator"
+    : hoveredPreview.modelId;
+  const hoveredThemeEffort = isOrchestratorPreview ? undefined : hoveredPreview.effort;
   const hoveredTheme = useMemo(
     () =>
-      resolveModelTheme(hoveredPreview.modelId, hoveredPreview.effort, {
+      resolveModelTheme(hoveredThemeModelId, hoveredThemeEffort, {
         colorMode: currentTheme.colorMode,
       }),
-    [hoveredPreview.modelId, hoveredPreview.effort, currentTheme.colorMode],
+    [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
   );
   const accent = hoveredTheme.accent ?? "blue";
 
@@ -241,7 +248,11 @@ export function SessionSwitcher({
   const visible = lines.slice(start, start + listBudget);
 
   return (
-    <ThemeProvider modelId={hoveredPreview.modelId} effort={hoveredPreview.effort}>
+    <ThemeProvider
+      modelId={hoveredThemeModelId}
+      effort={hoveredThemeEffort}
+      colorMode={currentTheme.colorMode}
+    >
       <Box
         flexDirection="column"
         flexGrow={1}

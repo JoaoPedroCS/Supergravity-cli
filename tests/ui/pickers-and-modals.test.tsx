@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import { render as inkRender } from "ink";
 import React from "react";
@@ -32,7 +33,9 @@ import {
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
+import { ThemeProvider } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
+import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
 import { PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
 import {
@@ -1339,13 +1342,13 @@ describe("ModelPicker", () => {
     expect(orchLine).toContain("● active");
     expect(neonLine).not.toContain("● active");
 
-    // Pressing Enter opens Orchestrator Presets with Custom Orchestrator marked (active)
+    // Pressing Enter opens Orchestrator Presets with Custom Orchestrator marked ● active
     await act(async () => {
       plannerInst.stdin.write("\r");
     });
     const presetFrame = plannerInst.lastFrame() ?? "";
     expect(presetFrame).toContain("Custom Orchestrator");
-    expect(presetFrame).toContain("(active)");
+    expect(presetFrame).toContain("● active");
     await act(async () => {
       plannerInst.unmount();
     });
@@ -1394,7 +1397,7 @@ describe("ModelPicker", () => {
     });
     const plainPresetFrame = plainInst.lastFrame() ?? "";
     expect(plainPresetFrame).toContain("Custom Orchestrator");
-    expect(plainPresetFrame).not.toContain("(active)");
+    expect(plainPresetFrame).not.toContain("● active");
     await act(async () => {
       plainInst.unmount();
     });
@@ -1479,6 +1482,209 @@ describe("ModelPicker", () => {
       },
       { saveAsDefault: false },
     );
+  });
+
+  it("renders gold [OR] badge, custom-only copy when no presets exist, and matches CustomOrchestratorView defaults in customSummary", async () => {
+    // 1. Gold [OR] badge (truecolor #FDE68A -> 253;230;138, NOT Carbon gray #94A3B8 -> 148;163;184)
+    //    and custom-only subtitle/footer when presets.length === 0
+    const noPresetSession = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+    });
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    try {
+      let noPresetInst!: ReturnType<typeof render>;
+      await act(async () => {
+        noPresetInst = render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+            <ModelPicker
+              session={noPresetSession}
+              hasHistory={false}
+              columns={100}
+              onSelect={vi.fn()}
+              onSelectCustomOrchestrator={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </ThemeProvider>,
+        );
+      });
+      // Move down to Orchestrator row
+      for (let i = 0; i < 2; i += 1) {
+        await act(async () => {
+          noPresetInst.stdin.write("\u001b[B");
+        });
+      }
+      const rawFrame = noPresetInst.lastFrame() ?? "";
+      const plainFrame = rawFrame.replace(/\x1b\[[0-9;]*m/g, "");
+      const rawOrchLine = rawFrame.split("\n").find((l) => l.includes("[OR]")) ?? "";
+      const rawOrchBadge = rawOrchLine.slice(0, rawOrchLine.indexOf("Orchestrator"));
+      expect(rawOrchBadge).toContain("38;2;253;230;138");
+      expect(rawOrchBadge).not.toContain("38;2;148;163;184");
+      expect(plainFrame).toContain("Configure custom Planner & Executor");
+      expect(plainFrame).toContain("Enter / → Configure custom Orchestrator");
+      expect(plainFrame).not.toContain("Planner + Executor presets");
+      await act(async () => {
+        noPresetInst.unmount();
+      });
+    } finally {
+      chalk.level = prevLevel;
+    }
+
+    // 2. When current model is a built-in preset and orchestratorConfig is undefined,
+    //    customSummary uses pickInitialPlannerModel/pickInitialBuilderModel (never a built-in preset).
+    const presetSession = modelSession({
+      modelId: "gemini-pro-orchestrator-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      ],
+    });
+    let presetInst!: ReturnType<typeof render>;
+    await act(async () => {
+      presetInst = render(
+        React.createElement(ModelPicker, {
+          session: presetSession,
+          hasHistory: false,
+          columns: 110,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    // Preset is current, so Orchestrator row is initially focused; Enter opens preset view
+    await act(async () => {
+      presetInst.stdin.write("\r");
+    });
+    const presetViewFrame = (presetInst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(presetViewFrame).toContain("Custom Orchestrator");
+    expect(presetViewFrame).toContain("Neon → Hydrogen(med)");
+    expect(presetViewFrame).not.toContain("Orch·Ne →");
+    expect(presetViewFrame).toContain("● active");
+    await act(async () => {
+      presetInst.unmount();
+    });
+  });
+
+  it("fits CustomOrchestratorView within maxHeightRows on narrow terminals with xhigh warning", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+      modelThoughtLevels: {
+        "gemini-4-neon": ["low", "medium", "high"],
+        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+      },
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(CustomOrchestratorView, {
+          session,
+          models: session.availableModels,
+          orchestratorConfig: {
+            ...DEFAULT_ORCHESTRATOR_CONFIG,
+            planner: { model: "gemini-4-neon", effort: "high" },
+            builder: { model: "gemini-4-hydrogen", effort: "xhigh" },
+          },
+          columns: 60,
+          maxHeightRows: 7,
+          onApply: vi.fn(),
+          onBack: vi.fn(),
+        }),
+      );
+    });
+    const frame = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(frame).toContain("xhigh on executors");
+    expect(frame.split("\n").length).toBeLessThanOrEqual(7);
+    await act(async () => {
+      inst.unmount();
+    });
+  });
+
+  it("preserves scroll window across arrow presses and respects tight maxHeightRows in OrchestratorPresetView", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+      ],
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          columns: 100,
+          maxVisibleModels: 2,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    // Move to Orchestrator row and open preset view (4 items: Custom, Neon, Argon, Carbon; window = 2)
+    await act(async () => {
+      inst.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      inst.stdin.write("\r");
+    });
+    // Move down twice: Custom (0) -> Neon (1) -> Argon (2), window is now [1, 2] (Neon, Argon)
+    await act(async () => {
+      inst.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      inst.stdin.write("\u001b[B");
+    });
+    // Move up once to Neon (1): window must stay [1, 2] (Neon + Argon visible, NOT reset to [0, 1])
+    await act(async () => {
+      inst.stdin.write("\u001b[A");
+    });
+    const afterUp = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(afterUp).toContain("❯ Neon");
+    expect(afterUp).toContain("Argon");
+    expect(afterUp).not.toContain("Custom Orchestrator");
+    await act(async () => {
+      inst.unmount();
+    });
+
+    // Tight maxHeightRows = 3 hides title so it doesn't overflow by 1 row
+    let tightInst!: ReturnType<typeof render>;
+    await act(async () => {
+      tightInst = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          columns: 100,
+          maxHeightRows: 3,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      tightInst.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      tightInst.stdin.write("\r");
+    });
+    const tightFrame = (tightInst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(tightFrame.split("\n").length).toBeLessThanOrEqual(3);
+    await act(async () => {
+      tightInst.unmount();
+    });
   });
 });
 

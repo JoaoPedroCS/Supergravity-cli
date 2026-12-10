@@ -140,7 +140,7 @@ export function ModelListView({
                       <Box flexShrink={0}>
                         <Text color={selected ? accent : undefined}>{`${rail} `}</Text>
                         <ElementBadge
-                          modelId="gemini-pro-orchestrator"
+                          modelId="orchestrator"
                           symbolOverride="OR"
                           colorMode={colorMode}
                         />
@@ -157,7 +157,9 @@ export function ModelListView({
                         <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
                           {isCustomOrchestratorActive && customOrchestratorSummary
                             ? `— ${customOrchestratorSummary}`
-                            : "— Planner + Executor presets"}
+                            : item.presets.length === 0
+                              ? "— Configure custom Planner & Executor"
+                              : "— Planner + Executor presets"}
                         </Text>
                       </Box>
                       <Text color={selected ? accent : semantic.textFaint} dimColor={!selected}>▸</Text>
@@ -204,7 +206,9 @@ export function ModelListView({
             focused.kind === "orchestrator" ? (
               <Box marginTop={layout.showFooterSpacer ? 1 : 0}>
                 <Text dimColor wrap="truncate">
-                  Enter / → Choose Orchestrator preset (fixed effort)
+                  {focused.presets.length === 0
+                    ? "Enter / → Configure custom Orchestrator"
+                    : "Enter / → Choose Orchestrator preset (fixed effort)"}
                 </Text>
               </Box>
             ) : focusedModel && levels.length ? (

@@ -2864,7 +2864,7 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
         orchestrator: undefined,
       }),
     ).toEqual({
-      plannerLabel: "Neon(high)",
+      plannerLabel: "Neon(med)",
       builderLabel: "Hydrogen(med)",
       activeBuilders: 0,
       maxParallel: 3,
@@ -2971,5 +2971,85 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
       expect(plain).toContain("Hydrogen");
       expect(plain).toContain("Orchestrator · Neon(med) → Hydrogen(med) · supergravity-cli");
     });
+  });
+
+  it("buildOrchestratorFooterStatus prefers live session model/effort over static config after /effort", () => {
+    const plannerSession = createSessionState("s-live-effort", "/repo");
+    plannerSession.modelId = "gemini-4-carbon";
+    plannerSession.thoughtLevel = "low";
+    plannerSession.role = "planner";
+    plannerSession.availableModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    ];
+    const config = {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "high" as const },
+      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
+    };
+
+    expect(
+      buildOrchestratorFooterStatus({
+        config,
+        activeSession: plannerSession,
+        orchestrator: undefined,
+      }),
+    ).toEqual({
+      plannerLabel: "Carbon(low)",
+      builderLabel: "Hydrogen(med)",
+      activeBuilders: 0,
+      maxParallel: 3,
+      cacheStatus: "cold",
+    });
+  });
+
+  it("CustomOrchestratorBigArt falls back to compact small tiles under 29 cols and OR under 13 cols", async () => {
+    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const orchestratorPair = {
+      plannerModelId: "gemini-4-neon",
+      plannerEffort: "medium",
+      builderModelId: "gemini-4-hydrogen",
+      builderEffort: "medium",
+    };
+
+    let narrowInst!: ReturnType<typeof render>;
+    await act(async () => {
+      narrowInst = render(
+        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
+          <ModelArt
+            modelId="gemini-4-neon"
+            orchestratorPair={orchestratorPair}
+            state="idle"
+            size="big"
+            columns={24}
+          />
+        </ThemeProvider>,
+      );
+    });
+    const narrowPlain = stripAnsi(narrowInst.lastFrame() ?? "");
+    expect(narrowPlain).toContain("Ne");
+    expect(narrowPlain).toContain("→");
+    expect(narrowPlain).toContain("H");
+    expect(narrowPlain).not.toContain("━━▶");
+    expect(narrowPlain.split("\n").length).toBeLessThanOrEqual(2);
+
+    let ultraNarrowInst!: ReturnType<typeof render>;
+    await act(async () => {
+      ultraNarrowInst = render(
+        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
+          <ModelArt
+            modelId="gemini-4-neon"
+            orchestratorPair={orchestratorPair}
+            state="idle"
+            size="big"
+            columns={10}
+          />
+        </ThemeProvider>,
+      );
+    });
+    const ultraPlain = stripAnsi(ultraNarrowInst.lastFrame() ?? "").trim();
+    expect(ultraPlain).toBe("OR");
   });
 });

@@ -18,7 +18,10 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
-import { buildBuilderTtlMap } from "../orchestrator-display.js";
+import {
+  buildBuilderTtlMap,
+  buildOrchestratorArtPair,
+} from "../orchestrator-display.js";
 import { resolveValidSessionColor } from "../session-colors.js";
 import {
   SessionSwitcher,
@@ -325,6 +328,14 @@ export function SessionsOverlay({
       const accentColor = resolveValidSessionColor(
         localMeta[sess.sessionId]?.color,
       );
+      const isCustomOrchestrator =
+        (sess.role ?? localMeta[sess.sessionId]?.role) === "planner";
+      const orchestratorPair = isCustomOrchestrator
+        ? buildOrchestratorArtPair(
+            { ...sess, role: "planner" },
+            orchestratorConfig,
+          )
+        : undefined;
       map[sess.sessionId] = {
         modelId: sess.modelId,
         modelName,
@@ -334,6 +345,8 @@ export function SessionsOverlay({
         ...(modeName ? { modeName } : {}),
         cwd: sess.cwd,
         ...(accentColor ? { accentColor } : {}),
+        ...(isCustomOrchestrator ? { isCustomOrchestrator: true } : {}),
+        ...(orchestratorPair ? { orchestratorPair } : {}),
       };
     }
     const availableModes = (template ?? fallbackSession)?.availableModes ?? [];
@@ -348,6 +361,15 @@ export function SessionsOverlay({
           : undefined;
       const modeName = availableModes.find((m) => m.id === modeId)?.name;
       const accentColor = resolveValidSessionColor(meta?.color);
+      const isCustomOrchestrator = meta?.role === "planner";
+      const orchestratorPair = isCustomOrchestrator
+        ? {
+            plannerModelId: modelId,
+            ...(effort ? { plannerEffort: effort } : {}),
+            builderModelId: orchestratorConfig?.builder.model ?? modelId,
+            builderEffort: orchestratorConfig?.builder.effort ?? "medium",
+          }
+        : undefined;
       map[u.sessionId] = {
         modelId,
         ...(modelName ? { modelName } : {}),
@@ -357,6 +379,8 @@ export function SessionsOverlay({
         ...(modeName ? { modeName } : {}),
         cwd: u.cwd,
         ...(accentColor ? { accentColor } : {}),
+        ...(isCustomOrchestrator ? { isCustomOrchestrator: true } : {}),
+        ...(orchestratorPair ? { orchestratorPair } : {}),
       };
     }
     return map;
@@ -365,6 +389,7 @@ export function SessionsOverlay({
     unloadedSessions,
     store,
     localMeta,
+    orchestratorConfig,
     defaultModelId,
     defaultModels,
     template,
@@ -472,7 +497,7 @@ export function SessionsOverlay({
         store,
         workspaceRoot,
         {
-          ...newSessionDefaults,
+          ...(newSessionDefaults?.modeId ? { modeId: newSessionDefaults.modeId } : {}),
           modelId,
           ...(effort ? { effort } : {}),
         },

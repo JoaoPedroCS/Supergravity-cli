@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../acp/agent-info.js";
-import { ModelArt } from "../mascot/ModelArt.js";
+import { ModelArt, type OrchestratorArtPair } from "../mascot/ModelArt.js";
 import type { BadgeSummary, MascotState, AvailableModel } from "../types/acp.js";
 import { formatWorkspaceFolderName } from "./Header.js";
 import { resolveModelDisplayName } from "../domain/models.js";
@@ -17,6 +17,8 @@ export interface SessionPreviewInfo {
   modeName?: string;
   cwd: string;
   accentColor?: string;
+  isCustomOrchestrator?: boolean;
+  orchestratorPair?: OrchestratorArtPair;
 }
 
 export interface AgentsHeaderProps {
@@ -62,12 +64,17 @@ export const AgentsHeader = React.memo(function AgentsHeader({
   accountTier,
 }: AgentsHeaderProps): React.JSX.Element {
   const currentTheme = useTheme();
+  const isOrchestratorPreview = Boolean(
+    preview.isCustomOrchestrator || preview.orchestratorPair,
+  );
+  const themeModelId = isOrchestratorPreview ? "orchestrator" : preview.modelId;
+  const themeEffort = isOrchestratorPreview ? undefined : preview.effort;
   const hoveredTheme = React.useMemo(
     () =>
-      resolveModelTheme(preview.modelId, preview.effort, {
+      resolveModelTheme(themeModelId, themeEffort, {
         colorMode: currentTheme.colorMode,
       }),
-    [preview.modelId, preview.effort, currentTheme.colorMode],
+    [themeModelId, themeEffort, currentTheme.colorMode],
   );
   const headerTint =
     resolveSessionColorInk(preview.accentColor, currentTheme.colorMode) ??
@@ -101,8 +108,9 @@ export const AgentsHeader = React.memo(function AgentsHeader({
     >
       {columns >= 56 ? (
         <ModelArt
-          modelId={preview.modelId}
-          effort={preview.effort}
+          modelId={themeModelId}
+          effort={themeEffort}
+          {...(preview.orchestratorPair ? { orchestratorPair: preview.orchestratorPair } : {})}
           state={mascotState}
           size="normal"
           mouseEnabled={mouseEnabled}

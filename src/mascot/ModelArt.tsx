@@ -126,17 +126,22 @@ function resolveEffectiveSize(size: ModelArtSize, columns?: number): ModelArtSiz
   return "big";
 }
 
+const CUSTOM_ORCH_NORMAL_MIN_COLS = MODEL_NORMAL_COLS * 2 + 7;
+const CUSTOM_ORCH_SMALL_MIN_COLS = MODEL_SMALL_COLS * 2 + 3;
+
 /**
  * Render the Planner ━━▶ Executor side-by-side periodic tiles for Custom Orchestrator mode.
  */
 export function CustomOrchestratorBigArt({
   pair,
   state,
+  columns,
   mouseEnabled = false,
   clock = sharedAnimationClock,
 }: {
   pair: OrchestratorArtPair;
   state: MascotState;
+  columns?: number;
   mouseEnabled?: boolean;
   clock?: AnimationClock;
 }): React.JSX.Element {
@@ -149,6 +154,19 @@ export function CustomOrchestratorBigArt({
       ? orchestratorSpec.accentHex
       : orchestratorSpec.ansi16;
 
+  if (columns !== undefined && columns < CUSTOM_ORCH_SMALL_MIN_COLS) {
+    return (
+      <Box flexShrink={0}>
+        <Text color={arrowColor} bold={!colorDisabled}>
+          {orchestratorSpec.tileNumber}
+        </Text>
+      </Box>
+    );
+  }
+
+  const compact = columns !== undefined && columns < CUSTOM_ORCH_NORMAL_MIN_COLS;
+  const tileSize: ModelArtSize = compact ? "small" : "normal";
+
   return (
     <Box flexDirection="row" alignItems="center" flexShrink={0}>
       <ThemeProvider
@@ -160,14 +178,14 @@ export function CustomOrchestratorBigArt({
           modelId={pair.plannerModelId}
           effort={pair.plannerEffort}
           state={state}
-          size="normal"
+          size={tileSize}
           mouseEnabled={mouseEnabled}
           clock={clock}
         />
       </ThemeProvider>
-      <Box paddingX={2} flexShrink={0}>
+      <Box paddingX={compact ? 1 : 2} flexShrink={0}>
         <Text color={arrowColor} bold={!colorDisabled}>
-          ━━▶
+          {compact ? "→" : "━━▶"}
         </Text>
       </Box>
       <ThemeProvider
@@ -179,7 +197,7 @@ export function CustomOrchestratorBigArt({
           modelId={pair.builderModelId}
           effort={pair.builderEffort}
           state={state}
-          size="normal"
+          size={tileSize}
           mouseEnabled={mouseEnabled}
           clock={clock}
         />
@@ -199,6 +217,7 @@ export function ModelArt(props: ModelArtProps): React.JSX.Element {
       <CustomOrchestratorBigArt
         pair={props.orchestratorPair}
         state={props.state}
+        columns={props.columns}
         mouseEnabled={props.mouseEnabled}
         clock={props.clock}
       />

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInput } from "ink";
 import { isOrchestratorModel, resolveModelDisplayName } from "../domain/models.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../types/acp.js";
 import {
   CustomOrchestratorView,
+  pickInitialBuilderModel,
+  pickInitialPlannerModel,
   type CustomOrchestratorSelection,
 } from "./CustomOrchestratorView.js";
 import {
@@ -197,7 +199,11 @@ export function ModelPicker({
   }, [orchestratorPresets, session.modelId, hasCustomInPresetView, isCustomOrchestratorActive]);
 
   const [view, setView] = useState<PickerView>("list");
-  const [selectedPresetIndex, setSelectedPresetIndex] = useState(initialPresetIndex);
+  const [presetInitialIndex, setPresetInitialIndex] = useState(initialPresetIndex);
+  const lastPresetIndexRef = useRef(initialPresetIndex);
+  const handlePresetIndexChange = useCallback((index: number) => {
+    lastPresetIndexRef.current = index;
+  }, []);
   const [effortIndexByModel, setEffortIndexByModel] = useState<Record<string, number>>({});
   const [customDraft, setCustomDraft] = useState<CustomOrchestratorSelection | undefined>(
     undefined,
@@ -209,7 +215,8 @@ export function ModelPicker({
       setView("custom_orchestrator");
       return;
     }
-    setSelectedPresetIndex(initialPresetIndex);
+    lastPresetIndexRef.current = initialPresetIndex;
+    setPresetInitialIndex(initialPresetIndex);
     setView("orchestrator");
   };
 
@@ -254,7 +261,8 @@ export function ModelPicker({
 
   useEffect(() => {
     setView("list");
-    setSelectedPresetIndex(initialPresetIndex);
+    lastPresetIndexRef.current = initialPresetIndex;
+    setPresetInitialIndex(initialPresetIndex);
     setEffortIndexByModel({});
     setCustomDraft(undefined);
     setConfirmState(null);
@@ -303,9 +311,16 @@ export function ModelPicker({
 
   const customSummary = useMemo(() => {
     if (!canConfigureCustom) return undefined;
-    const plannerId = orchestratorConfig?.planner.model ?? session.modelId;
+    const plannerId = pickInitialPlannerModel(
+      nonOrchestratorModels,
+      session.modelId,
+      orchestratorConfig?.planner.model,
+    );
     const plannerEffort = orchestratorConfig?.planner.effort;
-    const builderId = orchestratorConfig?.builder.model ?? nonOrchestratorModels[0]?.modelId;
+    const builderId = pickInitialBuilderModel(
+      nonOrchestratorModels,
+      orchestratorConfig?.builder.model,
+    );
     const builderEffort = orchestratorConfig?.builder.effort ?? "medium";
     const plannerLabel = formatModelWithEffort(plannerId, plannerEffort, models);
     const builderLabel = formatModelWithEffort(builderId, builderEffort, models);
@@ -405,7 +420,12 @@ export function ModelPicker({
         }}
         onBack={() => {
           setCustomDraft(undefined);
-          setView(orchestratorPresets.length > 0 ? "orchestrator" : "list");
+          if (orchestratorPresets.length > 0) {
+            setPresetInitialIndex(lastPresetIndexRef.current);
+            setView("orchestrator");
+          } else {
+            setView("list");
+          }
         }}
       />
     );
@@ -416,7 +436,7 @@ export function ModelPicker({
       <OrchestratorPresetView
         presets={orchestratorPresets}
         currentModelId={session.modelId}
-        initialIndex={selectedPresetIndex}
+        initialIndex={presetInitialIndex}
         maxVisible={safeMaxVisibleModels}
         maxHeightRows={maxHeightRows}
         {...(hasCustomInPresetView
@@ -426,7 +446,7 @@ export function ModelPicker({
               onSelectCustom: () => setView("custom_orchestrator"),
             }
           : {})}
-        onIndexChange={setSelectedPresetIndex}
+        onIndexChange={handlePresetIndexChange}
         onSelect={(preset) => {
           if (hasHistory && !defaultOnly && preset.model.modelId !== session.modelId) {
             setConfirmState({
@@ -468,6 +488,9 @@ export function ModelPicker({
             }
           }}
           onCancel={() => {
+            if (confirmState.returnView === "orchestrator") {
+              setPresetInitialIndex(lastPresetIndexRef.current);
+            }
             setView(confirmState.returnView);
             setConfirmState(null);
           }}

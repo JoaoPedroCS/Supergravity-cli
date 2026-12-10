@@ -75,8 +75,8 @@ export function buildOrchestratorFooterStatus(options: {
   if (!config?.enabled || !activeSession || activeSession.role !== "planner") {
     return undefined;
   }
-  const plannerModelId = config.planner.model ?? activeSession.modelId;
-  const plannerEffort = config.planner.effort ?? (activeSession.thoughtLevel || undefined);
+  const plannerModelId = activeSession.modelId || config.planner.model;
+  const plannerEffort = (activeSession.thoughtLevel || undefined) ?? config.planner.effort;
   const builderModelId = config.builder.model ?? activeSession.modelId;
   const builderEffort = config.builder.effort ?? "medium";
 

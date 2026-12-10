@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import React, { act } from "react";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import { SessionsOverlay } from "../../src/ui/app/SessionsOverlay.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { AgentsDraftBar } from "../../src/ui/AgentsDraftBar.js";
 import { AgentsHeader } from "../../src/ui/AgentsHeader.js";
+import { ThemeProvider } from "../../src/ui/theme.js";
 import { AgentsSessionList } from "../../src/ui/AgentsSessionList.js";
 import {
   AGENTS_HEADER_ROWS,
@@ -1870,6 +1872,140 @@ describe("SessionSwitcher", () => {
         expect(onClose).toHaveBeenCalled();
         expect(onError).not.toHaveBeenCalled();
         expect(server.invariantErrors).toEqual([]);
+      } finally {
+        await client.stop();
+      }
+    });
+
+    it("does not leak newSessionDefaults.effort into fixed-effort Orchestrator presets while preserving modeId", async () => {
+      const { server, store, client } = createConnectedClient();
+      await client.start();
+      try {
+        const oldId = await client.createSession("/work/repo");
+        store.setActiveSession(oldId);
+
+        const onClose = vi.fn();
+        const onError = vi.fn();
+
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(SessionsOverlay, {
+              store,
+              client,
+              workspaceRoot: "/work/repo",
+              activeSessionId: oldId,
+              mascotState: "idle",
+              columns: 110,
+              rows: 24,
+              localMeta: {},
+              newSessionDefaults: {
+                modelId: "gemini-4-neon",
+                effort: "high",
+                modeId: "plan",
+              },
+              onClose,
+              onError,
+            }),
+          );
+        });
+
+        // Move to "+ New session" and open New session ModelPicker
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
+
+        // Move to Orchestrator row (3rd item) and press Enter -> opens presets
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        // Select first built-in preset (Orchestrator Neon, fixed effort)
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+
+        await vi.waitFor(() => {
+          const active = store.getActiveSession();
+          expect(active?.sessionId).not.toBe(oldId);
+          expect(active?.modelId).toBe("gemini-pro-orchestrator-neon");
+        });
+
+        const newId = store.getActiveSession()!.sessionId;
+        const thoughtRequests = server.requests.filter(
+          (r) =>
+            r.method === "session/set_config_option" &&
+            r.params?.sessionId === newId &&
+            r.params?.configId === "thought_level",
+        );
+        expect(thoughtRequests).toEqual([]);
+        const modeRequests = server.requests.filter(
+          (r) =>
+            (r.method === "session/set_mode" &&
+              r.params?.sessionId === newId &&
+              r.params?.modeId === "plan") ||
+            (r.method === "session/set_config_option" &&
+              r.params?.sessionId === newId &&
+              r.params?.configId === "mode" &&
+              r.params?.value === "plan"),
+        );
+        expect(modeRequests).toHaveLength(1);
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        await client.stop();
+      }
+    });
+
+    it("renders AgentsHeader and SessionSwitcher with gold Orchestrator theme and Or tile when hovering a Custom Orchestrator planner session", async () => {
+      const { server, store, client } = createConnectedClient();
+      await client.start();
+      try {
+        const plannerId = await client.createSession("/work/repo");
+        store.setActiveSession(plannerId);
+        store.setSessionRole(plannerId, "planner");
+
+        const prevLevel = chalk.level;
+        chalk.level = 3;
+        try {
+          let instance!: ReturnType<typeof render>;
+          await act(async () => {
+            instance = render(
+              <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+                <SessionsOverlay
+                  store={store}
+                  client={client}
+                  workspaceRoot="/work/repo"
+                  activeSessionId={plannerId}
+                  mascotState="idle"
+                  columns={110}
+                  rows={24}
+                  localMeta={{}}
+                  onClose={vi.fn()}
+                  onError={vi.fn()}
+                />
+              </ThemeProvider>,
+            );
+          });
+
+          const rawFrame = instance.lastFrame() ?? "";
+          const plainFrame = rawFrame.replace(/\x1b\[[0-9;]*m/g, "");
+          // Gold Orchestrator accent (#F5B82E -> 245;184;46) and Or tile
+          expect(rawFrame).toContain("38;2;245;184;46");
+          expect(plainFrame).toContain("OR");
+          expect(plainFrame).toContain("Orch");
+          expect(server.invariantErrors).toEqual([]);
+        } finally {
+          chalk.level = prevLevel;
+        }
       } finally {
         await client.stop();
       }

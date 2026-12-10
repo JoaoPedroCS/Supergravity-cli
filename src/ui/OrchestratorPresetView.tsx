@@ -9,6 +9,7 @@ import {
   type OrchestratorPresetInfo,
   type OrchestratorRoleSpec,
 } from "./effort-catalog.js";
+import { useTheme } from "./theme.js";
 import { PickerFrame, ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 
 export interface OrchestratorPresetEntry {
@@ -189,6 +190,7 @@ export function OrchestratorPresetView({
   onBack: () => void;
   onIndexChange?: (index: number) => void;
 }): React.JSX.Element {
+  const { semantic } = useTheme();
   const hasCustom = Boolean(onSelectCustom);
   const totalCount = presets.length + (hasCustom ? 1 : 0);
   const layout = resolvePresetLayout(totalCount, maxVisible, maxHeightRows);
@@ -223,6 +225,7 @@ export function OrchestratorPresetView({
       title="Orchestrator Presets"
       hint="↑/↓ Preset · Enter Select · ← / Esc Back"
       condensed={!layout.showBorder}
+      showTitle={layout.showTitle}
     >
       {totalCount === 0 ? (
         <Text dimColor wrap="truncate">No Orchestrator presets available.</Text>
@@ -242,7 +245,7 @@ export function OrchestratorPresetView({
                     </Box>
                     {customActive ? (
                       <Box flexShrink={0}>
-                        <Text color="green">(active)</Text>
+                        <Text color={semantic.statusSuccess}>● active</Text>
                       </Box>
                     ) : null}
                     {customSummary ? (
@@ -258,7 +261,7 @@ export function OrchestratorPresetView({
               return (
                 <Box key={preset.model.modelId} flexDirection="row" gap={1}>
                   <Text bold={selected}>{`${selected ? "❯" : " "} ${preset.info.shortName}`}</Text>
-                  {current ? <Text color="green">(current)</Text> : null}
+                  {current ? <Text color={semantic.statusSuccess}>● active</Text> : null}
                 </Box>
               );
             })}

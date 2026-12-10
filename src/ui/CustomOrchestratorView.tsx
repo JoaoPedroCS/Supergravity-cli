@@ -55,7 +55,7 @@ function getValidEffortLevels(
     .filter(isValidEffortLevel);
 }
 
-function pickInitialPlannerModel(
+export function pickInitialPlannerModel(
   models: readonly AvailableModel[],
   sessionModelId: string,
   configuredModelId?: string,
@@ -69,7 +69,7 @@ function pickInitialPlannerModel(
   return models[0]?.modelId ?? "";
 }
 
-function pickInitialBuilderModel(
+export function pickInitialBuilderModel(
   models: readonly AvailableModel[],
   configuredModelId?: string,
 ): string {
@@ -340,12 +340,18 @@ export function CustomOrchestratorView({
     ? "↑↓ role · Tab model/effort · ←→ change · Enter save default · Esc back"
     : "↑↓ role · Tab model/effort · ←→ change · Enter apply · d set default · Esc back";
 
+  const showXhighWarning = effectiveBuilderEffort === "xhigh";
+  const contentRows = (narrow ? 4 : 2) + (showXhighWarning ? 1 : 0);
   const budget =
     maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
       ? Math.max(1, Math.floor(maxHeightRows))
       : null;
-  const condensed = budget !== null && budget < 8;
-  const showFooterRow = budget === null || budget >= 6;
+  const extraRows = budget === null ? Number.POSITIVE_INFINITY : budget - contentRows;
+  const fullSpacerRows = 6 + (showXhighWarning ? 1 : 0);
+  const condensed = extraRows < 4;
+  const showTitle = extraRows >= 1;
+  const showFooterRow = condensed ? extraRows >= 2 : extraRows >= 5;
+  const showSpacers = !condensed && extraRows >= fullSpacerRows;
 
   const rows: Array<{
     key: string;
@@ -376,13 +382,12 @@ export function CustomOrchestratorView({
     },
   ];
 
-  const showXhighWarning = effectiveBuilderEffort === "xhigh";
-
   return (
     <PickerFrame
       title="Custom Orchestrator"
       {...(!showFooterRow ? { hint: footerHint } : {})}
       condensed={condensed}
+      showTitle={showTitle}
       showSpacer={!condensed}
     >
       <Box flexDirection="column">
@@ -440,7 +445,7 @@ export function CustomOrchestratorView({
           );
         })}
         {showXhighWarning ? (
-          <Box marginTop={condensed ? 0 : 1} overflow="hidden">
+          <Box marginTop={showSpacers ? 1 : 0} overflow="hidden">
             <Text color={semantic.statusWarning} wrap="truncate">
               {"  ⚠ xhigh on executors can erase tier-spread savings"}
             </Text>
@@ -448,7 +453,7 @@ export function CustomOrchestratorView({
         ) : null}
       </Box>
       {showFooterRow ? (
-        <Box marginTop={condensed ? 0 : 1} overflow="hidden">
+        <Box marginTop={showSpacers ? 1 : 0} overflow="hidden">
           <Text dimColor wrap="truncate">
             {footerHint}
           </Text>
