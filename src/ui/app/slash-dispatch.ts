@@ -107,8 +107,12 @@ const clearCurrentSession: SessionlessSlashHandler = (ctx, args) => {
     startFreshSession(ctx, args);
     return;
   }
-  ctx.onRemovePersistedSession?.(ctx.session.sessionId);
-  void resetCurrentSessionInPlace(ctx.client, ctx.store, ctx.session)
+  void resetCurrentSessionInPlace(
+    ctx.client,
+    ctx.store,
+    ctx.session,
+    ctx.onRemovePersistedSession,
+  )
     .then(({ warnings }) => {
       if (warnings[0]) {
         ctx.setBannerError(warnings[0]);

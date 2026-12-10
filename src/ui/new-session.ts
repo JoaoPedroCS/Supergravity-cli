@@ -213,6 +213,7 @@ export async function resetCurrentSessionInPlace(
   client: AcpClientLike,
   store: SessionStore,
   current: SessionState,
+  onOldSessionRemoved?: (sessionId: string) => void,
 ): Promise<CreatedSession> {
   const oldMeta = store.getSessionLocalMeta(current.sessionId);
   const created = await createSessionWithDefaults(client, store, current.cwd, {
@@ -230,8 +231,10 @@ export async function resetCurrentSessionInPlace(
     store.setSessionMetaBatch(created.sessionId, metaPatch);
   }
   store.setActiveSession(created.sessionId);
-  await client.closeSession(current.sessionId).catch(() => {});
+  const closing = client.closeSession(current.sessionId).catch(() => {});
   store.removeSession(current.sessionId);
+  onOldSessionRemoved?.(current.sessionId);
+  await closing;
   return created;
 }
 

@@ -487,6 +487,11 @@ describe("/new vs /clear session lifecycle", () => {
       closeSession: vi.fn(async () => {}),
     };
 
+    const removedWhileAbsent: boolean[] = [];
+    const onRemovePersistedSession = vi.fn((sessionId: string) => {
+      removedWhileAbsent.push(store.getSession(sessionId) === undefined);
+    });
+
     const ctx = {
       session: oldSession,
       store,
@@ -499,9 +504,10 @@ describe("/new vs /clear session lifecycle", () => {
       showStatusNotice: vi.fn(),
       sendInitPrompt: vi.fn(),
       newSessionDefaults: opts?.newSessionDefaults,
+      onRemovePersistedSession,
     } as unknown as SessionlessSlashContext;
 
-    return { ctx, store, client };
+    return { ctx, store, client, onRemovePersistedSession, removedWhileAbsent };
   }
 
   it("/new creates a new session and activates it while keeping the previous session open", async () => {
@@ -515,7 +521,8 @@ describe("/new vs /clear session lifecycle", () => {
   });
 
   it("/clear resets current session in place, carries over config & localMeta, and closes/removes old session", async () => {
-    const { ctx, store, client } = makeSessionStoreCtx();
+    const { ctx, store, client, onRemovePersistedSession, removedWhileAbsent } =
+      makeSessionStoreCtx();
     store.setSessionLocalTitle("s-1", "Auth work");
     store.setSessionLocalColor("s-1", "cyan");
     store.setSessionAdditionalDirectories("s-1", ["/extra"]);
@@ -530,6 +537,9 @@ describe("/new vs /clear session lifecycle", () => {
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");
     expect(client.closeSession).toHaveBeenCalledWith("s-1");
+    expect(onRemovePersistedSession).toHaveBeenCalledTimes(1);
+    expect(onRemovePersistedSession).toHaveBeenCalledWith("s-1");
+    expect(removedWhileAbsent).toEqual([true]);
 
     const next = store.getSession("s-2");
     expect(next?.cwd).toBe("/proj");
@@ -546,7 +556,7 @@ describe("/new vs /clear session lifecycle", () => {
   });
 
   it("/clear leaves old session intact and active without closing it when createSession rejects", async () => {
-    const { ctx, store, client } = makeSessionStoreCtx({
+    const { ctx, store, client, onRemovePersistedSession } = makeSessionStoreCtx({
       createImpl: async () => {
         throw new Error("spawn failed");
       },
@@ -561,6 +571,7 @@ describe("/new vs /clear session lifecycle", () => {
       expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringContaining("spawn failed")),
     );
     expect(client.closeSession).not.toHaveBeenCalled();
+    expect(onRemovePersistedSession).not.toHaveBeenCalled();
     expect(store.getActiveSession()?.sessionId).toBe("s-1");
     expect(store.getSession("s-1")?.entries).toHaveLength(1);
     expect(store.getSessionLocalMeta("s-1")?.title).toBe("Keep me");

@@ -1190,37 +1190,48 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("resets the current session in place on /clear while preserving title and disk history", async () => {
+  it("resets the current session in place on /clear while preserving title, color, and disk history without duplicating in Agents view", async () => {
     const history: Array<{ sessionId: string; cwd: string; title?: string }> = [];
+    const openSessionsStore = createInMemoryOpenSessionsStore();
+    const workspaceRoot = "/workspace/app";
     let seq = 0;
-    const { server, store, client, sessionId, instance } = await mountRealApp({
-      onSessionNew: (msg, child) => {
-        seq += 1;
-        const sid = `s-${seq}`;
-        history.push({
-          sessionId: sid,
-          cwd: String(msg.params?.cwd ?? "/workspace/app"),
-        });
-        child.respond(msg.id!, defaultSessionNewPayload(sid));
+    const { server, store, client, sessionId, instance } = await mountRealApp(
+      {
+        onSessionNew: (msg, child) => {
+          seq += 1;
+          const sid = `s-${seq}`;
+          history.push({
+            sessionId: sid,
+            cwd: String(msg.params?.cwd ?? workspaceRoot),
+          });
+          child.respond(msg.id!, defaultSessionNewPayload(sid));
+        },
+        onSessionList: (msg, child) => {
+          child.respond(msg.id!, { sessions: history });
+        },
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: msg.params?.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Auth reply" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
       },
-      onSessionList: (msg, child) => {
-        child.respond(msg.id!, { sessions: history });
-      },
-      onSessionPrompt: (msg, child) => {
-        child.notify("session/update", {
-          sessionId: msg.params?.sessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "Auth reply" },
-          },
-        });
-        child.respond(msg.id!, { stopReason: "end_turn" });
-      },
-    });
+      { workspaceRoot, openSessionsStore },
+    );
 
     await typeAndSubmit(instance, "/rename Auth work");
+    await typeAndSubmit(instance, "/color teal");
     await typeAndSubmit(instance, "Check auth");
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+    await vi.waitFor(() =>
+      expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).toContain(
+        sessionId,
+      ),
+    );
 
     await typeAndSubmit(instance, "/clear");
     await vi.waitFor(() => {
@@ -1231,13 +1242,23 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     const cleared = store.getActiveSession()!;
     expect(store.getSessionLocalMeta(cleared.sessionId)?.title).toBe("Auth work");
+    expect(store.getSessionLocalMeta(cleared.sessionId)?.color).toBe("teal");
     expect(cleared.entries).toHaveLength(0);
     expect(store.getSession(sessionId!)).toBeUndefined();
+    expect(openSessionsStore.getForWorkspace(workspaceRoot).map((s) => s.sessionId)).not.toContain(
+      sessionId,
+    );
     expect(
       server.requests.some(
         (r) => r.method === "session/close" && r.params.sessionId === sessionId,
       ),
     ).toBe(true);
+
+    // Open Agents view (←): the renamed session must appear only once (no stale duplicate).
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Auth work"));
+    const agentsFrame = instance.lastFrame() ?? "";
+    expect(agentsFrame.split("Auth work").length - 1).toBe(1);
 
     const listed = await client.listSessions();
     expect(listed.some((s) => s.sessionId === sessionId)).toBe(true);
