@@ -405,6 +405,10 @@ describe("semver & checkAgyAvailability policy", () => {
 
   it("extractVersion ignores unrelated numbers before the labelled agy version", () => {
     expect(extractVersion("Protocol 0.9.1 compatible\nagy 1.5.25\nUsage: agy acp")).toBe("1.5.25");
+    expect(extractVersion("Protocol version: 0.9.1\nagy 1.5.25\nUsage: agy acp")).toBe("1.5.25");
+    expect(extractVersion("Protocol version: 0.9.1\nUsage: agy acp")).toBeUndefined();
+    expect(extractVersion("Antigravity CLI version: 1.6.0")).toBe("1.6.0");
+    expect(extractVersion("version: 1.5.25")).toBe("1.5.25");
     expect(extractVersion("Antigravity CLI v1.6.0")).toBe("1.6.0");
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
