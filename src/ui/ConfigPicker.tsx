@@ -94,7 +94,7 @@ export function ConfigPicker({
     0,
     options.findIndex((option) => option.id === currentValue),
   );
-  const { accent, colorMode } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const nav = useWindowedList({
     itemCount: options.length,
     maxVisible,
@@ -134,7 +134,7 @@ export function ConfigPicker({
                 {option.swatchColor ? (
                   <Text color={resolveSessionColorInk(option.swatchColor, colorMode)}>●</Text>
                 ) : null}
-                {current ? <Text color="green">(current)</Text> : null}
+                {current ? <Text color={semantic.statusSuccess}>(current)</Text> : null}
                 {option.description ? (
                   <Text dimColor wrap="truncate">
                     — {option.description}

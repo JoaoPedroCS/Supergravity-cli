@@ -6,6 +6,7 @@ import type { BadgeSummary, SessionBadge } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { truncateText } from "./slash-menu-layout.js";
+import { useTheme, type SemanticPalette } from "./theme.js";
 
 export type AgentListLine =
   | { kind: "heading"; label: string }
@@ -62,12 +63,24 @@ export interface AgentsSessionListProps {
   accent: string;
 }
 
-const BADGE_COLORS: Partial<Record<SessionBadge, string>> = {
-  "Needs Approval": "yellow",
-  "Needs Input": "magenta",
-  Interrupted: "gray",
-  Error: "red",
-};
+function resolveBadgeColor(
+  badge: SessionBadge,
+  semantic: SemanticPalette,
+  accent: string,
+): string | undefined {
+  switch (badge) {
+    case "Needs Approval":
+      return semantic.statusWarning;
+    case "Needs Input":
+      return semantic.statusInput;
+    case "Interrupted":
+      return semantic.statusWarning;
+    case "Error":
+      return semantic.statusError;
+    default:
+      return accent;
+  }
+}
 
 export const AgentsSessionList = React.memo(function AgentsSessionList({
   lines,
@@ -79,6 +92,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
   effectiveColumns,
   accent,
 }: AgentsSessionListProps): React.JSX.Element {
+  const { semantic } = useTheme();
   return (
     <>
       {lines.map((line, idx) => {
@@ -92,7 +106,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
           case "pending":
             return (
               <Box key={`p-${start + idx}`} marginLeft={2}>
-                <Text color="yellow" wrap="truncate">
+                <Text color={semantic.statusWarning} wrap="truncate">
                   Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
                 </Text>
               </Box>
@@ -140,7 +154,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                   selected={isSelected}
                 />
                 {showBadge ? (
-                  <Text color={BADGE_COLORS[badge.badge] ?? accent}>
+                  <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
                     [{badge.badge}]
                   </Text>
                 ) : null}

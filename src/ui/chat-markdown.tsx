@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
+import type { SemanticPalette } from "./semantic-colors.js";
 import { supportsHyperlinks } from "./terminal.js";
 
 export { supportsHyperlinks };
@@ -201,12 +202,12 @@ export function renderInlineLine(
   line: string,
   keyPrefix: string,
   linkOptions: LinkRenderOptions,
-  accent: string | undefined,
+  semantic: SemanticPalette,
 ): React.JSX.Element {
   const headingMatch = HEADING_RE.exec(line);
   if (headingMatch) {
     return (
-      <Text key={keyPrefix} bold color={accent}>
+      <Text key={keyPrefix} bold>
         {headingMatch[2]}
       </Text>
     );
@@ -225,7 +226,7 @@ export function renderInlineLine(
       {segments.map((seg, i) => {
         if (seg.kind === "code") {
           return (
-            <Text key={i} color={accent}>
+            <Text key={i} color={semantic.codeInline}>
               {seg.value}
             </Text>
           );
@@ -239,7 +240,7 @@ export function renderInlineLine(
         }
         if (seg.kind === "link") {
           return (
-            <Text key={i} color={accent} underline>
+            <Text key={i} color={semantic.link} underline>
               {formatMarkdownLink(seg.label, seg.url, linkOptions)}
             </Text>
           );

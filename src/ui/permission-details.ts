@@ -1,6 +1,8 @@
 import type { PendingPermission, PermissionContent } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
+import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import { cellWidth } from "./text-layout.js";
+import type { ColorMode } from "./theme.js";
 
 /** One terminal row of the permission modal's scrollable detail area. */
 export interface PermissionDetailLine {
@@ -168,17 +170,25 @@ export function diffLines(oldText: string | null, newText: string): DiffOp[] {
  * Collapse long unchanged runs to `DIFF_CONTEXT_LINES` of context. Only unchanged
  * lines are ever elided; every added or removed line stays visible.
  */
-function diffToLines(path: string, oldText: string | null, newText: string): DetailLine[] {
+function diffToLines(
+  path: string,
+  oldText: string | null,
+  newText: string,
+  semantic: SemanticPalette,
+): DetailLine[] {
   const ops = diffLines(oldText, newText);
   const lines: DetailLine[] = [
-    { text: `${oldText === null ? "New file" : "Diff"}: ${path}`, color: "cyan", bold: true },
+    { text: `${oldText === null ? "New file" : "Diff"}: ${path}`, color: semantic.filePath, bold: true },
   ];
 
   let idx = 0;
   while (idx < ops.length) {
     const op = ops[idx]!;
     if (op.op !== " ") {
-      lines.push({ text: `${op.op} ${op.line}`, color: op.op === "+" ? "green" : "red" });
+      lines.push({
+        text: `${op.op} ${op.line}`,
+        color: op.op === "+" ? semantic.diffAdd : semantic.diffRemove,
+      });
       idx += 1;
       continue;
     }
@@ -228,7 +238,7 @@ function stringify(value: unknown): string {
   }
 }
 
-function inputToLines(rawInput: unknown): DetailLine[] {
+function inputToLines(rawInput: unknown, semantic: SemanticPalette): DetailLine[] {
   if (rawInput === undefined || rawInput === null) {
     return [];
   }
@@ -240,7 +250,7 @@ function inputToLines(rawInput: unknown): DetailLine[] {
     if (command !== null) {
       lines.push({ text: "Command:", dim: true });
       for (const line of splitLines(command)) {
-        lines.push({ text: `$ ${line}`, bold: true });
+        lines.push({ text: `$ ${line}`, color: semantic.command, bold: true });
       }
       const { command: _c, cmd: _cmd, ...others } = rawInput;
       rest = Object.keys(others).length > 0 ? others : undefined;
@@ -259,14 +269,17 @@ function inputToLines(rawInput: unknown): DetailLine[] {
   return lines;
 }
 
-function contentToLines(content: PermissionContent[]): DetailLine[] {
+function contentToLines(
+  content: PermissionContent[],
+  semantic: SemanticPalette,
+): DetailLine[] {
   const lines: DetailLine[] = [];
   for (const block of content) {
     if (lines.length > 0) {
       lines.push({ text: "" });
     }
     if (block.kind === "diff") {
-      lines.push(...diffToLines(block.path, block.oldText, block.newText));
+      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic));
     } else {
       for (const line of splitLines(block.text)) {
         lines.push({ text: line });
@@ -338,9 +351,11 @@ export function wrapText(text: string, width: number): string[] {
 export function buildPermissionDetailLines(
   permission: Pick<PendingPermission, "rawInput" | "content">,
   width: number,
+  colorMode: ColorMode = "truecolor",
 ): DetailLine[] {
-  const logical = [...inputToLines(permission.rawInput)];
-  const content = contentToLines(permission.content ?? []);
+  const semantic = resolveSemanticPalette(colorMode);
+  const logical = [...inputToLines(permission.rawInput, semantic)];
+  const content = contentToLines(permission.content ?? [], semantic);
   if (logical.length > 0 && content.length > 0) {
     logical.push({ text: "" });
   }

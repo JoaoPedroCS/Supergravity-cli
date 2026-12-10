@@ -8,7 +8,7 @@ import {
   type AnimationClock,
 } from "./animation-clock.js";
 import { THINKING_GLYPHS } from "./ThinkingIndicator.js";
-import { useTheme, type ColorMode } from "./theme.js";
+import { resolveSemanticPalette, useTheme, type ColorMode } from "./theme.js";
 import {
   resolveSessionColorInk,
   resolveValidSessionColor,
@@ -67,34 +67,37 @@ const STEP_STATUS_GLYPHS: Record<Exclude<TaskStep["status"], "in_progress">, str
 /** Resolve step glyph/title colors so completed steps stay subtle while active steps stand out. */
 export function resolveTaskStepStyle(
   status: TaskStep["status"],
-  activeColor: string | undefined,
+  accentOverride: string | undefined,
   colorMode: ColorMode = "truecolor",
 ): TaskStepStyle {
+  const semantic = resolveSemanticPalette(colorMode);
   const noColor = colorMode === "none";
   switch (status) {
     case "done":
       return {
         glyph: STEP_STATUS_GLYPHS.done,
-        glyphColor: noColor ? undefined : "green",
+        glyphColor: semantic.statusSuccess,
         glyphDim: true,
         titleColor: undefined,
         titleDim: true,
         titleBold: false,
       };
-    case "in_progress":
+    case "in_progress": {
+      const activeColor = noColor ? undefined : (accentOverride ?? semantic.statusWorking);
       return {
-        glyphColor: noColor ? undefined : activeColor,
+        glyphColor: activeColor,
         glyphDim: false,
-        titleColor: noColor ? undefined : activeColor,
+        titleColor: activeColor,
         titleDim: false,
         titleBold: true,
       };
+    }
     case "failed":
       return {
         glyph: STEP_STATUS_GLYPHS.failed,
-        glyphColor: noColor ? undefined : "red",
+        glyphColor: semantic.statusError,
         glyphDim: false,
-        titleColor: noColor ? undefined : "red",
+        titleColor: semantic.statusError,
         titleDim: false,
         titleBold: false,
       };
@@ -153,7 +156,7 @@ export function TaskChecklist({
   accentColor,
   clock = sharedAnimationClock,
 }: TaskChecklistProps): React.JSX.Element | null {
-  const { accent, colorMode } = useTheme();
+  const { colorMode, semantic } = useTheme();
   const visibleChecklist = steps.length > 0 && maxRows >= 1;
   const hasInProgress =
     visibleChecklist && maxRows >= 2 && steps.some((s) => s.status === "in_progress");
@@ -165,7 +168,10 @@ export function TaskChecklist({
     resolveValidSessionColor(accentColor) !== undefined
       ? resolveSessionColorInk(accentColor, colorMode)
       : accentColor;
-  const activeColor = resolvedAccentOverride ?? accent;
+  const borderColor =
+    resolvedAccentOverride ?? (running ? semantic.statusWorking : semantic.border);
+  const headerColor =
+    resolvedAccentOverride ?? (running ? semantic.statusWorking : undefined);
   const activeGlyph =
     running && clockEnabled
       ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!
@@ -184,11 +190,11 @@ export function TaskChecklist({
       borderTop={false}
       borderRight={false}
       borderBottom={false}
-      borderLeftColor={activeColor}
+      borderLeftColor={borderColor}
       paddingLeft={1}
     >
       <Text wrap="truncate-end">
-        <Text bold color={activeColor}>
+        <Text bold color={headerColor}>
           {`${done}/${total} steps`}
         </Text>
         <Text dimColor>
@@ -204,7 +210,7 @@ export function TaskChecklist({
         </Text>
       ) : null}
       {visible.map((step, i) =>
-        renderStep(step, `${hidden + i}`, activeColor, activeGlyph, colorMode),
+        renderStep(step, `${hidden + i}`, resolvedAccentOverride, activeGlyph, colorMode),
       )}
       {later > 0 && (maxRows >= 4 || (maxRows === 3 && hidden === 0)) ? (
         <Text dimColor wrap="truncate-end">{`⋮ ${later} more`}</Text>

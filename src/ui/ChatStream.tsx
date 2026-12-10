@@ -19,6 +19,7 @@ import {
   TranscriptEntryView,
 } from "./ChatEntryView.js";
 import { computeVirtualWindow, type EntryHeightCache } from "./chat-virtual.js";
+import { useTheme } from "./theme.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
 export {
@@ -78,6 +79,7 @@ export const ChatStream = memo(function ChatStream({
   clock,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
+  const { semantic } = useTheme();
   const linkOptions = useMemo<LinkRenderOptions>(
     () => ({
       workspaceRoot,
@@ -293,7 +295,7 @@ export const ChatStream = memo(function ChatStream({
         </Box>
       ))}
       {rowsBelow > 0 ? (
-        <Text color="yellow" wrap="truncate">
+        <Text color={semantic.statusWarning} wrap="truncate">
           ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
         </Text>
       ) : null}

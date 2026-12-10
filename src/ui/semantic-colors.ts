@@ -1,0 +1,88 @@
+import type { ColorMode } from "./theme.js";
+
+export interface SemanticPalette {
+  readonly codeInline: string | undefined;
+  readonly link: string | undefined;
+  readonly filePath: string | undefined;
+  readonly command: string | undefined;
+  readonly toolEdit: string | undefined;
+  readonly toolExecute: string | undefined;
+  readonly toolRead: string | undefined;
+  readonly toolSubagent: string | undefined;
+  readonly toolOther: string | undefined;
+  readonly diffAdd: string | undefined;
+  readonly diffRemove: string | undefined;
+  readonly statusSuccess: string | undefined;
+  readonly statusWorking: string | undefined;
+  readonly statusWarning: string | undefined;
+  readonly statusInput: string | undefined;
+  readonly statusError: string | undefined;
+  readonly border: string | undefined;
+}
+
+const TRUECOLOR_PALETTE: SemanticPalette = {
+  codeInline: "#E5C07B",
+  link: "#60A5FA",
+  filePath: "#5EEAD4",
+  command: "#38BDF8",
+  toolEdit: "#FBBF24",
+  toolExecute: "#38BDF8",
+  toolRead: "#818CF8",
+  toolSubagent: "#C084FC",
+  toolOther: "#94A3B8",
+  diffAdd: "#4ADE80",
+  diffRemove: "#F87171",
+  statusSuccess: "#4ADE80",
+  statusWorking: "#60A5FA",
+  statusWarning: "#FBBF24",
+  statusInput: "#C084FC",
+  statusError: "#F87171",
+  border: "#4B5563",
+};
+
+const ANSI16_PALETTE: SemanticPalette = {
+  codeInline: "yellow",
+  link: "blueBright",
+  filePath: "cyan",
+  command: "cyan",
+  toolEdit: "yellow",
+  toolExecute: "cyan",
+  toolRead: "blueBright",
+  toolSubagent: "magenta",
+  toolOther: "gray",
+  diffAdd: "green",
+  diffRemove: "red",
+  statusSuccess: "green",
+  statusWorking: "blue",
+  statusWarning: "yellow",
+  statusInput: "magenta",
+  statusError: "red",
+  border: "gray",
+};
+
+const NONE_PALETTE: SemanticPalette = {
+  codeInline: undefined,
+  link: undefined,
+  filePath: undefined,
+  command: undefined,
+  toolEdit: undefined,
+  toolExecute: undefined,
+  toolRead: undefined,
+  toolSubagent: undefined,
+  toolOther: undefined,
+  diffAdd: undefined,
+  diffRemove: undefined,
+  statusSuccess: undefined,
+  statusWorking: undefined,
+  statusWarning: undefined,
+  statusInput: undefined,
+  statusError: undefined,
+  border: undefined,
+};
+
+/** Resolve the semantic color palette for the active terminal color mode. */
+export function resolveSemanticPalette(colorMode: ColorMode): SemanticPalette {
+  if (colorMode === "none") return NONE_PALETTE;
+  if (colorMode === "ansi16") return ANSI16_PALETTE;
+  return TRUECOLOR_PALETTE;
+}

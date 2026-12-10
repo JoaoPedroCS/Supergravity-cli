@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
 import { Box, Text, useInput } from "ink";
+import { useTheme } from "./theme.js";
 
 export interface ConfirmPromptProps {
   title: string;
@@ -19,6 +20,7 @@ export function ConfirmPrompt({
   onConfirm,
   onCancel,
 }: ConfirmPromptProps): React.JSX.Element {
+  const { semantic } = useTheme();
   const busy = useRef(false);
   useInput((input, key) => {
     if (busy.current) return;
@@ -47,7 +49,7 @@ export function ConfirmPrompt({
       flexShrink={0}
       flexDirection="column"
       borderStyle="round"
-      borderColor="yellow"
+      borderColor={semantic.statusWarning}
       paddingX={1}
     >
       <Text bold>{title}</Text>

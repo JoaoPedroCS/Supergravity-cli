@@ -13,8 +13,8 @@ import {
   resolveToolCallPillStyle,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
-import { formatMessageTime } from "../../src/ui/ChatEntryView.js";
-import { parseInlineSegments } from "../../src/ui/chat-markdown.js";
+import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
+import { parseInlineSegments, renderInlineLine } from "../../src/ui/chat-markdown.js";
 import {
   computeVirtualWindow,
   estimateEntryRows,
@@ -32,7 +32,7 @@ import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicat
 import { TaskChecklist, resolveTaskStepStyle } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
-import { ThemeProvider } from "../../src/ui/theme.js";
+import { resolveSemanticPalette, ThemeProvider } from "../../src/ui/theme.js";
 import { SessionStore } from "../../src/store/session-store.js";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
@@ -794,17 +794,18 @@ describe("ToolCallPill rich lines", () => {
     expect(classifyToolCallCategory(readCall)).toBe("read");
     expect(classifyToolCallCategory(subagentCall)).toBe("subagent");
 
-    const accent = "#4285F4";
+    const accent = "#FF2E4D";
+    const semantic = resolveSemanticPalette("truecolor");
     const editStyle = resolveToolCallPillStyle(editCall, accent, "truecolor");
     const execStyle = resolveToolCallPillStyle(execToolCall, accent, "truecolor");
     const readStyle = resolveToolCallPillStyle(readCall, accent, "truecolor");
     const subStyle = resolveToolCallPillStyle(subagentCall, accent, "truecolor");
 
-    // Completed tool calls share muted green status glyph + neutral dimmed label/badge,
-    // while keeping distinct category glyphs and tints so they don't collapse into bright green.
+    // Completed tool calls share muted statusSuccess + neutral dimmed label/badge,
+    // while keeping distinct semantic category glyphs and tints.
     for (const style of [editStyle, execStyle, readStyle, subStyle]) {
       expect(style.statusIcon).toBe("✓");
-      expect(style.statusColor).toBe("green");
+      expect(style.statusColor).toBe(semantic.statusSuccess);
       expect(style.statusDim).toBe(true);
       expect(style.labelColor).toBeUndefined();
       expect(style.labelDim).toBe(true);
@@ -828,29 +829,33 @@ describe("ToolCallPill rich lines", () => {
       execStyle.glyphColor,
       readStyle.glyphColor,
       subStyle.glyphColor,
-    ]).not.toContain("green");
+    ]).not.toContain(semantic.statusSuccess);
 
-    // Active, pending, and failed states remain un-dimmed with clear status highlights.
+    // Active in_progress uses semantic statusWorking + crisp category glyph + neutral bold label (never model accent).
     const runningStyle = resolveToolCallPillStyle(
       { ...execToolCall, status: "in_progress" },
       accent,
       "truecolor",
     );
-    expect(runningStyle.statusColor).toBe(accent);
+    expect(runningStyle.statusColor).toBe(semantic.statusWorking);
+    expect(runningStyle.statusColor).not.toBe(accent);
     expect(runningStyle.statusDim).toBe(false);
-    expect(runningStyle.labelColor).toBe(accent);
+    expect(runningStyle.glyphColor).toBe(semantic.toolExecute);
+    expect(runningStyle.glyphDim).toBe(false);
+    expect(runningStyle.labelColor).toBeUndefined();
+    expect(runningStyle.labelBold).toBe(true);
     expect(runningStyle.labelDim).toBe(false);
-    expect(runningStyle.badgeColor).toBe(accent);
-    expect(runningStyle.badgeDim).toBe(false);
+    expect(runningStyle.badgeColor).toBe(semantic.statusWorking);
+    expect(runningStyle.badgeDim).toBe(true);
 
     const pendingStyle = resolveToolCallPillStyle(
       { ...readCall, status: "pending" },
       accent,
       "truecolor",
     );
-    expect(pendingStyle.statusColor).toBe("yellow");
+    expect(pendingStyle.statusColor).toBe(semantic.statusWarning);
     expect(pendingStyle.statusDim).toBe(false);
-    expect(pendingStyle.labelColor).toBe("yellow");
+    expect(pendingStyle.labelColor).toBe(semantic.statusWarning);
     expect(pendingStyle.labelDim).toBe(false);
 
     const failedStyle = resolveToolCallPillStyle(
@@ -858,9 +863,9 @@ describe("ToolCallPill rich lines", () => {
       accent,
       "truecolor",
     );
-    expect(failedStyle.statusColor).toBe("red");
+    expect(failedStyle.statusColor).toBe(semantic.statusError);
     expect(failedStyle.statusDim).toBe(false);
-    expect(failedStyle.labelColor).toBe("red");
+    expect(failedStyle.labelColor).toBe(semantic.statusError);
     expect(failedStyle.labelDim).toBe(false);
 
     // NO_COLOR omits color tokens while keeping glyphs and dim hierarchy.
@@ -879,6 +884,48 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✓ ⌕ Read package.json");
     expect(frame).toContain("✓ ◇ Code Reviewer");
     expect(frame).toContain("[completed]");
+  });
+
+  it("renders markdown headings, inline code, links, and fenced code with semantic colors rather than model accent", async () => {
+    const tc = resolveSemanticPalette("truecolor");
+    const ansi = resolveSemanticPalette("ansi16");
+    const none = resolveSemanticPalette("none");
+
+    expect(tc.codeInline).not.toBe(tc.link);
+    expect(ansi.codeInline).not.toBe(ansi.link);
+    expect(none.codeInline).toBeUndefined();
+    expect(none.link).toBeUndefined();
+    expect(none.border).toBeUndefined();
+
+    const linkOptions = {
+      hyperlinksEnabled: false,
+      fileIcons: "unicode" as const,
+      chatDetail: "detailed" as const,
+    };
+
+    // Heading is bold neutral (no color prop).
+    const headingEl = renderInlineLine("## Section", "h", linkOptions, tc);
+    expect((headingEl.props as { color?: string; bold?: boolean }).bold).toBe(true);
+    expect((headingEl.props as { color?: string }).color).toBeUndefined();
+
+    // Render FormattedMarkdown under Neon (#FF2E4D -> RGB 255;46;77) and confirm model accent never leaks into markdown.
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="medium" colorMode="truecolor">
+          <FormattedMarkdown
+            text={"# Heading\nUse `foo()` and [docs](https://example.com)\n```ts\nconst x = 1;\n```"}
+            linkOptions={linkOptions}
+          />
+        </ThemeProvider>,
+      );
+    });
+    const raw = instance.lastFrame() ?? "";
+    expect(raw).not.toContain("255;46;77");
+    const plain = raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(plain).toContain("Heading");
+    expect(plain).toContain("foo()");
+    expect(plain).toContain("const x = 1;");
   });
 });
 
@@ -1565,39 +1612,44 @@ describe("TaskChecklist active spinner and styling", () => {
   });
 
   it("styles done checklist steps subtly while active in_progress and failed steps stay crisp", () => {
-    const accent = "#4285F4";
-    const doneStyle = resolveTaskStepStyle("done", accent, "truecolor");
-    const activeStyle = resolveTaskStepStyle("in_progress", accent, "truecolor");
-    const pendingStyle = resolveTaskStepStyle("pending", accent, "truecolor");
-    const failedStyle = resolveTaskStepStyle("failed", accent, "truecolor");
+    const semantic = resolveSemanticPalette("truecolor");
+    const override = "#FB7185";
+    const doneStyle = resolveTaskStepStyle("done", undefined, "truecolor");
+    const activeDefaultStyle = resolveTaskStepStyle("in_progress", undefined, "truecolor");
+    const activeOverrideStyle = resolveTaskStepStyle("in_progress", override, "truecolor");
+    const pendingStyle = resolveTaskStepStyle("pending", undefined, "truecolor");
+    const failedStyle = resolveTaskStepStyle("failed", undefined, "truecolor");
 
-    // Done step: subtle muted green ✓ with dimmed neutral title (not solid bright green).
+    // Done step: subtle muted statusSuccess ✓ with dimmed neutral title.
     expect(doneStyle.glyph).toBe("✓");
-    expect(doneStyle.glyphColor).toBe("green");
+    expect(doneStyle.glyphColor).toBe(semantic.statusSuccess);
     expect(doneStyle.glyphDim).toBe(true);
     expect(doneStyle.titleColor).toBeUndefined();
     expect(doneStyle.titleDim).toBe(true);
     expect(doneStyle.titleBold).toBe(false);
 
-    // Active step stands out with bold accent color.
-    expect(activeStyle.glyphColor).toBe(accent);
-    expect(activeStyle.glyphDim).toBe(false);
-    expect(activeStyle.titleColor).toBe(accent);
-    expect(activeStyle.titleDim).toBe(false);
-    expect(activeStyle.titleBold).toBe(true);
+    // Active step defaults to semantic statusWorking, or honors explicit accent override.
+    expect(activeDefaultStyle.glyphColor).toBe(semantic.statusWorking);
+    expect(activeDefaultStyle.glyphDim).toBe(false);
+    expect(activeDefaultStyle.titleColor).toBe(semantic.statusWorking);
+    expect(activeDefaultStyle.titleDim).toBe(false);
+    expect(activeDefaultStyle.titleBold).toBe(true);
 
-    // Pending is dimmed neutral with ○; failed is clear un-dimmed red.
+    expect(activeOverrideStyle.glyphColor).toBe(override);
+    expect(activeOverrideStyle.titleColor).toBe(override);
+
+    // Pending is dimmed neutral with ○; failed is clear un-dimmed statusError.
     expect(pendingStyle.glyph).toBe("○");
     expect(pendingStyle.titleColor).toBeUndefined();
     expect(pendingStyle.titleDim).toBe(true);
 
     expect(failedStyle.glyph).toBe("✗");
-    expect(failedStyle.glyphColor).toBe("red");
-    expect(failedStyle.titleColor).toBe("red");
+    expect(failedStyle.glyphColor).toBe(semantic.statusError);
+    expect(failedStyle.titleColor).toBe(semantic.statusError);
     expect(failedStyle.titleDim).toBe(false);
 
     // NO_COLOR omits color tokens while preserving dim/bold distinction.
-    const noColorDone = resolveTaskStepStyle("done", accent, "none");
+    const noColorDone = resolveTaskStepStyle("done", override, "none");
     expect(noColorDone.glyphColor).toBeUndefined();
     expect(noColorDone.titleColor).toBeUndefined();
     expect(noColorDone.glyphDim).toBe(true);

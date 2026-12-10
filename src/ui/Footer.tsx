@@ -248,7 +248,7 @@ export const Footer = React.memo(function Footer({
       <Text wrap="truncate">
         {plan.showRemote ? (
           <>
-            <Text color="green">{REMOTE_TEXT}</Text>
+            <Text color={theme.semantic.statusSuccess}>{REMOTE_TEXT}</Text>
             <Text dimColor>{SEP}</Text>
           </>
         ) : null}

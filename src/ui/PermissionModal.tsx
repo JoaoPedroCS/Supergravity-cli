@@ -6,6 +6,7 @@ import {
   type PermissionDetailLine,
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -33,6 +34,7 @@ export function PermissionModal({
   columns: overrideColumns,
   rows: overrideRows,
 }: PermissionModalProps): React.JSX.Element {
+  const { colorMode, semantic } = useTheme();
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   useEffect(() => {
@@ -50,8 +52,8 @@ export function PermissionModal({
   const detailLines = useMemo(
     () =>
       preparedDetailLines ??
-      buildPermissionDetailLines(permission, detailWidth),
-    [preparedDetailLines, permission, detailWidth],
+      buildPermissionDetailLines(permission, detailWidth, colorMode),
+    [preparedDetailLines, permission, detailWidth, colorMode],
   );
   const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
   const overflows = detailLines.length > viewportRows;
@@ -110,13 +112,13 @@ export function PermissionModal({
       flexDirection="column"
       flexShrink={0}
       borderStyle="round"
-      borderColor="yellow"
+      borderColor={semantic.statusWarning}
       paddingX={1}
       paddingY={0}
     >
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
         <Box flexShrink={0}>
-          <Text bold color="yellow">
+          <Text bold color={semantic.statusWarning}>
             {permission.title ?? "Permission Required"}
           </Text>
         </Box>
@@ -135,7 +137,7 @@ export function PermissionModal({
       {detailLines.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
           {overflows ? (
-            <Text color="yellow">
+            <Text color={semantic.statusWarning}>
               {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
             </Text>
           ) : null}
@@ -153,7 +155,7 @@ export function PermissionModal({
               </Text>
             ))}
           {overflows ? (
-            <Text color="yellow">
+            <Text color={semantic.statusWarning}>
               {clampedScroll < maxScroll
                 ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
                 : "— end —"}
@@ -172,7 +174,7 @@ export function PermissionModal({
             const isSelected = index === clampedIndex;
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? "yellow" : undefined} bold={isSelected}>
+                <Text color={isSelected ? semantic.statusWarning : undefined} bold={isSelected}>
                   {isSelected ? "❯" : " "} {opt.name}
                 </Text>
               </Box>

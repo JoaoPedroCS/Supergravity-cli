@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { ToolCallRecord } from "../types/acp.js";
-import { useTheme } from "./theme.js";
+import { useTheme, type SemanticPalette } from "./theme.js";
 
 /** Non-swarm subagent calls still running (pending or in progress). */
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
@@ -32,24 +32,24 @@ export interface SubagentStripProps {
   maxRows: number;
 }
 
-function renderSwarmAgent(tc: ToolCallRecord, accent: string | undefined): React.JSX.Element {
+function renderSwarmAgent(tc: ToolCallRecord, semantic: SemanticPalette): React.JSX.Element {
   const role = tc.subagent?.role ?? tc.name;
   if (tc.status === "completed" || tc.status === "answered") {
     return (
-      <Text key={tc.toolCallId} color="green" wrap="truncate-end">
+      <Text key={tc.toolCallId} color={semantic.statusSuccess} wrap="truncate-end">
         {`✓ ${role} · done`}
       </Text>
     );
   }
   if (tc.status === "failed") {
     return (
-      <Text key={tc.toolCallId} color="red" wrap="truncate-end">
+      <Text key={tc.toolCallId} color={semantic.statusError} wrap="truncate-end">
         {`✗ ${role} · failed`}
       </Text>
     );
   }
   return (
-    <Text key={tc.toolCallId} color={accent} wrap="truncate-end">
+    <Text key={tc.toolCallId} color={semantic.toolSubagent} wrap="truncate-end">
       {`◇ ${role} · working`}
     </Text>
   );
@@ -62,7 +62,7 @@ export const SubagentStrip = React.memo(function SubagentStrip({
   swarm: swarmProp,
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
-  const { accent } = useTheme();
+  const { semantic } = useTheme();
   const running = runningProp ?? runningSubagents(toolCalls ?? []);
   const swarm = swarmProp ?? swarmSubagents(toolCalls ?? []);
   const totalWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
@@ -103,7 +103,7 @@ export const SubagentStrip = React.memo(function SubagentStrip({
           <Text dimColor wrap="truncate-end">
             {`swarm ${swarmDone}/${swarm.length} done`}
           </Text>
-          {shownSwarm.map((tc) => renderSwarmAgent(tc, accent))}
+          {shownSwarm.map((tc) => renderSwarmAgent(tc, semantic))}
           {swarmOverflow && swarmBudget > 1 ? (
             <Text dimColor wrap="truncate-end">
               {`+${swarm.length - shownSwarm.length} more agents`}
@@ -112,7 +112,7 @@ export const SubagentStrip = React.memo(function SubagentStrip({
         </>
       ) : null}
       {shownRunning.map((tc) => (
-        <Text key={tc.toolCallId} color={accent} wrap="truncate-end">
+        <Text key={tc.toolCallId} color={semantic.toolSubagent} wrap="truncate-end">
           {`◇ ${tc.subagent?.role ?? tc.name} · working`}
         </Text>
       ))}

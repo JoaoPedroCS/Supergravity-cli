@@ -60,7 +60,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
   accentColor,
   emptyLabel,
 }: PromptDropdownProps): React.JSX.Element | null {
-  const { accent } = useTheme();
+  const { accent, semantic } = useTheme();
   const resolvedAccentColor = accentColor ?? accent;
   const hasDescriptions = useMemo(
     () => items.some((item) => item.description !== undefined && item.description.length > 0),
@@ -166,7 +166,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
       flexShrink={0}
       width={columns}
       borderStyle="round"
-      borderColor="gray"
+      borderColor={semantic.border}
       paddingX={1}
     >
       {aboveCount > 0 ? <Text dimColor>{`↑ ${aboveCount} more`}</Text> : null}

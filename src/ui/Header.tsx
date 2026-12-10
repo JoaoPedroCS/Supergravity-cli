@@ -10,7 +10,7 @@ import {
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
-import { mapStatusToMascot, useTheme } from "./theme.js";
+import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 
 /** Minimum chat rows required before switching to the compact header. */
 export const MIN_CHAT_ROWS = 8;
@@ -33,16 +33,29 @@ export interface HeaderProps {
   mouseEnabled?: boolean;
 }
 
-const STATUS_META: Record<SessionStatus, { label: string; color?: string }> = {
-  idle: { label: "Idle", color: "gray" },
-  thinking: { label: "Thinking..." },
-  working: { label: "Working...", color: "blue" },
-  waiting_approval: { label: "Needs Approval", color: "yellow" },
-  waiting_input: { label: "Needs Input", color: "magenta" },
-  done: { label: "Done", color: "green" },
-  interrupted: { label: "Interrupted", color: "yellow" },
-  error: { label: "Error", color: "red" },
-};
+function resolveStatusMeta(
+  status: SessionStatus,
+  semantic: SemanticPalette,
+): { label: string; color?: string } {
+  switch (status) {
+    case "idle":
+      return { label: "Idle", color: semantic.border };
+    case "thinking":
+      return { label: "Thinking..." };
+    case "working":
+      return { label: "Working...", color: semantic.statusWorking };
+    case "waiting_approval":
+      return { label: "Needs Approval", color: semantic.statusWarning };
+    case "waiting_input":
+      return { label: "Needs Input", color: semantic.statusInput };
+    case "done":
+      return { label: "Done", color: semantic.statusSuccess };
+    case "interrupted":
+      return { label: "Interrupted", color: semantic.statusWarning };
+    case "error":
+      return { label: "Error", color: semantic.statusError };
+  }
+}
 
 /** Title ("Supergravity · session") on the left and the status label on the right. */
 function HeaderTitleRow({
@@ -112,14 +125,14 @@ export const Header = React.memo(function Header({
   columns,
   mouseEnabled,
 }: HeaderProps): React.JSX.Element {
-  const { accent } = useTheme();
+  const { accent, semantic } = useTheme();
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
     (session.modelId || "default");
   const folderName = formatWorkspaceFolderName(session.cwd);
 
-  const statusMeta = STATUS_META[session.status];
+  const statusMeta = resolveStatusMeta(session.status, semantic);
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
@@ -142,7 +155,7 @@ export const Header = React.memo(function Header({
         flexShrink={0}
         height={HEADER_COMPACT_ROWS}
         borderStyle="round"
-        borderColor="gray"
+        borderColor={semantic.border}
         paddingX={1}
         gap={1}
       >
@@ -162,7 +175,7 @@ export const Header = React.memo(function Header({
             statusMeta={statusMeta}
           />
           {session.errorMessage ? (
-            <Text color="red" wrap="truncate">
+            <Text color={semantic.statusError} wrap="truncate">
               {session.errorMessage}
             </Text>
           ) : (
@@ -221,7 +234,7 @@ export const Header = React.memo(function Header({
         </Text>
 
         {session.errorMessage ? (
-          <Text color="red" wrap="truncate">
+          <Text color={semantic.statusError} wrap="truncate">
             {session.errorMessage}
           </Text>
         ) : null}

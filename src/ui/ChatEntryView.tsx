@@ -17,7 +17,7 @@ import {
 } from "./chat-markdown.js";
 import { iconForPath } from "./file-icons.js";
 import { TaskChecklist } from "./TaskChecklist.js";
-import { useTheme, type ColorMode } from "./theme.js";
+import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 
 /**
@@ -66,13 +66,23 @@ export interface ToolCallPillStyle {
   badgeDim: boolean;
 }
 
-const TOOL_CATEGORY_COLORS: Record<ToolCallCategory, string> = {
-  edit: "yellow",
-  execute: "cyan",
-  read: "blueBright",
-  subagent: "magenta",
-  other: "gray",
-};
+function categoryGlyphColor(
+  category: ToolCallCategory,
+  semantic: SemanticPalette,
+): string | undefined {
+  switch (category) {
+    case "edit":
+      return semantic.toolEdit;
+    case "execute":
+      return semantic.toolExecute;
+    case "read":
+      return semantic.toolRead;
+    case "subagent":
+      return semantic.toolSubagent;
+    case "other":
+      return semantic.toolOther;
+  }
+}
 
 /** Classify a tool call into a visual category for icon and tinting hierarchy. */
 export function classifyToolCallCategory(
@@ -98,11 +108,12 @@ export function classifyToolCallCategory(
 /** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
   toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent">,
-  accent: string | undefined,
+  _accent: string | undefined,
   colorMode: ColorMode = "truecolor",
 ): ToolCallPillStyle {
-  const noColor = colorMode === "none";
+  const semantic = resolveSemanticPalette(colorMode);
   const category = classifyToolCallCategory(toolCall);
+  const categoryColor = categoryGlyphColor(category, semantic);
   const statusIcon = TOOL_STATUS_ICONS[toolCall.status];
   const glyph =
     category === "subagent"
@@ -115,10 +126,10 @@ export function resolveToolCallPillStyle(
     return {
       category,
       statusIcon,
-      statusColor: noColor ? undefined : "green",
+      statusColor: semantic.statusSuccess,
       statusDim: true,
       glyph,
-      glyphColor: noColor ? undefined : TOOL_CATEGORY_COLORS[category],
+      glyphColor: categoryColor,
       glyphDim: true,
       labelColor: undefined,
       labelDim: true,
@@ -128,25 +139,37 @@ export function resolveToolCallPillStyle(
     };
   }
 
-  const activeColor =
-    toolCall.status === "in_progress"
-      ? accent
-      : toolCall.status === "pending"
-        ? "yellow"
-        : "red";
-  const resolved = noColor ? undefined : activeColor;
+  if (toolCall.status === "in_progress") {
+    return {
+      category,
+      statusIcon,
+      statusColor: semantic.statusWorking,
+      statusDim: false,
+      glyph,
+      glyphColor: categoryColor,
+      glyphDim: false,
+      labelColor: undefined,
+      labelDim: false,
+      labelBold: true,
+      badgeColor: semantic.statusWorking,
+      badgeDim: true,
+    };
+  }
+
+  const stateColor =
+    toolCall.status === "pending" ? semantic.statusWarning : semantic.statusError;
   return {
     category,
     statusIcon,
-    statusColor: resolved,
+    statusColor: stateColor,
     statusDim: false,
     glyph,
-    glyphColor: resolved,
+    glyphColor: stateColor,
     glyphDim: false,
-    labelColor: resolved,
+    labelColor: stateColor,
     labelDim: false,
     labelBold: false,
-    badgeColor: resolved,
+    badgeColor: stateColor,
     badgeDim: false,
   };
 }
@@ -195,7 +218,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
   text: string;
   linkOptions: LinkRenderOptions;
 }): React.JSX.Element {
-  const { accent } = useTheme();
+  const { semantic } = useTheme();
   const blocks = splitMarkdownBlocks(text);
   return (
     <Box flexDirection="column">
@@ -206,15 +229,13 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
               key={`b-${bIdx}`}
               flexDirection="column"
               borderStyle="single"
-              borderColor="gray"
+              borderColor={semantic.border}
               paddingX={1}
               marginY={0}
             >
               {block.lang ? <Text dimColor>{block.lang}</Text> : null}
               {block.lines.map((line, lIdx) => (
-                <Text key={`c-${lIdx}`} color={accent}>
-                  {line}
-                </Text>
+                <Text key={`c-${lIdx}`}>{line}</Text>
               ))}
             </Box>
           );
@@ -222,7 +243,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
             {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, accent),
+              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic),
             )}
           </Box>
         );
@@ -242,9 +263,10 @@ export const ToolCallPill = memo(function ToolCallPill({
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
 }): React.JSX.Element {
-  const { accent, colorMode } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const detailed = chatDetail === "detailed";
   const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
+  const completed = toolCall.status === "completed" || toolCall.status === "answered";
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
   const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
@@ -277,10 +299,12 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         </Text>
         {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
-          <Text dimColor>{pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}</Text>
+          <Text color={semantic.filePath} dimColor={completed}>
+            {pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}
+          </Text>
         ) : null}
         {failed ? (
-          <Text color={colorMode === "none" ? undefined : "red"}>
+          <Text color={semantic.statusError}>
             ✗ exit {toolCall.exitCode}
           </Text>
         ) : null}
@@ -290,7 +314,11 @@ export const ToolCallPill = memo(function ToolCallPill({
       </Box>
       {detailed && showTitle ? (
         <Box paddingLeft={2}>
-          <Text dimColor wrap="truncate-end">
+          <Text
+            color={style.category === "execute" ? semantic.command : undefined}
+            dimColor
+            wrap="truncate-end"
+          >
             {rawCommand(toolCall)}
           </Text>
         </Box>
@@ -435,7 +463,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   clock?: AnimationClock;
   maxUserWidth?: number;
 }): React.JSX.Element {
-  const { userBar, accent, dimAccent, colorMode } = useTheme();
+  const { userBar, accent, dimAccent, semantic } = useTheme();
 
   if (entry.role === "user") {
     const displayText = stripChoices
@@ -464,7 +492,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     return (
       <Box flexDirection="row" marginBottom={1} gap={1}>
         <Box flexShrink={0}>
-          <Text bold color="yellow">
+          <Text bold color={semantic.statusWarning}>
             [system]
           </Text>
         </Box>
@@ -521,8 +549,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
       const summary = formatToolActivitySummary(visibleToolCalls);
       if (summary.length > 0) {
         const hasFailure = visibleToolCalls.some(isToolCallFailed);
-        const markerColor =
-          colorMode === "none" ? undefined : hasFailure ? "red" : "green";
+        const markerColor = hasFailure ? semantic.statusError : semantic.statusSuccess;
         renderedBlocks.push({
           key: "blk-tool-summary",
           kind: "tool-summary",

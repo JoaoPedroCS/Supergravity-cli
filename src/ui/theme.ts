@@ -2,10 +2,14 @@ import React, { createContext, useContext, useMemo } from "react";
 import { AGY_DEFAULT_BLUE, resolveModelSpec } from "../domain/models.js";
 import type { MascotState, SessionStatus } from "../types/acp.js";
 import { supportsTruecolor } from "./terminal.js";
+import {
+  resolveSemanticPalette,
+  type SemanticPalette,
+} from "./semantic-colors.js";
 
 export type ColorMode = "none" | "ansi16" | "truecolor";
 
-export { AGY_DEFAULT_BLUE };
+export { AGY_DEFAULT_BLUE, resolveSemanticPalette, type SemanticPalette };
 
 export interface ModelTheme {
   modelId: string;
@@ -17,6 +21,7 @@ export interface ModelTheme {
   userBar: string | undefined;
   shimmerPalette: readonly string[];
   supportsTint: boolean;
+  semantic: SemanticPalette;
 }
 
 export interface ModelPaletteEntry {
@@ -203,6 +208,8 @@ export function resolveModelTheme(
 ): ModelTheme {
   const colorMode = options?.colorMode ?? resolveColorMode(options?.env);
 
+  const semantic = resolveSemanticPalette(colorMode);
+
   if (colorMode === "none") {
     return {
       modelId,
@@ -214,6 +221,7 @@ export function resolveModelTheme(
       userBar: undefined,
       shimmerPalette: [],
       supportsTint: false,
+      semantic,
     };
   }
 
@@ -230,6 +238,7 @@ export function resolveModelTheme(
       userBar: entry.ansi16,
       shimmerPalette: buildShimmerPalette(entry.hex, "ansi16", entry.ansi16),
       supportsTint: false,
+      semantic,
     };
   }
 
@@ -244,6 +253,7 @@ export function resolveModelTheme(
     userBar: accent,
     shimmerPalette: buildShimmerPalette(accent, "truecolor", entry.ansi16),
     supportsTint: true,
+    semantic,
   };
 }
 
