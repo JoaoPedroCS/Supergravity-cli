@@ -1990,10 +1990,20 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("closes and removes a new builder when applying its settings throws", async () => {
+  it.each(["exception", "ACP rejection"])("cleans up failed builder setup after %s", async (failure) => {
     const { server, store, client } = createConnectedClient(
-      {},
-      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+      {
+        onSetConfigOption: (message, child) => {
+          child.respondError(message.id!, -32603, "settings interrupted");
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builder: { effort: "high" },
+        },
+      },
     );
     cleanups.push(() => client.stop());
     await client.start();
@@ -2002,18 +2012,21 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
 
-    const applySettings = vi.spyOn(sessionSettings, "applySessionSettings")
-      .mockRejectedValueOnce(new Error("settings interrupted"));
+    const applySettings = failure === "exception"
+      ? vi.spyOn(sessionSettings, "applySessionSettings").mockRejectedValueOnce(new Error("settings interrupted"))
+      : undefined;
     try {
       expect(await mcp.callDelegateTask({ task: "make a builder" })).toMatchObject({
         status: "error",
-        error: "settings interrupted",
+        error: expect.stringContaining("settings interrupted"),
       });
     } finally {
-      applySettings.mockRestore();
+      applySettings?.mockRestore();
     }
     expect(server.requests.find((r) => r.method === "session/close")?.params.sessionId).toEqual("s-2");
     expect(store.listSessions().map((session) => session.sessionId)).toEqual([parentId]);
+    expect(store.getSessionLocalMeta("s-2")).toBeUndefined();
+    expect(server.prompts).toHaveLength(0);
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -3040,6 +3053,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const ceilingRes = await mcp.callDelegateTask({ task: "must not run with wrong mode" });
     expect(ceilingRes.status).toBe("error");
     expect(ceilingRes.reusable_for_seconds).toBe(0);
+    expect(store.getSessionLocalMeta(String(ceilingRes.session_id))).toBeUndefined();
     expect(childPromptCount).toBe(0);
     failModeOption = false;
 
@@ -3061,6 +3075,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(cancelledCreateRes.reusable_for_seconds).toBe(0);
     const orphanId = String(cancelledCreateRes.session_id);
     expect(client.orchestrator.getBuilders().some((b) => b.sessionId === orphanId)).toBe(false);
+    expect(store.getSessionLocalMeta(orphanId)).toBeUndefined();
 
     // 3. Queued delegation flushes with cancelled on cancelAllDelegations()
     const promptsBefore3 = childPromptCount;

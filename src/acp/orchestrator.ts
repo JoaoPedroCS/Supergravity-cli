@@ -574,6 +574,7 @@ export class OrchestratorManager {
 
     let record: BuilderRecord | null = null;
     let unregisteredBuilderId: string | undefined;
+    let setupError = "";
     try {
       const parent = this.store.getSession(parentSessionId);
       if (!parent || delegation.cancelled) {
@@ -608,15 +609,12 @@ export class OrchestratorManager {
           };
         }
         const now = this.now();
-        this.store.setSessionRole(childId, "builder", parentSessionId);
-        this.store.touchSessionActivity(childId, now);
-
         const effectiveModel = targetModel ?? this.store.getSession(childId)?.modelId;
         if (!targetModel) requireValidBuilderEffort(args.effort, effectiveModel);
         const targetEffort = this.resolveBuilderEffort(args.effort, effectiveModel);
         const targetMode = parent.modeId || undefined;
 
-        await applySessionSettings(
+        const warnings = await applySessionSettings(
           this.client,
           this.store,
           childId,
@@ -637,6 +635,7 @@ export class OrchestratorManager {
             files_changed: [],
           };
         }
+        setupError = warnings.join(" · ");
 
         const createdSession = this.store.getSession(childId);
         record = {
@@ -650,8 +649,6 @@ export class OrchestratorManager {
           cold: false,
           active: true,
         };
-        this.builders.set(childId, record);
-        unregisteredBuilderId = undefined;
       } else {
         record.active = true;
         const updates: { modelId?: string; effort?: string; modeId?: string } = {};
@@ -697,13 +694,23 @@ export class OrchestratorManager {
         childBeforePrompt.availableModes.some((m) => m.id === parent.modeId) &&
         childBeforePrompt.modeId !== parent.modeId
       ) {
+        setupError = `Failed to enforce parent permission mode "${parent.modeId}" on builder`;
+      }
+      if (setupError) {
         record.cold = true;
         return {
           status: "error",
           session_id: record.sessionId,
           reusable_for_seconds: 0,
-          error: `Failed to enforce parent permission mode "${parent.modeId}" on builder`,
+          error: setupError,
         };
+      }
+
+      if (unregisteredBuilderId !== undefined) {
+        this.store.setSessionRole(unregisteredBuilderId, "builder", parentSessionId);
+        this.store.touchSessionActivity(unregisteredBuilderId, record.lastActivityAt);
+        this.builders.set(unregisteredBuilderId, record);
+        unregisteredBuilderId = undefined;
       }
 
       const prevEntryCount = this.store.getSession(record.sessionId)?.entries.length ?? 0;
@@ -786,6 +793,13 @@ export class OrchestratorManager {
       this.releaseSlot();
       if (unregisteredBuilderId !== undefined) {
         await this.closeBuilderSession(unregisteredBuilderId).catch(() => {});
+        this.store.setSessionMetaBatch(unregisteredBuilderId, {
+          modelId: undefined,
+          thoughtLevel: undefined,
+          modeId: undefined,
+          role: undefined,
+          parentSessionId: undefined,
+        });
       }
     }
   }
