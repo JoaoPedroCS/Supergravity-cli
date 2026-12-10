@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Key } from "ink";
 import { VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
@@ -78,6 +78,17 @@ export function useConfigTab({
   const [editBuffer, setEditBuffer] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
 
+  // Refs track live values synchronously so several keys delivered in the same
+  // tick (e.g. a double Esc) each see the transition made by the previous key.
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const searchFocusedRef = useRef(searchFocused);
+  searchFocusedRef.current = searchFocused;
+  const editingAutoCompactRef = useRef(editingAutoCompact);
+  editingAutoCompactRef.current = editingAutoCompact;
+  const editBufferRef = useRef(editBuffer);
+  editBufferRef.current = editBuffer;
+
   const allConfigRows = useMemo(
     () => buildConfigRows(localConfig, launchAutoCompact, catalog),
     [localConfig, launchAutoCompact, catalog],
@@ -103,11 +114,42 @@ export function useConfigTab({
   const configWindowCap = listLayout.windowCap;
 
   const reset = (): void => {
+    searchQueryRef.current = "";
+    searchFocusedRef.current = false;
+    editingAutoCompactRef.current = false;
     setResetGeneration((generation) => generation + 1);
     setSearchQuery("");
     setSearchFocused(false);
     setEditingAutoCompact(false);
     setEditError(null);
+  };
+
+  const closeEditor = (): void => {
+    editingAutoCompactRef.current = false;
+    setEditingAutoCompact(false);
+    setEditError(null);
+  };
+
+  const setBuffer = (next: string): void => {
+    editBufferRef.current = next;
+    setEditBuffer(next);
+    setEditError(null);
+  };
+
+  const handleCancel = (): void => {
+    if (editingAutoCompactRef.current) {
+      closeEditor();
+    } else if (searchQueryRef.current.length > 0) {
+      searchQueryRef.current = "";
+      searchFocusedRef.current = false;
+      setSearchQuery("");
+      setSearchFocused(false);
+    } else if (searchFocusedRef.current) {
+      searchFocusedRef.current = false;
+      setSearchFocused(false);
+    } else {
+      onClose();
+    }
   };
 
   const activateConfigRow = (row: ConfigSettingRow): void => {
@@ -171,8 +213,8 @@ export function useConfigTab({
         break;
       }
       case "autocompact":
-        setEditBuffer(localConfig.autoCompactOverride ?? "");
-        setEditError(null);
+        editingAutoCompactRef.current = true;
+        setBuffer(localConfig.autoCompactOverride ?? "");
         setEditingAutoCompact(true);
         break;
       case "orchestrator": {
@@ -215,18 +257,16 @@ export function useConfigTab({
     { switchTab }: ConfigTabInputContext,
   ): void => {
     // 1. Inline Auto-compact threshold editor precedence
-    if (editingAutoCompact) {
+    if (editingAutoCompactRef.current) {
       if (key.escape) {
-        setEditingAutoCompact(false);
-        setEditError(null);
+        closeEditor();
         return;
       }
       if (key.return) {
-        const trimmed = editBuffer.trim();
+        const trimmed = editBufferRef.current.trim();
         if (trimmed === "" || trimmed.toLowerCase() === "default") {
           onUpdateConfig({ autoCompactOverride: undefined });
-          setEditingAutoCompact(false);
-          setEditError(null);
+          closeEditor();
           return;
         }
         const parsed = parseAutoCompactOverride(trimmed);
@@ -237,13 +277,11 @@ export function useConfigTab({
           return;
         }
         onUpdateConfig({ autoCompactOverride: parsed.normalized });
-        setEditingAutoCompact(false);
-        setEditError(null);
+        closeEditor();
         return;
       }
       if (key.backspace) {
-        setEditBuffer((prev) => prev.slice(0, -1));
-        setEditError(null);
+        setBuffer(editBufferRef.current.slice(0, -1));
         return;
       }
       if (
@@ -263,31 +301,23 @@ export function useConfigTab({
       }
       const clean = sanitizePrintableInput(input);
       if (clean.length > 0) {
-        setEditBuffer((prev) => prev + clean);
-        setEditError(null);
+        setBuffer(editBufferRef.current + clean);
       }
       return;
     }
 
     // 2. Config tab interaction & search precedence
-    if (key.escape) {
+    if (key.escape || key.upArrow || key.downArrow || key.return) {
+      windowed.handleKey(input, key);
       return;
     }
 
-    if ((key.leftArrow || key.rightArrow) && searchQuery.length === 0) {
+    if ((key.leftArrow || key.rightArrow) && searchQueryRef.current.length === 0) {
       switchTab(key.leftArrow ? -1 : 1);
       return;
     }
 
-    if ((key.upArrow || key.downArrow) && !editingAutoCompact) {
-      return;
-    }
-
-    if (key.return && !editingAutoCompact) {
-      return;
-    }
-
-    if (input === " " && searchQuery.length === 0) {
+    if (input === " " && searchQueryRef.current.length === 0) {
       const selected = filteredConfigRows[windowed.selectedIndex];
       if (selected) {
         activateConfigRow(selected);
@@ -296,9 +326,11 @@ export function useConfigTab({
     }
 
     if (key.backspace) {
-      if (searchQuery.length > 0) {
+      if (searchQueryRef.current.length > 0) {
+        searchQueryRef.current = searchQueryRef.current.slice(0, -1);
         setSearchQuery((prev) => prev.slice(0, -1));
       } else {
+        searchFocusedRef.current = false;
         setSearchFocused(false);
       }
       return;
@@ -320,14 +352,17 @@ export function useConfigTab({
 
     let clean = sanitizePrintableInput(input);
     if (clean.length === 0) return;
-    if (searchQuery.length === 0 && !searchFocused && clean.startsWith("/")) {
+    if (searchQueryRef.current.length === 0 && !searchFocusedRef.current && clean.startsWith("/")) {
+      searchFocusedRef.current = true;
       setSearchFocused(true);
       clean = clean.slice(1);
       if (clean.length === 0) return;
     }
-    if (searchQuery.length === 0 && clean === " ") {
+    if (searchQueryRef.current.length === 0 && clean === " ") {
       return;
     }
+    searchFocusedRef.current = true;
+    searchQueryRef.current += clean;
     setSearchFocused(true);
     setSearchQuery((prev) => prev + clean);
   };
@@ -336,22 +371,14 @@ export function useConfigTab({
     itemCount: filteredConfigRows.length,
     maxVisible: configWindowCap,
     initialIndex: 0,
-    enabled: isActive && !editingAutoCompact,
+    enabled: isActive,
+    listen: false,
     resetKey: `${searchQuery}:${resetGeneration}`,
     onSelect: (index) => {
       const row = filteredConfigRows[index];
       if (row) activateConfigRow(row);
     },
-    onCancel: () => {
-      if (searchQuery.length > 0) {
-        setSearchQuery("");
-        setSearchFocused(false);
-      } else if (searchFocused) {
-        setSearchFocused(false);
-      } else {
-        onClose();
-      }
-    },
+    onCancel: handleCancel,
   });
 
   return {

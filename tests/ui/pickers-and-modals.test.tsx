@@ -44,6 +44,10 @@ import {
   type SettingsTab,
 } from "../../src/ui/SettingsModal.js";
 import {
+  OverlayHost,
+  SuspenseEscFallback,
+} from "../../src/ui/app/OverlayHost.js";
+import {
   groupRuns,
   PickerFrame,
   ScrollIndicators,
@@ -2959,6 +2963,91 @@ describe("<SettingsModal />", () => {
       orchestrator: { enabled: true },
     });
   });
+
+  it("advances through searchQuery and searchFocused and closes modal on same-tick double Esc", async () => {
+    const onClose = vi.fn();
+    const props = makeProps({ initialTab: "config", onClose });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    // Focus search via '/' without typing a query, then 1st Esc blurs search without closing.
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[27u");
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Focus search again with '/', then two Escs in the same tick: 1st blurs search, 2nd closes modal.
+    await act(async () => {
+      instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[27u\u001b[27u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Now test with a non-empty searchQuery: two Escs in the same tick clear search then close modal.
+    onClose.mockClear();
+    await act(async () => {
+      instance.stdin.write("quota");
+    });
+    expect(instance.lastFrame() ?? "").toContain("quota");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[27u\u001b[27u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("exits editingAutoCompact and closes modal on same-tick double Esc", async () => {
+    const onClose = vi.fn();
+    const props = makeProps({ initialTab: "config", onClose });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+
+    // Navigate to Auto-compact threshold (index 8) and open inline editor.
+    for (let i = 0; i < 8; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
+
+    // Two Escs in the same tick: 1st exits inline editor, 2nd closes modal.
+    await act(async () => {
+      instance.stdin.write("\u001b[27u\u001b[27u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Re-open with search filter "compact", then 3 Escs in the same tick:
+    // 1st exits inline editor, 2nd clears search, 3rd closes modal.
+    onClose.mockClear();
+    await act(async () => {
+      instance.stdin.write("compact");
+    });
+    // "Header size" also matches "compact"; move to the Auto-compact row.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[27u\u001b[27u\u001b[27u");
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("<ResumePicker />", () => {
@@ -3042,5 +3131,29 @@ describe("lazy overlay loading", () => {
     }
 
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("closes immediately on Esc while a lazy overlay chunk is still suspended", async () => {
+    const onClose = vi.fn();
+    const NeverResolvingOverlay = React.lazy(
+      () => new Promise<{ default: React.ComponentType }>(() => {}),
+    );
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <React.Suspense fallback={<SuspenseEscFallback onClose={onClose} />}>
+          <NeverResolvingOverlay />
+        </React.Suspense>,
+      );
+    });
+
+    expect(instance.lastFrame() ?? "").toBe("");
+    await act(async () => {
+      instance.stdin.write("\u001b");
+      await flushEsc();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(OverlayHost).toBeDefined();
   });
 });

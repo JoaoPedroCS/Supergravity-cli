@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, type Key } from "ink";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
 
@@ -8,6 +8,8 @@ export interface WindowedListOptions {
   maxVisible: number;
   initialIndex: number;
   enabled?: boolean;
+  /** When false, no input listener is registered; route keys via `handleKey`. */
+  listen?: boolean;
   resetKey?: unknown;
   onSelect: (index: number) => void;
   onCancel: () => void;
@@ -18,6 +20,7 @@ export interface WindowedListState {
   windowStart: number;
   above: number;
   below: number;
+  handleKey: (input: string, key: Key) => void;
 }
 
 export function useWindowedList({
@@ -25,6 +28,7 @@ export function useWindowedList({
   maxVisible,
   initialIndex,
   enabled = true,
+  listen = true,
   resetKey,
   onSelect,
   onCancel,
@@ -58,48 +62,48 @@ export function useWindowedList({
     });
   }, [initialIndex, resetKey]);
 
-  useInput(
-    (_input, key) => {
-      if (key.escape) {
-        onCancel();
-        return;
-      }
-      if (count === 0) {
-        return;
-      }
-      if (key.upArrow || key.downArrow) {
-        setNav((prev) => {
-          const current =
-            count > 0
-              ? Math.min(Math.max(prev.selectedIndex, 0), count - 1)
-              : 0;
-          const next = (current + (key.upArrow ? -1 : 1) + count) % count;
-          const currentWindow = adjustScrollWindow(
-            prev.windowStart,
-            current,
+  const handleKey = (_input: string, key: Key): void => {
+    if (key.escape) {
+      onCancel();
+      return;
+    }
+    if (count === 0) {
+      return;
+    }
+    if (key.upArrow || key.downArrow) {
+      setNav((prev) => {
+        const current =
+          count > 0
+            ? Math.min(Math.max(prev.selectedIndex, 0), count - 1)
+            : 0;
+        const next = (current + (key.upArrow ? -1 : 1) + count) % count;
+        const currentWindow = adjustScrollWindow(
+          prev.windowStart,
+          current,
+          count,
+          visibleCount,
+        );
+        return {
+          selectedIndex: next,
+          windowStart: adjustScrollWindow(
+            currentWindow,
+            next,
             count,
             visibleCount,
-          );
-          return {
-            selectedIndex: next,
-            windowStart: adjustScrollWindow(
-              currentWindow,
-              next,
-              count,
-              visibleCount,
-            ),
-          };
-        });
-        return;
-      }
-      if (key.return) {
-        onSelect(selected);
-      }
-    },
-    { isActive: enabled },
-  );
+          ),
+        };
+      });
+      return;
+    }
+    if (key.return) {
+      onSelect(selected);
+    }
+  };
+
+  useInput(handleKey, { isActive: enabled && listen });
 
   return {
+    handleKey,
     selectedIndex: selected,
     windowStart,
     above: windowStart,

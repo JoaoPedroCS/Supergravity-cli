@@ -19,8 +19,7 @@ import {
 import { iconForPath } from "./file-icons.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import { buildCompactDiffPreview } from "./permission-details.js";
-import { wrapTextInkCompat } from "./chat-selection.js";
-import { wrapCells } from "./text-layout.js";
+import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
@@ -159,7 +158,7 @@ function estimateToolCallRows(
   }
   headerParts.push(`[${toolCall.status}]`);
 
-  let rows = wrapCells(headerParts.join(" "), innerWidth).length;
+  let rows = wrapTextInkCompat(headerParts.join(" "), innerWidth).length;
   if (detailed) {
     if (toolCall.summary !== undefined && baseLabel.length > 0) {
       rows += 1;
@@ -200,7 +199,8 @@ export function estimateEntryRows(
       : entry.text;
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
-    const textRows = displayText.length === 0 ? 0 : wrapCells(displayText, innerWidth).length;
+    const textRows =
+      displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     const timestampRows =
       entry.timestamp !== undefined && formatMessageTime(entry.timestamp).length > 0 ? 1 : 0;
     // Top/bottom round borders (2) + optional timestamp (1) + marginBottom(1).
@@ -212,7 +212,8 @@ export function estimateEntryRows(
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
     const innerWidth = Math.max(1, safeWidth - 9);
-    const textRows = displayText.length === 0 ? 0 : wrapCells(displayText, innerWidth).length;
+    const textRows =
+      displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     return Math.max(1, textRows) + 1;
   }
 
@@ -243,12 +244,12 @@ export function estimateEntryRows(
       if (item.kind === "thought_summary") {
         blocks.push({
           kind: "thought",
-          rows: wrapCells(item.label, innerWidth).length,
+          rows: wrapTextInkCompat(item.label, innerWidth).length,
         });
       } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
         blocks.push({
           kind: "tool_call",
-          rows: wrapCells(item.summary, innerWidth).length,
+          rows: wrapTextInkCompat(item.summary, innerWidth).length,
         });
       } else if (item.kind === "tool_call") {
         blocks.push({
@@ -276,7 +277,7 @@ export function estimateEntryRows(
       if (summary.length > 0) {
         blocks.push({
           kind: "tool_call",
-          rows: wrapCells(`✓ ${summary}`, innerWidth).length,
+          rows: wrapTextInkCompat(`✓ ${summary}`, innerWidth).length,
         });
       }
     }
@@ -286,10 +287,10 @@ export function estimateEntryRows(
       if (block.kind === "thought") {
         const trimmed = block.text.trim();
         if (trimmed.length > 0 && !isMinimal) {
-          let rows = wrapCells("· Thinking…", innerWidth).length;
+          let rows = wrapTextInkCompat("· Thinking…", innerWidth).length;
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.length > 0) {
-              rows += wrapCells(line, thoughtWidth).length;
+              rows += wrapTextInkCompat(line, thoughtWidth).length;
             }
           }
           blocks.push({ kind: "thought", rows });
@@ -357,13 +358,41 @@ export function estimateEntryRows(
   return Math.max(1, contentRows) + timestampRows + 1;
 }
 
+function buildEntryCacheKey(width: number, options: EstimateEntryOptions): string {
+  return `${width}:${options.chatDetail}:${options.transcriptExpanded ? 1 : 0}:${options.fileIcons}:${options.stripChoices}:${options.hyperlinksEnabled ? 1 : 0}:${options.workspaceRoot ?? ""}`;
+}
+
+/**
+ * Store an actual Yoga-measured row height (including marginBottom) for a mounted entry
+ * so future spacer calculations match its rendered height without drift.
+ */
+export function recordMeasuredEntryHeight(
+  cache: EntryHeightCache,
+  entry: TranscriptEntry,
+  width: number,
+  options: EstimateEntryOptions,
+  measuredRows: number,
+): void {
+  if (!Number.isFinite(measuredRows) || measuredRows <= 0) {
+    return;
+  }
+  const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
+  const key = buildEntryCacheKey(safeWidth, options);
+  let byKey = cache.get(entry);
+  if (!byKey) {
+    byKey = new Map();
+    cache.set(entry, byKey);
+  }
+  byKey.set(key, Math.round(measuredRows));
+}
+
 function getCachedEntryRows(
   entry: TranscriptEntry,
   width: number,
   options: EstimateEntryOptions,
   cache: EntryHeightCache,
 ): number {
-  const key = `${width}:${options.chatDetail}:${options.transcriptExpanded ? 1 : 0}:${options.fileIcons}:${options.stripChoices}:${options.hyperlinksEnabled ? 1 : 0}:${options.workspaceRoot ?? ""}`;
+  const key = buildEntryCacheKey(width, options);
   let byKey = cache.get(entry);
   if (byKey) {
     const hit = byKey.get(key);
@@ -578,4 +607,244 @@ export function computeAnchoredScrollTop(
     );
   }
   return safeHeaderRows + nextOffset + intraEntryOffset;
+}
+
+function extractMarkdownPlainLines(
+  text: string,
+  innerWidth: number,
+  options: Pick<EstimateEntryOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): string[] {
+  const mdBlocks = splitMarkdownBlocks(text);
+  const linkOpts = {
+    workspaceRoot: options.workspaceRoot,
+    hyperlinksEnabled: false,
+  };
+  const lines: string[] = [];
+
+  for (const block of mdBlocks) {
+    if (block.kind === "code") {
+      const codeWidth = Math.max(1, innerWidth - 2);
+      if (block.lang.length > 0) {
+        lines.push(...wrapTextInkCompat(block.lang, codeWidth));
+      }
+      for (const line of block.lines) {
+        if (line.length > 0) {
+          lines.push(...wrapTextInkCompat(line, codeWidth));
+        }
+      }
+      continue;
+    }
+
+    if (block.kind === "table") {
+      lines.push(block.headers.map((h) => formatInlineLineText(h, linkOpts)).join(" | "));
+      for (const row of block.rows) {
+        lines.push(row.map((c) => formatInlineLineText(c, linkOpts)).join(" | "));
+      }
+      continue;
+    }
+
+    for (const line of block.lines) {
+      if (line.length === 0) continue;
+      const visible = formatInlineLineText(line, linkOpts);
+      if (visible.length > 0) {
+        lines.push(...wrapTextInkCompat(visible, innerWidth));
+      }
+    }
+  }
+
+  return lines;
+}
+
+function renderEntryPlainLines(
+  entry: TranscriptEntry,
+  width: number,
+  options: EstimateEntryOptions,
+): string[] {
+  const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
+
+  if (entry.role === "user") {
+    const displayText = options.stripChoices
+      ? stripTrailingNumberedChoices(entry.text)
+      : entry.text;
+    const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
+    const innerWidth = Math.max(1, maxUserWidth - 4);
+    const body = displayText.length === 0 ? [] : wrapTextInkCompat(displayText, innerWidth);
+    const lines = ["", ...body, ""];
+    const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
+    if (timeLabel.length > 0) lines.push(timeLabel);
+    lines.push("");
+    return lines;
+  }
+
+  if (entry.role === "system") {
+    const displayText = options.stripChoices
+      ? stripTrailingNumberedChoices(entry.text)
+      : entry.text;
+    const innerWidth = Math.max(1, safeWidth - 9);
+    const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
+    const lines = wrapped.map((line, i) => (i === 0 ? `[system] ${line}` : `         ${line}`));
+    lines.push("");
+    return lines;
+  }
+
+  const innerWidth = Math.max(1, safeWidth - 2);
+  const thoughtWidth = Math.max(1, innerWidth - 2);
+  const toolMap = new Map(entry.toolCalls.map((tc) => [tc.toolCallId, tc]));
+  let lastTextBlockIdx = -1;
+  for (let i = entry.blocks.length - 1; i >= 0; i -= 1) {
+    if (entry.blocks[i]?.kind === "text") {
+      lastTextBlockIdx = i;
+      break;
+    }
+  }
+
+  const expanded = Boolean(options.transcriptExpanded);
+  const isMinimal = !expanded && options.chatDetail === "minimal";
+  const isBalanced = !expanded && options.chatDetail === "balanced";
+  const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; lines: string[] }> = [];
+
+  if (isBalanced) {
+    const balancedItems = buildBalancedRenderItems(entry, {
+      isStreaming: false,
+      stripChoices: options.stripChoices,
+    });
+    for (const item of balancedItems) {
+      if (item.kind === "thought_summary") {
+        blocks.push({ kind: "thought", lines: wrapTextInkCompat(item.label, innerWidth) });
+      } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
+        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
+      } else if (item.kind === "tool_call") {
+        const label =
+          item.toolCall.subagent?.role ??
+          item.toolCall.summary ??
+          (item.toolCall.title || item.toolCall.name);
+        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+      } else if (item.kind === "text") {
+        blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
+      } else if (item.kind === "steps" && item.steps.length > 0) {
+        blocks.push({ kind: "steps", lines: item.steps.map((s) => s.title) });
+      }
+    }
+  } else {
+    if (isMinimal) {
+      const summary = formatToolActivitySummary(entry.toolCalls);
+      if (summary.length > 0) {
+        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(`✓ ${summary}`, innerWidth) });
+      }
+    }
+    for (let i = 0; i < entry.blocks.length; i += 1) {
+      const block = entry.blocks[i]!;
+      if (block.kind === "thought") {
+        const trimmed = block.text.trim();
+        if (trimmed.length > 0 && !isMinimal) {
+          const thoughtLines = [...wrapTextInkCompat("· Thinking…", innerWidth)];
+          for (const line of trimmed.split(/\r?\n/)) {
+            if (line.length > 0) {
+              thoughtLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));
+            }
+          }
+          blocks.push({ kind: "thought", lines: thoughtLines });
+        }
+      } else if (block.kind === "text") {
+        const blockText =
+          options.stripChoices && i === lastTextBlockIdx
+            ? stripTrailingNumberedChoices(block.text)
+            : block.text;
+        if (blockText.length > 0) {
+          blocks.push({
+            kind: "text",
+            lines: extractMarkdownPlainLines(blockText, innerWidth, options),
+          });
+        }
+      } else if (block.kind === "steps" && block.steps.length > 0) {
+        blocks.push({ kind: "steps", lines: block.steps.map((s) => s.title) });
+      } else if (block.kind === "tool_call" && !isMinimal) {
+        const tc = toolMap.get(block.toolCallId);
+        if (tc && !isHiddenToolCall(tc)) {
+          const label = tc.subagent?.role ?? tc.summary ?? (tc.title || tc.name);
+          blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+        }
+      }
+    }
+  }
+
+  const contentLines: string[] = [];
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const item = blocks[idx]!;
+    const prev = idx > 0 ? blocks[idx - 1] : undefined;
+    if (prev !== undefined && !(prev.kind === "tool_call" && item.kind === "tool_call")) {
+      contentLines.push("");
+    }
+    contentLines.push(...item.lines);
+  }
+  if (contentLines.length === 0) {
+    contentLines.push("");
+  }
+
+  const prefixed = contentLines.map((line, idx) =>
+    idx === 0 ? `◆ ${line}` : line.length > 0 ? `  ${line}` : "",
+  );
+  const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
+  if (timeLabel.length > 0) {
+    prefixed.push(`  ${timeLabel}`);
+  }
+  prefixed.push("");
+  return prefixed;
+}
+
+/**
+ * Fallback plain-text row extraction for unmounted virtualized entries
+ * (`i < window.startIndex || i >= window.endIndex`) intersecting `[startRow, endRow]`.
+ */
+export function extractUnmountedVirtualRows(
+  entries: readonly TranscriptEntry[],
+  params: Omit<VirtualWindowParams, "scrollTop" | "overscanEntries">,
+  window: Pick<VirtualWindow, "startIndex" | "endIndex" | "virtualized">,
+  startRow: number,
+  endRow: number,
+): Map<number, ViewportLine> {
+  const out = new Map<number, ViewportLine>();
+  if (!window.virtualized || entries.length === 0 || endRow < startRow) {
+    return out;
+  }
+  const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
+  const safeHeaderRows =
+    Number.isFinite(params.headerRows) && params.headerRows > 0
+      ? Math.floor(params.headerRows)
+      : 0;
+  const n = entries.length;
+  let rowCursor = safeHeaderRows;
+
+  for (let i = 0; i < n; i += 1) {
+    const entry = entries[i]!;
+    const stripChoices =
+      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
+    const entryOpts: EstimateEntryOptions = {
+      chatDetail: params.chatDetail,
+      fileIcons: params.fileIcons,
+      stripChoices,
+      workspaceRoot: params.workspaceRoot,
+      hyperlinksEnabled: params.hyperlinksEnabled,
+      transcriptExpanded: params.transcriptExpanded,
+    };
+    const rows = getCachedEntryRows(entry, safeWidth, entryOpts, params.cache);
+    const entryTop = rowCursor;
+    const entryBottom = entryTop + rows - 1;
+    rowCursor += rows;
+
+    if (entryBottom < startRow) continue;
+    if (entryTop > endRow) break;
+    // Mounted entries are extracted from Yoga directly.
+    if (i >= window.startIndex && i < window.endIndex) continue;
+
+    const plainLines = renderEntryPlainLines(entry, safeWidth, entryOpts);
+    const from = Math.max(entryTop, startRow);
+    const to = Math.min(entryBottom, endRow);
+    for (let r = from; r <= to; r += 1) {
+      const localIdx = r - entryTop;
+      out.set(r, { text: plainLines[localIdx] ?? "" });
+    }
+  }
+
+  return out;
 }

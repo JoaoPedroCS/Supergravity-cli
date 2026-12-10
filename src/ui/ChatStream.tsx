@@ -21,6 +21,8 @@ import {
 import {
   computeAnchoredScrollTop,
   computeVirtualWindow,
+  extractUnmountedVirtualRows,
+  recordMeasuredEntryHeight,
   type EntryHeightCache,
 } from "./chat-virtual.js";
 import { useTheme } from "./theme.js";
@@ -191,57 +193,6 @@ export const ChatStream = memo(function ChatStream({
     setPinnedTop(anchored);
   }, [transcriptExpanded]);
 
-  const selectionCacheKey = useMemo(
-    () => ({}),
-    [
-      offsetTop,
-      entries,
-      activeTurn,
-      contentWidth,
-      viewportHeight,
-      chatDetail,
-      transcriptExpanded,
-      fileIcons,
-      hideTrailingChoices,
-    ],
-  );
-  const { selection, visibleLines } = useChatMouseSelection({
-    enabled: scrollKeysActive && mouseScrollActive,
-    stdin,
-    viewportRef,
-    getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
-    scrollOffset: offsetTop,
-    getScrollOffset: () => liveOffsetRef.current,
-    onSelectCopy: onCopySelection,
-    cacheKey: selectionCacheKey,
-  });
-  const maxOverlayRows = viewport.hasMeasured ? viewport.height : viewportHeight;
-  const selectionSlices = useMemo(
-    () =>
-      selection
-        ? getSelectionOverlaySlices(visibleLines, selection).filter(
-            (slice) => slice.row < maxOverlayRows,
-          )
-        : [],
-    [selection, visibleLines, maxOverlayRows],
-  );
-
-  useInput(
-    (_input, key) => {
-      if (!key.pageUp && !key.pageDown) {
-        return;
-      }
-      const page = Math.max(1, viewport.height - 1);
-      if (key.pageUp) {
-        setPinnedTop(Math.max(0, offsetTop - page));
-        return;
-      }
-      const nextTop = offsetTop + page;
-      setPinnedTop(nextTop >= maxScroll ? null : nextTop);
-    },
-    { isActive: scrollKeysActive },
-  );
-
   const lastEntry =
     visibleTranscriptEntries.length > 0
       ? visibleTranscriptEntries[visibleTranscriptEntries.length - 1]
@@ -285,6 +236,140 @@ export const ChatStream = memo(function ChatStream({
     virtualWindow.startIndex === 0 && virtualWindow.endIndex === visibleTranscriptEntries.length
       ? visibleTranscriptEntries
       : visibleTranscriptEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+
+  // Record actual Yoga-measured heights of mounted entries so unmounting them into
+  // topSpacerRows/bottomSpacerRows preserves row alignment without estimation drift.
+  useEffect(() => {
+    const contentNode = contentRef.current;
+    if (!contentNode || !content.hasMeasured || visibleEntries.length === 0) {
+      return;
+    }
+    const contentYogaWidth = contentNode.yogaNode
+      ? Math.round(contentNode.yogaNode.getComputedWidth())
+      : 0;
+    if (contentYogaWidth !== contentWidth) {
+      return;
+    }
+    const elementChildren = contentNode.childNodes.filter(
+      (child): child is DOMElement => child.nodeName !== "#text",
+    );
+    const startChildIdx =
+      (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
+    for (let i = 0; i < visibleEntries.length; i += 1) {
+      const child = elementChildren[startChildIdx + i];
+      const yoga = child?.yogaNode;
+      if (!child || !yoga) continue;
+      const height = Math.round(yoga.getComputedHeight());
+      if (height <= 0 || Math.round(yoga.getComputedWidth()) <= 0) continue;
+      const marginBottom =
+        typeof child.style?.marginBottom === "number" ? child.style.marginBottom : 0;
+      const entry = visibleEntries[i]!;
+      const entryIndex = virtualWindow.startIndex + i;
+      const stripChoices =
+        entry.hideNumberedChoices === true ||
+        (holdLastEntry && entryIndex === visibleTranscriptEntries.length - 1);
+      recordMeasuredEntryHeight(
+        entryHeightCacheRef.current,
+        entry,
+        contentWidth,
+        {
+          chatDetail,
+          fileIcons,
+          stripChoices,
+          workspaceRoot,
+          hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+          transcriptExpanded,
+        },
+        height + marginBottom,
+      );
+    }
+  }, [
+    content.hasMeasured,
+    content.height,
+    visibleEntries,
+    virtualWindow.startIndex,
+    virtualWindow.topSpacerRows,
+    headerNode,
+    contentWidth,
+    chatDetail,
+    fileIcons,
+    holdLastEntry,
+    visibleTranscriptEntries.length,
+    workspaceRoot,
+    linkOptions.hyperlinksEnabled,
+    transcriptExpanded,
+  ]);
+
+  const activeTurnCacheDep = virtualWindow.bottomSpacerRows > 0 ? null : visibleActiveTurn;
+  const selectionCacheKey = useMemo(
+    () => ({}),
+    [
+      offsetTop,
+      entries,
+      activeTurnCacheDep,
+      contentWidth,
+      viewportHeight,
+      chatDetail,
+      transcriptExpanded,
+      fileIcons,
+      hideTrailingChoices,
+    ],
+  );
+  const { selection, visibleLines } = useChatMouseSelection({
+    enabled: scrollKeysActive && mouseScrollActive,
+    stdin,
+    viewportRef,
+    getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
+    scrollOffset: offsetTop,
+    getScrollOffset: () => liveOffsetRef.current,
+    getFallbackContentRows: (startRow, endRow) =>
+      extractUnmountedVirtualRows(
+        visibleTranscriptEntries,
+        {
+          viewportHeight,
+          headerRows,
+          width: contentWidth,
+          chatDetail,
+          fileIcons,
+          holdLastEntry,
+          cache: entryHeightCacheRef.current,
+          workspaceRoot,
+          hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+          transcriptExpanded,
+        },
+        virtualWindow,
+        startRow,
+        endRow,
+      ),
+    onSelectCopy: onCopySelection,
+    cacheKey: selectionCacheKey,
+  });
+  const maxOverlayRows = viewport.hasMeasured ? viewport.height : viewportHeight;
+  const selectionSlices = useMemo(
+    () =>
+      selection
+        ? getSelectionOverlaySlices(visibleLines, selection).filter(
+            (slice) => slice.row < maxOverlayRows,
+          )
+        : [],
+    [selection, visibleLines, maxOverlayRows],
+  );
+
+  useInput(
+    (_input, key) => {
+      if (!key.pageUp && !key.pageDown) {
+        return;
+      }
+      const page = Math.max(1, viewport.height - 1);
+      if (key.pageUp) {
+        setPinnedTop(Math.max(0, offsetTop - page));
+        return;
+      }
+      const nextTop = offsetTop + page;
+      setPinnedTop(nextTop >= maxScroll ? null : nextTop);
+    },
+    { isActive: scrollKeysActive },
+  );
 
   return (
     <Box

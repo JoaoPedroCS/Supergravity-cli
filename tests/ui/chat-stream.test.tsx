@@ -2271,6 +2271,201 @@ describe("chat-selection and mouse drag selection", () => {
     expect(mixedCopied[0]).toBe("◆ Assistant reply line");
     expect(mixedCopied[mixedCopied.length - 1]?.startsWith(" ")).toBe(false);
   });
+
+  it("pairs same-chunk wheel + drag clipping with the committed visibleLines offset", async () => {
+    let liveOffset = 0;
+    const snapshots: Array<{
+      selection: ReturnType<typeof useChatMouseSelection>["selection"];
+      visibleLines: ReturnType<typeof useChatMouseSelection>["visibleLines"];
+    }> = [];
+    const allRows = Array.from({ length: 12 }, (_, i) => `Row ${String(i).padStart(2, "0")}`);
+
+    function Harness({ scrollOffset }: { scrollOffset: number }) {
+      const { stdin } = useStdin();
+      const vpRef = React.useRef<DOMElement>(null);
+      const res = useChatMouseSelection({
+        enabled: true,
+        stdin,
+        viewportRef: vpRef,
+        getVisibleLines: () => allRows.slice(scrollOffset, scrollOffset + 4),
+        scrollOffset,
+        getScrollOffset: () => liveOffset,
+      });
+      snapshots.push({ selection: res.selection, visibleLines: res.visibleLines });
+      return (
+        <Box ref={vpRef} height={4} width={20} flexDirection="column">
+          {allRows.slice(scrollOffset, scrollOffset + 4).map((r) => (
+            <Text key={r}>{r}</Text>
+          ))}
+        </Box>
+      );
+    }
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<Harness scrollOffset={0} />);
+    });
+
+    // Press at row 0 col 0 while committed scrollOffset === 0.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;1;1M");
+    });
+
+    // Simulate same-chunk wheel (advancing liveOffset to 3 before React commits scrollOffset=3) + drag to viewport row 1 col 5.
+    snapshots.length = 0;
+    await act(async () => {
+      liveOffset = 3;
+      instance.stdin.write("\u001b[<65;5;2M\u001b[<32;6;2M");
+    });
+
+    // The latest snapshot before scrollOffset=3 commits must pair its selection with visibleLines at offset 0
+    // (Rows 00..03), so startRow must be 0 (Row 00), NOT clipped against offset 3.
+    const latest = snapshots[snapshots.length - 1];
+    expect(latest?.selection).not.toBeNull();
+    expect(latest?.visibleLines[0]).toBe("Row 00");
+    expect(latest?.selection?.startRow).toBe(0);
+    expect(latest?.selection?.endRow).toBe(3);
+  });
+
+  it("avoids redundant drag re-renders while activeTurn streams unchanged visible selection lines", async () => {
+    let selectionRenders = 0;
+    const baseLines = ["Line A", "Line B", "Line C", "Line D"];
+
+    function Harness({ cacheKey }: { cacheKey: number }) {
+      const { stdin } = useStdin();
+      const vpRef = React.useRef<DOMElement>(null);
+      const res = useChatMouseSelection({
+        enabled: true,
+        stdin,
+        viewportRef: vpRef,
+        getVisibleLines: () => baseLines.map((text) => ({ text })),
+        scrollOffset: 0,
+        cacheKey,
+      });
+      selectionRenders += 1;
+      return (
+        <Box ref={vpRef} height={4} width={20} flexDirection="column">
+          <Text>{res.selection ? `${res.selection.startRow}-${res.selection.endRow}` : "none"}</Text>
+        </Box>
+      );
+    }
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<Harness cacheKey={0} />);
+    });
+
+    // Start dragging across rows 0..1.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;1;1M\u001b[<32;6;2M");
+    });
+
+    const rendersBeforeStream = selectionRenders;
+    // Simulate 5 streamed token updates (cacheKey changes each time, but visible lines 0..1 are unchanged).
+    for (let i = 1; i <= 5; i += 1) {
+      await act(async () => {
+        instance.rerender(<Harness cacheKey={i} />);
+      });
+    }
+    // Each rerender causes 1 render from the parent prop change, and ZERO extra setResult re-renders.
+    expect(selectionRenders - rendersBeforeStream).toBe(5);
+  });
+
+  it("preserves text of unmounted virtualized entries when dragging and scrolling across a long transcript", async () => {
+    const onCopy = vi.fn();
+    const entries: TranscriptEntry[] = Array.from({ length: 24 }, (_, i) =>
+      assistantEntry({
+        id: `virt-sel-${i}`,
+        role: "assistant",
+        text: `Entry ${String(i).padStart(2, "0")} unique payload`,
+        toolCalls: [],
+      }),
+    );
+    const tick = () => new Promise((r) => setTimeout(r, 25));
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box height={8} width={60} flexDirection="column">
+          <ChatStream
+            entries={entries}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            mouseScrollActive={true}
+            onCopySelection={onCopy}
+          />
+        </Box>,
+      );
+      await tick();
+    });
+
+    // Scroll all the way to the top so Entry 00 is visible.
+    await act(async () => {
+      for (let i = 0; i < 20; i += 1) {
+        instance.stdin.write("\u001b[<64;10;3M");
+      }
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("Entry 00 unique payload");
+
+    // Press on Entry 00 (row 0, col 0), then rapidly wheel down far enough that Entry 00..10 unmount
+    // and intermediate entries are skipped in a single jump.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;1;1M");
+      await tick();
+    });
+    await act(async () => {
+      // 12 wheel-down notches = 36 rows in one burst so intermediate entries never render in viewport.
+      instance.stdin.write("\u001b[<65;10;3M".repeat(12));
+      await tick();
+    });
+    // Release near the bottom of the viewport.
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;30;7m");
+      await tick();
+    });
+
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    expect(copied).toContain("Entry 00 unique payload");
+    expect(copied).toContain("Entry 05 unique payload");
+    expect(copied).toContain("Entry 10 unique payload");
+    expect(copied).toContain("Entry 18 unique payload");
+  });
+
+  it("matches Ink word-wrap row count in estimateEntryRows for user and thought blocks", async () => {
+    const wrappedUser: TranscriptEntry = {
+      id: "u-wordwrap",
+      role: "user",
+      // Ink fills "abc defghijk" before hard-wrapping the long word; a
+      // word-first wrapper would use three rows here.
+      text: "abc defghijklmnopq rs",
+      toolCalls: [],
+      blocks: [],
+    };
+    const width = 20; // computeUserBubbleMaxWidth(20) = 16 -> innerWidth = 12
+    const estimated = estimateEntryRows(wrappedUser, width, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream
+            entries={[wrappedUser]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            columns={width}
+          />
+        </Box>,
+      );
+    });
+    const renderedLines = (instance.lastFrame() ?? "").trimEnd().split("\n");
+    // The frame omits the trailing marginBottom(1) row.
+    expect(estimated).toBe(renderedLines.length + 1);
+  });
 });
 
 describe("message HH:MM timestamps", () => {

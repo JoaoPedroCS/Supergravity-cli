@@ -1,4 +1,5 @@
 import React from "react";
+import { useInput } from "ink";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
@@ -363,11 +364,24 @@ function OverlayHostContent({
   }
 }
 
+export function SuspenseEscFallback({ onClose }: { onClose: () => void }): null {
+  useInput((_input, key) => {
+    if (key.escape) {
+      onClose();
+    }
+  });
+  return null;
+}
+
 export const OverlayHost = React.memo(function OverlayHost(
   props: OverlayHostProps,
 ): React.JSX.Element {
+  const onEscape =
+    props.overlay.kind === "default_model_picker"
+      ? props.handlers.onCloseDefaultModelPicker
+      : props.handlers.onClose;
   return (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<SuspenseEscFallback onClose={onEscape} />}>
       <OverlayHostContent {...props} />
     </React.Suspense>
   );

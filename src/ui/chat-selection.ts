@@ -36,6 +36,8 @@ export interface UseChatMouseSelectionOptions {
   scrollOffset?: number;
   /** Live synchronous getter for the current scroll offset (used during same-chunk wheel + pointer events). */
   getScrollOffset?: () => number;
+  /** Optional fallback row extractor for unmounted virtualized entries in `[startRow, endRow]`. */
+  getFallbackContentRows?: (startRow: number, endRow: number) => Map<number, SelectionLine>;
   onSelectCopy?: (text: string) => void;
   /** Changing this value invalidates the cached drag-press viewport snapshot. */
   cacheKey?: unknown;
@@ -513,6 +515,63 @@ function isRawEscape(chunk: string): boolean {
   return chunk === "\u001b" || /^\u001b\[27(?:;1(?::1)?)?u$/.test(chunk);
 }
 
+function selectionRangeEqual(
+  a: SelectionRange | null,
+  b: SelectionRange | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.startRow === b.startRow &&
+    a.startCol === b.startCol &&
+    a.endRow === b.endRow &&
+    a.endCol === b.endCol
+  );
+}
+
+function selectionLineEqual(
+  a: SelectionLine | undefined,
+  b: SelectionLine | undefined,
+): boolean {
+  if (a === b) return true;
+  if (typeof a === "string" && typeof b === "string") return a === b;
+  if (typeof a === "object" && typeof b === "object" && a !== null && b !== null) {
+    return a.text === b.text && (a.minCol ?? 0) === (b.minCol ?? 0);
+  }
+  return false;
+}
+
+function selectedVisibleLinesEqual(
+  prevLines: readonly SelectionLine[],
+  nextLines: readonly SelectionLine[],
+  range: SelectionRange | null,
+): boolean {
+  if (range === null) return true;
+  const start = Math.max(0, range.startRow);
+  const end = Math.min(Math.max(prevLines.length, nextLines.length) - 1, range.endRow);
+  if (end < start) return true;
+  for (let r = start; r <= end; r += 1) {
+    if (!selectionLineEqual(prevLines[r], nextLines[r])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function reconcileSelectionResult(
+  prev: ChatMouseSelectionResult,
+  selection: SelectionRange | null,
+  visibleLines: readonly SelectionLine[],
+): ChatMouseSelectionResult {
+  if (
+    selectionRangeEqual(prev.selection, selection) &&
+    selectedVisibleLinesEqual(prev.visibleLines, visibleLines, selection)
+  ) {
+    return prev;
+  }
+  return { selection, visibleLines };
+}
+
 /**
  * Track left-button mouse drag selection inside `viewportRef`, returning the
  * active `SelectionRange` and cached `visibleLines` while dragging and calling
@@ -525,17 +584,40 @@ export function useChatMouseSelection({
   getVisibleLines,
   scrollOffset = 0,
   getScrollOffset,
+  getFallbackContentRows,
   onSelectCopy,
   cacheKey,
 }: UseChatMouseSelectionOptions): ChatMouseSelectionResult {
-  const [result, setResult] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
+  const [result, setResultState] = useState<ChatMouseSelectionResult>(IDLE_RESULT);
+  // Mirrors the latest result so no-op updates skip setState entirely (a
+  // functional updater that returns `prev` can still cost one render).
+  const resultRef = useRef(result);
+  const setResult = (
+    update: (prev: ChatMouseSelectionResult) => ChatMouseSelectionResult,
+  ): void => {
+    const next = update(resultRef.current);
+    if (next === resultRef.current) return;
+    resultRef.current = next;
+    setResultState(next);
+  };
   const dragRef = useRef<DragState>({ ...IDLE_DRAG });
   const visibleLinesRef = useRef<readonly SelectionLine[] | null>(null);
+  const visibleLinesOffsetRef = useRef<number>(scrollOffset);
   const contentLinesRef = useRef<Map<number, SelectionLine>>(new Map());
   const scrollOffsetRef = useRef(scrollOffset);
   scrollOffsetRef.current = scrollOffset;
-  const latestRef = useRef({ getVisibleLines, onSelectCopy, getScrollOffset });
-  latestRef.current = { getVisibleLines, onSelectCopy, getScrollOffset };
+  const latestRef = useRef({
+    getVisibleLines,
+    onSelectCopy,
+    getScrollOffset,
+    getFallbackContentRows,
+  });
+  latestRef.current = {
+    getVisibleLines,
+    onSelectCopy,
+    getScrollOffset,
+    getFallbackContentRows,
+  };
 
   useEffect(() => {
     visibleLinesRef.current = null;
@@ -543,8 +625,13 @@ export function useChatMouseSelection({
     if (state.anchor !== null) {
       const nextLines = latestRef.current.getVisibleLines();
       visibleLinesRef.current = nextLines;
+      visibleLinesOffsetRef.current = scrollOffset;
       for (let i = 0; i < nextLines.length; i += 1) {
-        contentLinesRef.current.set(scrollOffset + i, nextLines[i]!);
+        const line = nextLines[i]!;
+        const row = scrollOffset + i;
+        if (resolveSelectionLine(line).text.length > 0 || !contentLinesRef.current.has(row)) {
+          contentLinesRef.current.set(row, line);
+        }
       }
       if (state.pointerViewport) {
         const nextCurrent: SelectionPoint = {
@@ -559,7 +646,7 @@ export function useChatMouseSelection({
       if (state.isDragging && state.current) {
         const contentRange = normalizeSelection(state.anchor, state.current);
         const clipped = clipContentSelectionToViewport(contentRange, scrollOffset, nextLines.length);
-        setResult({ selection: clipped, visibleLines: nextLines });
+        setResult((prev) => reconcileSelectionResult(prev, clipped, nextLines));
       }
     }
   }, [cacheKey, scrollOffset]);
@@ -601,7 +688,11 @@ export function useChatMouseSelection({
       });
       const recordVisible = (lines: readonly SelectionLine[], offset: number) => {
         for (let i = 0; i < lines.length; i += 1) {
-          contentLinesRef.current.set(offset + i, lines[i]!);
+          const line = lines[i]!;
+          const row = offset + i;
+          if (resolveSelectionLine(line).text.length > 0 || !contentLinesRef.current.has(row)) {
+            contentLinesRef.current.set(row, line);
+          }
         }
       };
 
@@ -655,9 +746,11 @@ export function useChatMouseSelection({
             isDragging: false,
           };
           contentLinesRef.current.clear();
+          const committedOffset = scrollOffsetRef.current;
           const lines = latestRef.current.getVisibleLines();
           visibleLinesRef.current = lines;
-          recordVisible(lines, currentOffset);
+          visibleLinesOffsetRef.current = committedOffset;
+          recordVisible(lines, committedOffset);
           setResult((prev) => (prev.selection === null ? prev : IDLE_RESULT));
         } else if (ev.kind === "drag") {
           const state = dragRef.current;
@@ -675,17 +768,23 @@ export function useChatMouseSelection({
             state.isDragging = true;
           }
           if (state.isDragging) {
-            const lines = visibleLinesRef.current ?? latestRef.current.getVisibleLines();
-            if (!visibleLinesRef.current) {
+            let lines = visibleLinesRef.current;
+            let linesOffset = visibleLinesOffsetRef.current;
+            if (!lines) {
+              linesOffset = scrollOffsetRef.current;
+              lines = latestRef.current.getVisibleLines();
               visibleLinesRef.current = lines;
-              recordVisible(lines, currentOffset);
+              visibleLinesOffsetRef.current = linesOffset;
+              recordVisible(lines, linesOffset);
             }
+            // Clip against the offset matching `lines` so same-chunk wheel + drag
+            // never pairs uncommitted scrollOffset with stale visibleLines.
             const clipped = clipContentSelectionToViewport(
               normalizeSelection(state.anchor, contentPoint),
-              currentOffset,
+              linesOffset,
               lines.length,
             );
-            setResult({ selection: clipped, visibleLines: lines });
+            setResult((prev) => reconcileSelectionResult(prev, clipped, lines));
           }
         } else if (ev.kind === "release") {
           const state = dragRef.current;
@@ -704,23 +803,40 @@ export function useChatMouseSelection({
             (endPoint.row !== state.anchor.row || endPoint.col !== state.anchor.col);
           const contentRange = normalizeSelection(state.anchor, endPoint);
           const cachedVisible = visibleLinesRef.current;
+          const cachedVisibleOffset = visibleLinesOffsetRef.current;
           const cachedContent = new Map(contentLinesRef.current);
           clear();
           if (didDrag) {
+            const committedOffset = scrollOffsetRef.current;
             const visible = cachedVisible ?? latestRef.current.getVisibleLines();
+            const visibleOffset = cachedVisible ? cachedVisibleOffset : committedOffset;
             for (let i = 0; i < visible.length; i += 1) {
-              if (!cachedContent.has(currentOffset + i)) {
-                cachedContent.set(currentOffset + i, visible[i]!);
+              if (!cachedContent.has(visibleOffset + i)) {
+                cachedContent.set(visibleOffset + i, visible[i]!);
               }
             }
-            let hasMissing = false;
-            for (let r = contentRange.startRow; r <= contentRange.endRow; r += 1) {
-              if (!cachedContent.has(r)) {
-                hasMissing = true;
-                break;
+            const hasMissingRow = (): boolean => {
+              for (let r = contentRange.startRow; r <= contentRange.endRow; r += 1) {
+                if (!cachedContent.has(r)) {
+                  return true;
+                }
+              }
+              return false;
+            };
+            if (hasMissingRow()) {
+              const fallback = latestRef.current.getFallbackContentRows?.(
+                contentRange.startRow,
+                contentRange.endRow,
+              );
+              if (fallback) {
+                for (const [r, line] of fallback) {
+                  if (!cachedContent.has(r)) {
+                    cachedContent.set(r, line);
+                  }
+                }
               }
             }
-            if (hasMissing) {
+            if (hasMissingRow()) {
               const filled = extractContentRowsFromViewport(
                 viewportRef.current,
                 contentRange.startRow,
