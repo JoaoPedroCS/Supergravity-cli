@@ -451,14 +451,17 @@ export const PromptInput = React.memo(function PromptInput({
 
       if (
         (key.return && key.ctrl && !key.shift && !key.meta) ||
-        isCtrlEnterSequence(input) ||
-        (input === "\n" && !key.return && !key.ctrl && !key.shift && !key.meta)
+        isCtrlEnterSequence(input)
       ) {
         triggerForceSendRef.current();
         return;
       }
 
-      if ((key.return && key.shift && !key.ctrl && !key.meta) || isShiftEnterSequence(input)) {
+      if (
+        (key.return && key.shift && !key.ctrl && !key.meta) ||
+        isShiftEnterSequence(input) ||
+        (input === "\n" && !key.return && !key.ctrl && !key.shift && !key.meta)
+      ) {
         commitState(insertAt(current, "\n"));
         return;
       }

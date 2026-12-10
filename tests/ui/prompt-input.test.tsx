@@ -1541,11 +1541,13 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(isCtrlEnterSequence("\r")).toBe(false);
   });
 
-  it("ignores Kitty Ctrl+Enter key-release (:3u) and supports press/repeat, lock modifiers, keypad Enter, and legacy LF", async () => {
+  it("ignores Kitty Ctrl+Enter key-release (:3u) and supports press/repeat, lock modifiers, and keypad Enter", async () => {
     const onForceSend = vi.fn();
+    const onSubmit = vi.fn();
     const { type } = await renderInput({
       isTurnRunning: true,
       onForceSend,
+      onSubmit,
     });
 
     // Press followed by release must only trigger force-send once (not re-trigger with "")
@@ -1568,16 +1570,13 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(onForceSend).toHaveBeenCalledTimes(3);
     expect(onForceSend).toHaveBeenLastCalledWith("numlock");
 
-    // Legacy terminals sending LF (0x0a) for Ctrl+Enter
-    await type("legacy lf");
+    // Raw LF (0x0a, sent by Zed/terminals for Shift+Enter) must insert a newline, never force-send
+    await type("line1");
     await type("\n");
-    expect(onForceSend).toHaveBeenCalledTimes(4);
-    expect(onForceSend).toHaveBeenLastCalledWith("legacy lf");
-
-    // Empty input + legacy LF while running dispatches ""
-    await type("\n");
-    expect(onForceSend).toHaveBeenCalledTimes(5);
-    expect(onForceSend).toHaveBeenLastCalledWith("");
+    await type("line2");
+    expect(onForceSend).toHaveBeenCalledTimes(3);
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("line1\nline2");
   });
 
   it("supports Shift+Enter newline insertion via Kitty CSI-u and xterm modifyOtherKeys", async () => {
