@@ -762,7 +762,7 @@ describe("SessionSwitcher", () => {
         instance.stdin.write("[<64;10;5M\u001b[<65;10;5M");
       });
       expect(instance.lastFrame() ?? "").toContain(
-        "New chat with agy default… · /commands to see available commands",
+        "New chat with agy default · /commands to see available commands",
       );
       await act(async () => {
         instance.stdin.write("\r");
@@ -1375,7 +1375,7 @@ describe("SessionSwitcher", () => {
       const frame = instance.lastFrame() ?? "";
       const lines = frame.split("\n");
       const draftIdx = lines.findIndex((l) =>
-        l.includes("New chat with Gemini 4 Neon… · /commands to see available commands"),
+        l.includes("New chat with Gemini 4 Neon · /commands to see available commands"),
       );
       expect(draftIdx).toBeGreaterThan(0);
       // Rounded border immediately above and below the draft row

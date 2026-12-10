@@ -51,7 +51,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       defaultPreview.modelId,
       defaultPreview.availableModels ?? [],
     );
-  const placeholder = `New chat with ${modelName || "agy default"}… · /commands to see available commands`;
+  const placeholder = `New chat with ${modelName || "agy default"} · /commands to see available commands`;
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
     defaultPreview.modeName
