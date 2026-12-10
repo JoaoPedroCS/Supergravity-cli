@@ -240,6 +240,7 @@ export class AgyTransport {
       child = options.spawnFn(resolved.cmd, resolved.args, {
         stdio: ["pipe", "pipe", "pipe"],
         ...(resolved.windowsHide ? { windowsHide: true } : {}),
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         ...(options.autoCompactOverride
           ? {
               env: {

@@ -55,6 +55,8 @@ export interface CliFlags {
   noMouse: boolean;
   help: boolean;
   version: boolean;
+  /** Arguments that are not a supported flag (typos, positionals). */
+  unknown: string[];
 }
 
 export interface MainDeps {
@@ -92,6 +94,8 @@ export const INK_RENDER_OPTIONS: RenderOptions = {
 /** Conventional exit codes for termination by SIGINT (Ctrl+C) and SIGTERM. */
 export const EXIT_CODE_SIGINT = 130;
 export const EXIT_CODE_SIGTERM = 143;
+/** Hard cap on graceful teardown after a signal before forcing exit. */
+const SIGNAL_TEARDOWN_DEADLINE_MS = 5000;
 
 /**
  * Format startup errors for stderr, ensuring auth failures (including `-32000`
@@ -109,7 +113,18 @@ export function formatCliStartupError(error: unknown): string {
  * Parse supported CLI flags (`--isolated`, `--debug`, `--no-mouse`) from `argv`.
  */
 export function parseCliFlags(argv: string[]): CliFlags {
+  const known = new Set([
+    "--isolated",
+    "--process-per-session",
+    "--debug",
+    "--no-mouse",
+    "--help",
+    "-h",
+    "--version",
+    "-v",
+  ]);
   return {
+    unknown: argv.filter((arg) => !known.has(arg)),
     isolated: argv.includes("--isolated") || argv.includes("--process-per-session"),
     debug: argv.includes("--debug"),
     noMouse: argv.includes("--no-mouse"),
@@ -133,6 +148,11 @@ export function formatCliHelp(): string {
     "  -v, --version                      Show the version",
     "",
   ].join("\n");
+}
+
+/** Error text (with usage) for unrecognized arguments. */
+export function formatUnknownFlagsError(unknown: readonly string[]): string {
+  return `Unknown option${unknown.length > 1 ? "s" : ""}: ${unknown.join(" ")}\n\n${formatCliHelp()}`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
@@ -169,6 +189,11 @@ export async function main(
   }
   if (flags.version) {
     outStream.write(`sgy ${getCliVersion()}\n`);
+    return;
+  }
+  if (flags.unknown.length > 0) {
+    logError(formatUnknownFlagsError(flags.unknown));
+    process.exitCode = 2;
     return;
   }
 
@@ -285,8 +310,10 @@ export async function main(
   let remoteControl: RemoteControlRunner | null = null;
   let mouseReportingActive = false;
   let autowrapDisabled = false;
-  let cleanedUp = false;
+  let syncCleanedUp = false;
+  let asyncCleanupDone = false;
   let cleanupPromise: Promise<void> | null = null;
+  let signalCode: number | null = null;
 
   const flushStatsSync = (): void => {
     try {
@@ -297,10 +324,11 @@ export async function main(
   };
 
   const cleanupSync = (): void => {
-    if (cleanedUp) {
+    // Still runs when async teardown started but has not finished (e.g. it hung).
+    if (syncCleanedUp || asyncCleanupDone) {
       return;
     }
-    cleanedUp = true;
+    syncCleanedUp = true;
     client.stopSync?.();
     quotaManager.dispose();
     remoteControl?.dispose();
@@ -313,7 +341,9 @@ export async function main(
     if (cleanupPromise) {
       return cleanupPromise;
     }
-    cleanedUp = true;
+    if (syncCleanedUp) {
+      return Promise.resolve();
+    }
     cleanupPromise = (async () => {
       // Dispose first so a hanging client.stop() cannot keep background probes alive.
       quotaManager.dispose();
@@ -324,6 +354,7 @@ export async function main(
         // Ignore shutdown errors during teardown.
       }
       flushStatsSync();
+      asyncCleanupDone = true;
       debugLogger.close();
       store.dispose();
     })();
@@ -361,9 +392,17 @@ export async function main(
   };
 
   const handleSignal = (signal: NodeJS.Signals): void => {
-    restoreTerminal();
     const code = signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM;
+    restoreTerminal();
+    if (signalCode !== null) {
+      // Second signal: force exit; the `exit` handler still runs the synchronous cleanup.
+      process.exit(signalCode);
+    }
+    signalCode = code;
+    const deadline = setTimeout(() => process.exit(code), SIGNAL_TEARDOWN_DEADLINE_MS);
+    deadline.unref?.();
     void cleanupAsync().finally(() => {
+      clearTimeout(deadline);
       process.exit(code);
     });
   };
@@ -412,7 +451,7 @@ export async function main(
         launchAutoCompact,
         statsStore,
         appVersion,
-        ...(warnings[0] ? { startupWarning: warnings[0] } : {}),
+        ...(warnings.length > 0 ? { startupWarning: warnings.join(" · ") } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 
@@ -487,6 +526,9 @@ if (isDirectMainModule()) {
     process.stdout.write(formatCliHelp());
   } else if (flags.version) {
     process.stdout.write(`sgy ${getCliVersion()}\n`);
+  } else if (flags.unknown.length > 0) {
+    console.error(formatUnknownFlagsError(flags.unknown));
+    process.exitCode = 2;
   } else {
     startMain();
   }

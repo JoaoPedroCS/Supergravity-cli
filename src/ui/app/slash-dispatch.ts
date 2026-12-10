@@ -2,9 +2,18 @@ import os from "node:os";
 import path from "node:path";
 import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaManager } from "../../acp/quota.js";
-import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
+import {
+  isValidInstanceName,
+  type RemoteControl,
+  type RemoteControlStatus,
+} from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
-import { isValidEffortLevel, VALID_EFFORT_LEVELS } from "../../domain/models.js";
+import {
+  baseModelId,
+  isOrchestratorModel,
+  isValidEffortLevel,
+  VALID_EFFORT_LEVELS,
+} from "../../domain/models.js";
 import {
   resolveOrchestratorConfig,
   type ChatDetail,
@@ -106,8 +115,8 @@ const startFreshSession: SessionlessSlashHandler = (ctx) => {
   )
     .then(({ sessionId, warnings }) => {
       ctx.store.setActiveSession(sessionId);
-      if (warnings[0]) {
-        ctx.setBannerError(warnings[0]);
+      if (warnings.length > 0) {
+        ctx.setBannerError(warnings.join(" · "));
       }
     })
     .catch((error) => {
@@ -127,8 +136,8 @@ const clearCurrentSession: SessionlessSlashHandler = (ctx, args) => {
     ctx.onRemovePersistedSession,
   )
     .then(({ warnings }) => {
-      if (warnings[0]) {
-        ctx.setBannerError(warnings[0]);
+      if (warnings.length > 0) {
+        ctx.setBannerError(warnings.join(" · "));
       }
     })
     .catch((error) => {
@@ -247,7 +256,12 @@ function resolveAddDirPath(raw: string, cwd: string): string {
 
 const addDirHandler: SlashHandler = (ctx, args) => {
   const { store, session } = ctx;
-  const raw = args.replace(/[\r\n]+/g, " ").trim();
+  const raw = args
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .replace(/^(["'])(.*)\1$/, "$2")
+    .replace(/\\ /g, " ")
+    .trim();
   if (!raw) {
     store.appendSystemMessage(session.sessionId, "Usage: /add-dir <path>");
     return;
@@ -288,20 +302,29 @@ export function formatRemoteControlStatus(status: RemoteControlStatus): string {
 }
 
 const remoteControlHandler: SessionlessSlashHandler = (ctx, args) => {
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
-  const sub = tokens[0] && !tokens[0].startsWith("--") ? tokens.shift()!.toLowerCase() : "status";
+  const tokens = Array.from(
+    args.trim().matchAll(/"([^"]*)"|'([^']*)'|\S+/g),
+    (m) => m[1] ?? m[2] ?? m[0],
+  );
+  const sub = tokens[0] && !tokens[0].startsWith("-") ? tokens.shift()!.toLowerCase() : "status";
   let name: string | undefined;
   let session = false;
   let valid = sub === "start" || sub === "status" || sub === "stop";
   while (valid && tokens.length > 0) {
     const flag = tokens.shift();
     if (flag === "--session" && sub === "start") session = true;
-    else if (flag === "--name" && sub === "start" && tokens[0] && !tokens[0].startsWith("--")) {
+    else if (flag === "--name" && sub === "start" && tokens[0] && !tokens[0].startsWith("-")) {
       name = tokens.shift();
     } else valid = false;
   }
   if (!valid) {
     ctx.setBannerError(REMOTE_USAGE);
+    return;
+  }
+  if (name !== undefined && !isValidInstanceName(name)) {
+    ctx.setBannerError(
+      "Invalid --name: use 1-64 letters, digits, '.', '_' or '-' (no spaces or other symbols)",
+    );
     return;
   }
   const rc = ctx.remoteControl;
@@ -473,6 +496,7 @@ function formatConfigValue(orch: OrchestratorConfig, key: ConfigKey): string {
 function parseOrchestratorSetPatch(
   key: ConfigKey,
   rawValue: string,
+  availableModelIds?: readonly string[],
 ): { patch: OrchestratorConfigPatch; formatted: string; note?: string } | { error: string } {
   switch (key) {
     case "orchestrator.enabled": {
@@ -499,6 +523,18 @@ function parseOrchestratorSetPatch(
     case "orchestrator.builder.model": {
       const role = key === "orchestrator.planner.model" ? "planner" : "builder";
       const val = isClearToken(rawValue) ? undefined : rawValue;
+      if (val !== undefined) {
+        if (/\s/.test(val)) return { error: `${key} expects a single model id` };
+        if (role === "builder" && isOrchestratorModel(val)) {
+          return { error: `${key} cannot be an Orchestrator preset` };
+        }
+        if (availableModelIds && availableModelIds.length > 0) {
+          const target = baseModelId(val);
+          if (!availableModelIds.some((id) => baseModelId(id) === target)) {
+            return { error: `${key}: unknown model "${val}"` };
+          }
+        }
+      }
       return {
         patch: { [role]: { model: val } },
         formatted: val ?? "(default)",
@@ -570,7 +606,11 @@ const configHandler: SessionlessSlashHandler = (ctx, args) => {
       ctx.setBannerError("Config updates are unavailable");
       return;
     }
-    const parsed = parseOrchestratorSetPatch(resolved, tokens.slice(2).join(" "));
+    const parsed = parseOrchestratorSetPatch(
+      resolved,
+      tokens.slice(2).join(" "),
+      ctx.session?.availableModels?.map((m) => m.modelId),
+    );
     if ("error" in parsed) {
       ctx.setBannerError(parsed.error);
       return;

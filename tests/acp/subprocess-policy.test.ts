@@ -20,7 +20,7 @@ import {
   isUnderRoot,
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
-import { compareSemver } from "../../src/util/semver.js";
+import { compareSemver, extractVersion } from "../../src/util/semver.js";
 
 // ---- agy-command ----
 class FakeChild extends EventEmitter {
@@ -220,9 +220,10 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
         }),
       ).toEqual({
         cmd: "C:\\Windows\\System32\\cmd.exe",
-        args: ["/d", "/c", path.join(binCmd, "agy.cmd"), "acp"],
+        args: ["/d", "/s", "/c", `""${path.join(binCmd, "agy.cmd")}" "acp""`],
         wrapped: true,
         windowsHide: true,
+        windowsVerbatimArguments: true,
       });
 
       fs.writeFileSync(path.join(binBat, "agy.bat"), "@echo off\n");
@@ -233,10 +234,21 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
         }),
       ).toEqual({
         cmd: "cmd.exe",
-        args: ["/d", "/c", path.join(binBat, "agy.bat"), "acp"],
+        args: ["/d", "/s", "/c", `""${path.join(binBat, "agy.bat")}" "acp""`],
         wrapped: true,
         windowsHide: true,
+        windowsVerbatimArguments: true,
       });
+
+      // cmd.exe metacharacters can never reach a batch shim.
+      for (const bad of ["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\nb"]) {
+        expect(() =>
+          resolveAgySpawn(["remote-control", "start", "--name", bad], {
+            platform: "win32",
+            env: { PATH: binBat },
+          }),
+        ).toThrow(/cmd\.exe/);
+      }
 
       expect(
         resolveAgySpawn(["acp"], {
@@ -276,8 +288,18 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       child.emit("close", 0, null);
       await promise;
       expect(calls[0]?.cmd).toBe("C:\\cmd.exe");
-      expect(calls[0]?.args).toEqual(["/d", "/c", cmdPath, "usage", "--json"]);
+      expect(calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "usage" "--json""`]);
       expect(calls[0]?.opts.windowsHide).toBe(true);
+      expect((calls[0]?.opts as { windowsVerbatimArguments?: boolean }).windowsVerbatimArguments).toBe(true);
+
+      const unsafe = await runAgyCommand(["remote-control", "start", "--name", "x&calc"], {
+        output: { maxBytes: 1024, onOverflow: "fail" },
+        env: { Path: tmp },
+        platform: "win32",
+        spawnImpl,
+      }).promise;
+      expect(unsafe).toMatchObject({ kind: "spawn_error", sync: true });
+      expect(calls).toHaveLength(1);
       expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
       expect(calls[0]?.opts.env?.BROWSER).toBe("false");
 
@@ -303,7 +325,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
         }),
       ).rejects.toThrow();
       expect(transportCalls[0]?.cmd).toBe("C:\\cmd.exe");
-      expect(transportCalls[0]?.args).toEqual(["/d", "/c", cmdPath, "acp"]);
+      expect(transportCalls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
       expect(transportCalls[0]?.opts.windowsHide).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -315,6 +337,12 @@ describe("semver & checkAgyAvailability policy", () => {
   it("compareSemver returns null for unparseable versions so version gates fail closed", () => {
     expect(compareSemver("not-a-version", "1.5.0")).toBeNull();
     expect(compareSemver("1.5.25", "1.5.0")).toBeGreaterThan(0);
+  });
+
+  it("extractVersion ignores unrelated numbers before the labelled agy version", () => {
+    expect(extractVersion("Protocol 0.9.1 compatible\nagy 1.5.25\nUsage: agy acp")).toBe("1.5.25");
+    expect(extractVersion("Antigravity CLI v1.6.0")).toBe("1.6.0");
+    expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
 
   it("checkAgyAvailability enforces policy env vars and finite timeout", async () => {
@@ -378,6 +406,17 @@ describe("parseRemoteControlStatus", () => {
 });
 
 describe("createRemoteControl", () => {
+  it("rejects instance names outside the allowlist without running agy", async () => {
+    const { run, calls } = fakeRun([exit(""), exit(ACTIVE)]);
+    const rc = createRemoteControl({ run });
+    for (const name of ["foo&calc", "-h", "--help", "my machine", "a|b", "%X%", "x".repeat(65)]) {
+      await expect(rc.start({ name })).rejects.toThrow(/name/i);
+    }
+    expect(calls).toHaveLength(0);
+    await rc.start({ name: "Dev-Box_1.local" });
+    expect(calls[0]?.args).toEqual(["remote-control", "start", "--name", "Dev-Box_1.local"]);
+  });
+
   it("start passes flags then runs status", async () => {
     const { run, calls } = fakeRun([exit(""), exit(ACTIVE)]);
     const rc = createRemoteControl({ run, now: () => 9 });

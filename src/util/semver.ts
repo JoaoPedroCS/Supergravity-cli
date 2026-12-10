@@ -20,7 +20,18 @@ export function compareSemver(a: string, b: string): number | null {
   return 0;
 }
 
+/**
+ * Extract the CLI's own version from help/version text. Only a number labelled
+ * as the version (`agy 1.5.22`, `Antigravity CLI v1.5.22`, `version: 1.5.22`)
+ * counts, so unrelated numbers in help text (protocol or example versions) are ignored.
+ */
 export function extractVersion(text: string): string | undefined {
-  const match = /(?:^|[\sv])(\d+\.\d+\.\d+)\b/.exec(text);
-  return match?.[1];
+  const labelled =
+    /\b(?:agy|antigravity(?:[ -]cli)?|version)\b[:=\s]*v?(\d+\.\d+\.\d+)\b/i.exec(text);
+  if (labelled) {
+    return labelled[1];
+  }
+  // A bare version alone on the first non-empty line (`1.5.22` / `v1.5.22`).
+  const first = text.split(/\r?\n/).find((line) => line.trim() !== "")?.trim();
+  return first ? /^v?(\d+\.\d+\.\d+)$/i.exec(first)?.[1] : undefined;
 }

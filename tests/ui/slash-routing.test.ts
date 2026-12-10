@@ -228,6 +228,12 @@ describe("dispatchSlash", () => {
     expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.model gemini-flash"))).toBe("handled");
     expect(configStore.get().orchestrator?.builder.model).toBe("gemini-flash");
 
+    // Invalid builder models are rejected, not persisted.
+    for (const bad of ["gemini flash", "orchestrator-hydrogen"]) {
+      expect(dispatchSlash(ctx, parse(`/config set orchestrator.builder.model ${bad}`))).toBe("handled");
+      expect(configStore.get().orchestrator?.builder.model).toBe("gemini-flash");
+    }
+
     expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.effort xhigh"))).toBe("handled");
     expect(configStore.get().orchestrator?.builder.effort).toBe("xhigh");
     expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(

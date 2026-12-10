@@ -5,8 +5,15 @@ import { errorMessage } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
-/** Window after `exit` for stdio `close` before settling anyway (minimal mocks never hang). */
-const EXIT_WITHOUT_CLOSE_MS = 25;
+/**
+ * Window after `exit` for stdio `close` before settling anyway (minimal mocks never hang).
+ * Generous so large payloads (e.g. a ~1 MB `agy usage --json`) finish draining the pipes.
+ */
+const EXIT_WITHOUT_CLOSE_MS = 1000;
+/** Upper bound on waiting for `taskkill` before resolving a termination. */
+const TASKKILL_TIMEOUT_MS = 3000;
+/** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
+const CMD_UNSAFE_ARG_RE = /[&|<>^%!"\r\n\0]/;
 const MINIMUM_AGY_VERSION = "1.5.0";
 const AVAILABILITY_TIMEOUT_MS = 10_000;
 const WINDOWS_AGY_EXTENSIONS = [".exe", ".com", ".cmd", ".bat"] as const;
@@ -17,6 +24,8 @@ export interface ResolvedAgySpawn {
   args: string[];
   wrapped: boolean;
   windowsHide: boolean;
+  /** Set when `args` is a single pre-quoted command line for `cmd.exe /s /c`. */
+  windowsVerbatimArguments?: true;
 }
 
 function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -87,7 +96,21 @@ export function resolveAgySpawn(
       }
       if (ext === ".cmd" || ext === ".bat") {
         const comspec = getEnvCaseInsensitive(env, "ComSpec")?.trim() || "cmd.exe";
-        return { cmd: comspec, args: ["/d", "/c", candidate, ...args], wrapped: true, windowsHide: true };
+        for (const arg of args) {
+          if (CMD_UNSAFE_ARG_RE.test(arg)) {
+            throw new Error(
+              `Refusing to pass an argument with cmd.exe metacharacters to a Windows batch shim: ${JSON.stringify(arg)}`,
+            );
+          }
+        }
+        const commandLine = `"${[candidate, ...args].map((arg) => `"${arg}"`).join(" ")}"`;
+        return {
+          cmd: comspec,
+          args: ["/d", "/s", "/c", commandLine],
+          wrapped: true,
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        };
       }
       return { cmd: candidate, args: [...args], wrapped: false, windowsHide: true };
     }
@@ -131,8 +154,21 @@ function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
-function taskkillTree(pid: number): void {
-  execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+/** Run `taskkill /T /F`; resolves when it finishes (or after a short cap), never rejects. */
+function taskkillTree(pid: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, TASKKILL_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
 }
 
 /**
@@ -150,6 +186,7 @@ export function terminateChildProcess(
   return new Promise<void>((resolve) => {
     let done = false;
     let timer: NodeJS.Timeout | undefined;
+    const taskkills: Promise<void>[] = [];
     const onDone = (): void => {
       if (done) return;
       done = true;
@@ -159,12 +196,12 @@ export function terminateChildProcess(
         clearTimeout(timer);
         timer = undefined;
       }
-      resolve();
+      void Promise.all(taskkills).then(() => resolve());
     };
     child.once("exit", onDone);
     child.once("close", onDone);
     if (platform === "win32" && wrappedChildren.has(child) && child.pid != null) {
-      taskkillTree(child.pid);
+      taskkills.push(taskkillTree(child.pid));
     }
     try {
       child.kill("SIGTERM");
@@ -179,7 +216,7 @@ export function terminateChildProcess(
       timer = undefined;
       if (!hasChildExited(child)) {
         if (platform === "win32" && child.pid != null) {
-          taskkillTree(child.pid);
+          taskkills.push(taskkillTree(child.pid));
         }
         try {
           child.kill("SIGKILL");
@@ -246,14 +283,15 @@ export function runAgyCommand(
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: "false",
   };
-  const resolved = resolveAgySpawn(args, { platform, env });
-
+  let resolved: ResolvedAgySpawn;
   let child: ChildProcess;
   try {
+    resolved = resolveAgySpawn(args, { platform, env });
     child = spawnFn(resolved.cmd, resolved.args, {
       stdio: ["ignore", "pipe", "pipe"],
       env,
       ...(resolved.windowsHide ? { windowsHide: true } : {}),
+      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   } catch (error) {
     return {

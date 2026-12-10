@@ -3,6 +3,13 @@ import { runAgyCommand } from "./agy-command.js";
 const REMOTE_CONTROL_TIMEOUT_MS = 30_000;
 const REMOTE_CONTROL_MAX_OUTPUT_BYTES = 64 * 1024;
 
+const INSTANCE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Strict allowlist for `--name`: no flags, whitespace or shell/cmd.exe metacharacters. */
+export function isValidInstanceName(name: string): boolean {
+  return INSTANCE_NAME_RE.test(name);
+}
+
 export interface RemoteControlStatus {
   state: "active" | "inactive" | "unknown";
   instanceName?: string;
@@ -133,7 +140,14 @@ export function createRemoteControl(deps: {
     start: (opts) =>
       guarded(async () => {
         const args = ["start"];
-        if (opts.name) args.push("--name", opts.name);
+        if (opts.name !== undefined) {
+          if (!isValidInstanceName(opts.name)) {
+            throw new Error(
+              "Invalid instance name: use 1-64 letters, digits, '.', '_' or '-' (starting with a letter or digit)",
+            );
+          }
+          args.push("--name", opts.name);
+        }
         if (opts.session) args.push("--session");
         await exec(args);
         return readStatusOrUnknown();

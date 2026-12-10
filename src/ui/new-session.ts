@@ -151,8 +151,8 @@ export async function createAndActivateSession(
     defaults,
   );
   store.setActiveSession(sessionId);
-  if (warnings[0]) {
-    onWarning(warnings[0]);
+  if (warnings.length > 0) {
+    onWarning(warnings.join(" · "));
   }
   return sessionId;
 }
