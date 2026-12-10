@@ -117,6 +117,22 @@ export function formatBackgroundAttention(
   return null;
 }
 
+export interface OrchestratorFooterStatus {
+  plannerLabel: string;
+  builderLabel: string;
+  activeBuilders: number;
+  maxParallel: number;
+  cacheStatus: "warm" | "expiring" | "cold";
+}
+
+function formatOrchestratorFull(status: OrchestratorFooterStatus): string {
+  return `Orch: ${status.plannerLabel} → ${status.builderLabel} · ${status.activeBuilders}/${status.maxParallel} builders · cache: ${status.cacheStatus}`;
+}
+
+function formatOrchestratorCompact(status: OrchestratorFooterStatus): string {
+  return `Orch: ${status.activeBuilders}/${status.maxParallel} · ${status.cacheStatus}`;
+}
+
 export interface FooterPlanInput {
   columns: number;
   modeText: string;
@@ -124,6 +140,8 @@ export interface FooterPlanInput {
   hintText: string;
   /** True when `hintText` is a transient notice, which is never dropped. */
   hintIsNotice: boolean;
+  orchestratorFullText?: string | null;
+  orchestratorCompactText?: string | null;
   attentionText?: string | null;
   remoteText: string | null;
   usageText: string | null;
@@ -138,6 +156,7 @@ export interface FooterPlan {
   hintText: string;
   showCycle: boolean;
   showHint: boolean;
+  orchestratorText?: string;
   showAttention: boolean;
   showRemote: boolean;
   showUsage: boolean;
@@ -145,9 +164,9 @@ export interface FooterPlan {
 
 /**
  * Decide which footer segments fit on one row. Drop order: cycle hint,
- * remote, usage, default hint, then background attention (only if even
- * mode + attention + ctx cannot fit). A notice is never dropped and instead
- * replaces the mode. Ctx always stays.
+ * compact orchestrator, remote, usage, default hint, orchestrator, then
+ * background attention (only if even mode + attention + ctx cannot fit).
+ * A notice is never dropped and instead replaces the mode. Ctx always stays.
  */
 export function planFooter(input: FooterPlanInput): FooterPlan {
   const {
@@ -155,6 +174,8 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     modeText,
     hintText,
     hintIsNotice,
+    orchestratorFullText = null,
+    orchestratorCompactText = null,
     attentionText = null,
     remoteText,
     usageText,
@@ -166,6 +187,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     hintText,
     showCycle: input.canCycle,
     showHint: true,
+    ...(orchestratorFullText !== null ? { orchestratorText: orchestratorFullText } : {}),
     showAttention: attentionText !== null,
     showRemote: remoteText !== null,
     showUsage: usageText !== null,
@@ -178,6 +200,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
         ? cellWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
         : 0);
     const right = [
+      plan.orchestratorText ?? null,
       plan.showAttention ? attentionText : null,
       plan.showRemote ? remoteText : null,
       plan.showUsage ? usageText : null,
@@ -189,10 +212,18 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
   };
   const drops: Array<() => void> = [
     () => (plan.showCycle = false),
+    () => {
+      if (plan.orchestratorText !== undefined && orchestratorCompactText !== null) {
+        plan.orchestratorText = orchestratorCompactText;
+      }
+    },
     () => (plan.showRemote = false),
     () => (plan.showUsage = false),
     () => {
       if (!hintIsNotice) plan.showHint = false;
+    },
+    () => {
+      delete plan.orchestratorText;
     },
     () => (plan.showAttention = false),
   ];
@@ -224,11 +255,13 @@ export interface FooterProps {
   remoteActive?: boolean;
   /** Background sessions waiting for approval or user input/error. */
   backgroundAttention?: BackgroundAttention | null;
+  /** Orchestrator status summary; omitted when orchestrator is disabled. */
+  orchestratorStatus?: OrchestratorFooterStatus;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   columns?: number;
 }
 
-/** The single bottom row: mode and hint on the left, remote, quota and Ctx on the right. */
+/** The single bottom row: mode and hint on the left, orchestrator, remote, quota and Ctx on the right. */
 export const Footer = React.memo(function Footer({
   modeId,
   availableModes,
@@ -239,6 +272,7 @@ export const Footer = React.memo(function Footer({
   quotaState = null,
   remoteActive = false,
   backgroundAttention = null,
+  orchestratorStatus,
   launchAutoCompact,
   columns: overrideColumns,
 }: FooterProps): React.JSX.Element {
@@ -255,12 +289,20 @@ export const Footer = React.memo(function Footer({
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
   const attention = formatBackgroundAttention(backgroundAttention);
   const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
+  const orchestratorFullText = orchestratorStatus
+    ? formatOrchestratorFull(orchestratorStatus)
+    : null;
+  const orchestratorCompactText = orchestratorStatus
+    ? formatOrchestratorCompact(orchestratorStatus)
+    : null;
   const plan = planFooter({
     columns,
     modeText: `${display.prefix} ${display.label}`,
     canCycle: availableModes.length > 1,
     hintText,
     hintIsNotice: notice !== null,
+    orchestratorFullText,
+    orchestratorCompactText,
     attentionText: attention?.text ?? null,
     remoteText: remoteActive ? REMOTE_TEXT : null,
     usageText: quota?.text ?? null,
@@ -269,6 +311,14 @@ export const Footer = React.memo(function Footer({
 
   const sepColor = theme.semantic.textFaint;
   const mutedColor = theme.semantic.textMuted;
+  const orchestratorColor =
+    orchestratorStatus?.cacheStatus === "expiring"
+      ? theme.semantic.statusWarning
+      : orchestratorStatus?.cacheStatus === "warm"
+        ? theme.semantic.toolSubagent
+        : mutedColor;
+  const orchestratorDim =
+    orchestratorStatus?.cacheStatus === "cold" && !mutedColor;
 
   return (
     <Box
@@ -299,6 +349,14 @@ export const Footer = React.memo(function Footer({
         ) : null}
       </Text>
       <Text wrap="truncate">
+        {plan.orchestratorText ? (
+          <>
+            <Text color={orchestratorColor} dimColor={orchestratorDim}>
+              {plan.orchestratorText}
+            </Text>
+            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+          </>
+        ) : null}
         {plan.showAttention && attention ? (
           <>
             <Text

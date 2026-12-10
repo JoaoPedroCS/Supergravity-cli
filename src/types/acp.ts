@@ -248,4 +248,6 @@ export interface BadgeSummary {
   status: SessionStatus;
   badge: SessionBadge;
   isActive: boolean;
+  role?: "planner" | "builder";
+  parentSessionId?: string;
 }

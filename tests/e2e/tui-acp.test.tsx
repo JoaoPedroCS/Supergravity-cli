@@ -1472,4 +1472,27 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Restarted agy acp"));
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("displays Orch: status in Footer when orchestrator is enabled", async () => {
+    const configDir = mkTemp("sgy-e2e-orch-footer-");
+    const configStore = createLocalConfigStore(path.join(configDir, "config.json"));
+    configStore.update({
+      orchestrator: {
+        enabled: true,
+        planner: { model: "gemini-4-neon", effort: "high" },
+        builder: { model: "gemini-4-hydrogen", effort: "medium" },
+        maxParallel: 3,
+      },
+    });
+
+    const { server, instance } = await mountRealApp(
+      {},
+      { localConfigStore: configStore },
+    );
+
+    await vi.waitFor(() => {
+      expect(instance.lastFrame() ?? "").toContain("Orch:");
+    });
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

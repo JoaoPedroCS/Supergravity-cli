@@ -3,6 +3,8 @@ import { Box, Text } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, SessionBadge } from "../types/acp.js";
+import type { SessionPreviewInfo } from "./AgentsHeader.js";
+import { formatShortModelLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { truncateText } from "./slash-menu-layout.js";
@@ -10,7 +12,7 @@ import { useTheme, type SemanticPalette } from "./theme.js";
 
 export type AgentListLine =
   | { kind: "heading"; label: string }
-  | { kind: "open"; badge: BadgeSummary }
+  | { kind: "open"; badge: BadgeSummary; nested?: boolean; isBuilder?: boolean }
   | { kind: "pending" };
 
 export type AgentGroupKey = "needsInput" | "working" | "idle";
@@ -36,16 +38,66 @@ const BADGE_GROUP: Record<SessionBadge, AgentGroupKey> = {
   Interrupted: "idle",
 };
 
+export function resolveBadgeRole(
+  badge: BadgeSummary,
+  localMeta?: SessionLocalMetaMap,
+): "planner" | "builder" | undefined {
+  return badge.role ?? localMeta?.[badge.sessionId]?.role;
+}
+
+export function resolveBadgeParentId(
+  badge: BadgeSummary,
+  localMeta?: SessionLocalMetaMap,
+): string | undefined {
+  return badge.parentSessionId ?? localMeta?.[badge.sessionId]?.parentSessionId;
+}
+
+export function isNestedBuilder(
+  badge: BadgeSummary,
+  openIds: ReadonlySet<string>,
+  localMeta?: SessionLocalMetaMap,
+): boolean {
+  if (resolveBadgeRole(badge, localMeta) !== "builder") {
+    return false;
+  }
+  const parentId = resolveBadgeParentId(badge, localMeta);
+  return parentId !== undefined && parentId !== badge.sessionId && openIds.has(parentId);
+}
+
 export function groupAgentBadges(
   badges: readonly BadgeSummary[],
+  localMeta?: SessionLocalMetaMap,
 ): Array<{ key: AgentGroupKey; badges: BadgeSummary[] }> {
+  const openIds = new Set(badges.map((b) => b.sessionId));
+  const childrenByParent = new Map<string, BadgeSummary[]>();
+  const topLevel: BadgeSummary[] = [];
+
+  for (const badge of badges) {
+    if (isNestedBuilder(badge, openIds, localMeta)) {
+      const parentId = resolveBadgeParentId(badge, localMeta)!;
+      const list = childrenByParent.get(parentId);
+      if (list) {
+        list.push(badge);
+      } else {
+        childrenByParent.set(parentId, [badge]);
+      }
+      continue;
+    }
+    topLevel.push(badge);
+  }
+
   const grouped: Record<AgentGroupKey, BadgeSummary[]> = {
     needsInput: [],
     working: [],
     idle: [],
   };
-  for (const badge of badges) {
-    grouped[BADGE_GROUP[badge.badge]].push(badge);
+  for (const badge of topLevel) {
+    const bucket = grouped[BADGE_GROUP[badge.badge]];
+    bucket.push(badge);
+    const children = childrenByParent.get(badge.sessionId);
+    if (children) {
+      bucket.push(...children);
+    }
   }
   return AGENT_GROUP_ORDER.flatMap((key) =>
     grouped[key].length > 0 ? [{ key, badges: grouped[key] }] : [],
@@ -59,6 +111,8 @@ export interface AgentsSessionListProps {
   activeSessionId: string | null;
   localMeta?: SessionLocalMetaMap;
   stepProgress?: Record<string, { done: number; total: number }>;
+  sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
+  builderTtl?: Readonly<Record<string, string>>;
   effectiveColumns: number;
   accent: string;
 }
@@ -89,6 +143,8 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
   activeSessionId,
   localMeta,
   stepProgress,
+  sessionPreviews,
+  builderTtl,
   effectiveColumns,
   accent,
 }: AgentsSessionListProps): React.JSX.Element {
@@ -112,7 +168,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
               </Box>
             );
           case "open": {
-            const { badge } = line;
+            const { badge, nested = false, isBuilder = false } = line;
             const isSelected = badge.sessionId === resolvedKey;
             const isActive =
               badge.isActive || badge.sessionId === activeSessionId;
@@ -132,6 +188,69 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
               : "";
             const showBadge =
               badge.badge !== "Working" && badge.badge !== "Idle";
+
+            if (isBuilder) {
+              const preview = sessionPreviews?.[badge.sessionId];
+              const fallbackModel = preview?.modelId || localMeta?.[badge.sessionId]?.modelId;
+              const rawLabel =
+                !displayTitle.isPlaceholder
+                  ? displayTitle.text
+                  : fallbackModel
+                    ? formatShortModelLabel(fallbackModel, preview?.availableModels)
+                    : displayTitle.text;
+              const prefix = nested ? "  └ Builder · " : "Builder · ";
+              const builderStatusText = showBadge
+                ? null
+                : badge.badge === "Working"
+                  ? "· working"
+                  : `· ${builderTtl?.[badge.sessionId] ?? "idle"}`;
+              const reserved =
+                2 +
+                prefix.length +
+                (showBadge ? badge.badge.length + 3 : 0) +
+                (builderStatusText ? builderStatusText.length + 1 : 0) +
+                (isActive ? 10 : 0) +
+                (progressText ? progressText.length + 1 : 0) +
+                2;
+              const labelText = truncateText(
+                rawLabel,
+                Math.max(8, effectiveColumns - 4 - reserved),
+              );
+              return (
+                <Box key={badge.sessionId} flexDirection="row" gap={1}>
+                  <Text color={isSelected ? accent : undefined}>
+                    {isSelected ? "›" : " "}
+                  </Text>
+                  <Text wrap="truncate">
+                    {nested ? <Text dimColor>{"  └ "}</Text> : null}
+                    <Text color={semantic.toolSubagent} bold={isSelected}>
+                      {"Builder · "}
+                    </Text>
+                    <SessionLabel
+                      text={labelText}
+                      color={accentColor}
+                      isPlaceholder={false}
+                      selected={isSelected}
+                    />
+                  </Text>
+                  {showBadge ? (
+                    <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
+                      [{badge.badge}]
+                    </Text>
+                  ) : builderStatusText ? (
+                    <Text
+                      color={badge.badge === "Working" ? semantic.toolSubagent : undefined}
+                      dimColor={badge.badge !== "Working"}
+                    >
+                      {builderStatusText}
+                    </Text>
+                  ) : null}
+                  {progressText ? <Text dimColor>{progressText}</Text> : null}
+                  {isActive ? <Text dimColor>· current</Text> : null}
+                </Box>
+              );
+            }
+
             const reserved =
               2 +
               (showBadge ? badge.badge.length + 3 : 0) +

@@ -1699,4 +1699,82 @@ describe("SessionSwitcher", () => {
     });
   });
 
+  describe("nested child Builder sessions", () => {
+    it("nests child Builder sessions under their parent Planner and allows selecting them via keyboard", async () => {
+      const onSelectSession = vi.fn();
+      const badges: BadgeSummary[] = [
+        {
+          sessionId: "planner-1",
+          title: "Refactor API",
+          cwd: "/repo",
+          status: "idle",
+          badge: "Idle",
+          isActive: true,
+          role: "planner",
+        },
+        {
+          sessionId: "builder-1",
+          title: "Edit routes",
+          cwd: "/repo",
+          status: "working",
+          badge: "Working",
+          isActive: false,
+          role: "builder",
+          parentSessionId: "planner-1",
+        },
+        {
+          sessionId: "builder-orphan",
+          title: "Orphan task",
+          cwd: "/repo",
+          status: "idle",
+          badge: "Idle",
+          isActive: false,
+          role: "builder",
+          parentSessionId: "closed-parent",
+        },
+      ];
+
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionSwitcher, {
+            draft: "",
+            onDraftChange: vi.fn(),
+            onSubmitPrompt: vi.fn(),
+            badges,
+            activeSessionId: "planner-1",
+            onSelectSession,
+            onNewSession: vi.fn(),
+            onCancelSession: vi.fn(),
+            onCloseSession: vi.fn(),
+            onClose: vi.fn(),
+            columns: 90,
+            rows: 24,
+          }),
+        );
+      });
+
+      const frame = instance.lastFrame() ?? "";
+      // Builder-1 should be nested right under planner-1 (not in a separate Working group).
+      expect(frame).not.toContain("\nWorking\n");
+      const plannerIdx = frame.indexOf("Refactor API");
+      const nestedBuilderIdx = frame.indexOf("└ Builder");
+      expect(plannerIdx).toBeGreaterThan(-1);
+      expect(nestedBuilderIdx).toBeGreaterThan(plannerIdx);
+      expect(frame).toContain("Edit routes");
+      // Orphaned builder whose parent is not open remains visible as a labeled Builder row.
+      expect(frame).toContain("Builder");
+      expect(frame).toContain("Orphan task");
+
+      // Navigate down from planner-1 to nested builder-1 and press Enter to switch to it.
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSelectSession).toHaveBeenCalledWith("builder-1");
+    });
+  });
+
 });

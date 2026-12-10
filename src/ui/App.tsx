@@ -37,6 +37,10 @@ import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer, type BackgroundAttention } from "./Footer.js";
 import {
+  buildLiveBuilders,
+  buildOrchestratorFooterStatus,
+} from "./orchestrator-display.js";
+import {
   PromptInput,
   type PendingDraft,
   type PromptInputHandle,
@@ -76,7 +80,12 @@ export type AcpClientLike = Pick<
   Partial<
     Pick<
       AcpClient,
-      "supportsImagePrompts" | "logout" | "isLoggedOut" | "restart" | "updateOrchestratorConfig"
+      | "supportsImagePrompts"
+      | "logout"
+      | "isLoggedOut"
+      | "restart"
+      | "updateOrchestratorConfig"
+      | "orchestrator"
     >
   >;
 
@@ -525,6 +534,26 @@ export function App({
     setOverlay({ kind: "sessions", focus: "open" });
   }, []);
 
+  const liveBuilders = useMemo(
+    () =>
+      buildLiveBuilders({
+        activeSession,
+        orchestrator: client.orchestrator,
+        store,
+      }),
+    [activeSession, badges, client.orchestrator, store],
+  );
+  const orchestratorStatus = useMemo(
+    () =>
+      buildOrchestratorFooterStatus({
+        config: localConfig.orchestrator,
+        activeSession,
+        orchestrator: client.orchestrator,
+        store,
+      }),
+    [localConfig.orchestrator, activeSession, badges, client.orchestrator, store],
+  );
+
   const activeQueue =
     (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
   const bannerRows = bannerError ? 3 : 0;
@@ -551,7 +580,7 @@ export function App({
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
     dockWantedRows: activeSession
-      ? activityDockRows(activeSession) + queuedPromptRows(activeQueue.length)
+      ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
       : 0,
     ...(pendingPermission !== null && overlay === null
       ? {
@@ -818,6 +847,7 @@ export function App({
 
         <ActivityDock
           session={activeSession}
+          liveBuilders={liveBuilders}
           maxRows={dockMaxRows - queueRows}
           {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
         />
@@ -868,6 +898,7 @@ export function App({
           quotaState={quotaState}
           remoteActive={remoteStatus?.state === "active"}
           backgroundAttention={backgroundAttention}
+          orchestratorStatus={orchestratorStatus}
           launchAutoCompact={activeAutoCompact}
           columns={columns}
         />

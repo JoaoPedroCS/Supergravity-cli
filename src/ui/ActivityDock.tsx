@@ -8,17 +8,23 @@ import {
   runningSubagents,
   SubagentStrip,
   swarmSubagents,
+  type LiveBuilderItem,
 } from "./SubagentStrip.js";
 
 export interface ActivityDockProps {
   session: SessionState;
+  /** Live child Builders for the active Planner session. */
+  liveBuilders?: readonly LiveBuilderItem[];
   /** Rows the dock may use; 0 hides it (the permission modal keeps its rows first). */
   maxRows: number;
   accentColor?: string;
   clock?: AnimationClock;
 }
 
-function dockContent(session: SessionState): {
+function dockContent(
+  session: SessionState,
+  liveBuilders: readonly LiveBuilderItem[] = [],
+): {
   stepCount: number;
   running: ToolCallRecord[];
   swarm: ToolCallRecord[];
@@ -30,7 +36,8 @@ function dockContent(session: SessionState): {
   const calls = session.activeTurn?.toolCalls ?? [];
   const running = runningSubagents(calls);
   const swarm = swarmSubagents(calls);
-  const subagents = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  const subagents =
+    liveBuilders.length + running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
   return {
     stepCount,
     running,
@@ -41,19 +48,28 @@ function dockContent(session: SessionState): {
 }
 
 /** Rows the dock wants for `session` (0 when it has nothing to show). */
-export function activityDockRows(session: SessionState): number {
-  return dockContent(session).wanted;
+export function activityDockRows(
+  session: SessionState,
+  liveBuilders: readonly LiveBuilderItem[] = [],
+): number {
+  return dockContent(session, liveBuilders).wanted;
 }
 
 function formatDockSummary(
   taskSteps: TaskStep[] | null,
   running: readonly ToolCallRecord[],
   swarm: readonly ToolCallRecord[],
+  liveBuilders: readonly LiveBuilderItem[] = [],
 ): string {
   const parts: string[] = [];
   if (taskSteps && taskSteps.length > 0) {
     const { done, total } = stepProgress(taskSteps);
     parts.push(`${done}/${total} steps`);
+  }
+  if (liveBuilders.length > 0) {
+    parts.push(
+      `${liveBuilders.length} ${liveBuilders.length === 1 ? "builder" : "builders"}`,
+    );
   }
   if (swarm.length > 0) {
     const done = swarm.filter(
@@ -68,23 +84,31 @@ function formatDockSummary(
 }
 
 /** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
-export function dockSummary(session: SessionState): string {
+export function dockSummary(
+  session: SessionState,
+  liveBuilders: readonly LiveBuilderItem[] = [],
+): string {
   const calls = session.activeTurn?.toolCalls ?? [];
   return formatDockSummary(
     session.taskSteps,
     runningSubagents(calls),
     swarmSubagents(calls),
+    liveBuilders,
   );
 }
 
 /** Pinned above the prompt while a turn runs: checklist, then the subagent strip. */
 export const ActivityDock = React.memo(function ActivityDock({
   session,
+  liveBuilders = [],
   maxRows,
   accentColor,
   clock,
 }: ActivityDockProps): React.JSX.Element | null {
-  const { stepCount, running, swarm, subagents, wanted } = dockContent(session);
+  const { stepCount, running, swarm, subagents, wanted } = dockContent(
+    session,
+    liveBuilders,
+  );
   if (maxRows < 1 || wanted === 0) return null;
   const fits = wanted <= maxRows;
   // Collapse to one summary line only when almost no rows are left.
@@ -92,7 +116,7 @@ export const ActivityDock = React.memo(function ActivityDock({
     return (
       <Box flexShrink={0}>
         <Text dimColor wrap="truncate-end">
-          {formatDockSummary(session.taskSteps, running, swarm)}
+          {formatDockSummary(session.taskSteps, running, swarm, liveBuilders)}
         </Text>
       </Box>
     );
@@ -115,7 +139,12 @@ export const ActivityDock = React.memo(function ActivityDock({
           {...(accentColor ? { accentColor } : {})}
         />
       ) : null}
-      <SubagentStrip running={running} swarm={swarm} maxRows={stripRows} />
+      <SubagentStrip
+        running={running}
+        swarm={swarm}
+        liveBuilders={liveBuilders}
+        maxRows={stripRows}
+      />
     </Box>
   );
 });

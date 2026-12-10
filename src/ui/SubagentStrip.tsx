@@ -1,7 +1,23 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { ToolCallRecord } from "../types/acp.js";
+import type { SessionStatus, ToolCallRecord } from "../types/acp.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
+
+export interface LiveBuilderItem {
+  sessionId: string;
+  modelLabel: string;
+  effort?: string;
+  status: SessionStatus;
+  active: boolean;
+  cold: boolean;
+  remainingSeconds: number;
+}
+
+export function formatRemainingTtl(remainingSeconds: number, cold = false): string {
+  if (cold || remainingSeconds <= 0) return "cold";
+  if (remainingSeconds >= 60) return `${Math.ceil(remainingSeconds / 60)}m left`;
+  return `${Math.ceil(remainingSeconds)}s left`;
+}
 
 /** Non-swarm subagent calls still running (pending or in progress). */
 export function runningSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRecord[] {
@@ -18,18 +34,55 @@ export function swarmSubagents(toolCalls: readonly ToolCallRecord[]): ToolCallRe
   return toolCalls.filter((tc) => tc.subagent !== undefined && tc.name === "swarm");
 }
 
-/** Total rows the SubagentStrip wants (running subagents + swarm header/rows). */
-export function subagentStripRows(toolCalls: readonly ToolCallRecord[]): number {
+/** Total rows the SubagentStrip wants (live builders + running subagents + swarm header/rows). */
+export function subagentStripRows(
+  toolCalls: readonly ToolCallRecord[],
+  liveBuilders: readonly LiveBuilderItem[] = [],
+): number {
   const running = runningSubagents(toolCalls).length;
   const swarm = swarmSubagents(toolCalls).length;
-  return running + (swarm > 0 ? 1 + swarm : 0);
+  return liveBuilders.length + running + (swarm > 0 ? 1 + swarm : 0);
 }
 
 export interface SubagentStripProps {
   toolCalls?: readonly ToolCallRecord[];
   running?: readonly ToolCallRecord[];
   swarm?: readonly ToolCallRecord[];
+  liveBuilders?: readonly LiveBuilderItem[];
   maxRows: number;
+}
+
+function renderLiveBuilder(
+  builder: LiveBuilderItem,
+  semantic: SemanticPalette,
+): React.JSX.Element {
+  const effortPart = builder.effort ? `(${builder.effort})` : "";
+  if (builder.status === "waiting_approval") {
+    return (
+      <Text key={builder.sessionId} color={semantic.statusWarning} wrap="truncate-end">
+        {`▲ Builder · ${builder.modelLabel}${effortPart} · waiting approval`}
+      </Text>
+    );
+  }
+  if (builder.active || builder.status === "thinking" || builder.status === "working") {
+    return (
+      <Text key={builder.sessionId} color={semantic.toolSubagent} wrap="truncate-end">
+        {`◇ Builder · ${builder.modelLabel}${effortPart} · working`}
+      </Text>
+    );
+  }
+  const ttlLabel = formatRemainingTtl(builder.remainingSeconds, builder.cold);
+  const isCold = builder.cold || builder.remainingSeconds <= 0;
+  return (
+    <Text
+      key={builder.sessionId}
+      color={isCold ? undefined : semantic.statusSuccess}
+      dimColor={isCold}
+      wrap="truncate-end"
+    >
+      {`● Builder · ${builder.modelLabel}${effortPart} · ${ttlLabel}`}
+    </Text>
+  );
 }
 
 function renderSwarmAgent(tc: ToolCallRecord, semantic: SemanticPalette): React.JSX.Element {
@@ -55,24 +108,40 @@ function renderSwarmAgent(tc: ToolCallRecord, semantic: SemanticPalette): React.
   );
 }
 
-/** Swarm checklist section + running subagent rows; hidden when empty. */
+/** Live builders + swarm checklist section + running subagent rows; hidden when empty. */
 export const SubagentStrip = React.memo(function SubagentStrip({
   toolCalls,
   running: runningProp,
   swarm: swarmProp,
+  liveBuilders = [],
   maxRows,
 }: SubagentStripProps): React.JSX.Element | null {
   const { semantic } = useTheme();
   const running = runningProp ?? runningSubagents(toolCalls ?? []);
   const swarm = swarmProp ?? swarmSubagents(toolCalls ?? []);
-  const totalWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  const otherWanted = running.length + (swarm.length > 0 ? 1 + swarm.length : 0);
+  const totalWanted = liveBuilders.length + otherWanted;
   if (totalWanted === 0 || maxRows < 1) return null;
 
-  const swarmBudget =
-    swarm.length > 0
-      ? running.length > 0
-        ? Math.max(1, maxRows - Math.min(running.length, Math.max(1, maxRows - 1)))
+  const buildersBudget =
+    liveBuilders.length > 0
+      ? otherWanted > 0
+        ? Math.max(1, maxRows - Math.min(otherWanted, Math.max(1, maxRows - 1)))
         : maxRows
+      : 0;
+  const buildersOverflow = liveBuilders.length > buildersBudget;
+  const shownBuilders = buildersOverflow
+    ? liveBuilders.slice(0, Math.max(0, buildersBudget - 1))
+    : liveBuilders.slice(0, buildersBudget);
+  const buildersUsed =
+    shownBuilders.length + (buildersOverflow && buildersBudget > 0 ? 1 : 0);
+
+  const remainingRows = Math.max(0, maxRows - buildersUsed);
+  const swarmBudget =
+    swarm.length > 0 && remainingRows > 0
+      ? running.length > 0
+        ? Math.max(1, remainingRows - Math.min(running.length, Math.max(1, remainingRows - 1)))
+        : remainingRows
       : 0;
   const swarmAvail = Math.max(0, swarmBudget - 1);
   const swarmOverflow = swarm.length > swarmAvail;
@@ -83,14 +152,14 @@ export const SubagentStrip = React.memo(function SubagentStrip({
         ? swarm.slice(0, Math.max(0, swarmAvail - 1))
         : swarm;
   const swarmUsed =
-    swarm.length > 0
+    swarm.length > 0 && swarmBudget > 0
       ? 1 + shownSwarm.length + (swarmOverflow && swarmBudget > 1 ? 1 : 0)
       : 0;
   const swarmDone = swarm.filter(
     (tc) => tc.status === "completed" || tc.status === "answered",
   ).length;
 
-  const runningBudget = Math.max(0, maxRows - swarmUsed);
+  const runningBudget = Math.max(0, remainingRows - swarmUsed);
   const runningOverflow = running.length > runningBudget;
   const shownRunning = runningOverflow
     ? running.slice(0, Math.max(0, runningBudget - 1))
@@ -98,7 +167,13 @@ export const SubagentStrip = React.memo(function SubagentStrip({
 
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {swarm.length > 0 ? (
+      {shownBuilders.map((builder) => renderLiveBuilder(builder, semantic))}
+      {buildersOverflow && buildersBudget > 0 ? (
+        <Text dimColor wrap="truncate-end">
+          {`+${liveBuilders.length - shownBuilders.length} more builders`}
+        </Text>
+      ) : null}
+      {swarm.length > 0 && swarmBudget > 0 ? (
         <>
           <Text dimColor wrap="truncate-end">
             {`swarm ${swarmDone}/${swarm.length} done`}

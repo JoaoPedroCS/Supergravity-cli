@@ -152,7 +152,7 @@ export class SessionStore {
       role,
       ...(parentSessionId !== undefined ? { parentSessionId } : {}),
     };
-    this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch));
+    this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch), sessionId);
     const session = this.sessions.get(sessionId);
     if (session) {
       this.commitSession(session, {
@@ -239,7 +239,10 @@ export class SessionStore {
   getBadgeSummaries(): BadgeSummary[] {
     if (this.cachedBadgeSummaries === null) {
       this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
-        const overrideTitle = this.localMeta[session.sessionId]?.title;
+        const meta = this.localMeta[session.sessionId];
+        const overrideTitle = meta?.title;
+        const role = session.role ?? meta?.role;
+        const parentSessionId = session.parentSessionId ?? meta?.parentSessionId;
         return {
           sessionId: session.sessionId,
           title: session.title,
@@ -249,6 +252,8 @@ export class SessionStore {
           status: session.status,
           badge: mapStatusToBadge(session.status),
           isActive: session.sessionId === this.activeSessionId,
+          ...(role !== undefined ? { role } : {}),
+          ...(parentSessionId !== undefined ? { parentSessionId } : {}),
         };
       });
     }

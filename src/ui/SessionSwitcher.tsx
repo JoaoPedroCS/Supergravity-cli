@@ -14,6 +14,8 @@ import {
   AgentsSessionList,
   type AgentListLine,
   AGENT_GROUP_LABELS,
+  isNestedBuilder,
+  resolveBadgeRole,
 } from "./AgentsSessionList.js";
 import {
   AgentsHeader,
@@ -56,6 +58,8 @@ export interface SessionSwitcherProps {
   quotaState?: QuotaViewState | null;
   /** Per-session checklist progress (`done/total`), rendered after the badge. */
   stepProgress?: Record<string, { done: number; total: number }>;
+  /** Remaining warm TTL label per Builder session (e.g. "4m left" or "cold"). */
+  builderTtl?: Readonly<Record<string, string>>;
   /** Optional controlled draft, used by focused component tests. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
@@ -115,6 +119,7 @@ export function SessionSwitcher({
   effort,
   quotaState,
   stepProgress,
+  builderTtl,
   draft,
   onDraftChange,
   onSubmitPrompt,
@@ -156,6 +161,7 @@ export function SessionSwitcher({
     handleDraftEscape,
   } = useAgentsSelection({
     badges,
+    localMeta,
     initialSelectedKey,
     sessionPreviews,
     fallbackDefaultPreview,
@@ -176,18 +182,26 @@ export function SessionSwitcher({
   const accent = hoveredTheme.accent ?? "blue";
 
   const lines = useMemo<AgentListLine[]>(() => {
+    const openIds = new Set(badges.map((b) => b.sessionId));
     const list: AgentListLine[] = [];
     for (const group of groups) {
       list.push({ kind: "heading", label: AGENT_GROUP_LABELS[group.key] });
       for (const badge of group.badges) {
-        list.push({ kind: "open", badge });
+        const isBuilder = resolveBadgeRole(badge, localMeta) === "builder";
+        const nested = isNestedBuilder(badge, openIds, localMeta);
+        list.push({
+          kind: "open",
+          badge,
+          ...(nested ? { nested: true } : {}),
+          ...(isBuilder ? { isBuilder: true } : {}),
+        });
         if (pendingRemoveSessionId === badge.sessionId) {
           list.push({ kind: "pending" });
         }
       }
     }
     return list;
-  }, [groups, pendingRemoveSessionId]);
+  }, [badges, groups, localMeta, pendingRemoveSessionId]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
@@ -261,6 +275,8 @@ export function SessionSwitcher({
           activeSessionId={activeSessionId}
           localMeta={localMeta}
           stepProgress={stepProgress}
+          sessionPreviews={sessionPreviews}
+          builderTtl={builderTtl}
           effectiveColumns={effectiveColumns}
           accent={accent}
         />

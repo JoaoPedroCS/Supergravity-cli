@@ -17,6 +17,7 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
+import { buildBuilderTtlMap } from "../orchestrator-display.js";
 import { resolveValidSessionColor } from "../session-colors.js";
 import {
   SessionSwitcher,
@@ -103,6 +104,11 @@ export function SessionsOverlay({
     getBadgesSnapshot,
   );
 
+  const builderTtl = useMemo(
+    () => buildBuilderTtlMap(client.orchestrator),
+    [badges, client.orchestrator],
+  );
+
   const stepProgressMap = useMemo(() => {
     const progress: Record<string, { done: number; total: number }> = {};
     for (const sess of store.listSessions()) {
@@ -163,18 +169,21 @@ export function SessionsOverlay({
     if (unloadedSessions.length === 0) {
       return badges;
     }
-    const restored: BadgeSummary[] = unloadedSessions.map((u) => ({
-      sessionId: u.sessionId,
-      ...(u.title ? { title: u.title } : {}),
-      ...(localMeta[u.sessionId]?.title
-        ? { overrideTitle: localMeta[u.sessionId]!.title }
-        : {}),
-      ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
-      cwd: u.cwd,
-      status: "idle",
-      badge: "Idle",
-      isActive: false,
-    }));
+    const restored: BadgeSummary[] = unloadedSessions.map((u) => {
+      const meta = localMeta[u.sessionId];
+      return {
+        sessionId: u.sessionId,
+        ...(u.title ? { title: u.title } : {}),
+        ...(meta?.title ? { overrideTitle: meta.title } : {}),
+        ...(u.firstPrompt ? { firstPrompt: u.firstPrompt } : {}),
+        cwd: u.cwd,
+        status: "idle",
+        badge: "Idle",
+        isActive: false,
+        ...(meta?.role ? { role: meta.role } : {}),
+        ...(meta?.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
+      };
+    });
     return [...badges, ...restored];
   }, [badges, unloadedSessions, localMeta]);
 
@@ -478,6 +487,7 @@ export function SessionsOverlay({
     <SessionSwitcher
       badges={allBadges}
       stepProgress={stepProgressMap}
+      builderTtl={builderTtl}
       activeSessionId={activeSessionId}
       localMeta={localMeta}
       mascotState={mascotState}

@@ -2618,3 +2618,159 @@ describe("supportsTruecolor", () => {
     expect(supportsTruecolor({})).toBe(false);
   });
 });
+
+describe("Orchestrator Footer status & SubagentStrip live builders", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders Orch: summary in Footer when orchestratorStatus is provided, omits when undefined, and stays single-line on narrow terminals", async () => {
+    const modes = [{ id: "auto", name: "Auto" }];
+    const orchStatus = {
+      plannerLabel: "Neon(high)",
+      builderLabel: "Hydrogen(med)",
+      activeBuilders: 1,
+      maxParallel: 3,
+      cacheStatus: "warm" as const,
+    };
+
+    let wide!: ReturnType<typeof render>;
+    await act(async () => {
+      wide = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high">
+          <Footer
+            modeId="auto"
+            availableModes={modes}
+            contextUsage={{ used: 42_000, size: 1_000_000 }}
+            launchAutoCompact={null}
+            orchestratorStatus={orchStatus}
+            columns={140}
+          />
+        </ThemeProvider>,
+      );
+    });
+    const wideFrame = wide.lastFrame() ?? "";
+    expect(wideFrame).toContain(
+      "Orch: Neon(high) → Hydrogen(med) · 1/3 builders · cache: warm",
+    );
+    expect(wideFrame.trimEnd().split("\n")).toHaveLength(1);
+    await act(async () => {
+      wide.unmount();
+    });
+
+    let withoutOrch!: ReturnType<typeof render>;
+    await act(async () => {
+      withoutOrch = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high">
+          <Footer
+            modeId="auto"
+            availableModes={modes}
+            contextUsage={{ used: 42_000, size: 1_000_000 }}
+            launchAutoCompact={null}
+            columns={140}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(withoutOrch.lastFrame() ?? "").not.toContain("Orch:");
+    await act(async () => {
+      withoutOrch.unmount();
+    });
+
+    let narrow!: ReturnType<typeof render>;
+    await act(async () => {
+      narrow = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high">
+          <Footer
+            modeId="auto"
+            availableModes={modes}
+            contextUsage={{ used: 42_000, size: 1_000_000 }}
+            launchAutoCompact={null}
+            orchestratorStatus={orchStatus}
+            columns={45}
+          />
+        </ThemeProvider>,
+      );
+    });
+    const narrowFrame = narrow.lastFrame() ?? "";
+    expect(narrowFrame.trimEnd().split("\n")).toHaveLength(1);
+    expect(narrowFrame).toContain("Ctx:");
+    await act(async () => {
+      narrow.unmount();
+    });
+  });
+
+  it("renders live child Builders in SubagentStrip for working, waiting approval, warm idle, and cold states and respects maxRows", async () => {
+    const liveBuilders = [
+      {
+        sessionId: "b-1",
+        modelLabel: "Hydrogen",
+        effort: "med",
+        status: "working" as const,
+        active: true,
+        cold: false,
+        remainingSeconds: 240,
+      },
+      {
+        sessionId: "b-2",
+        modelLabel: "Hydrogen",
+        effort: "low",
+        status: "waiting_approval" as const,
+        active: true,
+        cold: false,
+        remainingSeconds: 180,
+      },
+      {
+        sessionId: "b-3",
+        modelLabel: "Neon",
+        effort: "high",
+        status: "idle" as const,
+        active: false,
+        cold: false,
+        remainingSeconds: 130,
+      },
+      {
+        sessionId: "b-4",
+        modelLabel: "Hydrogen",
+        status: "idle" as const,
+        active: false,
+        cold: true,
+        remainingSeconds: 0,
+      },
+    ];
+
+    let full!: ReturnType<typeof render>;
+    await act(async () => {
+      full = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high">
+          <SubagentStrip liveBuilders={liveBuilders} maxRows={6} />
+        </ThemeProvider>,
+      );
+    });
+    const fullFrame = full.lastFrame() ?? "";
+    expect(fullFrame).toContain("◇ Builder · Hydrogen(med) · working");
+    expect(fullFrame).toContain("▲ Builder · Hydrogen(low) · waiting approval");
+    expect(fullFrame).toContain("● Builder · Neon(high) · 3m left");
+    expect(fullFrame).toContain("● Builder · Hydrogen · cold");
+    await act(async () => {
+      full.unmount();
+    });
+
+    let capped!: ReturnType<typeof render>;
+    await act(async () => {
+      capped = render(
+        <ThemeProvider modelId="gemini-4-neon" effort="high">
+          <SubagentStrip liveBuilders={liveBuilders} maxRows={2} />
+        </ThemeProvider>,
+      );
+    });
+    const cappedLines = (capped.lastFrame() ?? "").trimEnd().split("\n");
+    expect(cappedLines).toHaveLength(2);
+    expect(cappedLines[1]).toContain("+3 more builders");
+    await act(async () => {
+      capped.unmount();
+    });
+  });
+});

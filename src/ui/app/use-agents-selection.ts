@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInput } from "ink";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { BadgeSummary } from "../../types/acp.js";
 import {
   groupAgentBadges,
@@ -12,6 +13,7 @@ const REMOVE_CONFIRM_MS = 2000;
 
 export interface AgentsSelectionDeps {
   badges: BadgeSummary[];
+  localMeta?: SessionLocalMetaMap;
   initialSelectedKey?: string;
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
   fallbackDefaultPreview: SessionPreviewInfo;
@@ -23,6 +25,7 @@ export interface AgentsSelectionDeps {
 
 export function useAgentsSelection({
   badges,
+  localMeta,
   initialSelectedKey,
   sessionPreviews,
   fallbackDefaultPreview,
@@ -38,7 +41,7 @@ export function useAgentsSelection({
   clearConfirm: () => void;
   handleDraftEscape: () => boolean;
 } {
-  const groups = useMemo(() => groupAgentBadges(badges), [badges]);
+  const groups = useMemo(() => groupAgentBadges(badges, localMeta), [badges, localMeta]);
   const itemKeys = useMemo(
     () => [
       ...groups.flatMap((group) => group.badges.map((badge) => badge.sessionId)),
