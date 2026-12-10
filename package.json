@@ -1,7 +1,7 @@
 {
   "name": "supergravity-cli",
   "version": "0.1.0",
-  "description": "Lightweight Claude Code-style React/Ink TUI wrapping unmodified agy acp over stdio",
+  "description": "An improved, keyboard-first terminal UI for Google's Antigravity CLI (agy acp)",
   "license": "MIT",
   "author": "JoaoPedroCS",
   "keywords": [
