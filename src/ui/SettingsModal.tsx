@@ -46,6 +46,7 @@ export interface SettingsModalProps {
   maxHeightRows?: number;
   columns?: number;
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onOpenDefaultModelPicker?: () => void;
   onRefreshQuota: () => void;
   onClose: () => void;
 }
@@ -144,6 +145,7 @@ export function SettingsModal({
   maxHeightRows,
   columns,
   onUpdateConfig,
+  onOpenDefaultModelPicker,
   onRefreshQuota,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
@@ -177,6 +179,7 @@ export function SettingsModal({
     contentBudget: layout.contentBudget,
     catalog,
     onUpdateConfig,
+    ...(onOpenDefaultModelPicker ? { onOpenDefaultModelPicker } : {}),
     onClose,
     isActive: activeTab === "config",
   });

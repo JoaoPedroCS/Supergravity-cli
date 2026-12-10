@@ -8,6 +8,7 @@ import type { PickerKind } from "../slash-commands.js";
  */
 export type Overlay =
   | { kind: "picker"; picker: PickerKind }
+  | { kind: "default_model_picker" }
   | { kind: "copy"; targets: readonly CopyTarget[] }
   | { kind: "context" }
   | { kind: "logout" }

@@ -21,6 +21,8 @@ import {
 } from "../../src/types/acp.js";
 import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
+import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
+import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
@@ -2771,6 +2773,56 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     expect(cappedLines[1]).toContain("+3 more builders");
     await act(async () => {
       capped.unmount();
+    });
+  });
+
+  it("falls back to orchestrator planner model and effort in newSessionDefaultsFromConfig when orchestrator is enabled", () => {
+    expect(
+      newSessionDefaultsFromConfig({
+        defaultMode: "auto",
+        orchestrator: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          planner: { model: "gemini-4-carbon", effort: "high" },
+          builder: { model: "gemini-4-hydrogen", effort: "low" },
+        },
+      }),
+    ).toEqual({
+      modelId: "gemini-4-carbon",
+      effort: "high",
+      modeId: "auto",
+    });
+
+    // Explicit defaultModel / defaultEffort still win over planner fallback.
+    expect(
+      newSessionDefaultsFromConfig({
+        defaultModel: "gemini-4-neon",
+        defaultEffort: "medium",
+        defaultMode: "auto",
+        orchestrator: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          planner: { model: "gemini-4-carbon", effort: "high" },
+        },
+      }),
+    ).toEqual({
+      modelId: "gemini-4-neon",
+      effort: "medium",
+      modeId: "auto",
+    });
+
+    // Disabled orchestrator does not affect newSessionDefaults.
+    expect(
+      newSessionDefaultsFromConfig({
+        defaultMode: "auto",
+        orchestrator: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: false,
+          planner: { model: "gemini-4-carbon", effort: "high" },
+        },
+      }),
+    ).toEqual({
+      modeId: "auto",
     });
   });
 });

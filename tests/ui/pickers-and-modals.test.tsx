@@ -1131,6 +1131,202 @@ describe("ModelPicker", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith("gemini-pro-orchestrator", undefined);
   });
+
+  it("opens Custom Orchestrator from Orchestrator sub-view, cycles Planner/Builder models & efforts, and applies via Enter or d (saveAsDefault)", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      ],
+      availableThoughtLevels: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+      modelThoughtLevels: {
+        "gemini-4-neon": ["low", "medium", "high"],
+        "gemini-4-carbon": ["medium", "high", "xhigh"],
+        "gemini-4-hydrogen": ["low", "medium", "xhigh"],
+      },
+    });
+    const onSelect = vi.fn();
+    const onSelectCustomOrchestrator = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: false,
+          onSelect,
+          onSelectCustomOrchestrator,
+          onClose,
+        }),
+      );
+    });
+
+    // Move to Orchestrator row (4th item: Neon, Carbon, Hydrogen, Orchestrator)
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Custom Orchestrator");
+
+    // Select Custom Orchestrator (top item)
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Custom Orchestrator");
+    expect(frame).toContain("Planner model");
+    expect(frame).toContain("Planner effort");
+    expect(frame).toContain("Builder model");
+    expect(frame).toContain("Builder effort");
+    expect(frame).toContain("d apply & set default");
+
+    // Cycle Planner model right -> Gemini 4 Carbon
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    // Move to Planner effort, cycle right -> high
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    // Move to Builder model (starts on Hydrogen), keep Hydrogen; move to Builder effort -> cycle right to xhigh
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("xhigh");
+
+    // Press Enter -> saveAsDefault: false
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
+    expect(onSelectCustomOrchestrator).toHaveBeenLastCalledWith(
+      {
+        plannerModelId: "gemini-4-carbon",
+        plannerEffort: "high",
+        builderModelId: "gemini-4-hydrogen",
+        builderEffort: "xhigh",
+      },
+      { saveAsDefault: false },
+    );
+
+    // Press 'd' -> saveAsDefault: true
+    await act(async () => {
+      instance.stdin.write("d");
+    });
+    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(2);
+    expect(onSelectCustomOrchestrator).toHaveBeenLastCalledWith(
+      {
+        plannerModelId: "gemini-4-carbon",
+        plannerEffort: "high",
+        builderModelId: "gemini-4-hydrogen",
+        builderEffort: "xhigh",
+      },
+      { saveAsDefault: true },
+    );
+  });
+
+  it("confirms mid-session Planner model switch in Custom Orchestrator when hasHistory is true", async () => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+      modelThoughtLevels: {
+        "gemini-4-neon": ["low", "medium", "high"],
+        "gemini-4-carbon": ["medium", "high"],
+        "gemini-4-hydrogen": ["low", "medium"],
+      },
+    });
+    const onSelect = vi.fn();
+    const onSelectCustomOrchestrator = vi.fn();
+    const onClose = vi.fn();
+
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session,
+          hasHistory: true,
+          onSelect,
+          onSelectCustomOrchestrator,
+          onClose,
+        }),
+      );
+    });
+
+    // No built-in orchestrator presets: Orchestrator row is appended at the end and goes directly to Custom Orchestrator
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Planner model");
+
+    // Change Planner model from Neon to Carbon and press Enter -> triggers confirmation
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelectCustomOrchestrator).not.toHaveBeenCalled();
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
+
+    // 'n' cancels back to Custom Orchestrator
+    await act(async () => {
+      instance.stdin.write("n");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Planner model");
+    expect(onSelectCustomOrchestrator).not.toHaveBeenCalled();
+
+    // Confirm with Enter -> y
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("y");
+    });
+    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
+    expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
+      {
+        plannerModelId: "gemini-4-carbon",
+        plannerEffort: "medium",
+        builderModelId: "gemini-4-hydrogen",
+        builderEffort: "medium",
+      },
+      { saveAsDefault: false },
+    );
+  });
 });
 
 // ---- effort-picker ----

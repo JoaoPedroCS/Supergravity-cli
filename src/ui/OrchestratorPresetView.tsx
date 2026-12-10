@@ -170,6 +170,9 @@ export function OrchestratorPresetView({
   initialIndex,
   maxVisible,
   maxHeightRows,
+  customSummary,
+  customActive = false,
+  onSelectCustom,
   onSelect,
   onBack,
   onIndexChange,
@@ -179,30 +182,49 @@ export function OrchestratorPresetView({
   initialIndex: number;
   maxVisible: number;
   maxHeightRows?: number;
+  customSummary?: string;
+  customActive?: boolean;
+  onSelectCustom?: () => void;
   onSelect: (preset: OrchestratorPresetEntry) => void;
   onBack: () => void;
   onIndexChange?: (index: number) => void;
 }): React.JSX.Element {
-  const layout = resolvePresetLayout(presets.length, maxVisible, maxHeightRows);
+  const hasCustom = Boolean(onSelectCustom);
+  const totalCount = presets.length + (hasCustom ? 1 : 0);
+  const layout = resolvePresetLayout(totalCount, maxVisible, maxHeightRows);
   const nav = useWindowedList({
-    itemCount: presets.length,
+    itemCount: totalCount,
     maxVisible: layout.maxVisibleItems,
     initialIndex,
     onSelect: (index) => {
-      const preset = presets[index];
+      if (hasCustom && index === 0) {
+        onSelectCustom?.();
+        return;
+      }
+      const preset = presets[hasCustom ? index - 1 : index];
       if (preset) onSelect(preset);
     },
     onCancel: onBack,
   });
-  const focused = presets[nav.selectedIndex];
+  const focusedIsCustom = hasCustom && nav.selectedIndex === 0;
+  const focused = focusedIsCustom
+    ? undefined
+    : presets[hasCustom ? nav.selectedIndex - 1 : nav.selectedIndex];
   useEffect(() => onIndexChange?.(nav.selectedIndex), [nav.selectedIndex, onIndexChange]);
+
+  const visibleIndices: number[] = [];
+  const end = Math.min(totalCount, nav.windowStart + layout.maxVisibleItems);
+  for (let i = nav.windowStart; i < end; i += 1) {
+    visibleIndices.push(i);
+  }
+
   return (
     <PickerFrame
       title="Orchestrator Presets"
       hint="↑/↓ Preset · Enter Select · ← / Esc Back"
       condensed={!layout.showBorder}
     >
-      {presets.length === 0 ? (
+      {totalCount === 0 ? (
         <Text dimColor wrap="truncate">No Orchestrator presets available.</Text>
       ) : (
         <>
@@ -210,20 +232,44 @@ export function OrchestratorPresetView({
             {layout.showIndicators ? (
               <ScrollIndicators above={nav.above} below={nav.below} />
             ) : null}
-            {presets
-              .slice(nav.windowStart, nav.windowStart + layout.maxVisibleItems)
-              .map((preset, index) => {
-                const selected = nav.windowStart + index === nav.selectedIndex;
-                const current = preset.model.modelId === currentModelId;
+            {visibleIndices.map((idx) => {
+              const selected = idx === nav.selectedIndex;
+              if (hasCustom && idx === 0) {
                 return (
-                  <Box key={preset.model.modelId} flexDirection="row" gap={1}>
-                    <Text bold={selected}>{`${selected ? "❯" : " "} ${preset.info.shortName}`}</Text>
-                    {current ? <Text color="green">(current)</Text> : null}
+                  <Box key="__custom_orchestrator__" flexDirection="row" gap={1} overflow="hidden">
+                    <Box flexShrink={0}>
+                      <Text bold={selected}>{`${selected ? "❯" : " "} Custom Orchestrator`}</Text>
+                    </Box>
+                    {customActive ? (
+                      <Box flexShrink={0}>
+                        <Text color="green">(active)</Text>
+                      </Box>
+                    ) : null}
+                    {customSummary ? (
+                      <Box flexShrink={1} overflow="hidden">
+                        <Text dimColor wrap="truncate">{`— ${customSummary}`}</Text>
+                      </Box>
+                    ) : null}
                   </Box>
                 );
-              })}
+              }
+              const preset = presets[hasCustom ? idx - 1 : idx]!;
+              const current = preset.model.modelId === currentModelId;
+              return (
+                <Box key={preset.model.modelId} flexDirection="row" gap={1}>
+                  <Text bold={selected}>{`${selected ? "❯" : " "} ${preset.info.shortName}`}</Text>
+                  {current ? <Text color="green">(current)</Text> : null}
+                </Box>
+              );
+            })}
           </Box>
-          {focused ? (
+          {focusedIsCustom && layout.breakdownMode !== "none" ? (
+            <Box flexDirection="column" marginTop={layout.showFooterSpacer ? 1 : 0}>
+              <Text dimColor wrap="truncate">
+                Configure custom Planner &amp; Builder models and efforts
+              </Text>
+            </Box>
+          ) : focused ? (
             <PresetBreakdown
               preset={focused}
               mode={layout.breakdownMode}

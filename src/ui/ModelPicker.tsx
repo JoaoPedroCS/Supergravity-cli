@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useInput } from "ink";
-import { isOrchestratorModel } from "../domain/models.js";
+import { isOrchestratorModel, resolveModelDisplayName } from "../domain/models.js";
+import type { OrchestratorConfig } from "../store/local-config.js";
 import type { AvailableModel, AvailableThoughtLevel, SessionState } from "../types/acp.js";
+import {
+  CustomOrchestratorView,
+  type CustomOrchestratorSelection,
+} from "./CustomOrchestratorView.js";
 import {
   createOrchestratorPresets,
   OrchestratorPresetView,
@@ -12,12 +17,14 @@ import {
   getEffortDescription,
   getEffortLevelsForModel,
 } from "./effort-catalog.js";
+import { formatModelWithEffort } from "./orchestrator-display.js";
 import { collapseWhitespace, resolvePickerChromeLayout } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { ConfirmPrompt } from "./ConfirmPrompt.js";
 import { PickerFrame, useWindowedList } from "./use-windowed-list.js";
 import { ModelListView, type ModelPickerItem } from "./ModelListView.js";
 
+export type { CustomOrchestratorSelection };
 export const DEFAULT_MAX_VISIBLE_MODELS = 6;
 
 export interface ModelPickerProps {
@@ -25,28 +32,51 @@ export interface ModelPickerProps {
   hasHistory: boolean;
   /** Optional header title override for list view (defaults to `"Select Model"`). */
   title?: string;
+  orchestratorConfig?: OrchestratorConfig;
+  /** True when opened from `/config` Default model (only saves defaults, no mid-session confirm). */
+  defaultOnly?: boolean;
   maxVisibleModels?: number;
   /** Optional vertical height budget in terminal rows; condenses chrome when tight. */
   maxHeightRows?: number;
   columns?: number;
   onSelect: (modelId: string, effort?: string) => void;
+  onSelectCustomOrchestrator?: (
+    selection: CustomOrchestratorSelection,
+    options: { saveAsDefault: boolean },
+  ) => void;
   onClose: () => void;
 }
 
-type PickerView = "list" | "orchestrator";
+type PickerView = "list" | "orchestrator" | "custom_orchestrator";
 
-interface PendingConfirmation {
-  model: NonNullable<SessionState["availableModels"]>[number];
-  effort?: string;
-  returnView: PickerView;
-}
+type PendingConfirmation =
+  | {
+      kind: "model";
+      model: NonNullable<SessionState["availableModels"]>[number];
+      effort?: string;
+      returnView: PickerView;
+    }
+  | {
+      kind: "custom_orchestrator";
+      selection: CustomOrchestratorSelection;
+      saveAsDefault: boolean;
+      plannerModelName: string;
+      returnView: "custom_orchestrator";
+    };
 
-function buildModelPickerItems(models: readonly AvailableModel[]): {
+function buildModelPickerItems(
+  models: readonly AvailableModel[],
+  includeCustomOrchestrator: boolean,
+): {
   topLevelItems: ModelPickerItem[];
   orchestratorPresets: OrchestratorPresetEntry[];
+  nonOrchestratorModels: AvailableModel[];
 } {
   const orchestratorPresets = createOrchestratorPresets(
     models.filter((model) => isOrchestratorModel(model.modelId)),
+  );
+  const nonOrchestratorModels = models.filter(
+    (model) => !isOrchestratorModel(model.modelId),
   );
 
   const topLevelItems: ModelPickerItem[] = [];
@@ -61,8 +91,11 @@ function buildModelPickerItems(models: readonly AvailableModel[]): {
     }
     topLevelItems.push({ kind: "model", model });
   }
+  if (!insertedOrchestrator && includeCustomOrchestrator && nonOrchestratorModels.length > 0) {
+    topLevelItems.push({ kind: "orchestrator", presets: [] });
+  }
 
-  return { topLevelItems, orchestratorPresets };
+  return { topLevelItems, orchestratorPresets, nonOrchestratorModels };
 }
 
 function resolveInitialEffortIndex(
@@ -97,17 +130,25 @@ export function ModelPicker({
   session,
   hasHistory,
   title,
+  orchestratorConfig,
+  defaultOnly = false,
   maxVisibleModels = DEFAULT_MAX_VISIBLE_MODELS,
   maxHeightRows,
   columns,
   onSelect,
+  onSelectCustomOrchestrator,
   onClose,
 }: ModelPickerProps): React.JSX.Element {
   const models = session.availableModels;
-  const { topLevelItems, orchestratorPresets } = useMemo(
-    () => buildModelPickerItems(models),
-    [models],
+  const { topLevelItems, orchestratorPresets, nonOrchestratorModels } = useMemo(
+    () => buildModelPickerItems(models, Boolean(onSelectCustomOrchestrator)),
+    [models, onSelectCustomOrchestrator],
   );
+  const canConfigureCustom = Boolean(
+    onSelectCustomOrchestrator && nonOrchestratorModels.length > 0,
+  );
+  const hasCustomInPresetView =
+    canConfigureCustom && orchestratorPresets.length > 0;
 
   const safeMaxVisibleModels = Number.isFinite(maxVisibleModels)
     ? Math.max(1, Math.floor(maxVisibleModels))
@@ -144,13 +185,28 @@ export function ModelPicker({
     const idx = orchestratorPresets.findIndex(
       (preset) => preset.model.modelId === session.modelId,
     );
-    return idx >= 0 ? idx : 0;
-  }, [orchestratorPresets, session.modelId]);
+    if (idx >= 0) {
+      return hasCustomInPresetView ? idx + 1 : idx;
+    }
+    return 0;
+  }, [orchestratorPresets, session.modelId, hasCustomInPresetView]);
 
   const [view, setView] = useState<PickerView>("list");
   const [selectedPresetIndex, setSelectedPresetIndex] = useState(initialPresetIndex);
   const [effortIndexByModel, setEffortIndexByModel] = useState<Record<string, number>>({});
+  const [customDraft, setCustomDraft] = useState<CustomOrchestratorSelection | undefined>(
+    undefined,
+  );
   const [confirmState, setConfirmState] = useState<PendingConfirmation | null>(null);
+
+  const openOrchestratorSubView = () => {
+    if (orchestratorPresets.length === 0 && canConfigureCustom) {
+      setView("custom_orchestrator");
+      return;
+    }
+    setSelectedPresetIndex(initialPresetIndex);
+    setView("orchestrator");
+  };
 
   const nav = useWindowedList({
     itemCount: topLevelItems.length,
@@ -166,8 +222,7 @@ export function ModelPicker({
         return;
       }
       if (item.kind === "orchestrator") {
-        setSelectedPresetIndex(initialPresetIndex);
-        setView("orchestrator");
+        openOrchestratorSubView();
         return;
       }
       const levelsForModel = getEffortLevelsForModel(session, item.model.modelId);
@@ -179,8 +234,9 @@ export function ModelPicker({
         Math.min(rawIndex, Math.max(0, levelsForModel.length - 1)),
       );
       const effort = levelsForModel[effortIndex]?.value;
-      if (hasHistory && item.model.modelId !== session.modelId) {
+      if (hasHistory && !defaultOnly && item.model.modelId !== session.modelId) {
         setConfirmState({
+          kind: "model",
           model: item.model,
           effort,
           returnView: "list",
@@ -195,6 +251,7 @@ export function ModelPicker({
     setView("list");
     setSelectedPresetIndex(initialPresetIndex);
     setEffortIndexByModel({});
+    setCustomDraft(undefined);
     setConfirmState(null);
   }, [session.sessionId]);
 
@@ -227,21 +284,34 @@ export function ModelPicker({
   }, [orchestratorPresets, session.modelId]);
 
   const currentOrchestratorBadge = useMemo(() => {
-    if (!isOrchestratorModel(session.modelId)) {
-      return null;
+    if (isOrchestratorModel(session.modelId)) {
+      const shortName = activeOrchestratorPreset?.info.shortName;
+      return shortName && shortName !== session.modelId
+        ? `(current · ${shortName})`
+        : "(current)";
     }
-    const shortName = activeOrchestratorPreset?.info.shortName;
-    return shortName && shortName !== session.modelId
-      ? `(current · ${shortName})`
-      : "(current)";
-  }, [activeOrchestratorPreset, session.modelId]);
+    if (orchestratorConfig?.enabled) {
+      return "(custom)";
+    }
+    return null;
+  }, [activeOrchestratorPreset, session.modelId, orchestratorConfig?.enabled]);
 
-  const openOrchestratorSubView = () => {
-    setView("orchestrator");
-  };
+  const customSummary = useMemo(() => {
+    if (!canConfigureCustom) return undefined;
+    const plannerId = orchestratorConfig?.planner.model ?? session.modelId;
+    const plannerEffort = orchestratorConfig?.planner.effort;
+    const builderId = orchestratorConfig?.builder.model ?? nonOrchestratorModels[0]?.modelId;
+    const builderEffort = orchestratorConfig?.builder.effort ?? "medium";
+    const plannerLabel = formatModelWithEffort(plannerId, plannerEffort, models);
+    const builderLabel = formatModelWithEffort(builderId, builderEffort, models);
+    return `${plannerLabel} → ${builderLabel}`;
+  }, [canConfigureCustom, orchestratorConfig, session.modelId, nonOrchestratorModels, models]);
 
   useInput(
     (_input, key) => {
+      if (view === "custom_orchestrator") {
+        return;
+      }
       if (view === "orchestrator") {
         if (key.leftArrow) {
           setView("list");
@@ -277,15 +347,64 @@ export function ModelPicker({
     { isActive: !confirmState },
   );
 
-  const confirmEffortLabel =
-    confirmState?.effort
-      ? getEffortDescription(confirmState.effort, confirmState.model.modelId).label
+  const confirmTitle = useMemo(() => {
+    if (!confirmState) return "";
+    if (confirmState.kind === "model") {
+      const effortLabel = confirmState.effort
+        ? getEffortDescription(confirmState.effort, confirmState.model.modelId).label
+        : null;
+      return `Switch to ${collapseWhitespace(confirmState.model.name) || confirmState.model.modelId}${effortLabel ? ` (${effortLabel} effort)` : ""}?`;
+    }
+    const effortLabel = confirmState.selection.plannerEffort
+      ? getEffortDescription(
+          confirmState.selection.plannerEffort,
+          confirmState.selection.plannerModelId,
+        ).label
       : null;
+    return `Switch Planner to ${confirmState.plannerModelName}${effortLabel ? ` (${effortLabel} effort)` : ""}?`;
+  }, [confirmState]);
 
   const showOuterBorder = confirmState ? false : listLayout.showBorder;
   const showHeaderRow = confirmState ? false : listLayout.showTitle;
   const headerTitle = title ?? "Select Model";
   const headerHint = "↑/↓ Model · ←/→ Effort · Enter Select · Esc Close";
+
+  if (view === "custom_orchestrator" && !confirmState && canConfigureCustom) {
+    return (
+      <CustomOrchestratorView
+        session={session}
+        models={nonOrchestratorModels}
+        orchestratorConfig={orchestratorConfig}
+        initialSelection={customDraft}
+        defaultOnly={defaultOnly}
+        maxHeightRows={maxHeightRows}
+        columns={safeColumns}
+        onApply={(selection, options) => {
+          if (hasHistory && !defaultOnly && selection.plannerModelId !== session.modelId) {
+            const plannerModelName =
+              collapseWhitespace(
+                resolveModelDisplayName(selection.plannerModelId, nonOrchestratorModels),
+              ) || selection.plannerModelId;
+            setCustomDraft(selection);
+            setConfirmState({
+              kind: "custom_orchestrator",
+              selection,
+              saveAsDefault: options.saveAsDefault,
+              plannerModelName,
+              returnView: "custom_orchestrator",
+            });
+            return;
+          }
+          setCustomDraft(undefined);
+          onSelectCustomOrchestrator?.(selection, options);
+        }}
+        onBack={() => {
+          setCustomDraft(undefined);
+          setView(orchestratorPresets.length > 0 ? "orchestrator" : "list");
+        }}
+      />
+    );
+  }
 
   if (view === "orchestrator" && !confirmState) {
     return (
@@ -295,10 +414,18 @@ export function ModelPicker({
         initialIndex={selectedPresetIndex}
         maxVisible={safeMaxVisibleModels}
         maxHeightRows={maxHeightRows}
+        {...(hasCustomInPresetView
+          ? {
+              customSummary,
+              customActive: Boolean(orchestratorConfig?.enabled),
+              onSelectCustom: () => setView("custom_orchestrator"),
+            }
+          : {})}
         onIndexChange={setSelectedPresetIndex}
         onSelect={(preset) => {
-          if (hasHistory && preset.model.modelId !== session.modelId) {
+          if (hasHistory && !defaultOnly && preset.model.modelId !== session.modelId) {
             setConfirmState({
+              kind: "model",
               model: preset.model,
               effort: undefined,
               returnView: "orchestrator",
@@ -322,11 +449,19 @@ export function ModelPicker({
     >
       {confirmState ? (
         <ConfirmPrompt
-          title={`Switch to ${collapseWhitespace(confirmState.model.name) || confirmState.model.modelId}${confirmEffortLabel ? ` (${confirmEffortLabel} effort)` : ""}?`}
+          title={confirmTitle}
           detail={"Next reply re-reads history uncached and may consume more quota.\nEnter / y Confirm · Esc / n Back"}
           confirmHint="y"
           confirmOnEnter
-          onConfirm={() => onSelect(confirmState.model.modelId, confirmState.effort)}
+          onConfirm={() => {
+            if (confirmState.kind === "model") {
+              onSelect(confirmState.model.modelId, confirmState.effort);
+            } else {
+              onSelectCustomOrchestrator?.(confirmState.selection, {
+                saveAsDefault: confirmState.saveAsDefault,
+              });
+            }
+          }}
           onCancel={() => {
             setView(confirmState.returnView);
             setConfirmState(null);

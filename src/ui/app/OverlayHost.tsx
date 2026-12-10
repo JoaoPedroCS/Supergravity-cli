@@ -3,7 +3,11 @@ import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import type { LocalConfig, LocalConfigPatch } from "../../store/local-config.js";
+import {
+  resolveOrchestratorConfig,
+  type LocalConfig,
+  type LocalConfigPatch,
+} from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
@@ -11,9 +15,13 @@ import type { SessionStore } from "../../store/session-store.js";
 import type { MascotState, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import type { CopyTarget } from "../copy-targets.js";
+import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
 import type { SessionAccentColor } from "../session-colors.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
-import type { NewSessionDefaults } from "../new-session.js";
+import {
+  buildDefaultsTemplateSession,
+  type NewSessionDefaults,
+} from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 
 const LazyConfigPicker = React.lazy(() =>
@@ -61,6 +69,17 @@ export interface OverlayHandlers {
   /** Closes the open overlay and clears the banner error. */
   onClose: () => void;
   onSelectModelAndEffort: (modelId: string, effort?: string) => void | Promise<void>;
+  onSelectCustomOrchestrator: (
+    selection: CustomOrchestratorSelection,
+    options: { saveAsDefault: boolean },
+  ) => void;
+  onOpenDefaultModelPicker: () => void;
+  onSelectDefaultModel: (modelId: string, effort?: string) => void;
+  onSelectDefaultCustomOrchestrator: (
+    selection: CustomOrchestratorSelection,
+    options: { saveAsDefault: boolean },
+  ) => void;
+  onCloseDefaultModelPicker: () => void;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor: (color: SessionAccentColor | "default") => void;
   onSelectEffort: (level: string, options: { saveAsDefault: boolean }) => void;
@@ -188,9 +207,11 @@ function OverlayHostContent({
             key="model"
             session={session}
             hasHistory={hasMessages}
+            orchestratorConfig={resolveOrchestratorConfig(localConfig)}
             maxHeightRows={overlayBudgetRows}
             columns={columns}
             onSelect={handlers.onSelectModelAndEffort}
+            onSelectCustomOrchestrator={handlers.onSelectCustomOrchestrator}
             onClose={handlers.onClose}
           />
         );
@@ -205,6 +226,26 @@ function OverlayHostContent({
           onSelectConfig={handlers.onSelectConfig}
           onSelectColor={handlers.onSelectColor}
           onClose={handlers.onClose}
+        />
+      );
+    }
+    case "default_model_picker": {
+      if (!session) {
+        return <></>;
+      }
+      return (
+        <LazyModelPicker
+          key="default_model_picker"
+          session={buildDefaultsTemplateSession(session, newSessionDefaults)}
+          hasHistory={false}
+          title="Default Model for New Sessions"
+          defaultOnly
+          orchestratorConfig={resolveOrchestratorConfig(localConfig)}
+          maxHeightRows={overlayBudgetRows}
+          columns={columns}
+          onSelect={handlers.onSelectDefaultModel}
+          onSelectCustomOrchestrator={handlers.onSelectDefaultCustomOrchestrator}
+          onClose={handlers.onCloseDefaultModelPicker}
         />
       );
     }
@@ -308,6 +349,7 @@ function OverlayHostContent({
           maxHeightRows={overlayBudgetRows}
           columns={columns}
           onUpdateConfig={handlers.onUpdateConfig}
+          onOpenDefaultModelPicker={handlers.onOpenDefaultModelPicker}
           onRefreshQuota={handlers.onRefreshQuota}
           onClose={handlers.onClose}
         />

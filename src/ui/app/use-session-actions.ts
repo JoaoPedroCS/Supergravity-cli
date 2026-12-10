@@ -5,6 +5,8 @@ import type { SessionStore } from "../../store/session-store.js";
 import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
+import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
+import { formatModelWithEffort } from "../orchestrator-display.js";
 import type { SessionAccentColor } from "../session-colors.js";
 
 export interface SessionActionsDeps {
@@ -15,6 +17,8 @@ export interface SessionActionsDeps {
   /** Closes the open overlay (pickers close themselves after a selection). */
   closeOverlay: () => void;
   updateConfig: (patch: LocalConfigPatch) => void;
+  showStatusNotice?: (message: string) => void;
+  reopenConfigSettings?: () => void;
 }
 
 /** Picker selections, permission and ask-question answers, and mode cycling for the active session. */
@@ -25,6 +29,8 @@ export function useSessionActions({
   setBannerError,
   closeOverlay,
   updateConfig,
+  showStatusNotice,
+  reopenConfigSettings,
 }: SessionActionsDeps) {
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
@@ -203,8 +209,88 @@ export function useSessionActions({
     store.restoreAskQuestionChoices(sessionId);
   }, [store, setBannerError]);
 
+  const applyCustomOrchestratorConfig = useCallback(
+    (selection: CustomOrchestratorSelection, saveAsDefault: boolean): string => {
+      updateConfig({
+        orchestrator: {
+          enabled: true,
+          planner: {
+            model: selection.plannerModelId,
+            effort: selection.plannerEffort,
+          },
+          builder: {
+            model: selection.builderModelId,
+            effort: selection.builderEffort,
+          },
+        },
+        ...(saveAsDefault
+          ? {
+              defaultModel: selection.plannerModelId,
+              defaultEffort: selection.plannerEffort,
+            }
+          : {}),
+      });
+      const availableModels = activeSessionRef.current?.availableModels;
+      const plannerLabel = formatModelWithEffort(
+        selection.plannerModelId,
+        selection.plannerEffort,
+        availableModels,
+      );
+      const builderLabel = formatModelWithEffort(
+        selection.builderModelId,
+        selection.builderEffort,
+        availableModels,
+      );
+      return `Orchestrator: ${plannerLabel} → ${builderLabel}${saveAsDefault ? " (saved as default)" : ""}`;
+    },
+    [updateConfig],
+  );
+
+  const selectCustomOrchestrator = useCallback(
+    (
+      selection: CustomOrchestratorSelection,
+      options: { saveAsDefault: boolean },
+    ) => {
+      const notice = applyCustomOrchestratorConfig(selection, options.saveAsDefault);
+      void selectModelAndEffort(selection.plannerModelId, selection.plannerEffort);
+      showStatusNotice?.(notice);
+    },
+    [applyCustomOrchestratorConfig, selectModelAndEffort, showStatusNotice],
+  );
+
+  const selectDefaultModel = useCallback(
+    (modelId: string, effort?: string) => {
+      setBannerError(null);
+      updateConfig({
+        defaultModel: modelId,
+        ...(isValidEffortLevel(effort) ? { defaultEffort: effort } : {}),
+      });
+      reopenConfigSettings?.();
+      const label = formatModelWithEffort(
+        modelId,
+        effort,
+        activeSessionRef.current?.availableModels,
+      );
+      showStatusNotice?.(`Default model: ${label}`);
+    },
+    [setBannerError, updateConfig, reopenConfigSettings, showStatusNotice],
+  );
+
+  const selectDefaultCustomOrchestrator = useCallback(
+    (selection: CustomOrchestratorSelection) => {
+      setBannerError(null);
+      const notice = applyCustomOrchestratorConfig(selection, true);
+      reopenConfigSettings?.();
+      showStatusNotice?.(notice);
+    },
+    [setBannerError, applyCustomOrchestratorConfig, reopenConfigSettings, showStatusNotice],
+  );
+
   return {
     selectModelAndEffort,
+    selectCustomOrchestrator,
+    selectDefaultModel,
+    selectDefaultCustomOrchestrator,
     selectConfig,
     selectEffort,
     selectColor,

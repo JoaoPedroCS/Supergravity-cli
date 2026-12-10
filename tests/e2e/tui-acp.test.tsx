@@ -725,7 +725,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
     await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
     expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
-    await writeKeys(instance, ["\r"]);
+    expect(instance.lastFrame() ?? "").toContain("Custom Orchestrator");
+    await writeKeys(instance, ["\u001b[B", "\r"]);
     expect(instance.lastFrame() ?? "").toContain("Switch to Orchestrator (Neon)?");
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() =>

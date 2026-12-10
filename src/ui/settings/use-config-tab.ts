@@ -27,6 +27,7 @@ function sanitizePrintableInput(raw: string): string {
 
 export interface ConfigTabCallbacks {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
+  onOpenDefaultModelPicker?: () => void;
   onClose: () => void;
 }
 
@@ -60,6 +61,7 @@ export function useConfigTab({
   contentBudget,
   catalog,
   onUpdateConfig,
+  onOpenDefaultModelPicker,
   onClose,
   isActive = true,
 }: ConfigTabCallbacks & {
@@ -117,6 +119,10 @@ export function useConfigTab({
         onUpdateConfig({ notifications: localConfig.notifications === false });
         break;
       case "model": {
+        if (onOpenDefaultModelPicker && catalog.models.length > 0) {
+          onOpenDefaultModelPicker();
+          break;
+        }
         const cycle = [undefined, ...catalog.models.map((m) => m.modelId)];
         if (cycle.length > 1) {
           const i = cycle.indexOf(localConfig.defaultModel);

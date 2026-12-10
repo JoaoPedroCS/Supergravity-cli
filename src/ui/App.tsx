@@ -469,7 +469,12 @@ export function App({
   }, [badges, localConfig.notifications]);
   const newSessionDefaults = useMemo(
     () => newSessionDefaultsFromConfig(localConfig),
-    [localConfig.defaultModel, localConfig.defaultEffort, localConfig.defaultMode],
+    [
+      localConfig.defaultModel,
+      localConfig.defaultEffort,
+      localConfig.defaultMode,
+      localConfig.orchestrator,
+    ],
   );
   const newSessionDefaultsRef = useRef(newSessionDefaults);
   newSessionDefaultsRef.current = newSessionDefaults;
@@ -481,6 +486,14 @@ export function App({
     activeSession,
   });
 
+  const openDefaultModelPicker = useCallback(() => {
+    setBannerError(null);
+    setOverlay({ kind: "default_model_picker" });
+  }, []);
+  const reopenConfigSettings = useCallback(() => {
+    setOverlay({ kind: "settings", tab: "config" });
+  }, []);
+
   const actions = useSessionActions({
     client,
     store,
@@ -488,6 +501,8 @@ export function App({
     setBannerError,
     closeOverlay: closeOverlayKeepBanner,
     updateConfig: config.updateConfig,
+    showStatusNotice,
+    reopenConfigSettings,
   });
 
   const submission = usePromptSubmission({
@@ -641,6 +656,11 @@ export function App({
     () => ({
       onClose: closeOverlay,
       onSelectModelAndEffort: actions.selectModelAndEffort,
+      onSelectCustomOrchestrator: actions.selectCustomOrchestrator,
+      onOpenDefaultModelPicker: openDefaultModelPicker,
+      onSelectDefaultModel: actions.selectDefaultModel,
+      onSelectDefaultCustomOrchestrator: actions.selectDefaultCustomOrchestrator,
+      onCloseDefaultModelPicker: reopenConfigSettings,
       onSelectConfig: actions.selectConfig,
       onSelectColor: actions.selectColor,
       onSelectEffort: actions.selectEffort,
@@ -657,6 +677,11 @@ export function App({
     [
       closeOverlay,
       actions.selectModelAndEffort,
+      actions.selectCustomOrchestrator,
+      openDefaultModelPicker,
+      actions.selectDefaultModel,
+      actions.selectDefaultCustomOrchestrator,
+      reopenConfigSettings,
       actions.selectConfig,
       actions.selectColor,
       actions.selectEffort,

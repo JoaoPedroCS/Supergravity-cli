@@ -49,11 +49,17 @@ export function resolveNewSessionPreview(
 
 /** The `NewSessionDefaults` saved in `config.json` (unset keys omitted). */
 export function newSessionDefaultsFromConfig(
-  config: Pick<LocalConfig, "defaultModel" | "defaultEffort" | "defaultMode">,
+  config: Pick<
+    LocalConfig,
+    "defaultModel" | "defaultEffort" | "defaultMode" | "orchestrator"
+  >,
 ): NewSessionDefaults {
+  const planner = config.orchestrator?.enabled ? config.orchestrator.planner : undefined;
+  const modelId = config.defaultModel ?? planner?.model;
+  const effort = config.defaultEffort ?? planner?.effort;
   return {
-    ...(config.defaultModel ? { modelId: config.defaultModel } : {}),
-    ...(config.defaultEffort ? { effort: config.defaultEffort } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(effort ? { effort } : {}),
     ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
   };
 }
