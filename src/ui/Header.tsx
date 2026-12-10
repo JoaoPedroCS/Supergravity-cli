@@ -1,13 +1,18 @@
 import path from "node:path";
 import React from "react";
 import { Box, Text } from "ink";
-import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
+import {
+  MODEL_ART_NORMAL_MIN_COLS,
+  ModelArt,
+  type OrchestratorArtPair,
+} from "../mascot/ModelArt.js";
 import { MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
 import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
 } from "../store/session-title.js";
 import type { SessionState, SessionStatus } from "../types/acp.js";
+import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
@@ -31,6 +36,8 @@ export interface HeaderProps {
   columns?: number;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
+  /** Planner/Builder pair when the session is running in Custom Orchestrator mode. */
+  orchestratorPair?: OrchestratorArtPair;
 }
 
 function resolveStatusMeta(
@@ -124,6 +131,7 @@ export const Header = React.memo(function Header({
   compact = false,
   columns,
   mouseEnabled,
+  orchestratorPair,
 }: HeaderProps): React.JSX.Element {
   const { accent, dimAccent, semantic } = useTheme();
   const validAccentColor = resolveValidSessionColor(accentColor);
@@ -140,12 +148,30 @@ export const Header = React.memo(function Header({
     overrideTitle,
   });
 
-  const effortSegment = session.thoughtLevel ? (
+  const orchestratorPairLabel = orchestratorPair
+    ? formatOrchestratorPairLabel(orchestratorPair, session.availableModels)
+    : null;
+
+  const modelIdentity = orchestratorPairLabel ? (
     <>
+      <Text color={accent} bold>Orchestrator</Text>
       <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
-      <Text color={dimAccent ?? accent}>{session.thoughtLevel}</Text>
+      <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
     </>
-  ) : null;
+  ) : (
+    <>
+      <Text color={accent}>{modelName}</Text>
+      {session.thoughtLevel ? (
+        <>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={dimAccent ?? accent}>{session.thoughtLevel}</Text>
+        </>
+      ) : null}
+    </>
+  );
+
+  const artModelId = orchestratorPair ? "orchestrator" : session.modelId;
+  const artEffort = orchestratorPair ? undefined : session.thoughtLevel;
 
   if (compact) {
     const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
@@ -161,8 +187,8 @@ export const Header = React.memo(function Header({
       >
         {showCompactTile ? (
           <ModelArt
-            modelId={session.modelId}
-            effort={session.thoughtLevel}
+            modelId={artModelId}
+            effort={artEffort}
             state={mapStatusToMascot(session.status)}
             size="small"
             mouseEnabled={mouseEnabled}
@@ -180,8 +206,7 @@ export const Header = React.memo(function Header({
             </Text>
           ) : (
             <Text wrap="truncate">
-              <Text color={accent}>{modelName}</Text>
-              {effortSegment}
+              {modelIdentity}
               <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
               <Text color={semantic.textMuted}>{folderName}</Text>
             </Text>
@@ -205,8 +230,8 @@ export const Header = React.memo(function Header({
     >
       {showMascot ? (
         <ModelArt
-          modelId={session.modelId}
-          effort={session.thoughtLevel}
+          modelId={artModelId}
+          effort={artEffort}
           state={mapStatusToMascot(session.status)}
           size="normal"
           mouseEnabled={mouseEnabled}
@@ -219,10 +244,7 @@ export const Header = React.memo(function Header({
           statusMeta={statusMeta}
         />
 
-        <Text wrap="truncate">
-          <Text color={accent}>{modelName}</Text>
-          {effortSegment}
-        </Text>
+        <Text wrap="truncate">{modelIdentity}</Text>
 
         <Text wrap="truncate-middle">
           <Text color={semantic.textMuted}>{folderName}</Text>

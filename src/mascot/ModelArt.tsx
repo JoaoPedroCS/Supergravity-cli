@@ -10,7 +10,7 @@ import {
 import { getAbsoluteBoxRect, isClickInsideRect } from "../ui/layout-rect.js";
 import { subscribeSgrMouse } from "../ui/mouse-events.js";
 import { extractSgrMouseClicks, supportsTruecolor } from "../ui/terminal.js";
-import { useTheme } from "../ui/theme.js";
+import { ThemeProvider, useTheme } from "../ui/theme.js";
 import {
   MODEL_BIG_COLS,
   MODEL_NORMAL_COLS,
@@ -21,9 +21,17 @@ import {
 
 export type ModelArtSize = "small" | "normal" | "big";
 
+export interface OrchestratorArtPair {
+  plannerModelId: string;
+  plannerEffort?: string;
+  builderModelId: string;
+  builderEffort?: string;
+}
+
 export interface ModelArtProps {
   modelId: string;
   effort?: string;
+  orchestratorPair?: OrchestratorArtPair;
   state: MascotState;
   size: ModelArtSize;
   columns?: number;
@@ -119,10 +127,93 @@ function resolveEffectiveSize(size: ModelArtSize, columns?: number): ModelArtSiz
 }
 
 /**
- * Render model-specific art (Small 4×2 tile, Normal 8×3 periodic tile, or Big 64×9 wordmark)
- * with effort-aware pulse animation, click-triggered flicker, and narrow-terminal fallbacks.
+ * Render the Planner ━━▶ Executor side-by-side periodic tiles for Custom Orchestrator mode.
  */
-export function ModelArt({
+export function CustomOrchestratorBigArt({
+  pair,
+  state,
+  mouseEnabled = false,
+  clock = sharedAnimationClock,
+}: {
+  pair: OrchestratorArtPair;
+  state: MascotState;
+  mouseEnabled?: boolean;
+  clock?: AnimationClock;
+}): React.JSX.Element {
+  const theme = useTheme();
+  const colorDisabled = theme.colorMode === "none";
+  const orchestratorSpec = useMemo(() => resolveModelSpec("orchestrator"), []);
+  const arrowColor = colorDisabled
+    ? undefined
+    : theme.supportsTint
+      ? orchestratorSpec.accentHex
+      : orchestratorSpec.ansi16;
+
+  return (
+    <Box flexDirection="row" alignItems="center" flexShrink={0}>
+      <ThemeProvider
+        modelId={pair.plannerModelId}
+        effort={pair.plannerEffort}
+        colorMode={theme.colorMode}
+      >
+        <SingleModelArt
+          modelId={pair.plannerModelId}
+          effort={pair.plannerEffort}
+          state={state}
+          size="normal"
+          mouseEnabled={mouseEnabled}
+          clock={clock}
+        />
+      </ThemeProvider>
+      <Box paddingX={2} flexShrink={0}>
+        <Text color={arrowColor} bold={!colorDisabled}>
+          ━━▶
+        </Text>
+      </Box>
+      <ThemeProvider
+        modelId={pair.builderModelId}
+        effort={pair.builderEffort}
+        colorMode={theme.colorMode}
+      >
+        <SingleModelArt
+          modelId={pair.builderModelId}
+          effort={pair.builderEffort}
+          state={state}
+          size="normal"
+          mouseEnabled={mouseEnabled}
+          clock={clock}
+        />
+      </ThemeProvider>
+    </Box>
+  );
+}
+
+/**
+ * Render model-specific art (Small 4×2 tile, Normal 8×3 periodic tile, Big 64×9 wordmark,
+ * or Planner ━━▶ Executor pair for Custom Orchestrator) with effort-aware pulse animation,
+ * click-triggered flicker, and narrow-terminal fallbacks.
+ */
+export function ModelArt(props: ModelArtProps): React.JSX.Element {
+  if (props.orchestratorPair && props.size === "big") {
+    return (
+      <CustomOrchestratorBigArt
+        pair={props.orchestratorPair}
+        state={props.state}
+        mouseEnabled={props.mouseEnabled}
+        clock={props.clock}
+      />
+    );
+  }
+  return (
+    <SingleModelArt
+      {...props}
+      modelId={props.orchestratorPair ? "orchestrator" : props.modelId}
+      effort={props.orchestratorPair ? undefined : props.effort}
+    />
+  );
+}
+
+function SingleModelArt({
   modelId,
   effort,
   state,

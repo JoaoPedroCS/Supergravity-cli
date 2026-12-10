@@ -30,7 +30,7 @@ import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode, scaleEffortHex } from "../../src/ui/theme.js";
+import { resolveColorMode, resolveModelTheme, scaleEffortHex } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -2869,6 +2869,107 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
       activeBuilders: 0,
       maxParallel: 3,
       cacheStatus: "cold",
+    });
+  });
+
+  it("resolves gold theme and periodic tile metadata for orchestrator", () => {
+    const ansiTheme = resolveModelTheme("orchestrator", undefined, { colorMode: "ansi16" });
+    expect(ansiTheme.accent).toBe("yellow");
+
+    const truecolorTheme = resolveModelTheme("orchestrator", undefined, { colorMode: "truecolor" });
+    expect(truecolorTheme.accent).toBe("#F5B82E");
+    expect(truecolorTheme.dimAccent).toMatch(/^#[0-9A-F]{6}$/);
+    expect(truecolorTheme.dimAccent).not.toBe(truecolorTheme.accent);
+
+    const tile = resolveModelTileSpec("orchestrator");
+    expect(tile.accentHex).toBe("#F5B82E");
+    expect(tile.symbolHex).toBe("#FDE68A");
+    expect(tile.normal.top).toBe("OR");
+    expect(tile.normal.symbol).toBe("Or");
+    expect(tile.normal.name).toBe("Orch");
+  });
+
+  it("<Header /> with orchestratorPair shows Orchestrator branding, pair label, and gold Orchestrator tile", async () => {
+    const session = createSessionState("s-orch", "/home/joao/Projects/supergravity-cli");
+    session.modelId = "gemini-4-neon";
+    session.thoughtLevel = "medium";
+    session.role = "planner";
+    session.availableModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    ];
+    const orchestratorPair = {
+      plannerModelId: "gemini-4-neon",
+      plannerEffort: "medium",
+      builderModelId: "gemini-4-hydrogen",
+      builderEffort: "medium",
+    };
+
+    let full!: ReturnType<typeof render>;
+    await act(async () => {
+      full = render(
+        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
+          <Header session={session} orchestratorPair={orchestratorPair} />
+        </ThemeProvider>,
+      );
+    });
+    const fullPlain = (full.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(fullPlain).toContain("Orchestrator · Neon(med) → Hydrogen(med)");
+    expect(fullPlain).not.toContain("Gemini 4 Neon");
+    expect(fullPlain).toContain("OR");
+    expect(fullPlain).toContain("Or");
+    expect(fullPlain).toContain("Orch");
+
+    let compact!: ReturnType<typeof render>;
+    await act(async () => {
+      compact = render(
+        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
+          <Header session={session} orchestratorPair={orchestratorPair} compact />
+        </ThemeProvider>,
+      );
+    });
+    const compactPlain = (compact.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(compactPlain).toContain("Orchestrator · Neon(med) → Hydrogen(med)");
+    expect(compactPlain).toContain("OR");
+    expect(compactPlain).toContain("Or");
+  });
+
+  it("<Welcome /> with orchestratorPair renders Planner -> Executor tiles, gold arrow, and Orchestrator subtitle", async () => {
+    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const orchestratorPair = {
+      plannerModelId: "gemini-4-neon",
+      plannerEffort: "medium",
+      builderModelId: "gemini-4-hydrogen",
+      builderEffort: "medium",
+    };
+
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
+          <Box width={80} height={18}>
+            <Welcome
+              modelId="gemini-4-neon"
+              effort="medium"
+              workspaceName="supergravity-cli"
+              columns={80}
+              mascotState="idle"
+              showMascot={true}
+              orchestratorPair={orchestratorPair}
+            />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      const plain = stripAnsi(inst.lastFrame() ?? "");
+      expect(plain).toContain("Ne");
+      expect(plain).toContain("Neon");
+      expect(plain).toContain("━━▶");
+      expect(plain).toContain("H");
+      expect(plain).toContain("Hydrogen");
+      expect(plain).toContain("Orchestrator · Neon(med) → Hydrogen(med) · supergravity-cli");
     });
   });
 });

@@ -38,6 +38,7 @@ import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer, type BackgroundAttention } from "./Footer.js";
 import {
   buildLiveBuilders,
+  buildOrchestratorArtPair,
   buildOrchestratorFooterStatus,
 } from "./orchestrator-display.js";
 import {
@@ -613,9 +614,16 @@ export function App({
   );
   const sessionModelId = activeSession?.modelId ?? "";
   const sessionThoughtLevel = activeSession?.thoughtLevel;
+  const isCustomOrchestratorActive = activeSession?.role === "planner";
+  const themeModelId = isCustomOrchestratorActive ? "orchestrator" : sessionModelId;
+  const themeEffort = isCustomOrchestratorActive ? undefined : sessionThoughtLevel;
+  const orchestratorPair = useMemo(
+    () => buildOrchestratorArtPair(activeSession, localConfig.orchestrator),
+    [activeSession, localConfig.orchestrator],
+  );
   const modelAccent = useMemo(
-    () => resolveModelTheme(sessionModelId, sessionThoughtLevel).accent,
-    [sessionModelId, sessionThoughtLevel],
+    () => resolveModelTheme(themeModelId, themeEffort).accent,
+    [themeModelId, themeEffort],
   );
   const effortBorderLabel = useMemo(() => {
     if (!headerScrollsWithChat || !sessionThoughtLevel) {
@@ -710,6 +718,7 @@ export function App({
           compact={compactHeader}
           columns={columns}
           mouseEnabled={mouseEnabled}
+          {...(orchestratorPair ? { orchestratorPair } : {})}
         />
       ) : undefined,
     [
@@ -720,6 +729,7 @@ export function App({
       compactHeader,
       columns,
       mouseEnabled,
+      orchestratorPair,
     ],
   );
 
@@ -806,8 +816,8 @@ export function App({
 
   return (
     <ThemeProvider
-      modelId={activeSession.modelId}
-      effort={activeSession.thoughtLevel}
+      modelId={themeModelId}
+      effort={themeEffort}
     >
       <Box flexDirection="column" width={columns} height={rows}>
         {headerScrollsWithChat ? null : headerElement}
@@ -837,6 +847,8 @@ export function App({
               activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
             }
             effort={activeSession.thoughtLevel}
+            availableModels={activeSession.availableModels}
+            {...(orchestratorPair ? { orchestratorPair } : {})}
             workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
             columns={columns}
             mascotState={activeMascotState}

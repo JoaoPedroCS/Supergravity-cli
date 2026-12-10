@@ -1,5 +1,6 @@
 import type { OrchestratorManager } from "../acp/orchestrator.js";
 import { resolveModelDisplayName, resolveModelSpec } from "../domain/models.js";
+import type { OrchestratorArtPair } from "../mascot/ModelArt.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
 import type { AvailableModel, SessionState, SessionStatus } from "../types/acp.js";
@@ -33,6 +34,36 @@ export function formatModelWithEffort(
   const name = formatShortModelLabel(modelId, availableModels);
   const shortEffort = formatShortEffort(effort);
   return shortEffort ? `${name}(${shortEffort})` : name;
+}
+
+export function formatOrchestratorPairLabel(
+  pair: OrchestratorArtPair,
+  availableModels?: readonly AvailableModel[],
+): string {
+  return `${formatModelWithEffort(
+    pair.plannerModelId,
+    pair.plannerEffort,
+    availableModels,
+  )} → ${formatModelWithEffort(
+    pair.builderModelId,
+    pair.builderEffort,
+    availableModels,
+  )}`;
+}
+
+export function buildOrchestratorArtPair(
+  activeSession: SessionState | null,
+  config: OrchestratorConfig | undefined,
+): OrchestratorArtPair | undefined {
+  if (!activeSession || activeSession.role !== "planner") {
+    return undefined;
+  }
+  return {
+    plannerModelId: activeSession.modelId,
+    ...(activeSession.thoughtLevel ? { plannerEffort: activeSession.thoughtLevel } : {}),
+    builderModelId: config?.builder.model ?? activeSession.modelId,
+    builderEffort: config?.builder.effort ?? "medium",
+  };
 }
 
 export function buildOrchestratorFooterStatus(options: {

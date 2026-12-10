@@ -1,18 +1,25 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
-import { MODEL_ART_NORMAL_MIN_COLS, ModelArt } from "../mascot/ModelArt.js";
+import {
+  MODEL_ART_NORMAL_MIN_COLS,
+  ModelArt,
+  type OrchestratorArtPair,
+} from "../mascot/ModelArt.js";
 import {
   MODEL_BIG_COLS,
   MODEL_BIG_ROWS,
   MODEL_NORMAL_ROWS,
 } from "../mascot/model-art.generated.js";
-import type { MascotState } from "../types/acp.js";
+import type { AvailableModel, MascotState } from "../types/acp.js";
+import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { useTheme } from "./theme.js";
 
 export interface WelcomeProps {
   modelId: string;
   modelName?: string;
   effort?: string;
+  availableModels?: readonly AvailableModel[];
+  orchestratorPair?: OrchestratorArtPair;
   workspaceName?: string;
   columns?: number;
   mascotState: MascotState;
@@ -35,6 +42,8 @@ export function Welcome({
   modelId,
   modelName,
   effort,
+  availableModels,
+  orchestratorPair,
   workspaceName,
   columns,
   mascotState,
@@ -45,8 +54,9 @@ export function Welcome({
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
-  const artRows =
-    effectiveCols >= MODEL_BIG_COLS
+  const artRows = orchestratorPair
+    ? MODEL_NORMAL_ROWS
+    : effectiveCols >= MODEL_BIG_COLS
       ? MODEL_BIG_ROWS
       : effectiveCols >= MODEL_ART_NORMAL_MIN_COLS
         ? MODEL_NORMAL_ROWS
@@ -58,6 +68,9 @@ export function Welcome({
     height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
 
   const displayModel = modelName || modelId;
+  const orchestratorPairLabel = orchestratorPair
+    ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
+    : null;
 
   return (
     <Box
@@ -73,6 +86,7 @@ export function Welcome({
         <ModelArt
           modelId={modelId}
           effort={effort}
+          {...(orchestratorPair ? { orchestratorPair } : {})}
           state={mascotState}
           size="big"
           columns={columns}
@@ -84,7 +98,19 @@ export function Welcome({
           Supergravity
         </Text>
       </Box>
-      {displayModel ? (
+      {orchestratorPairLabel ? (
+        <Text wrap="truncate">
+          <Text color={accent} bold>Orchestrator</Text>
+          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
+          {workspaceName ? (
+            <>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              <Text color={semantic.textMuted}>{workspaceName}</Text>
+            </>
+          ) : null}
+        </Text>
+      ) : displayModel ? (
         <Text wrap="truncate">
           <Text color={accent}>{displayModel}</Text>
           {effort ? (
