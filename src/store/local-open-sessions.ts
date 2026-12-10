@@ -110,6 +110,13 @@ export function saveOpenSessions(
   writeJsonAtomic(filePath, map);
 }
 
+function getWorkspaceList(
+  map: OpenSessionsByWorkspace,
+  workspaceRoot: string,
+): PersistedOpenSession[] {
+  return Object.hasOwn(map, workspaceRoot) ? map[workspaceRoot]! : [];
+}
+
 function buildOpenSessionsStore(
   readLatest: () => OpenSessionsByWorkspace,
   commit: (nextMap: OpenSessionsByWorkspace) => void,
@@ -122,7 +129,7 @@ function buildOpenSessionsStore(
       if (UNSAFE_KEYS.has(workspaceRoot)) {
         return [];
       }
-      return currentMap[workspaceRoot] ?? [];
+      return getWorkspaceList(currentMap, workspaceRoot);
     },
     upsert(workspaceRoot: string, rawEntry: PersistedOpenSession): PersistedOpenSession[] {
       if (UNSAFE_KEYS.has(workspaceRoot)) {
@@ -130,10 +137,10 @@ function buildOpenSessionsStore(
       }
       const clean = sanitizeEntry(rawEntry);
       if (!clean) {
-        return currentMap[workspaceRoot] ?? [];
+        return getWorkspaceList(currentMap, workspaceRoot);
       }
       const latest = readLatest();
-      const existingList = latest[workspaceRoot] ?? [];
+      const existingList = getWorkspaceList(latest, workspaceRoot);
       const existingIdx = existingList.findIndex((e) => e.sessionId === clean.sessionId);
       if (existingIdx === 0 && entriesEqual(existingList[0]!, clean)) {
         currentMap = latest;
@@ -156,7 +163,7 @@ function buildOpenSessionsStore(
         return [];
       }
       const latest = readLatest();
-      const existingList = latest[workspaceRoot] ?? [];
+      const existingList = getWorkspaceList(latest, workspaceRoot);
       const nextList = existingList.filter((e) => e.sessionId !== sessionId);
       if (nextList.length === existingList.length) {
         currentMap = latest;

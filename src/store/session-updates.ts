@@ -10,7 +10,8 @@ import type {
   TurnUsage,
 } from "../types/acp.js";
 import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
-import { isRecord } from "../util/guards.js";
+import { resolveTurnTokens } from "../acp/usage.js";
+import { isFiniteNonNegative, isRecord } from "../util/guards.js";
 import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
@@ -18,6 +19,8 @@ export interface UpdateContext {
   nextEntryId(): string;
   /** Live clock for thought duration tracking; omitted during history replay. */
   now?: () => number;
+  /** True while replaying history during session load/fork. */
+  isReplaying: boolean;
 }
 
 /** Returns the next session state, or `null` when the update changes nothing. */
@@ -262,7 +265,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
   if (
     u.sessionUpdate === "tool_call_update" &&
     session.activeTurn === null &&
-    session.status !== "idle"
+    !ctx.isReplaying
   ) {
     // Late tool_call_update after turn completion: update matching record in-place
     // without reopening an activeTurn or overriding the completed session status.
@@ -330,6 +333,48 @@ const planUpdate: SessionUpdateHandler = (session, u, ctx) => {
   };
 };
 
+function sameOptionItems<T extends { name: string; description?: string | null }>(
+  a: readonly T[],
+  b: readonly T[],
+  key: keyof T,
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const itemA = a[i]!;
+    const itemB = b[i]!;
+    if (
+      itemA[key] !== itemB[key] ||
+      itemA.name !== itemB.name ||
+      (itemA.description ?? null) !== (itemB.description ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function configFieldEqual(
+  session: SessionState,
+  patch: Partial<SessionMetadata>,
+  key: keyof SessionMetadata,
+): boolean {
+  if (key === "availableModels" && Array.isArray(patch.availableModels)) {
+    return sameOptionItems(session.availableModels, patch.availableModels, "modelId");
+  }
+  if (key === "availableModes" && Array.isArray(patch.availableModes)) {
+    return sameOptionItems(session.availableModes, patch.availableModes, "id");
+  }
+  if (key === "availableThoughtLevels" && Array.isArray(patch.availableThoughtLevels)) {
+    return sameOptionItems(
+      session.availableThoughtLevels,
+      patch.availableThoughtLevels,
+      "value",
+    );
+  }
+  return patch[key] === session[key];
+}
+
 export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandler>> = {
   user_message_chunk: userMessageChunk,
   agent_message_chunk: agentChunk("text"),
@@ -344,7 +389,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
     return { ...session, availableCommands: commands };
   },
   usage_update: (session, u) => {
-    if (typeof u.used !== "number" || typeof u.size !== "number") {
+    if (!isFiniteNonNegative(u.used) || !isFiniteNonNegative(u.size) || u.size <= 0) {
       return null;
     }
     if (
@@ -364,7 +409,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   config_option_update: (session, u) => {
     const patch = parseConfigUpdate(u);
     const keys = Object.keys(patch) as Array<keyof SessionMetadata>;
-    if (keys.length === 0 || keys.every((k) => patch[k] === session[k])) {
+    if (keys.length === 0 || keys.every((k) => configFieldEqual(session, patch, k))) {
       return null;
     }
     return { ...session, ...patch };
@@ -413,6 +458,6 @@ export function addTurnUsage(
     cachedReadTokens: base.cachedReadTokens + (usage.cachedReadTokens ?? 0),
     cachedWriteTokens: base.cachedWriteTokens + (usage.cachedWriteTokens ?? 0),
     thoughtTokens: base.thoughtTokens + (usage.thoughtTokens ?? 0),
-    totalTokens: base.totalTokens + (usage.totalTokens ?? 0),
+    totalTokens: base.totalTokens + resolveTurnTokens(usage),
   };
 }

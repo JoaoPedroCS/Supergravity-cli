@@ -84,7 +84,10 @@ export class SessionStore {
   private readonly localMetaStore: LocalSessionMetaStore;
   private readonly onTurnCompleted?: (event: TurnCompletedEvent) => void;
   private readonly now: () => number;
-  private readonly updateCtx: UpdateContext = { nextEntryId: () => this.nextEntryId() };
+  private readonly updateCtx: UpdateContext = {
+    nextEntryId: () => this.nextEntryId(),
+    isReplaying: true,
+  };
 
   private activeSessionId: string | null = null;
   private agentInfo: AgentInfo | null = null;
@@ -110,7 +113,7 @@ export class SessionStore {
   }
 
   getSessionLocalMeta(sessionId: string): SessionLocalMeta | undefined {
-    return this.localMeta[sessionId];
+    return Object.hasOwn(this.localMeta, sessionId) ? this.localMeta[sessionId] : undefined;
   }
 
   getAllLocalMeta(): SessionLocalMetaMap {
@@ -205,7 +208,7 @@ export class SessionStore {
     }
     let next = session;
     let changed = false;
-    const saved = nextMap[sessionId];
+    const saved = Object.hasOwn(nextMap, sessionId) ? nextMap[sessionId] : undefined;
 
     if ("additionalDirectories" in patch) {
       const dirs = saved?.additionalDirectories ?? [];
@@ -288,7 +291,9 @@ export class SessionStore {
   getBadgeSummaries(): BadgeSummary[] {
     if (this.cachedBadgeSummaries === null) {
       this.cachedBadgeSummaries = Array.from(this.sessions.values(), (session) => {
-        const meta = this.localMeta[session.sessionId];
+        const meta = Object.hasOwn(this.localMeta, session.sessionId)
+          ? this.localMeta[session.sessionId]
+          : undefined;
         const overrideTitle = meta?.title;
         const role = session.role ?? meta?.role;
         const parentSessionId = session.parentSessionId ?? meta?.parentSessionId;
@@ -430,7 +435,7 @@ export class SessionStore {
     }
     const ctx = this.loadingSessions.has(sessionId)
       ? this.updateCtx
-      : { nextEntryId: this.updateCtx.nextEntryId, now: this.now };
+      : { nextEntryId: this.updateCtx.nextEntryId, now: this.now, isReplaying: false };
     const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, ctx);
     if (next) {
       if (kind === "current_mode_update" || kind === "config_option_update") {
@@ -451,7 +456,7 @@ export class SessionStore {
     }
     const ts = this.now();
     this.commitSession(session, applyCompleteTurn(session, stopReason, usage, ts));
-    if (usage && this.onTurnCompleted) {
+    if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
         this.onTurnCompleted({
           ts,
@@ -708,6 +713,7 @@ export class SessionStore {
         this.emitActive();
       }
     }, this.activeEmitIntervalMs);
+    this.activeTimer.unref?.();
   }
 
   private emitLocalMeta(): void {
@@ -726,5 +732,6 @@ export class SessionStore {
         listener();
       }
     }, this.badgeThrottleMs);
+    this.badgeTimer.unref?.();
   }
 }

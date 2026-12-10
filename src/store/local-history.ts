@@ -125,16 +125,19 @@ export function createLocalHistoryStore(
       if (trimmed.length === 0) {
         return;
       }
-      const last = entries[entries.length - 1];
+      const latest = loadPromptHistory(filePath);
+      const last = latest[latest.length - 1];
       if (last && last.text === trimmed && last.cwd === cwd) {
+        entries = latest;
         return;
       }
-      const next = [...entries, { text: trimmed, ts: now(), cwd }];
-      entries =
+      const next = [...latest, { text: trimmed, ts: now(), cwd }];
+      const capped =
         next.length > MAX_HISTORY_ENTRIES
           ? next.slice(-MAX_HISTORY_ENTRIES)
           : next;
-      savePromptHistory(entries, filePath);
+      savePromptHistory(capped, filePath);
+      entries = capped;
     },
   };
 }

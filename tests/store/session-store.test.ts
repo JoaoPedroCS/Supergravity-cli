@@ -1061,10 +1061,19 @@ describe("session updates through the store", () => {
     } as TurnUsage);
     store.beginTurn("s1", "b");
     store.completeTurn("s1", "end_turn", { inputTokens: 1 } as TurnUsage);
+    store.beginTurn("s1", "c");
+    store.completeTurn("s1", "end_turn", {
+      inputTokens: 10,
+      outputTokens: 5,
+      thoughtTokens: 2,
+      totalTokens: 0,
+    } as TurnUsage);
     expect(store.getSession("s1")?.sessionUsage).toMatchObject({
-      turns: 2,
-      inputTokens: 3,
-      totalTokens: 3,
+      turns: 3,
+      inputTokens: 13,
+      outputTokens: 5,
+      thoughtTokens: 2,
+      totalTokens: 21,
     });
   });
 });
@@ -1437,5 +1446,201 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     store.setSessionMetaBatch("s-role", { parentSessionId: "parent-3" });
     expect(store.getSession("s-role")?.parentSessionId).toBe("parent-3");
     expect(store.getBadgeSummaries()[0]?.parentSessionId).toBe("parent-3");
+  });
+
+  it("skips onTurnCompleted for hidden keepalive turns", () => {
+    const recorded: TurnCompletedEvent[] = [];
+    const store = new SessionStore({
+      onTurnCompleted: (event) => {
+        recorded.push(event);
+      },
+    });
+    store.upsertSession(makeSession("s-keepalive", { modelId: "gemini-4-neon" }));
+    store.beginTurn("s-keepalive", "keepalive", { hidden: true });
+    store.completeTurn("s-keepalive", "end_turn", {
+      inputTokens: 100,
+      outputTokens: 10,
+      totalTokens: 110,
+    });
+    expect(recorded).toHaveLength(0);
+
+    store.beginTurn("s-keepalive", "visible");
+    store.completeTurn("s-keepalive", "end_turn", {
+      inputTokens: 50,
+      outputTokens: 20,
+      totalTokens: 70,
+    });
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.usage.totalTokens).toBe(70);
+  });
+
+  it("rejects invalid usage_update payloads (NaN, Infinity, negative, or zero size)", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-usage"));
+    store.applySessionUpdate("s-usage", {
+      sessionUpdate: "usage_update",
+      used: 500,
+      size: 1000,
+    });
+    const validSnap = store.getSession("s-usage");
+    expect(validSnap?.contextUsage).toEqual({ used: 500, size: 1000 });
+
+    for (const bad of [
+      { used: Number.NaN, size: 1000 },
+      { used: 100, size: Number.POSITIVE_INFINITY },
+      { used: -1, size: 1000 },
+      { used: 100, size: -5 },
+      { used: 100, size: 0 },
+    ]) {
+      store.applySessionUpdate("s-usage", { sessionUpdate: "usage_update", ...bad });
+      expect(store.getSession("s-usage")).toBe(validSnap);
+    }
+
+    store.applySessionUpdate("s-usage", {
+      sessionUpdate: "usage_update",
+      used: 0,
+      size: 2000,
+    });
+    expect(store.getSession("s-usage")?.contextUsage).toEqual({ used: 0, size: 2000 });
+  });
+
+  it("does not reopen phantom activeTurn on late tool_call_update after waiting_input -> idle, while keeping replay intact", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-ask"));
+    store.beginTurn("s-ask", "choose");
+    store.applySessionUpdate("s-ask", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-ask",
+      name: "ask_question",
+      title: "Ask",
+      status: "pending",
+      args: { questions: [{ question: "Pick", options: ["A", "B"] }] },
+    });
+    store.completeTurn("s-ask", "end_turn");
+    expect(store.getSession("s-ask")?.status).toBe("waiting_input");
+
+    store.markAskQuestionAnswered("s-ask");
+    expect(store.getSession("s-ask")?.status).toBe("idle");
+    expect(store.getSession("s-ask")?.activeTurn).toBeNull();
+
+    // Late tool_call_update for a known or unknown tool call while idle must not open activeTurn
+    store.applySessionUpdate("s-ask", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-other-late",
+      status: "completed",
+      rawOutput: { ok: true },
+    });
+    expect(store.getSession("s-ask")?.activeTurn).toBeNull();
+    expect(store.getSession("s-ask")?.status).toBe("idle");
+
+    store.applySessionUpdate("s-ask", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-ask",
+      rawOutput: { choice: "A" },
+    });
+    expect(store.getSession("s-ask")?.activeTurn).toBeNull();
+    expect(store.getSession("s-ask")?.status).toBe("idle");
+    expect(store.getSession("s-ask")?.entries[1]?.toolCalls[0]?.rawOutput).toEqual({ choice: "A" });
+
+    // During replay (loadingSessions), tool_call_update when activeTurn === null still opens the replayed turn
+    store.upsertSession(makeSession("s-replay-tc", { modelId: "" }));
+    store.applySessionUpdate("s-replay-tc", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-rep",
+      name: "read_file",
+      title: "Read",
+      status: "completed",
+    });
+    expect(store.getSession("s-replay-tc")?.activeTurn?.toolCalls).toHaveLength(1);
+    store.finishLoad("s-replay-tc", META, { replayed: false });
+    expect(store.getSession("s-replay-tc")?.entries[0]?.toolCalls[0]?.toolCallId).toBe("tc-rep");
+  });
+
+  it("guards localMeta lookups against Object.prototype keys", () => {
+    const store = new SessionStore();
+    for (const key of ["toString", "valueOf", "constructor", "__proto__"]) {
+      expect(store.getSessionLocalMeta(key)).toBeUndefined();
+    }
+    store.upsertSession(makeSession("toString"));
+    expect(store.getBadgeSummaries()[0]?.overrideTitle).toBeUndefined();
+  });
+
+  it("unrefs activeTimer and badgeTimer and skips redundant config_option_update emits", () => {
+    const unrefSpy = vi.fn();
+    const realSetTimeout = globalThis.setTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+    ) => {
+      const handle = realSetTimeout(fn, ms);
+      const originalUnref = handle.unref?.bind(handle);
+      handle.unref = () => {
+        unrefSpy();
+        return originalUnref?.() ?? handle;
+      };
+      return handle;
+    }) as typeof setTimeout);
+
+    const store = new SessionStore();
+    try {
+      store.upsertSession(makeSession("s-cfg"));
+      store.setActiveSession("s-cfg");
+      store.beginTurn("s-cfg", "hi");
+      store.applySessionUpdate("s-cfg", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "a" },
+      });
+      expect(unrefSpy).toHaveBeenCalledTimes(2); // badgeTimer + activeTimer
+
+      // First config_option_update establishes canonical option lists
+      const configPayload = {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-2.5-pro",
+            options: [
+              { value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+              { value: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+            ],
+          },
+          {
+            id: "mode",
+            category: "mode",
+            type: "select",
+            currentValue: "default",
+            options: [
+              { value: "default", name: "Default" },
+              { value: "plan", name: "Plan" },
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            type: "select",
+            currentValue: "medium",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      };
+      store.applySessionUpdate("s-cfg", configPayload);
+      const activeListener = vi.fn();
+      store.subscribeActive(activeListener);
+      const snapBefore = store.getSession("s-cfg");
+
+      // Re-sending structurally identical config_option_update must not emit or allocate new session state
+      store.applySessionUpdate("s-cfg", structuredClone(configPayload));
+      expect(activeListener).not.toHaveBeenCalled();
+      expect(store.getSession("s-cfg")).toBe(snapBefore);
+    } finally {
+      store.dispose();
+      setTimeoutSpy.mockRestore();
+    }
   });
 });

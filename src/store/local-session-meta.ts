@@ -173,6 +173,22 @@ function entriesEqual(
   );
 }
 
+function mapsEqual(a: SessionLocalMetaMap, b: SessionLocalMetaMap): boolean {
+  if (a === b) {
+    return true;
+  }
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.hasOwn(b, key) || !entriesEqual(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function applyMetaPatchToEntry(
   existing: SessionLocalMeta | undefined,
   patch: SessionMetaPatch,
@@ -276,9 +292,12 @@ function buildSessionMetaStore(
       return currentMap;
     }
     const latest = readLatest();
-    const existing = latest[sessionId];
+    const existing = Object.hasOwn(latest, sessionId) ? latest[sessionId] : undefined;
     const nextEntry = applyMetaPatchToEntry(existing, patch);
     if (entriesEqual(existing, nextEntry)) {
+      if (!mapsEqual(currentMap, latest)) {
+        currentMap = latest;
+      }
       return currentMap;
     }
     const nextMap: SessionLocalMetaMap = { ...latest };
@@ -297,7 +316,7 @@ function buildSessionMetaStore(
       return currentMap;
     },
     getSessionMeta(sessionId: string): SessionLocalMeta | undefined {
-      return currentMap[sessionId];
+      return Object.hasOwn(currentMap, sessionId) ? currentMap[sessionId] : undefined;
     },
     setSessionMeta,
     setSessionTitleOverride(sessionId: string, title: string): SessionLocalMetaMap {

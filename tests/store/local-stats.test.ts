@@ -628,6 +628,27 @@ describe("local-stats", () => {
     }
     expect(loadLocalStats(freshPath).map((r) => r.sessionId)).toEqual(["s-fresh"]);
   });
+
+  it("caps the pending retry buffer on repeated flushSync failures, dropping oldest", () => {
+    const dir = mk();
+    const filePath = path.join(dir, "stats.jsonl");
+    // Make stats.jsonl a directory so flushSync repeatedly fails with EISDIR.
+    fs.mkdirSync(filePath);
+
+    const store = createLocalStatsStore(filePath);
+    for (let i = 0; i < 550; i += 1) {
+      store.recordTurn(makeEvent({ ts: 1000 + i, sessionId: `s-${i}` }));
+      expect(() => store.flushSync()).toThrow();
+    }
+
+    // Recover disk path and verify only the newest 500 entries were kept.
+    fs.rmdirSync(filePath);
+    store.flushSync();
+    const flushed = loadLocalStats(filePath);
+    expect(flushed).toHaveLength(500);
+    expect(flushed[0]?.sessionId).toBe("s-50");
+    expect(flushed[499]?.sessionId).toBe("s-549");
+  });
 });
 
 // ---- heatmap ----

@@ -736,6 +736,46 @@ describe("local-session-meta concurrent instances (#12)", () => {
     }
   });
 
+  it("refreshes currentMap from disk when a no-op patch sees concurrent updates from another instance", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-noop-"));
+    try {
+      const file = path.join(dir, "sessions.json");
+      const storeA = createLocalSessionMetaStore(file);
+      const storeB = createLocalSessionMetaStore(file);
+
+      storeA.setSessionTitleOverride("s-1", "Alpha");
+      storeB.setSessionColorOverride("s-2", "green");
+
+      const renameSpy = vi.spyOn(fs, "renameSync");
+      storeA.setSessionTitleOverride("s-1", "Alpha");
+      expect(renameSpy).not.toHaveBeenCalled();
+      expect(storeA.getSessionMeta("s-2")).toEqual({ color: "green" });
+      expect(storeA.getAll()).toEqual({
+        "s-1": { title: "Alpha" },
+        "s-2": { color: "green" },
+      });
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("guards session meta lookups against Object.prototype keys like toString and valueOf", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-proto-lookup-"));
+    try {
+      const file = path.join(dir, "sessions.json");
+      const store = createLocalSessionMetaStore(file);
+      for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+        expect(store.getSessionMeta(key)).toBeUndefined();
+      }
+      store.setSessionMeta("toString", { title: "Safe" });
+      expect(store.getSessionMeta("toString")).toEqual({ title: "Safe" });
+      expect(store.getSessionMeta("valueOf")).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-batch-"));
     try {
@@ -1044,6 +1084,20 @@ describe("local-open-sessions (open-sessions.json)", () => {
       expect(mem.getForWorkspace("/ws/m")).toEqual([]);
       saveOpenSessions({}, file);
       expect(loadOpenSessions(file)).toEqual({});
+
+      // Prototype-property keys must return [] and never invoke Object.prototype methods
+      for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+        expect(reloaded.getForWorkspace(key)).toEqual([]);
+        expect(mem.getForWorkspace(key)).toEqual([]);
+        expect(() => reloaded.remove(key, "s-1")).not.toThrow();
+      }
+      expect(() =>
+        reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" }),
+      ).not.toThrow();
+      expect(reloaded.getForWorkspace("toString")).toEqual([
+        { sessionId: "s-proto", cwd: "toString" },
+      ]);
+      expect(reloaded.getForWorkspace("valueOf")).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1098,6 +1152,29 @@ describe("local-history (history.json)", () => {
       const capped = loadPromptHistory(file);
       expect(capped).toHaveLength(MAX_HISTORY_ENTRIES);
       expect(capped[capped.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-reads and merges history.json on record() so concurrent stores do not clobber each other", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-conc-"));
+    try {
+      const file = path.join(dir, "history.json");
+      let now = 1000;
+      const storeA = createLocalHistoryStore(file, () => ++now);
+      const storeB = createLocalHistoryStore(file, () => ++now);
+
+      storeA.record("from A", "/ws/a");
+      storeB.record("from B", "/ws/b");
+
+      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
+      expect(storeB.list().map((e) => e.text)).toEqual(["from A", "from B"]);
+
+      // Recording an entry matching the latest disk entry deduplicates and refreshes in-memory list
+      storeA.record("from B", "/ws/b");
+      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
+      expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

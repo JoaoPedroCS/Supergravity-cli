@@ -241,6 +241,8 @@ export function appendLocalStat(
   appendLinesSync(`${JSON.stringify(record)}\n`, filePath);
 }
 
+export const MAX_PENDING_STATS = 500;
+
 /** Create a lazy, buffered file-backed stats store for `stats.jsonl`. */
 export function createLocalStatsStore(
   filePath: string = resolveStatsPath(),
@@ -308,6 +310,9 @@ export function createLocalStatsStore(
         return;
       }
       pending.push({ line: `${JSON.stringify(record)}\n`, record });
+      if (pending.length > MAX_PENDING_STATS) {
+        pending.splice(0, pending.length - MAX_PENDING_STATS);
+      }
       scheduleFlush();
       if (mutableTurns !== null) {
         mutableTurns.push(record);
