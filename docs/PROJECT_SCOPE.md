@@ -70,12 +70,13 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Startup:**
   - Unknown arguments exit with code 2 and usage. Valid `--help` and `--version` invocations return before loading the React/Ink app or starting agy. Normal startup dynamically loads the UI and session helpers; large overlays are loaded only when opened.
   - Startup checks `agy acp --help`. A missing agy, an agy older than 1.5.0 or no login exits with code 1 and a hint to run `agy acp --login`. On Windows, `agy` is resolved on `PATH` (`.exe`/`.com` preferred over `.cmd`/`.bat`, running batch shims via `ComSpec` with `windowsHide: true`).
-  - The quota probe starts in parallel with agy startup. The ACP process starts with automatic agy updates and browser launch disabled.
+  - The quota probe starts in parallel with agy startup. The ACP process starts with automatic agy updates and browser launch disabled. On Windows, these overrides and the configured auto-compact override replace environment keys regardless of case.
 - **Crash recovery:**
   1. In-flight turns become `interrupted`, and their permission prompts clear.
   2. agy is respawned and `initialize` runs again.
   3. `session/load` runs for every session that is open and not closed, with its `additionalDirectories` when advertised, then restores each session's previous model, effort, and mode via `session/set_model` and `session/set_config_option`.
   - Each session waits for its own replay and settings restoration. Recovery can proceed independently for other sessions. A load failure marks only that session `error`.
+  - A `start()` call waiting on crash recovery receives any initialization failure. Starting after an explicit stop restores the Orchestrator bridge for new sessions.
 - **Terminal:**
   - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse (clicks, wheel, and button-event drag `?1002h`) on unless `--no-mouse` is given.
   - Every exit path restores the terminal (including `?1002l`, `?1000l`, `?1006l`): normal exit, Ctrl+C, SIGINT/SIGTERM, `uncaughtException`/`unhandledRejection` and `exit`.
@@ -92,6 +93,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - It is written to `$XDG_STATE_HOME/supergravity/` (default `~/.local/state/supergravity/`): a 0700 directory, with each file created 0600 with `O_EXCL` and never reused.
   - The path is printed to stderr.
   - Base64 image `data` is redacted.
+  - Writes are batched, and synchronous exit cleanup flushes pending frames before closing the file.
 
 ### State dir (`$XDG_STATE_HOME/supergravity/` on POSIX, `%LOCALAPPDATA%\supergravity` on Windows)
 - **Resolution:** on Linux/macOS, `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity`). On Windows, `$XDG_STATE_HOME` if set and absolute, else `%LOCALAPPDATA%\supergravity` (fallback `USERPROFILE\AppData\Local\supergravity`).
@@ -219,20 +221,23 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/resume [text]`: the resume picker. When restoring session settings produces several warnings, the UI shows them together.
   - `/copy`: copies the last reply, or picks a code block or a recent reply, via `wl-copy`/`xclip`.
     - Picker previews are limited to 256 characters; copied content remains complete.
+    - Transcript selections preserve blank lines in fenced code, including rows outside the rendered viewport.
   - `/init`: sends an explicit prompt to write or update `AGENTS.md`. It asks `y/N` first if `AGENTS.md` exists.
   - `/fork`: `session/fork`, titled `<title> (fork)`, then `session/load` to fill the transcript and restore the source session's model, effort, and mode.
     - It needs advertised `fork`. It is blocked mid-turn, and a closed source stays closed.
   - `/add-dir <path>`: re-attaches the session via `session/resume` with the full `additionalDirectories` list, which replays nothing.
     - It needs `resume` and `additionalDirectories`, and is blocked mid-turn.
-    - Quote paths or escape spaces with a backslash. Spacing inside quotes or represented by escapes is preserved. The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
+    - Quote paths containing spaces. On POSIX, unquoted shell escapes from terminal drag-and-drop are decoded. On Windows, backslashes remain path separators and `\ ` escapes a space. The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
   - `/reload`: clears the transcript and replays agy's in-process history via `session/load`, restoring the session's model, effort, and mode afterward.
     - It is refused while a turn runs. If the load fails, the old transcript stays.
     - Turns from another agy window appear after `/restart` or restarting Supergravity (see the baseline).
   - `/restart`: stops `agy acp` in-place, respawns and re-initializes it (picking up updated `autoCompactOverride`, new skills/commands, and external turns), and reloads every open non-closed session with replay while restoring each session's model, effort, and mode (restoring a session's transcript if its load fails).
     - Works without an active session (from the empty screen and Agents view).
     - Asks `y/N` confirmation first when any session has a running turn; confirming cancels in-flight turns before restarting.
+    - Restart requests during an explicit shutdown fail. Override changes received after the replacement process has spawned trigger a follow-up restart with the latest value.
   - `/logout`: only when agy advertises `auth.logout`. It asks `y/N`, then sends ACP `logout`. Every session becomes `error`, and prompts are blocked with a hint to log in and restart.
   - `/remote-control [start|status|stop]`: runs the first-party `agy remote-control` (30 s timeout, 64 KiB cap that fails on overflow). No prompt text is sent.
+    - If a background process keeps a pipe open after agy exits, the runner collects any remaining output until both pipes close or output has been idle for 250 ms, within the command deadline.
 - **`/compact`** (from agy) is forwarded unchanged. When it ends with `end_turn`, a local `[system]` line follows: `Conversation compacted · context X% → Y%` when `after.used < before.used`, or `Conversation compacted · context updates on next turn` otherwise.
 
 ### Pickers and modals
@@ -319,17 +324,17 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 
 ### Hybrid Orchestrator & Sub-Agent Runner
 - **Configuration (`config.json`):** opt-in under `orchestrator` (`enabled: false` by default). Settings: `planner.{model,effort}`, `builder.{model,effort}`, `maxParallel` (default `3`, also accessible as `subagents.maxParallel`), `maxConsecutiveBuilderFailures` (default `2`), `builderIdleTtlSeconds` (default `300`), `maxBuilderTurnsBeforeRecycle` (default `12`), and `plannerCacheKeepalive` (`enabled: false`, `onlyWhileBuildersActive: true`, `intervalSeconds: 240`, `maxPings: 2`, `minContextTokens: 20000`). Editable in `/config` (Config tab or `/config get|set`); setting builder effort to `xhigh` emits a warning.
-- **Local MCP bridge & stdio shim (`src/acp/mcp-server.ts`, `src/acp/mcp-shim.ts`):** a localhost JSON-RPC bridge paired with a zero-dependency stdio shim attached to top-level sessions (`session/new`, `session/load`, and `session/fork`). When enabled, it exposes a single token-efficient `delegate_task` tool (`task`, optional `session_id`, `model`, and `effort` of `low|medium|high|xhigh`) with a concise 3-line routing guide in its tool description, and emits `notifications/tools/list_changed` when toggled. Depth Cap = 1 is enforced by passing `mcpServers: []` when creating child builder sessions. The bridge limits authenticated messages to 1 MiB and drains pending responses when shim stdin closes.
+- **Local MCP bridge & stdio shim (`src/acp/mcp-server.ts`, `src/acp/mcp-shim.ts`):** a localhost JSON-RPC bridge paired with a zero-dependency stdio shim attached to top-level sessions (`session/new`, `session/load`, and `session/fork`). When enabled, it exposes a single token-efficient `delegate_task` tool (`task`, optional `session_id`, `model`, and `effort` of `low|medium|high|xhigh`) with a concise 3-line routing guide in its tool description, and emits `notifications/tools/list_changed` when toggled. Depth Cap = 1 is enforced by passing `mcpServers: []` when creating child builder sessions. The bridge limits authenticated messages to 1 MiB and drains pending responses when shim stdin closes. The shim exits with an error status if the TCP connection fails.
 - **Orchestrator runtime (`src/acp/orchestrator.ts`):**
   - Spawns child builder sessions in the shared `agy` process, reuses idle, warm builders by `session_id`, and transparently recycles busy, cold, or over-turn (`maxBuilderTurnsBeforeRecycle`) builders (`recycled: true`).
-  - Hydrogen rejects requested `xhigh` and caps a configured `xhigh` or `max` at `high`.
+  - Hydrogen rejects requested `xhigh` when it is the effective model, including when agy selects it by default. It caps a configured `xhigh` or `max` at `high`. When a warm builder switches models without an explicit effort, its previous effort is reapplied within the new model's limits.
   - Enforces `maxParallel` via FIFO queueing and applies a permission ceiling derived from the parent session.
   - Escalates automatically after `maxConsecutiveBuilderFailures` consecutive failures (`status: "escalated"`).
   - Cascades parent cancellation and close to child builders and returns a compact structured payload to the Planner.
 - **Idle builder reaper & Planner keepalive (`src/acp/orchestrator-reaper.ts`):**
   - Marks idle builders cold after the soft cutoff (`builderIdleTtlSeconds - 30 s`, default `270 s`) and closes them after the hard TTL (default `300 s`), exempting active, approval-pending, or user-focused builders.
   - Opt-in `plannerCacheKeepalive` sends a hidden `.` turn to an idle Planner. This consumes tokens and writes to agy history. Attempts, including failures, count toward `maxPings` and are spaced by `intervalSeconds`. With `onlyWhileBuildersActive`, a child Builder must also be active. During an active Planner turn awaiting delegation, the next keepalive waits for the Planner to become idle.
-- **Hygiene & TUI visibility:** child builders are tagged with `role: "builder"` and `parentSessionId` in `sessions.json`, excluded from `/resume`, nested under their parent Planner in the Agents view, displayed with live status and remaining TTL in `<SubagentStrip />`, and summarized in `<Footer />` (`Orch:` with Planner cache warmth).
+- **Hygiene & TUI visibility:** after setup succeeds, child builders are tagged with `role: "builder"` and `parentSessionId` in `sessions.json`, excluded from `/resume`, nested under their parent Planner in the Agents view, displayed with live status and remaining TTL in `<SubagentStrip />`, and summarized in `<Footer />` (`Orch:` with Planner cache warmth).
 
 ### Images
 - **Attaching:**

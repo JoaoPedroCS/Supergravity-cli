@@ -172,3 +172,18 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 1.2 | Failed Planner keepalive attempts are spaced and count toward the configured cap. | `8d64aed` |
 | 1.3, 2.7 | Builder effort honors Hydrogen limits. Failed setups close the new session, and busy Builders are skipped for reuse. | `de2bc6d` |
 | 2.9 | The MCP bridge bounds authenticated frames and drains replies and stdout when stdin closes. | `d8dce8d` |
+
+### PR #1 review
+
+| Review item | Fix | Commit |
+|---|---|---|
+| 1 | Subcommands finish when inherited pipes go idle after exit. Cancelling also releases the pipes after termination. | `d600e97` |
+| 2 | Synchronous shutdown flushes queued debug frames in order and closes the log. | `5bbf012` |
+| 3 | ACP startup restores the Orchestrator and reports recovery failures. Restarts reject during shutdown and apply overrides received after spawn. | `3063a2f` |
+| 4 | Delegation validates effort against the effective builder model and preserves compatible effort on model changes. | `1f8d9b6` |
+| 5 | The MCP bridge skips writes after the socket's writable side ends. | `4500476` |
+| 6 | Failed or cancelled builder setup clears the local metadata it wrote. | `a4e814c` |
+| 7 | The stdio shim returns a failure status on TCP errors after connection. | `8152271` |
+| 8 | Windows environment overrides replace existing keys regardless of case. Synchronous teardown only invokes `taskkill` on Windows. | `d9c5ea5` |
+| 9 | A completed session load clears only its own in-flight entry. | `534c274` |
+| 10 | `/add-dir` decodes unquoted POSIX shell escapes. Copies from virtual transcript rows retain blank code lines. | `f573bea`, `9c06959` |
