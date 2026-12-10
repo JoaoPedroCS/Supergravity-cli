@@ -381,7 +381,7 @@ export class AcpClient {
     try {
       await load;
     } finally {
-      this.sessionLoads.delete(sessionId);
+      if (this.sessionLoads.get(sessionId) === load) this.sessionLoads.delete(sessionId);
     }
   }
 
