@@ -5,6 +5,7 @@ import { errorMessage } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
+const EXIT_DRAIN_IDLE_MS = 250;
 /** Upper bound on waiting for `taskkill` before resolving a termination. */
 const TASKKILL_TIMEOUT_MS = 3000;
 /** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
@@ -316,8 +317,8 @@ export function runAgyCommand(
   });
   let settled = false;
   let exited = false;
-  let terminating = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
+  let exitDrainTimer: NodeJS.Timeout | undefined;
 
   const outChunks: Buffer[] = [];
   const errChunks: Buffer[] = [];
@@ -325,6 +326,7 @@ export function runAgyCommand(
   let errBytes = 0;
 
   const onStdout = (chunk: Buffer | string): void => {
+    exitDrainTimer?.refresh();
     const buf = toBuffer(chunk);
     if (onOverflow === "tail") {
       outBytes = pushTailChunk(outChunks, outBytes, buf, maxBytes);
@@ -339,6 +341,7 @@ export function runAgyCommand(
   };
 
   const onStderr = (chunk: Buffer | string): void => {
+    exitDrainTimer?.refresh();
     const buf = toBuffer(chunk);
     if (onOverflow === "tail") {
       errBytes = pushTailChunk(errChunks, errBytes, buf, maxBytes);
@@ -361,16 +364,36 @@ export function runAgyCommand(
     if (settled) return;
     settled = true;
     clearTimeout(timeoutTimer);
+    clearTimeout(exitDrainTimer);
     detachStreams();
     settle(result);
   };
 
   const stop = (result: AgyCommandResult): void => {
+    if (settled) return;
     finish(result);
-    if (!exited && !terminating) {
-      terminating = true;
-      void terminateChildProcess(child, killGraceMs, platform);
+    if (exited) {
+      destroyPipes();
+    } else {
+      void terminateChildProcess(child, killGraceMs, platform).then(destroyPipes);
     }
+  };
+
+  const destroyPipes = (): void => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
+
+  const finishExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+    if (settled) return;
+    exited = true;
+    finish({
+      kind: "exit",
+      code,
+      signal,
+      stdout: Buffer.concat(outChunks, outBytes).toString("utf8"),
+      stderr: Buffer.concat(errChunks, errBytes).toString("utf8"),
+    });
   };
 
   if (options.timeoutMs !== undefined) {
@@ -381,25 +404,21 @@ export function runAgyCommand(
   child.stdout?.on("data", onStdout);
   child.stderr?.on("data", onStderr);
 
-  child.once("close", (code, signal) => {
-    if (settled) return;
-    exited = true;
-    finish({
-      kind: "exit",
-      code,
-      signal,
-      stdout: Buffer.concat(outChunks, outBytes).toString("utf8"),
-      stderr: Buffer.concat(errChunks, errBytes).toString("utf8"),
-    });
-  });
-
+  child.once("close", finishExit);
   child.once("error", (error) => {
     exited = true;
     finish({ kind: "spawn_error", error });
   });
 
-  child.once("exit", () => {
+  child.once("exit", (code, signal) => {
     exited = true;
+    if (settled) return;
+    // A background process can inherit these pipes after agy exits.
+    exitDrainTimer = setTimeout(() => {
+      finishExit(code, signal);
+      destroyPipes();
+    }, EXIT_DRAIN_IDLE_MS);
+    exitDrainTimer.unref();
   });
 
   return {

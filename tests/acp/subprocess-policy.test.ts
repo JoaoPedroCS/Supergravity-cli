@@ -161,7 +161,8 @@ describe("runAgyCommand", () => {
     const result = await run.promise;
     expect(result.kind).toBe("spawn_error");
     expect(child.killCalls).toEqual(["SIGTERM"]);
-    child.emit("close", 0, null);
+    child.emit("exit", null, "SIGTERM");
+    await vi.waitFor(() => expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true));
   });
 
   it("preserves multi-byte UTF-8 characters split across pipe chunks", async () => {
@@ -192,8 +193,11 @@ describe("runAgyCommand", () => {
     });
     child.stdout.write("{");
     child.emit("exit", 0, null);
-    await vi.advanceTimersByTimeAsync(1_500);
-    child.stdout.end(payload);
+    for (let offset = 0; offset < payload.length; offset += 128 * 1024) {
+      await vi.advanceTimersByTimeAsync(200);
+      child.stdout.write(payload.slice(offset, offset + 128 * 1024));
+    }
+    child.stdout.end();
     child.stderr.end("late warning");
     child.emit("close", 0, null);
     const result = await promise;
@@ -201,6 +205,28 @@ describe("runAgyCommand", () => {
     if (result.kind !== "exit") return;
     expect(result.stdout.length).toBe(payload.length + 1);
     expect(result.stderr).toBe("late warning");
+  });
+
+  it.each([undefined, 30_000])("returns the exit result when inherited pipes stay open (timeout %s)", async (timeoutMs) => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const run = runAgyCommand(["remote-control", "start"], {
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(200);
+    child.stderr.write("started\n");
+    await vi.advanceTimersByTimeAsync(200);
+    child.stdout.write("active\n");
+    await vi.advanceTimersByTimeAsync(1_000);
+    run.abort();
+    await expect(run.promise).resolves.toMatchObject({
+      kind: "exit", code: 0, stdout: "active\n", stderr: "started\n",
+    });
+    expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
+    expect(child.killCalls).toEqual([]);
   });
 });
 
