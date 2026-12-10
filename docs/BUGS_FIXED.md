@@ -152,3 +152,23 @@ The suite went from 80 files and about 860 tests to 20 files and about 410 tests
 |---|---|---|
 | L1 | agy ran `/compact` from `[Image #1] /compact` and dropped the image. Such prompts are now refused. | `508b379` |
 | L2 | A pty smoke test passed with real agy: startup, resize, `/help`, Esc, Ctrl+C×2 → 130, and terminal restore. | — |
+
+## Bug audit
+
+The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178f` (chat selection and overlay Escape handling), and `df2200f` (CLI and subprocess hardening). The follow-up audit verified those changes and closed the remaining gaps.
+
+| Audit item | Fix | Commit |
+|---|---|---|
+| 3.5 | Stats bounds its retry buffer after a failed append. Healthy bursts write every turn. | `beb49cc` |
+| 4.1 | Clipboard fallback retains timeout and oversize errors when a later backend has no content. | `3b232e3` |
+| AUDIT #1/#6 | Copies from unmounted chat rows preserve table rows, code indentation, and hyperlink labels. | `f8aa115` |
+| 1.4 | Unknown CLI arguments report usage even when supplied alongside help or version flags. | `87ab0b6` |
+| 4.5 | Agents and Resume surface all session-setting restore warnings. | `cab43da` |
+| 1.4 | Quoted and escaped `/add-dir` paths preserve leading spaces in directory names. | `2764789` |
+| 1.1, 2.3, 2.8 | The agy subprocess runner drains both pipes within the deadline, validates Windows batch paths, and waits for process-tree cleanup. | `53a5992` |
+| 4.6 | Version detection ignores protocol and example versions in agy help text. | `fbb3d5d` |
+| 3.1 | Debug log shutdown finishes partial writes in order and tolerates write failures. | `8b94c88` |
+| 2.1, 2.4–2.8, 4.3–4.4, AUDIT #2/#4 | ACP serializes transport transitions and per-session replay, forwards the environment, cancels aborted permissions, assigns fork roles after load, and avoids mutating incoming notifications. Windows path containment is case-insensitive. | `106761e` |
+| 1.2 | Failed Planner keepalive attempts are spaced and count toward the configured cap. | `8d64aed` |
+| 1.3, 2.7 | Builder effort honors Hydrogen limits. Failed setups close the new session, and busy Builders are skipped for reuse. | `de2bc6d` |
+| 2.9 | The MCP bridge bounds authenticated frames and drains replies and stdout when stdin closes. | `d8dce8d` |
