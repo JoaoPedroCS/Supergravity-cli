@@ -605,6 +605,21 @@ describe("createRemoteControl", () => {
 
 // ---- debug-log ----
 describe("debug-log", () => {
+  it("suppresses a write error during synchronous shutdown", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-failure-"));
+    const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "debug.jsonl") });
+    logger.log("in", { id: 1 });
+    const write = vi.spyOn(fs, "writeSync").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      expect(() => logger.close()).not.toThrow();
+    } finally {
+      write.mockRestore();
+      fs.rmSync(dir, { recursive: true });
+    }
+  });
+
   it("is disabled by default and writes nothing", () => {
     expect(isDebugEnabled([], {})).toBe(false);
     const target = path.join(os.tmpdir(), `af-noop-${Date.now()}.jsonl`);

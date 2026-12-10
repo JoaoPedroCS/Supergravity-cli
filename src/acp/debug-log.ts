@@ -114,19 +114,47 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
     if (closed || fd === null || writing || pending.length === 0) {
       return;
     }
-    const chunk = pending.join("");
+    const outputFd = fd;
+    const chunk = Buffer.from(pending.join(""));
     pending = [];
     writing = true;
-    fs.write(fd, chunk, null, "utf8", () => {
-      writing = false;
-      if (closed) {
-        closeFdSafe();
-        return;
+    const writeRemaining = (offset: number): void => {
+      fs.write(outputFd, chunk, offset, chunk.length - offset, null, (error, written) => {
+        if (error || written === 0) {
+          pending = [];
+          closeFdSafe();
+          return;
+        }
+        if (offset + written < chunk.length) {
+          writeRemaining(offset + written);
+          return;
+        }
+        writing = false;
+        if (closed) {
+          flushAndClose();
+        } else if (pending.length > 0) {
+          flushAsync();
+        }
+      });
+    };
+    writeRemaining(0);
+  };
+
+  const flushAndClose = (): void => {
+    if (fd === null) return;
+    const chunk = Buffer.from(pending.join(""));
+    pending = [];
+    try {
+      for (let offset = 0; offset < chunk.length;) {
+        const written = fs.writeSync(fd, chunk, offset, chunk.length - offset);
+        if (written === 0) break;
+        offset += written;
       }
-      if (pending.length > 0) {
-        flushAsync();
-      }
-    });
+    } catch {
+      // Logging is best-effort, including at shutdown.
+    } finally {
+      closeFdSafe();
+    }
   };
 
   return {
@@ -158,13 +186,8 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
         clearImmediate(flushTimer);
         flushTimer = null;
       }
-      if (pending.length > 0) {
-        const chunk = pending.join("");
-        pending = [];
-        fs.writeSync(fd, chunk, null, "utf8");
-      }
       if (!writing) {
-        closeFdSafe();
+        flushAndClose();
       }
     },
   };
