@@ -1659,14 +1659,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       isError: true,
     });
 
-    // Reject hydro-xhigh and unknown effort
     sendFrame({
       jsonrpc: "2.0",
       id: 6,
       method: "tools/call",
       params: {
         name: "delegate_task",
-        arguments: { task: "Work", model: "gemini-4-hydrogen", effort: "xhigh" },
+        arguments: { task: "Work", effort: "unknown" },
       },
     });
     const invalidEffort = await nextMessage((m) => m.id === 6);
@@ -2018,6 +2017,98 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("rejects explicit xhigh on the agy default Hydrogen even without a configured model", async () => {
+    let nextSessionId = 0;
+    const model = "gemini-4-hydrogen";
+    const { server, client } = createConnectedClient({
+      onSessionNew: (message, child) => {
+        child.respond(message.id!, {
+          sessionId: `s-${++nextSessionId}`,
+          models: {
+            currentModelId: model,
+            availableModels: [{ modelId: `${model}-high`, name: "Hydrogen High" }],
+          },
+        });
+      },
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    expect(await mcp.callDelegateTask({ task: "use agy's default", effort: "xhigh" })).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/xhigh on hydrogen/i),
+    });
+    expect(server.prompts).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("accepts explicit xhigh on a warm Neon builder with Hydrogen configured", async () => {
+    const { server, store, client } = createConnectedClient({}, {
+      orchestratorConfig: {
+        ...DEFAULT_ORCHESTRATOR_CONFIG,
+        enabled: true,
+        builder: { model: "gemini-4-hydrogen" },
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "first task", model: "gemini-4-neon" });
+    const childId = String(first.session_id);
+    expect(await mcp.callDelegateTask({ task: "follow-up", session_id: childId, effort: "xhigh" }))
+      .toMatchObject({ status: "completed", session_id: childId });
+    expect(store.getSession(childId)?.thoughtLevel).toBe("xhigh");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("restores the previous builder effort when switching models without an effort argument", async () => {
+    let nextSessionId = 0;
+    const { server, store, client } = createConnectedClient({
+      onSessionNew: (message, child) => {
+        child.respond(message.id!, {
+          sessionId: `s-${++nextSessionId}`,
+          models: {
+            currentModelId: "gemini-4-hydrogen",
+            availableModels: [
+              { modelId: "gemini-4-hydrogen-high", name: "Hydrogen High" },
+              { modelId: "gemini-4-neon-high", name: "Neon High" },
+              { modelId: "gemini-4-neon-medium", name: "Neon Medium" },
+            ],
+          },
+        });
+      },
+      onSetModel: (message, child) => {
+        child.notify("session/update", {
+          sessionId: message.params?.sessionId,
+          update: { sessionUpdate: "config_option_update", configId: "thought_level", value: "medium" },
+        });
+        child.respond(message.id!, {});
+      },
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "first task", effort: "high" });
+    const childId = String(first.session_id);
+    expect(store.getSession(childId)?.thoughtLevel).toBe("high");
+    expect(await mcp.callDelegateTask({ task: "follow-up", session_id: childId, model: "gemini-4-neon" }))
+      .toMatchObject({ status: "completed", session_id: childId });
+    expect(store.getSession(childId)?.thoughtLevel).toBe("high");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("guards Hydrogen effort when delegate_task uses the configured builder model", async () => {
     let nextSessionId = 0;
     const model = "gemini-4-hydrogen";
@@ -2052,8 +2143,10 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
     cleanups.push(() => mcp.close());
 
-    await expect(mcp.callDelegateTask({ task: "use the default model", effort: "xhigh" }))
-      .rejects.toThrow(/xhigh on hydrogen/i);
+    expect(await mcp.callDelegateTask({ task: "use the default model", effort: "xhigh" })).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/xhigh on hydrogen/i),
+    });
     expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
 
     expect(await mcp.callDelegateTask({ task: "use the default model and effort" })).toMatchObject({

@@ -144,6 +144,12 @@ function findLatestAssistantEntry(
   return undefined;
 }
 
+function requireValidBuilderEffort(effort: DelegateTaskArgs["effort"], model: string | undefined): void {
+  if (effort === "xhigh" && model && HYDROGEN_MODEL_RE.test(model)) {
+    throw new Error("never use xhigh on hydrogen; escalate to neon (medium) instead");
+  }
+}
+
 export class OrchestratorManager {
   private readonly store: SessionStore;
   private readonly client: OrchestratorClientBridge;
@@ -584,6 +590,11 @@ export class OrchestratorManager {
         }
       }
 
+      const childSession = record ? this.store.getSession(record.sessionId) : undefined;
+      const currentModel = childSession?.modelId || record?.modelId || undefined;
+      const targetModel = args.model ?? currentModel ?? this.config.builder.model;
+      requireValidBuilderEffort(args.effort, targetModel);
+
       if (!record) {
         const childId = await this.client.createBuilderSession(parent.cwd);
         unregisteredBuilderId = childId;
@@ -600,11 +611,9 @@ export class OrchestratorManager {
         this.store.setSessionRole(childId, "builder", parentSessionId);
         this.store.touchSessionActivity(childId, now);
 
-        const targetModel = args.model ?? this.config.builder.model;
-        const targetEffort = this.resolveBuilderEffort(
-          args.effort,
-          targetModel ?? this.store.getSession(childId)?.modelId,
-        );
+        const effectiveModel = targetModel ?? this.store.getSession(childId)?.modelId;
+        if (!targetModel) requireValidBuilderEffort(args.effort, effectiveModel);
+        const targetEffort = this.resolveBuilderEffort(args.effort, effectiveModel);
         const targetMode = parent.modeId || undefined;
 
         await applySessionSettings(
@@ -646,14 +655,12 @@ export class OrchestratorManager {
       } else {
         record.active = true;
         const updates: { modelId?: string; effort?: string; modeId?: string } = {};
-        const childSession = this.store.getSession(record.sessionId);
-        const currentModel = childSession?.modelId ?? record.modelId;
         const currentEffort = childSession?.thoughtLevel || record.effort;
         if (args.model && args.model !== currentModel) {
           updates.modelId = args.model;
         }
-        const effort = this.resolveBuilderEffort(args.effort ?? currentEffort, args.model ?? currentModel);
-        if (effort !== currentEffort || (args.effort && updates.modelId)) {
+        const effort = this.resolveBuilderEffort(args.effort ?? currentEffort, targetModel);
+        if (effort !== currentEffort || updates.modelId) {
           updates.effort = effort;
         }
         if (parent.modeId && childSession && childSession.modeId !== parent.modeId) {
@@ -683,6 +690,7 @@ export class OrchestratorManager {
       }
 
       const childBeforePrompt = this.store.getSession(record.sessionId);
+      requireValidBuilderEffort(args.effort, childBeforePrompt?.modelId);
       if (
         parent.modeId &&
         childBeforePrompt &&
