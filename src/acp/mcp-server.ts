@@ -128,6 +128,7 @@ function isDelegateTaskEffort(value: unknown): value is DelegateTaskEffort {
 
 function parseDelegateTaskArgs(
   raw: unknown,
+  defaultBuilderModel: string,
 ): { ok: true; value: DelegateTaskArgs } | { ok: false; error: string } {
   if (!isRecord(raw)) {
     return { ok: false, error: "arguments must be an object" };
@@ -163,7 +164,7 @@ function parseDelegateTaskArgs(
     if (!isDelegateTaskEffort(raw.effort)) {
       return { ok: false, error: "effort must be one of: low, medium, high, xhigh" };
     }
-    if (raw.effort === "xhigh" && parsed.model && HYDROGEN_MODEL_RE.test(parsed.model)) {
+    if (raw.effort === "xhigh" && HYDROGEN_MODEL_RE.test(parsed.model ?? defaultBuilderModel)) {
       return {
         ok: false,
         error: "never use xhigh on hydrogen; escalate to neon (medium) instead",
@@ -527,7 +528,7 @@ export class OrchestratorMcpServer {
         return;
       }
 
-      const validated = parseDelegateTaskArgs(params?.arguments);
+      const validated = parseDelegateTaskArgs(params?.arguments, this.toolOptions.builderModel);
       if (!validated.ok) {
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Invalid arguments: ${validated.error}`);

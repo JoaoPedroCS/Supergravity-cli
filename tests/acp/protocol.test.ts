@@ -19,6 +19,7 @@ import {
 } from "../../src/acp/mcp-server.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
+import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
@@ -1683,6 +1684,9 @@ async function connectMcpClientFromNewSession(
           })}\n`,
         );
       });
+      if (response.error) {
+        throw new Error((response.error as { message: string }).message);
+      }
       const result = response.result as {
         content: Array<{ type: string; text: string }>;
       };
@@ -1825,8 +1829,8 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("reuses warm builders via session_id and transparently recycles unknown or max-turn builders", async () => {
-    const { server, client } = createConnectedClient(
+  it("reuses warm builders and recycles unknown, busy, or max-turn builders", async () => {
+    const { server, store, client } = createConnectedClient(
       {
         onSessionPrompt: (msg, child) => {
           const sid = String(msg.params?.sessionId ?? "");
@@ -1880,6 +1884,86 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     const fourth = await mcp.callDelegateTask({ task: "step 4", session_id: "nonexistent-id" });
     expect(fourth.status).toBe("completed");
     expect(fourth.recycled).toBe(true);
+
+    const busyId = String(fourth.session_id);
+    store.beginTurn(busyId, "user is working in this builder");
+    const fifth = await mcp.callDelegateTask({ task: "step 5", session_id: busyId });
+    expect(fifth.status).toBe("completed");
+    expect(fifth.session_id).not.toBe(busyId);
+    expect(fifth.recycled).toBe(true);
+    expect(store.getSession(busyId)?.status).toBe("thinking");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("closes and removes a new builder when applying its settings throws", async () => {
+    const { server, store, client } = createConnectedClient(
+      {},
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
+    cleanups.push(() => client.stop());
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const applySettings = vi.spyOn(sessionSettings, "applySessionSettings")
+      .mockRejectedValueOnce(new Error("settings interrupted"));
+    try {
+      expect(await mcp.callDelegateTask({ task: "make a builder" })).toMatchObject({
+        status: "error",
+        error: "settings interrupted",
+      });
+    } finally {
+      applySettings.mockRestore();
+    }
+    expect(server.requests.find((r) => r.method === "session/close")?.params.sessionId).toEqual("s-2");
+    expect(store.listSessions().map((session) => session.sessionId)).toEqual([parentId]);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("guards Hydrogen effort when delegate_task uses the configured builder model", async () => {
+    let nextSessionId = 0;
+    const model = "gemini-4-hydrogen";
+    const { server, client } = createConnectedClient(
+      {
+        onSessionNew: (message, child) => {
+          child.respond(message.id!, {
+            sessionId: `s-${++nextSessionId}`,
+            models: {
+              currentModelId: model,
+              availableModels: [
+                { modelId: `${model}-medium`, name: "Hydrogen Medium" },
+                { modelId: `${model}-high`, name: "Hydrogen High" },
+                { modelId: `${model}-xhigh`, name: "Hydrogen XHigh" },
+              ],
+            },
+          });
+        },
+      },
+      {
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builder: { model, effort: "xhigh" },
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    await expect(mcp.callDelegateTask({ task: "use the default model", effort: "xhigh" }))
+      .rejects.toThrow(/xhigh on hydrogen/i);
+    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(1);
+
+    expect(await mcp.callDelegateTask({ task: "use the default model and effort" })).toMatchObject({
+      status: "completed",
+    });
+    expect(server.requests.find((r) => r.params.configId === "thought_level")?.params.value).toBe("high");
     expect(server.invariantErrors).toEqual([]);
   });
 
