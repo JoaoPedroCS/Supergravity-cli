@@ -266,7 +266,7 @@ export function OrchestratorPresetView({
           {focusedIsCustom && layout.breakdownMode !== "none" ? (
             <Box flexDirection="column" marginTop={layout.showFooterSpacer ? 1 : 0}>
               <Text dimColor wrap="truncate">
-                Configure custom Planner &amp; Builder models and efforts
+                Configure custom Planner &amp; Executor models and efforts
               </Text>
             </Box>
           ) : focused ? (

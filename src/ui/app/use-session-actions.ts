@@ -286,11 +286,24 @@ export function useSessionActions({
     [setBannerError, applyCustomOrchestratorConfig, reopenConfigSettings, showStatusNotice],
   );
 
+  const selectNewSessionCustomOrchestrator = useCallback(
+    (
+      selection: CustomOrchestratorSelection,
+      options: { saveAsDefault: boolean },
+    ) => {
+      setBannerError(null);
+      const notice = applyCustomOrchestratorConfig(selection, options.saveAsDefault);
+      showStatusNotice?.(notice);
+    },
+    [setBannerError, applyCustomOrchestratorConfig, showStatusNotice],
+  );
+
   return {
     selectModelAndEffort,
     selectCustomOrchestrator,
     selectDefaultModel,
     selectDefaultCustomOrchestrator,
+    selectNewSessionCustomOrchestrator,
     selectConfig,
     selectEffort,
     selectColor,

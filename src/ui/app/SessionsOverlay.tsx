@@ -10,6 +10,7 @@ import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
+import type { OrchestratorConfig } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState } from "../../types/acp.js";
@@ -24,7 +25,7 @@ import {
   type SessionPreviewInfo,
 } from "../SessionSwitcher.js";
 import { useAgentsDraft } from "./use-agents-draft.js";
-import { ModelPicker } from "../ModelPicker.js";
+import { ModelPicker, type CustomOrchestratorSelection } from "../ModelPicker.js";
 import type { ParsedSlashCommand } from "../slash-commands.js";
 import { resolveModelDisplayName } from "../../domain/models.js";
 import { ThemeProvider } from "../theme.js";
@@ -56,6 +57,11 @@ export interface SessionsOverlayProps {
   onRemovePersistedSession?: (sessionId: string) => void;
   /** Saved model/effort/mode applied to new sessions. */
   newSessionDefaults?: NewSessionDefaults | null;
+  orchestratorConfig?: OrchestratorConfig;
+  onSelectCustomOrchestrator?: (
+    selection: CustomOrchestratorSelection,
+    options: { saveAsDefault: boolean },
+  ) => void;
   onClose: () => void;
   onError: (message: string) => void;
   /** Put text back into the main prompt (Agents-view prompt whose send failed). */
@@ -85,6 +91,8 @@ export function SessionsOverlay({
   persistedSessions = [],
   onRemovePersistedSession,
   newSessionDefaults = null,
+  orchestratorConfig,
+  onSelectCustomOrchestrator,
   onClose,
   onError,
   onRestorePrompt,
@@ -452,31 +460,41 @@ export function SessionsOverlay({
   }
 
   if (creatingNewSession && effectiveTemplate) {
+    const launchNewSession = (modelId: string, effort?: string) => {
+      setCreatingNewSession(false);
+      onClose();
+      void createAndActivateSession(
+        client,
+        store,
+        workspaceRoot,
+        {
+          ...newSessionDefaults,
+          modelId,
+          ...(effort ? { effort } : {}),
+        },
+        onError,
+      ).catch((error) => {
+        onError(`Failed to create session: ${errorMessage(error)}`);
+      });
+    };
     return (
       <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
         <ModelPicker
           session={effectiveTemplate}
           hasHistory={false}
           title="New session — Select model & effort"
+          orchestratorConfig={orchestratorConfig}
           maxHeightRows={rows}
           columns={columns}
-          onSelect={(selectedModelId, selectedEffort) => {
-            setCreatingNewSession(false);
-            onClose();
-            void createAndActivateSession(
-              client,
-              store,
-              workspaceRoot,
-              {
-                ...newSessionDefaults,
-                modelId: selectedModelId,
-                ...(selectedEffort ? { effort: selectedEffort } : {}),
-              },
-              onError,
-            ).catch((error) => {
-              onError(`Failed to create session: ${errorMessage(error)}`);
-            });
-          }}
+          onSelect={launchNewSession}
+          {...(onSelectCustomOrchestrator
+            ? {
+                onSelectCustomOrchestrator: (selection, options) => {
+                  onSelectCustomOrchestrator(selection, options);
+                  launchNewSession(selection.plannerModelId, selection.plannerEffort);
+                },
+              }
+            : {})}
           onClose={() => setCreatingNewSession(false)}
         />
       </ThemeProvider>

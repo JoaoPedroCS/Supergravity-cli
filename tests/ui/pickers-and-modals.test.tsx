@@ -1132,7 +1132,7 @@ describe("ModelPicker", () => {
     expect(onSelect).toHaveBeenCalledWith("gemini-pro-orchestrator", undefined);
   });
 
-  it("opens Custom Orchestrator from Orchestrator sub-view, cycles Planner/Builder models & efforts, and applies via Enter or d (saveAsDefault)", async () => {
+  it("opens Custom Orchestrator from Orchestrator sub-view, cycles Planner/Executor models & inline Effort slider via Tab/←→/[], and applies via Enter or d (saveAsDefault)", async () => {
     const session = modelSession({
       modelId: "gemini-4-neon",
       thoughtLevel: "medium",
@@ -1163,6 +1163,7 @@ describe("ModelPicker", () => {
         React.createElement(ModelPicker, {
           session,
           hasHistory: false,
+          columns: 100,
           onSelect,
           onSelectCustomOrchestrator,
           onClose,
@@ -1190,27 +1191,32 @@ describe("ModelPicker", () => {
 
     frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Custom Orchestrator");
-    expect(frame).toContain("Planner model");
-    expect(frame).toContain("Planner effort");
-    expect(frame).toContain("Builder model");
-    expect(frame).toContain("Builder effort");
-    expect(frame).toContain("d apply & set default");
+    expect(frame).toContain("Planner");
+    expect(frame).toContain("Executor");
+    expect(frame).toContain("1 of 3");
+    expect(frame).toContain("Effort");
+    expect(frame).toContain("Tab model/effort");
+    expect(frame).toContain("d set default");
+    expect(frame).toContain("[Gemini 4 Neon]");
 
-    // Cycle Planner model right -> Gemini 4 Carbon
+    // Cycle Planner model right -> Gemini 4 Carbon (2 of 3)
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
-    // Move to Planner effort, cycle right -> high
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("[Gemini 4 Carbon]");
+    expect(frame).toContain("2 of 3");
+
+    // Tab switches active column to Effort, then right arrow cycles Planner effort -> high
     await act(async () => {
-      instance.stdin.write("\u001b[B");
+      instance.stdin.write("\t");
     });
     await act(async () => {
       instance.stdin.write("\u001b[C");
     });
-    // Move to Builder model (starts on Hydrogen), keep Hydrogen; move to Builder effort -> cycle right to xhigh
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
+    expect(instance.lastFrame() ?? "").toContain("[high]");
+
+    // Down arrow moves to Executor row (starts on Hydrogen, medium effort); right arrow cycles Executor effort -> xhigh
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -1218,6 +1224,16 @@ describe("ModelPicker", () => {
       instance.stdin.write("\u001b[C");
     });
     expect((instance.lastFrame() ?? "").toLowerCase()).toContain("xhigh");
+
+    // '[' adjusts Executor effort down directly back to medium, ']' adjusts back up to xhigh
+    await act(async () => {
+      instance.stdin.write("[");
+    });
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("[medium]");
+    await act(async () => {
+      instance.stdin.write("]");
+    });
+    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("[xhigh]");
 
     // Press Enter -> saveAsDefault: false
     await act(async () => {
@@ -1274,6 +1290,7 @@ describe("ModelPicker", () => {
         React.createElement(ModelPicker, {
           session,
           hasHistory: true,
+          columns: 100,
           onSelect,
           onSelectCustomOrchestrator,
           onClose,
@@ -1290,7 +1307,8 @@ describe("ModelPicker", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(instance.lastFrame() ?? "").toContain("Planner model");
+    expect(instance.lastFrame() ?? "").toContain("Planner");
+    expect(instance.lastFrame() ?? "").toContain("Executor");
 
     // Change Planner model from Neon to Carbon and press Enter -> triggers confirmation
     await act(async () => {
@@ -1306,7 +1324,8 @@ describe("ModelPicker", () => {
     await act(async () => {
       instance.stdin.write("n");
     });
-    expect(instance.lastFrame() ?? "").toContain("Planner model");
+    expect(instance.lastFrame() ?? "").toContain("Planner");
+    expect(instance.lastFrame() ?? "").toContain("Executor");
     expect(onSelectCustomOrchestrator).not.toHaveBeenCalled();
 
     // Confirm with Enter -> y

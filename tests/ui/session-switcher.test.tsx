@@ -1777,4 +1777,103 @@ describe("SessionSwitcher", () => {
     });
   });
 
+  describe("SessionsOverlay + New session Custom Orchestrator", () => {
+    it("opens Custom Orchestrator from + New session, saves config via callback, and launches a new session without modifying the old one", async () => {
+      const { server, store, client } = createConnectedClient();
+      await client.start();
+      try {
+        const oldId = await client.createSession("/work/repo");
+        store.setActiveSession(oldId);
+
+        const onClose = vi.fn();
+        const onError = vi.fn();
+        const onSelectCustomOrchestrator = vi.fn();
+
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(SessionsOverlay, {
+              store,
+              client,
+              workspaceRoot: "/work/repo",
+              activeSessionId: oldId,
+              mascotState: "idle",
+              columns: 110,
+              rows: 24,
+              localMeta: {},
+              onSelectCustomOrchestrator,
+              onClose,
+              onError,
+            }),
+          );
+        });
+
+        // Move from oldId to "+ New session" and press Enter -> opens New session ModelPicker
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
+
+        // Move down to Orchestrator row (3rd item: Gemini 4 Neon, Claude Opus 5.5, Orchestrator)
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\u001b[B");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        expect(instance.lastFrame() ?? "").toContain("Custom Orchestrator");
+
+        // Enter Custom Orchestrator (top item)
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+        const customFrame = instance.lastFrame() ?? "";
+        expect(customFrame).toContain("Planner");
+        expect(customFrame).toContain("Executor");
+
+        // Cycle Planner model right -> Claude Opus 5.5, then Tab -> Effort -> cycle right -> medium
+        await act(async () => {
+          instance.stdin.write("\u001b[C");
+        });
+        await act(async () => {
+          instance.stdin.write("\r");
+        });
+
+        await vi.waitFor(() => {
+          expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
+        });
+        expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
+          expect.objectContaining({
+            plannerModelId: "claude-opus-5-5",
+          }),
+          { saveAsDefault: false },
+        );
+
+        await vi.waitFor(() => {
+          const active = store.getActiveSession();
+          expect(active?.sessionId).not.toBe(oldId);
+          expect(active?.modelId).toBe("claude-opus-5-5");
+        });
+
+        // Old session must not have been mutated by session/set_model
+        expect(
+          server.requests.some(
+            (r) => r.method === "session/set_model" && r.params?.sessionId === oldId,
+          ),
+        ).toBe(false);
+        expect(onClose).toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+        expect(server.invariantErrors).toEqual([]);
+      } finally {
+        await client.stop();
+      }
+    });
+  });
+
 });

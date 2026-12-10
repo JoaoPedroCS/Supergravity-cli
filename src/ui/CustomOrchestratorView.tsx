@@ -14,6 +14,7 @@ import {
   getEffortLevelsForModel,
 } from "./effort-catalog.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { PickerFrame } from "./use-windowed-list.js";
 
@@ -40,7 +41,10 @@ export interface CustomOrchestratorViewProps {
 }
 
 const FAST_BUILDER_RE = /hydrogen|flash|haiku/i;
-const ROW_COUNT = 4;
+const NARROW_TERMINAL_COLUMNS = 76;
+
+type ActiveRow = 0 | 1;
+type ActiveColumn = "model" | "effort";
 
 function getValidEffortLevels(
   session: SessionState,
@@ -101,6 +105,77 @@ function cycleIndex(current: number, length: number, delta: -1 | 1): number {
   return (safeCurrent + delta + length) % length;
 }
 
+function InlineEffortSlider({
+  levels,
+  selectedEffort,
+  modelId,
+  focused,
+  accent,
+}: {
+  levels: readonly EffortLevel[];
+  selectedEffort: EffortLevel | undefined;
+  modelId: string;
+  focused: boolean;
+  accent: string | undefined;
+}): React.JSX.Element {
+  if (levels.length === 0 || !selectedEffort) {
+    return (
+      <Box flexDirection="row" flexShrink={0}>
+        <Text color={focused ? accent : undefined} bold={focused} dimColor={!focused}>
+          Effort
+        </Text>
+        <Text>{"   "}</Text>
+        <Text dimColor={!focused} color={focused ? accent : undefined}>
+          default
+        </Text>
+      </Box>
+    );
+  }
+
+  const selectedIdx = Math.max(0, levels.indexOf(selectedEffort));
+  const effortLabel = getEffortDescription(selectedEffort, modelId).label;
+  const selectedColor = getEffortLevelColor(selectedEffort, modelId);
+
+  return (
+    <Box flexDirection="row" flexShrink={0}>
+      <Text color={focused ? accent : undefined} bold={focused} dimColor={!focused}>
+        Effort
+      </Text>
+      <Text>{"   "}</Text>
+      {levels.map((level, index) => {
+        const filled = index <= selectedIdx;
+        const isSelected = index === selectedIdx;
+        const color = filled ? getEffortLevelColor(level, modelId) : undefined;
+        const dot = isSelected ? "◉" : filled ? "●" : "○";
+        return (
+          <React.Fragment key={level}>
+            {index > 0 ? (
+              <Text color={color} dimColor={!filled}>
+                ───
+              </Text>
+            ) : null}
+            <Text color={color} bold={isSelected} dimColor={!filled}>
+              {dot}
+            </Text>
+          </React.Fragment>
+        );
+      })}
+      <Text>{"   "}</Text>
+      {focused ? (
+        <>
+          <Text color={accent}>{levels.length > 1 ? "◂ [" : "["}</Text>
+          <Text bold color={selectedColor ?? accent}>
+            {effortLabel}
+          </Text>
+          <Text color={accent}>{levels.length > 1 ? "] ▸" : "]"}</Text>
+        </>
+      ) : (
+        <Text color={selectedColor}>{effortLabel}</Text>
+      )}
+    </Box>
+  );
+}
+
 export function CustomOrchestratorView({
   session,
   models,
@@ -108,10 +183,13 @@ export function CustomOrchestratorView({
   initialSelection,
   defaultOnly = false,
   maxHeightRows,
+  columns,
   onApply,
   onBack,
 }: CustomOrchestratorViewProps): React.JSX.Element {
   const { accent, semantic } = useTheme();
+  const safeColumns = useTerminalColumns(columns);
+  const narrow = safeColumns < NARROW_TERMINAL_COLUMNS;
 
   const initialPlannerModel = pickInitialPlannerModel(
     models,
@@ -139,7 +217,8 @@ export function CustomOrchestratorView({
       "medium",
     ),
   );
-  const [selectedRow, setSelectedRow] = useState(0);
+  const [activeRow, setActiveRow] = useState<ActiveRow>(0);
+  const [activeColumn, setActiveColumn] = useState<ActiveColumn>("model");
 
   const plannerLevels = useMemo(
     () => getValidEffortLevels(session, plannerModelId),
@@ -168,50 +247,65 @@ export function CustomOrchestratorView({
     ...(effectiveBuilderEffort ? { builderEffort: effectiveBuilderEffort } : {}),
   });
 
+  const cycleRowModel = (row: ActiveRow, delta: -1 | 1) => {
+    if (models.length <= 1) return;
+    if (row === 0) {
+      const idx = models.findIndex((m) => m.modelId === plannerModelId);
+      const nextModel = models[cycleIndex(idx, models.length, delta)]!;
+      setPlannerModelId(nextModel.modelId);
+      const nextLevels = getValidEffortLevels(session, nextModel.modelId);
+      setPlannerEffort((prev) =>
+        clampEffort(nextLevels, prev, getDefaultEffortForModel(nextModel.modelId)),
+      );
+      return;
+    }
+    const idx = models.findIndex((m) => m.modelId === builderModelId);
+    const nextModel = models[cycleIndex(idx, models.length, delta)]!;
+    setBuilderModelId(nextModel.modelId);
+    const nextLevels = getValidEffortLevels(session, nextModel.modelId);
+    setBuilderEffort((prev) => clampEffort(nextLevels, prev, "medium"));
+  };
+
+  const cycleRowEffort = (row: ActiveRow, delta: -1 | 1) => {
+    if (row === 0) {
+      if (plannerLevels.length <= 1) return;
+      const idx = effectivePlannerEffort
+        ? plannerLevels.indexOf(effectivePlannerEffort)
+        : 0;
+      setPlannerEffort(plannerLevels[cycleIndex(idx, plannerLevels.length, delta)]);
+      return;
+    }
+    if (builderLevels.length <= 1) return;
+    const idx = effectiveBuilderEffort
+      ? builderLevels.indexOf(effectiveBuilderEffort)
+      : 0;
+    setBuilderEffort(builderLevels[cycleIndex(idx, builderLevels.length, delta)]);
+  };
+
   useInput((input, key) => {
     if (key.escape) {
       onBack();
       return;
     }
-    if (key.upArrow) {
-      setSelectedRow((row) => (row - 1 + ROW_COUNT) % ROW_COUNT);
+    if (key.upArrow || key.downArrow) {
+      setActiveRow((row) => (row === 0 ? 1 : 0));
       return;
     }
-    if (key.downArrow) {
-      setSelectedRow((row) => (row + 1) % ROW_COUNT);
+    if (key.tab) {
+      setActiveColumn((col) => (col === "model" ? "effort" : "model"));
       return;
     }
     if (key.leftArrow || key.rightArrow) {
       const delta: -1 | 1 = key.leftArrow ? -1 : 1;
-      if (selectedRow === 0 && models.length > 1) {
-        const idx = models.findIndex((m) => m.modelId === plannerModelId);
-        const nextModel = models[cycleIndex(idx, models.length, delta)]!;
-        setPlannerModelId(nextModel.modelId);
-        const nextLevels = getValidEffortLevels(session, nextModel.modelId);
-        setPlannerEffort((prev) =>
-          clampEffort(
-            nextLevels,
-            prev,
-            getDefaultEffortForModel(nextModel.modelId),
-          ),
-        );
-      } else if (selectedRow === 1 && plannerLevels.length > 1) {
-        const idx = effectivePlannerEffort
-          ? plannerLevels.indexOf(effectivePlannerEffort)
-          : 0;
-        setPlannerEffort(plannerLevels[cycleIndex(idx, plannerLevels.length, delta)]);
-      } else if (selectedRow === 2 && models.length > 1) {
-        const idx = models.findIndex((m) => m.modelId === builderModelId);
-        const nextModel = models[cycleIndex(idx, models.length, delta)]!;
-        setBuilderModelId(nextModel.modelId);
-        const nextLevels = getValidEffortLevels(session, nextModel.modelId);
-        setBuilderEffort((prev) => clampEffort(nextLevels, prev, "medium"));
-      } else if (selectedRow === 3 && builderLevels.length > 1) {
-        const idx = effectiveBuilderEffort
-          ? builderLevels.indexOf(effectiveBuilderEffort)
-          : 0;
-        setBuilderEffort(builderLevels[cycleIndex(idx, builderLevels.length, delta)]);
+      if (activeColumn === "model") {
+        cycleRowModel(activeRow, delta);
+      } else {
+        cycleRowEffort(activeRow, delta);
       }
+      return;
+    }
+    if (!key.ctrl && !key.meta && (input === "[" || input === "]")) {
+      cycleRowEffort(activeRow, input === "[" ? -1 : 1);
       return;
     }
     if (key.return) {
@@ -229,62 +323,60 @@ export function CustomOrchestratorView({
   const builderName =
     collapseWhitespace(resolveModelDisplayName(builderModelId, models)) ||
     builderModelId;
-  const plannerEffortLabel = effectivePlannerEffort
-    ? getEffortDescription(effectivePlannerEffort, plannerModelId).label
-    : "default";
-  const builderEffortLabel = effectiveBuilderEffort
-    ? getEffortDescription(effectiveBuilderEffort, builderModelId).label
-    : "default";
+  const plannerModelIdx = Math.max(
+    0,
+    models.findIndex((m) => m.modelId === plannerModelId),
+  );
+  const builderModelIdx = Math.max(
+    0,
+    models.findIndex((m) => m.modelId === builderModelId),
+  );
+  const plannerPos = `${plannerModelIdx + 1} of ${Math.max(1, models.length)}`;
+  const builderPos = `${builderModelIdx + 1} of ${Math.max(1, models.length)}`;
+  const nameWidth = Math.max(plannerName.length, builderName.length);
+  const posWidth = Math.max(plannerPos.length, builderPos.length);
 
   const footerHint = defaultOnly
-    ? "↑↓ row · ←→ change · Enter save as default · Esc back"
-    : "↑↓ row · ←→ change · Enter apply · d apply & set default · Esc back";
+    ? "↑↓ role · Tab model/effort · ←→ change · Enter save default · Esc back"
+    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · d set default · Esc back";
 
   const budget =
     maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
       ? Math.max(1, Math.floor(maxHeightRows))
       : null;
-  const condensed = budget !== null && budget < 9;
-  const showFooterRow = budget === null || budget >= 7;
+  const condensed = budget !== null && budget < 8;
+  const showFooterRow = budget === null || budget >= 6;
 
   const rows: Array<{
+    key: string;
     label: string;
-    value: string;
-    valueColor?: string;
-    warning?: string;
-    canCycle: boolean;
+    modelId: string;
+    modelName: string;
+    posText: string;
+    levels: readonly EffortLevel[];
+    effort: EffortLevel | undefined;
   }> = [
     {
-      label: "Planner model ",
-      value: plannerName,
-      canCycle: models.length > 1,
+      key: "planner",
+      label: "Planner ",
+      modelId: plannerModelId,
+      modelName: plannerName,
+      posText: plannerPos,
+      levels: plannerLevels,
+      effort: effectivePlannerEffort,
     },
     {
-      label: "Planner effort",
-      value: plannerEffortLabel,
-      valueColor: effectivePlannerEffort
-        ? getEffortLevelColor(effectivePlannerEffort, plannerModelId)
-        : undefined,
-      canCycle: plannerLevels.length > 1,
-    },
-    {
-      label: "Builder model ",
-      value: builderName,
-      canCycle: models.length > 1,
-    },
-    {
-      label: "Builder effort",
-      value: builderEffortLabel,
-      valueColor: effectiveBuilderEffort
-        ? getEffortLevelColor(effectiveBuilderEffort, builderModelId)
-        : undefined,
-      warning:
-        effectiveBuilderEffort === "xhigh"
-          ? "⚠ xhigh on builders can erase tier-spread savings"
-          : undefined,
-      canCycle: builderLevels.length > 1,
+      key: "executor",
+      label: "Executor",
+      modelId: builderModelId,
+      modelName: builderName,
+      posText: builderPos,
+      levels: builderLevels,
+      effort: effectiveBuilderEffort,
     },
   ];
+
+  const showXhighWarning = effectiveBuilderEffort === "xhigh";
 
   return (
     <PickerFrame
@@ -295,37 +387,65 @@ export function CustomOrchestratorView({
     >
       <Box flexDirection="column">
         {rows.map((row, index) => {
-          const isSelected = index === selectedRow;
-          const arrows = isSelected && row.canCycle ? ["◂ ", " ▸"] : ["  ", "  "];
+          const isRowActive = index === activeRow;
+          const isModelFocused = isRowActive && activeColumn === "model";
+          const isEffortFocused = isRowActive && activeColumn === "effort";
+          const modelPad = " ".repeat(Math.max(0, nameWidth - row.modelName.length));
+          const effortSlider = (
+            <InlineEffortSlider
+              levels={row.levels}
+              selectedEffort={row.effort}
+              modelId={row.modelId}
+              focused={isEffortFocused}
+              accent={accent}
+            />
+          );
           return (
-            <Box key={row.label} flexDirection="row" gap={1} overflow="hidden">
-              <Box flexShrink={0}>
-                <Text color={isSelected ? accent : undefined} bold={isSelected}>
-                  {`${isSelected ? "❯" : " "} ${row.label}: `}
-                </Text>
-                <Text dimColor={!isSelected} color={isSelected ? accent : undefined}>
-                  {arrows[0]}
-                </Text>
-                <Text
-                  bold={isSelected}
-                  color={row.valueColor ?? (isSelected ? accent : undefined)}
-                >
-                  {row.value}
-                </Text>
-                <Text dimColor={!isSelected} color={isSelected ? accent : undefined}>
-                  {arrows[1]}
-                </Text>
-              </Box>
-              {row.warning ? (
-                <Box flexShrink={1} overflow="hidden">
-                  <Text color={semantic.statusWarning} wrap="truncate">
-                    {row.warning}
+            <Box key={row.key} flexDirection="column">
+              <Box flexDirection="row" overflow="hidden">
+                <Box flexShrink={0}>
+                  <Text color={isRowActive ? accent : undefined} bold={isRowActive}>
+                    {`${isRowActive ? "▸" : " "} ${row.label}   `}
                   </Text>
+                  {isModelFocused ? (
+                    <>
+                      <Text color={accent}>{models.length > 1 ? "◂ [" : "  ["}</Text>
+                      <Text color={accent} bold>
+                        {row.modelName}
+                      </Text>
+                      <Text color={accent}>{models.length > 1 ? "] ▸" : "]  "}</Text>
+                      <Text>{modelPad}</Text>
+                    </>
+                  ) : (
+                    <Text dimColor={!isRowActive}>
+                      {`   ${row.modelName}   ${modelPad}`}
+                    </Text>
+                  )}
+                  <Text>{"   "}</Text>
+                  <Text dimColor>{row.posText.padEnd(posWidth)}</Text>
+                </Box>
+                {!narrow ? (
+                  <>
+                    <Text>{"    "}</Text>
+                    {effortSlider}
+                  </>
+                ) : null}
+              </Box>
+              {narrow ? (
+                <Box paddingLeft={4} overflow="hidden">
+                  {effortSlider}
                 </Box>
               ) : null}
             </Box>
           );
         })}
+        {showXhighWarning ? (
+          <Box marginTop={condensed ? 0 : 1} overflow="hidden">
+            <Text color={semantic.statusWarning} wrap="truncate">
+              {"  ⚠ xhigh on executors can erase tier-spread savings"}
+            </Text>
+          </Box>
+        ) : null}
       </Box>
       {showFooterRow ? (
         <Box marginTop={condensed ? 0 : 1} overflow="hidden">

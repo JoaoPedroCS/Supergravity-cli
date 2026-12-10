@@ -79,6 +79,10 @@ export interface OverlayHandlers {
     selection: CustomOrchestratorSelection,
     options: { saveAsDefault: boolean },
   ) => void;
+  onSelectNewSessionCustomOrchestrator: (
+    selection: CustomOrchestratorSelection,
+    options: { saveAsDefault: boolean },
+  ) => void;
   onCloseDefaultModelPicker: () => void;
   onSelectConfig: (configId: string, value: string) => void;
   onSelectColor: (color: SessionAccentColor | "default") => void;
@@ -175,6 +179,8 @@ function OverlayHostContent({
           {...(persistedSessions ? { persistedSessions } : {})}
           {...(onRemovePersistedSession ? { onRemovePersistedSession } : {})}
           newSessionDefaults={newSessionDefaults}
+          orchestratorConfig={resolveOrchestratorConfig(localConfig)}
+          onSelectCustomOrchestrator={handlers.onSelectNewSessionCustomOrchestrator}
           onClose={handlers.onClose}
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
