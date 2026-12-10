@@ -14,7 +14,7 @@ import {
   type SessionNotification,
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
-import { markWrappedChild, resolveAgySpawn, terminateChildProcess } from "./agy-command.js";
+import { markWrappedChild, mergeEnv, resolveAgySpawn, terminateChildProcess } from "./agy-command.js";
 import type { DebugLogger } from "./debug-log.js";
 import { formatStartupError } from "./startup-errors.js";
 import { isRecord } from "../util/guards.js";
@@ -125,7 +125,7 @@ export function teardownChildAndConnection(
   { kill = true, wrapped = false }: { kill?: boolean; wrapped?: boolean } = {},
 ): void {
   let treeTerminated = false;
-  if (kill && wrapped && child?.pid !== undefined && child.exitCode == null && child.signalCode == null) {
+  if (kill && process.platform === "win32" && wrapped && child?.pid !== undefined && child.exitCode == null && child.signalCode == null) {
     try {
       execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
         windowsHide: true,
@@ -250,26 +250,22 @@ export class AgyTransport {
 
   async spawnAndInitialize(options: AgyTransportOptions): Promise<InitializeResponse> {
     const args = options.isolated ? ["acp", "--process-per-session"] : ["acp"];
-    const baseEnv = options.env ?? process.env;
     const platform = options.platform ?? process.platform;
-    const resolved = resolveAgySpawn(args, {
-      platform,
-      env: baseEnv,
-    });
+    const env = mergeEnv(options.env ?? process.env, {
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      BROWSER: "false",
+      ...(options.autoCompactOverride
+        ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride }
+        : {}),
+    }, platform);
+    const resolved = resolveAgySpawn(args, { platform, env });
     let child: ChildProcess;
     try {
       child = options.spawnFn(resolved.cmd, resolved.args, {
         stdio: ["pipe", "pipe", "pipe"],
         ...(resolved.windowsHide ? { windowsHide: true } : {}),
         ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        env: {
-          ...baseEnv,
-          AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-          BROWSER: "false",
-          ...(options.autoCompactOverride
-            ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride }
-            : {}),
-        },
+        env,
       });
     } catch (error) {
       throw formatStartupError(error);

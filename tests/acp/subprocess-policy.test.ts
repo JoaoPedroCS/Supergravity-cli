@@ -13,7 +13,7 @@ import {
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
 import { checkAgyAvailability } from "../../src/acp/client.js";
-import { AgyTransport } from "../../src/acp/transport.js";
+import { AgyTransport, teardownChildAndConnection } from "../../src/acp/transport.js";
 import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
@@ -371,7 +371,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
 
       const { promise } = runAgyCommand(["usage", "--json"], {
         output: { maxBytes: 1024, onOverflow: "fail" },
-        env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+        env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
         platform: "win32",
         spawnImpl,
       });
@@ -392,11 +392,13 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
       expect(calls[0]?.opts.env?.BROWSER).toBe("false");
+      expect(calls[0]?.opts.env).not.toHaveProperty("browser");
+      expect(calls[0]?.opts.env).not.toHaveProperty("agy_cli_disable_auto_update");
 
-      const transportCalls: Array<{ cmd: string; args: readonly string[]; opts: { windowsHide?: boolean } }> = [];
+      const transportCalls: typeof calls = [];
       const transport = new AgyTransport();
       const fakeTransportChild = new FakeChild();
-      const transportSpawn = ((cmd: string, args: readonly string[], opts: { windowsHide?: boolean }) => {
+      const transportSpawn = ((cmd: string, args: readonly string[], opts: typeof calls[number]["opts"]) => {
         transportCalls.push({ cmd, args, opts });
         return fakeTransportChild as unknown as ChildProcess;
       }) as unknown as typeof spawn;
@@ -410,16 +412,40 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
           onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
           onUnexpectedExit: () => {},
           isStopped: () => true,
-          env: { Path: tmp, ComSpec: "C:\\cmd.exe" },
+          env: {
+            Path: tmp,
+            ComSpec: "C:\\cmd.exe",
+            Browser: "true",
+            agy_cli_auto_compact_override: "90000",
+          },
+          autoCompactOverride: "140000",
           platform: "win32",
         }),
       ).rejects.toThrow();
       expect(transportCalls[0]?.cmd).toBe("C:\\cmd.exe");
       expect(transportCalls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
       expect(transportCalls[0]?.opts.windowsHide).toBe(true);
+      expect(transportCalls[0]?.opts.env).toEqual({
+        Path: tmp,
+        ComSpec: "C:\\cmd.exe",
+        BROWSER: "false",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
+      });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform === "win32")("signals the child directly when batch wrapping is simulated on POSIX", () => {
+    const child = Object.assign(new FakeChild(), { pid: 1234 });
+    const taskkill = vi.mocked(execFileSync);
+    taskkill.mockClear();
+    taskkill.withImplementation(() => Buffer.alloc(0), () => {
+      teardownChildAndConnection(child as unknown as ChildProcess, null, { wrapped: true });
+      expect(taskkill).not.toHaveBeenCalled();
+      expect(child.killCalls).toEqual(["SIGTERM"]);
+    });
   });
 });
 

@@ -34,7 +34,7 @@ function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | u
   return undefined;
 }
 
-function mergeEnv(
+export function mergeEnv(
   base: NodeJS.ProcessEnv,
   override: NodeJS.ProcessEnv | undefined,
   platform: NodeJS.Platform,
@@ -286,11 +286,10 @@ export function runAgyCommand(
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const platform = options.platform ?? process.platform;
   const { maxBytes, onOverflow } = options.output;
-  const env: NodeJS.ProcessEnv = {
-    ...mergeEnv(process.env, options.env, platform),
+  const env = mergeEnv(mergeEnv(process.env, options.env, platform), {
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: "false",
-  };
+  }, platform);
   let resolved: ResolvedAgySpawn;
   let child: ChildProcess;
   try {
