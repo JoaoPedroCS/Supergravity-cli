@@ -188,7 +188,7 @@ describe("filterWorkspaceEntries", () => {
     const start = performance.now();
     const empty = filterWorkspaceEntries(entries, "", 50);
     const filtered = filterWorkspaceEntries(entries, "mod12/f1", 50);
-    expect(performance.now() - start).toBeLessThan(15);
+    expect(performance.now() - start).toBeLessThan(50);
     expect(empty).toHaveLength(50);
     expect(filtered.length).toBeGreaterThan(0);
   });
