@@ -83,6 +83,7 @@ function makeEntry(
   role: TranscriptEntry["role"],
   text: string,
   timestamp?: number,
+  hidden?: boolean,
 ): TranscriptEntry {
   return {
     id,
@@ -91,6 +92,7 @@ function makeEntry(
     toolCalls: [],
     blocks: [],
     ...(timestamp !== undefined ? { timestamp } : {}),
+    ...(hidden ? { hidden: true } : {}),
   };
 }
 
@@ -118,15 +120,18 @@ export function applyBeginTurn(
   userText: string,
   nextEntryId: () => string,
   now = Date.now(),
+  options?: { hidden?: boolean },
 ): SessionState {
   const session = freezeTaskSteps(current);
   const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
+  const hidden = options?.hidden === true;
   return {
     ...session,
     status: "thinking",
-    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText, now)],
-    activeTurn: makeEntry(nextEntryId(), "assistant", ""),
+    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText, now, hidden)],
+    activeTurn: makeEntry(nextEntryId(), "assistant", "", undefined, hidden),
     errorMessage: undefined,
+    lastActivityAt: now,
   };
 }
 
@@ -190,6 +195,7 @@ export function applyCompleteTurn(
     pendingPermission: isCancelled || isError ? null : session.pendingPermission,
     turnUsage: usage !== undefined ? usage : session.turnUsage,
     ...(nextSessionUsage !== undefined ? { sessionUsage: nextSessionUsage } : {}),
+    lastActivityAt: now,
   };
 }
 

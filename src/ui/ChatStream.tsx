@@ -90,6 +90,11 @@ export const ChatStream = memo(function ChatStream({
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
   const { semantic } = useTheme();
+  const visibleTranscriptEntries = useMemo(
+    () => entries.filter((entry) => !entry.hidden),
+    [entries],
+  );
+  const visibleActiveTurn = activeTurn && !activeTurn.hidden ? activeTurn : null;
   const linkOptions = useMemo<LinkRenderOptions>(
     () => ({
       workspaceRoot,
@@ -165,7 +170,7 @@ export const ChatStream = memo(function ChatStream({
     if (prevExpanded === transcriptExpanded || pinnedTop === null) {
       return;
     }
-    const anchored = computeAnchoredScrollTop(entries, {
+    const anchored = computeAnchoredScrollTop(visibleTranscriptEntries, {
       viewportHeight,
       headerRows,
       width: contentWidth,
@@ -173,9 +178,9 @@ export const ChatStream = memo(function ChatStream({
       fileIcons,
       holdLastEntry:
         hideTrailingChoices &&
-        activeTurn === null &&
-        entries.length > 0 &&
-        entries[entries.length - 1]!.role === "assistant",
+        visibleActiveTurn === null &&
+        visibleTranscriptEntries.length > 0 &&
+        visibleTranscriptEntries[visibleTranscriptEntries.length - 1]!.role === "assistant",
       cache: entryHeightCacheRef.current,
       workspaceRoot,
       hyperlinksEnabled: linkOptions.hyperlinksEnabled,
@@ -237,16 +242,19 @@ export const ChatStream = memo(function ChatStream({
     { isActive: scrollKeysActive },
   );
 
-  const lastEntry = entries.length > 0 ? entries[entries.length - 1] : undefined;
+  const lastEntry =
+    visibleTranscriptEntries.length > 0
+      ? visibleTranscriptEntries[visibleTranscriptEntries.length - 1]
+      : undefined;
   const holdLastEntry =
     hideTrailingChoices &&
-    activeTurn === null &&
+    visibleActiveTurn === null &&
     lastEntry !== undefined &&
     lastEntry.role === "assistant";
 
   const virtualWindow = useMemo(
     () =>
-      computeVirtualWindow(entries, {
+      computeVirtualWindow(visibleTranscriptEntries, {
         viewportHeight,
         scrollTop: virtualScrollTop,
         headerRows,
@@ -260,7 +268,7 @@ export const ChatStream = memo(function ChatStream({
         transcriptExpanded,
       }),
     [
-      entries,
+      visibleTranscriptEntries,
       viewportHeight,
       virtualScrollTop,
       headerRows,
@@ -274,9 +282,9 @@ export const ChatStream = memo(function ChatStream({
     ],
   );
   const visibleEntries =
-    virtualWindow.startIndex === 0 && virtualWindow.endIndex === entries.length
-      ? entries
-      : entries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+    virtualWindow.startIndex === 0 && virtualWindow.endIndex === visibleTranscriptEntries.length
+      ? visibleTranscriptEntries
+      : visibleTranscriptEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
 
   return (
     <Box
@@ -319,7 +327,7 @@ export const ChatStream = memo(function ChatStream({
                   entry={entry}
                   stripChoices={
                     entry.hideNumberedChoices === true ||
-                    (holdLastEntry && index === entries.length - 1)
+                    (holdLastEntry && index === visibleTranscriptEntries.length - 1)
                   }
                   linkOptions={linkOptions}
                   clock={clock}
@@ -332,17 +340,17 @@ export const ChatStream = memo(function ChatStream({
             {virtualWindow.bottomSpacerRows > 0 ? (
               <Box height={virtualWindow.bottomSpacerRows} flexShrink={0} />
             ) : null}
-            {activeTurn ? (
+            {visibleActiveTurn ? (
               <TranscriptEntryView
-                key={activeTurn.id}
-                entry={activeTurn}
+                key={visibleActiveTurn.id}
+                entry={visibleActiveTurn}
                 stripChoices={
-                  hideTrailingChoices || activeTurn.hideNumberedChoices === true
+                  hideTrailingChoices || visibleActiveTurn.hideNumberedChoices === true
                 }
                 isStreaming={true}
                 linkOptions={linkOptions}
                 clock={clock}
-                maxUserWidth={activeTurn.role === "user" ? maxUserWidth : undefined}
+                maxUserWidth={visibleActiveTurn.role === "user" ? maxUserWidth : undefined}
                 contentWidth={contentWidth}
                 transcriptExpanded={transcriptExpanded}
               />

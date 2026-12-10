@@ -374,7 +374,11 @@ export async function sendPromptLifecycle(args: {
 
   const turnToken: ActiveTurnEntry = { closed: false, finishOnClose: resolveClosed };
   activeTurns.set(sessionId, turnToken);
-  store.beginTurn(sessionId, attachments.displayText ?? text);
+  store.beginTurn(
+    sessionId,
+    attachments.displayText ?? text,
+    attachments.internalKeepalive ? { hidden: true } : undefined,
+  );
 
   const textBlocks: ContentBlock[] =
     text.length > 0 || images.length === 0 ? [{ type: "text" as const, text }] : [];

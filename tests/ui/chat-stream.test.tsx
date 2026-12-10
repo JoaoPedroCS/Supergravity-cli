@@ -3232,4 +3232,58 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
     });
     expect(expandedEst).toBeGreaterThan(balancedEst);
   });
+
+  it("omits hidden transcript entries and hidden active turns from the rendered chat stream", () => {
+    const visibleUser: TranscriptEntry = {
+      id: "u1",
+      role: "user",
+      text: "Visible user prompt",
+      toolCalls: [],
+      blocks: [],
+    };
+    const hiddenKeepaliveUser: TranscriptEntry = {
+      id: "u-ka",
+      role: "user",
+      text: "KEEPALIVE_DOT_SECRET",
+      toolCalls: [],
+      blocks: [],
+      hidden: true,
+    };
+    const hiddenKeepaliveAssistant: TranscriptEntry = assistantEntry({
+      id: "a-ka",
+      text: "KEEPALIVE_REPLY_SECRET",
+      hidden: true,
+    });
+    const visibleAssistant = assistantEntry({
+      id: "a1",
+      text: "Visible assistant answer",
+    });
+    const hiddenActiveTurn: TranscriptEntry = assistantEntry({
+      id: "a-live-ka",
+      text: "KEEPALIVE_STREAMING_SECRET",
+      hidden: true,
+    });
+
+    const inst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream
+          entries={[
+            visibleUser,
+            hiddenKeepaliveUser,
+            hiddenKeepaliveAssistant,
+            visibleAssistant,
+          ]}
+          activeTurn={hiddenActiveTurn}
+          hideTrailingChoices={false}
+          workspaceRoot="/repo"
+        />
+      </ThemeProvider>,
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toContain("Visible user prompt");
+    expect(frame).toContain("Visible assistant answer");
+    expect(frame).not.toContain("KEEPALIVE_DOT_SECRET");
+    expect(frame).not.toContain("KEEPALIVE_REPLY_SECRET");
+    expect(frame).not.toContain("KEEPALIVE_STREAMING_SECRET");
+  });
 });

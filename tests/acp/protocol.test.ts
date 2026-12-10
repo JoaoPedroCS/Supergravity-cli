@@ -1901,4 +1901,337 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     ).toBe(true);
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("marks idle builder cold at 270s soft cutoff and transparently recycles it on next delegation", async () => {
+    let nowMs = 1_000_000;
+    const { server, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: String(msg.params?.sessionId ?? ""),
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "done" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        now: () => nowMs,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builderIdleTtlSeconds: 300,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "initial work" });
+    const childId = String(first.session_id);
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(childId)).toBe(270);
+    expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("warm");
+
+    // Advance 210s: planner enters expiring window (270 - 60 = 210), builder has 60s left
+    nowMs += 210_000;
+    expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("expiring");
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(childId)).toBe(60);
+
+    // Advance to 270s soft cutoff: builder marked cold, not yet closed
+    nowMs += 60_000;
+    await client.orchestrator.sweep();
+    const record = client.orchestrator.getBuilders().find((b) => b.sessionId === childId);
+    expect(record?.cold).toBe(true);
+    expect(client.orchestrator.getBuilderWarmRemainingSeconds(childId)).toBe(0);
+    expect(client.orchestrator.getPlannerCacheStatus(parentId)).toBe("cold");
+    expect(
+      server.requests.some((r) => r.method === "session/close" && r.params.sessionId === childId),
+    ).toBe(false);
+
+    // Next delegation with cold session_id transparently recycles
+    const second = await mcp.callDelegateTask({ task: "follow-up", session_id: childId });
+    expect(second.status).toBe("completed");
+    expect(second.recycled).toBe(true);
+    expect(second.session_id).not.toBe(childId);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("hard-reaps idle builder at 300s by closing and removing its session", async () => {
+    let nowMs = 2_000_000;
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          child.notify("session/update", {
+            sessionId: String(msg.params?.sessionId ?? ""),
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        now: () => nowMs,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builderIdleTtlSeconds: 300,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    store.setActiveSession(parentId);
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    const first = await mcp.callDelegateTask({ task: "build feature" });
+    const childId = String(first.session_id);
+    expect(store.getSession(childId)).toBeDefined();
+
+    nowMs += 300_000;
+    await client.orchestrator.sweep();
+
+    expect(store.getSession(childId)).toBeUndefined();
+    expect(client.orchestrator.getBuilders().find((b) => b.sessionId === childId)).toBeUndefined();
+    expect(
+      server.requests.some((r) => r.method === "session/close" && r.params.sessionId === childId),
+    ).toBe(true);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("never reaps builders that are active, awaiting approval, or focused by the user", async () => {
+    let nowMs = 3_000_000;
+    const pendingResolvers = new Map<string, () => void>();
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          const blocks = msg.params?.prompt as Array<{ text?: string }>;
+          const text = blocks[0]?.text ?? "";
+          if (text === "long-running") {
+            pendingResolvers.set(sid, () => {
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        now: () => nowMs,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          builderIdleTtlSeconds: 300,
+          maxParallel: 3,
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    store.setActiveSession(parentId);
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    // 1. Focused builder
+    const focusedRes = await mcp.callDelegateTask({ task: "focused task" });
+    const focusedId = String(focusedRes.session_id);
+
+    // 2. Approval-pending builder
+    const approvalRes = await mcp.callDelegateTask({ task: "approval task" });
+    const approvalId = String(approvalRes.session_id);
+
+    // 3. Actively streaming builder
+    const activeCall = mcp.callDelegateTask({ task: "long-running" });
+    await vi.waitFor(() => {
+      expect(pendingResolvers.size).toBe(1);
+    });
+    const activeId = [...pendingResolvers.keys()][0]!;
+
+    // Focus the first builder and set pending permission on the second
+    store.setActiveSession(focusedId);
+    store.setPendingPermission(approvalId, {
+      sessionId: approvalId,
+      toolCallId: "tc-perm-1",
+      title: "Run command",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+
+    // Advance past 300s hard reap and sweep
+    nowMs += 310_000;
+    await client.orchestrator.sweep();
+
+    // None of the three guarded builders should be closed
+    expect(store.getSession(focusedId)).toBeDefined();
+    expect(store.getSession(approvalId)).toBeDefined();
+    expect(store.getSession(activeId)).toBeDefined();
+    expect(server.requests.filter((r) => r.method === "session/close")).toHaveLength(0);
+
+    // Clean up active turn
+    pendingResolvers.get(activeId)?.();
+    await activeCall;
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("keeps planner cache keepalive off by default and honors opt-in gates, caps, reset, and hidden entries", async () => {
+    let nowMs = 4_000_000;
+    const builderResolvers = new Map<string, () => void>();
+    const { server, store, client } = createConnectedClient(
+      {
+        onSessionPrompt: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          const blocks = msg.params?.prompt as Array<{ text?: string }>;
+          const text = blocks[0]?.text ?? "";
+          if (text === "long-builder-task") {
+            builderResolvers.set(sid, () => {
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+            return;
+          }
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: text === "." ? "ack" : "real reply" },
+            },
+          });
+          child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      },
+      {
+        now: () => nowMs,
+        orchestratorConfig: {
+          ...DEFAULT_ORCHESTRATOR_CONFIG,
+          enabled: true,
+          // Default: plannerCacheKeepalive.enabled === false
+        },
+      },
+    );
+    cleanups.push(() => client.stop());
+
+    await client.start();
+    const parentId = await client.createSession("/repo");
+    const parentNewReq = server.requests.find((r) => r.method === "session/new")!;
+    const mcp = await connectMcpClientFromNewSession(parentNewReq.params);
+    cleanups.push(() => mcp.close());
+
+    // Give planner >= 20k context
+    store.applySessionUpdate(parentId, {
+      sessionUpdate: "usage_update",
+      used: 25_000,
+      size: 200_000,
+    });
+
+    // Start an active child builder
+    const activeBuilderCall = mcp.callDelegateTask({ task: "long-builder-task" });
+    await vi.waitFor(() => {
+      expect(builderResolvers.size).toBe(1);
+    });
+    const builderId = [...builderResolvers.keys()][0]!;
+
+    // 1. Keepalive OFF by default: does NOT fire at 240s
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(0);
+
+    // 2. Enable keepalive, but drop context below minContextTokens (20k) -> does NOT fire
+    client.updateOrchestratorConfig({
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      plannerCacheKeepalive: {
+        enabled: true,
+        onlyWhileBuildersActive: true,
+        intervalSeconds: 240,
+        maxPings: 2,
+        minContextTokens: 20_000,
+      },
+    });
+    store.applySessionUpdate(parentId, {
+      sessionUpdate: "usage_update",
+      used: 10_000,
+      size: 200_000,
+    });
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(0);
+
+    // 3. Restore context >= 20k -> fires ping #1 while builder is active, tagged hidden: true
+    store.applySessionUpdate(parentId, {
+      sessionUpdate: "usage_update",
+      used: 25_000,
+      size: 200_000,
+    });
+    await client.orchestrator.sweep();
+    const parentPromptsAfterPing1 = server.prompts.filter((p) => p.sessionId === parentId);
+    expect(parentPromptsAfterPing1).toHaveLength(1);
+    expect(parentPromptsAfterPing1[0]?.prompt).toEqual([{ type: "text", text: "." }]);
+    const entriesAfterPing1 = store.getSession(parentId)?.entries ?? [];
+    expect(entriesAfterPing1.length).toBe(2);
+    expect(entriesAfterPing1.every((e) => e.hidden === true)).toBe(true);
+
+    // 4. Advance 240s -> fires ping #2 (hits maxPings = 2)
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(2);
+
+    // 5. Advance another 240s -> capped at maxPings = 2, does NOT fire ping #3
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(2);
+
+    // 6. Real user prompt resets ping counter
+    await client.sendPrompt(parentId, "real user message");
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(3);
+
+    // Finish builder so no builders are active; with onlyWhileBuildersActive: true, keepalive must NOT fire
+    builderResolvers.get(builderId)?.();
+    await activeBuilderCall;
+    // Also give builder >= 20k context to verify keepalive NEVER fires on Builders
+    store.applySessionUpdate(builderId, {
+      sessionUpdate: "usage_update",
+      used: 30_000,
+      size: 200_000,
+    });
+    const builderPromptsBefore = server.prompts.filter((p) => p.sessionId === builderId).length;
+
+    nowMs += 240_000;
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(3);
+    expect(server.prompts.filter((p) => p.sessionId === builderId)).toHaveLength(
+      builderPromptsBefore,
+    );
+
+    // 7. With onlyWhileBuildersActive: false, ping fires again after counter reset
+    client.updateOrchestratorConfig({
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      plannerCacheKeepalive: {
+        enabled: true,
+        onlyWhileBuildersActive: false,
+        intervalSeconds: 240,
+        maxPings: 2,
+        minContextTokens: 20_000,
+      },
+    });
+    await client.orchestrator.sweep();
+    expect(server.prompts.filter((p) => p.sessionId === parentId)).toHaveLength(4);
+    expect(server.prompts.filter((p) => p.sessionId === builderId)).toHaveLength(
+      builderPromptsBefore,
+    );
+    expect(server.invariantErrors).toEqual([]);
+  });
 });

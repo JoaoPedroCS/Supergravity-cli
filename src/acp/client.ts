@@ -58,6 +58,8 @@ export interface AcpClientOptions {
   appVersion?: string;
   /** Initial orchestrator configuration. */
   orchestratorConfig?: OrchestratorConfig;
+  /** Optional clock override (primarily for tests). */
+  now?: () => number;
 }
 
 export interface RestartOptions {
@@ -125,13 +127,14 @@ export class AcpClient {
       store: this.store,
       client: {
         createBuilderSession: (cwd) => this.createBuilderSession(cwd),
-        sendPrompt: (sid, text) => this.sendPrompt(sid, text),
+        sendPrompt: (sid, text, attachments) => this.sendPrompt(sid, text, attachments),
         cancelTurn: (sid) => this.cancelTurn(sid),
         closeSession: (sid) => this.closeSession(sid),
         setModel: (sid, modelId) => this.setModel(sid, modelId),
         setConfigOption: (sid, configId, value) => this.setConfigOption(sid, configId, value),
       },
       ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
+      ...(options.now ? { now: options.now } : {}),
     });
   }
 
@@ -413,6 +416,9 @@ export class AcpClient {
       throw new Error("A turn is already active for this session.");
     }
     const conn = this.transport.requireConnection();
+    if (!attachments.internalKeepalive) {
+      this.orchestrator.noteRealPromptActivity(sessionId);
+    }
     return sendPromptLifecycle({
       conn,
       isConnectionCurrent: () =>

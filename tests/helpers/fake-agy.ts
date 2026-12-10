@@ -427,7 +427,12 @@ export function createConnectedClient(
   } = {},
 ) {
   const server = new FakeAgyServer(handlers);
-  const store = options.store ?? new SessionStore({ badgeThrottleMs: 0 });
+  const store =
+    options.store ??
+    new SessionStore({
+      badgeThrottleMs: 0,
+      ...(options.now ? { now: options.now } : {}),
+    });
   const debugLogger = options.debugLogger ?? createDebugLogger({ enabled: false });
   const client = new AcpClient({
     store,
@@ -441,6 +446,7 @@ export function createConnectedClient(
     ...(options.orchestratorConfig !== undefined
       ? { orchestratorConfig: options.orchestratorConfig }
       : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
   });
   return { server, store, client };
 }

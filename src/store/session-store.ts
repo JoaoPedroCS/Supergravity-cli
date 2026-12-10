@@ -220,6 +220,10 @@ export class SessionStore {
     this.commitBatch((session) => applySessionError(session, message));
   }
 
+  getActiveSessionId(): string | null {
+    return this.activeSessionId;
+  }
+
   getActiveSession(): SessionState | null {
     return this.activeSessionId === null ? null : this.sessions.get(this.activeSessionId) ?? null;
   }
@@ -353,10 +357,10 @@ export class SessionStore {
     this.scheduleBadgeEmit();
   }
 
-  beginTurn(sessionId: string, userText: string): void {
+  beginTurn(sessionId: string, userText: string, options?: { hidden?: boolean }): void {
     const ts = this.now();
     this.transitionSession(sessionId, (session) =>
-      applyBeginTurn(session, userText, () => this.nextEntryId(), ts),
+      applyBeginTurn(session, userText, () => this.nextEntryId(), ts, options),
     );
   }
 

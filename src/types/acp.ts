@@ -127,6 +127,8 @@ export interface PromptAttachments {
   displayText?: string;
   /** Send the image blocks before the text block (the user put the image first). */
   imagesFirst?: boolean;
+  /** Internal planner cache keepalive turn; hidden from the rendered transcript. */
+  internalKeepalive?: boolean;
 }
 
 /** Tool-call content shown in the permission modal (ACP `toolCall.content`). */
@@ -164,6 +166,8 @@ export interface TranscriptEntry {
   hideNumberedChoices?: boolean;
   /** Epoch milliseconds when the message was sent (user) or completed (assistant). */
   timestamp?: number;
+  /** When true, omit from the rendered chat transcript (e.g. internal cache keepalive turns). */
+  hidden?: boolean;
 }
 
 export interface AvailableModel {

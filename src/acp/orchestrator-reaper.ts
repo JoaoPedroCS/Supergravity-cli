@@ -1,0 +1,201 @@
+import type { OrchestratorConfig } from "../store/local-config.js";
+import type { SessionStore } from "../store/session-store.js";
+import type { PromptAttachments, SessionState } from "../types/acp.js";
+
+export type PlannerCacheStatus = "warm" | "expiring" | "cold";
+
+export interface ReaperBuilderRecord {
+  sessionId: string;
+  parentSessionId: string;
+  lastActivityAt: number;
+  cold: boolean;
+  active: boolean;
+}
+
+export interface PlannerKeepaliveState {
+  pingsSent: number;
+  inFlight: boolean;
+}
+
+export interface SweepContext {
+  store: SessionStore;
+  builders: Map<string, ReaperBuilderRecord>;
+  keepaliveStates: Map<string, PlannerKeepaliveState>;
+  config: OrchestratorConfig;
+  now: () => number;
+  closeBuilderSession: (sessionId: string) => Promise<void>;
+  sendKeepalivePrompt: (
+    sessionId: string,
+    text: string,
+    attachments: PromptAttachments,
+  ) => Promise<void>;
+}
+
+const SOFT_CUTOFF_MARGIN_SECONDS = 30;
+const MIN_SOFT_CUTOFF_SECONDS = 30;
+const EXPIRING_WINDOW_MS = 60_000;
+
+export function computeSoftCutoffMs(config: OrchestratorConfig): number {
+  return (
+    Math.max(MIN_SOFT_CUTOFF_SECONDS, config.builderIdleTtlSeconds - SOFT_CUTOFF_MARGIN_SECONDS) *
+    1000
+  );
+}
+
+function isBuilderBusy(record: ReaperBuilderRecord, session: SessionState): boolean {
+  return (
+    record.active ||
+    session.status === "thinking" ||
+    session.status === "working" ||
+    session.status === "waiting_approval" ||
+    session.pendingPermission !== null
+  );
+}
+
+function isPlannerIdle(session: SessionState): boolean {
+  return (
+    session.status !== "thinking" &&
+    session.status !== "working" &&
+    session.status !== "waiting_approval" &&
+    session.status !== "waiting_input" &&
+    session.pendingPermission === null
+  );
+}
+
+function hasActiveChildBuilder(
+  plannerSessionId: string,
+  builders: ReadonlyMap<string, ReaperBuilderRecord>,
+  store: SessionStore,
+): boolean {
+  for (const record of builders.values()) {
+    if (record.parentSessionId !== plannerSessionId) continue;
+    if (record.active) return true;
+    const child = store.getSession(record.sessionId);
+    if (child && (child.status === "thinking" || child.status === "working")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getPlannerCacheStatus(
+  store: SessionStore,
+  config: OrchestratorConfig,
+  now: () => number,
+  plannerSessionId: string,
+): PlannerCacheStatus {
+  const session = store.getSession(plannerSessionId);
+  if (!session || session.lastActivityAt === undefined) {
+    return "cold";
+  }
+  const softCutoffMs = computeSoftCutoffMs(config);
+  const idleMs = Math.max(0, now() - session.lastActivityAt);
+  if (idleMs >= softCutoffMs) {
+    return "cold";
+  }
+  if (idleMs >= Math.max(0, softCutoffMs - EXPIRING_WINDOW_MS)) {
+    return "expiring";
+  }
+  return "warm";
+}
+
+export function getBuilderWarmRemainingSeconds(
+  store: SessionStore,
+  builders: ReadonlyMap<string, ReaperBuilderRecord>,
+  config: OrchestratorConfig,
+  now: () => number,
+  builderSessionId: string,
+): number {
+  const record = builders.get(builderSessionId);
+  if (!record || record.cold) {
+    return 0;
+  }
+  const session = store.getSession(builderSessionId);
+  const lastActivityAt = Math.max(record.lastActivityAt, session?.lastActivityAt ?? 0);
+  const remainingMs = computeSoftCutoffMs(config) - (now() - lastActivityAt);
+  return Math.max(0, Math.floor(remainingMs / 1000));
+}
+
+export async function sweepBuildersAndKeepalive(ctx: SweepContext): Promise<void> {
+  const { store, builders, keepaliveStates, config, now } = ctx;
+  const currentTime = now();
+  const softCutoffMs = computeSoftCutoffMs(config);
+  const hardReapMs = config.builderIdleTtlSeconds * 1000;
+  const activeSessionId = store.getActiveSessionId();
+
+  const reapIds: string[] = [];
+  for (const record of [...builders.values()]) {
+    const session = store.getSession(record.sessionId);
+    if (!session) {
+      builders.delete(record.sessionId);
+      continue;
+    }
+    if (isBuilderBusy(record, session)) {
+      continue;
+    }
+    const lastActivityAt = Math.max(record.lastActivityAt, session.lastActivityAt ?? 0);
+    const idleMs = currentTime - lastActivityAt;
+    if (idleMs >= hardReapMs && activeSessionId !== record.sessionId) {
+      reapIds.push(record.sessionId);
+    } else if (idleMs >= softCutoffMs) {
+      record.cold = true;
+    }
+  }
+
+  const tasks: Promise<void>[] = reapIds.map((id) =>
+    ctx.closeBuilderSession(id).catch(() => {}),
+  );
+
+  const keepalive = config.plannerCacheKeepalive;
+  if (config.enabled && keepalive.enabled && keepalive.maxPings > 0) {
+    const intervalMs = keepalive.intervalSeconds * 1000;
+    for (const session of store.listSessions()) {
+      if (session.role !== "planner") continue;
+      if (!isPlannerIdle(session)) continue;
+      if (!session.contextUsage || session.contextUsage.used < keepalive.minContextTokens) {
+        continue;
+      }
+      if (
+        keepalive.onlyWhileBuildersActive &&
+        !hasActiveChildBuilder(session.sessionId, builders, store)
+      ) {
+        continue;
+      }
+      if (
+        session.lastActivityAt === undefined ||
+        currentTime - session.lastActivityAt < intervalMs
+      ) {
+        continue;
+      }
+
+      let state = keepaliveStates.get(session.sessionId);
+      if (!state) {
+        state = { pingsSent: 0, inFlight: false };
+        keepaliveStates.set(session.sessionId, state);
+      }
+      if (state.inFlight || state.pingsSent >= keepalive.maxPings) {
+        continue;
+      }
+
+      const plannerId = session.sessionId;
+      const plannerState = state;
+      plannerState.inFlight = true;
+      tasks.push(
+        ctx
+          .sendKeepalivePrompt(plannerId, ".", { internalKeepalive: true })
+          .then(() => {
+            plannerState.pingsSent += 1;
+            store.touchSessionActivity(plannerId, now());
+          })
+          .catch(() => {})
+          .finally(() => {
+            plannerState.inFlight = false;
+          }),
+      );
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}

@@ -5,7 +5,12 @@ import {
   type OrchestratorConfig,
 } from "../store/local-config.js";
 import type { SessionStore } from "../store/session-store.js";
-import type { AvailableModel, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import type {
+  AvailableModel,
+  PromptAttachments,
+  ToolCallRecord,
+  TranscriptEntry,
+} from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   OrchestratorMcpServer,
@@ -13,10 +18,20 @@ import {
   type DelegateTaskResult,
   type DelegateTaskToolOptions,
 } from "./mcp-server.js";
+import {
+  computeSoftCutoffMs,
+  getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds,
+  getPlannerCacheStatus as computePlannerCacheStatus,
+  sweepBuildersAndKeepalive,
+  type PlannerCacheStatus,
+  type PlannerKeepaliveState,
+} from "./orchestrator-reaper.js";
 import { applySessionSettings, type SessionSettingsClient } from "./session-settings.js";
 
+export type { PlannerCacheStatus };
+
 const MAX_SUMMARY_CHARS = 2000;
-const REUSABLE_TTL_SAFETY_MARGIN_SECONDS = 30;
+const SWEEP_INTERVAL_MS = 15_000;
 
 export interface BuilderRecord {
   sessionId: string;
@@ -32,7 +47,7 @@ export interface BuilderRecord {
 
 export interface OrchestratorClientBridge extends SessionSettingsClient {
   createBuilderSession(cwd: string): Promise<string>;
-  sendPrompt(sessionId: string, text: string): Promise<void>;
+  sendPrompt(sessionId: string, text: string, attachments?: PromptAttachments): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
 }
@@ -139,8 +154,10 @@ export class OrchestratorManager {
   private stopped = false;
 
   private readonly builders = new Map<string, BuilderRecord>();
+  private readonly keepaliveStates = new Map<string, PlannerKeepaliveState>();
   private readonly activeDelegations = new Set<ActiveDelegation>();
   private readonly queue: QueuedDelegation[] = [];
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private activeSlots = 0;
 
   constructor(options: OrchestratorManagerOptions) {
@@ -148,6 +165,9 @@ export class OrchestratorManager {
     this.client = options.client;
     this.now = options.now ?? Date.now;
     this.config = normalizeOrchestratorConfig(options.config ?? DEFAULT_ORCHESTRATOR_CONFIG);
+    if (this.config.enabled) {
+      this.ensureSweepTimer();
+    }
   }
 
   getConfig(): OrchestratorConfig {
@@ -203,6 +223,42 @@ export class OrchestratorManager {
   unbindSession(sessionId: string): void {
     this.mcpServer?.unbindSession(sessionId);
     this.builders.delete(sessionId);
+    this.keepaliveStates.delete(sessionId);
+  }
+
+  noteRealPromptActivity(sessionId: string): void {
+    const state = this.keepaliveStates.get(sessionId);
+    if (state) {
+      state.pingsSent = 0;
+    }
+  }
+
+  getPlannerCacheStatus(plannerSessionId: string): PlannerCacheStatus {
+    return computePlannerCacheStatus(this.store, this.config, this.now, plannerSessionId);
+  }
+
+  getBuilderWarmRemainingSeconds(builderSessionId: string): number {
+    return computeBuilderWarmRemainingSeconds(
+      this.store,
+      this.builders,
+      this.config,
+      this.now,
+      builderSessionId,
+    );
+  }
+
+  async sweep(): Promise<void> {
+    if (this.stopped) return;
+    await sweepBuildersAndKeepalive({
+      store: this.store,
+      builders: this.builders,
+      keepaliveStates: this.keepaliveStates,
+      config: this.config,
+      now: this.now,
+      closeBuilderSession: (sessionId) => this.closeBuilderSession(sessionId),
+      sendKeepalivePrompt: (sessionId, text, attachments) =>
+        this.client.sendPrompt(sessionId, text, attachments),
+    });
   }
 
   updateConfig(config: OrchestratorConfig): void {
@@ -210,6 +266,7 @@ export class OrchestratorManager {
     this.config = next;
 
     if (!next.enabled) {
+      this.clearSweepTimer();
       if (this.mcpServer) {
         const srv = this.mcpServer;
         this.mcpServer = null;
@@ -218,6 +275,9 @@ export class OrchestratorManager {
       return;
     }
 
+    if (!this.stopped) {
+      this.ensureSweepTimer();
+    }
     if (this.mcpServer) {
       this.mcpServer.updateToolOptions(this.buildToolOptions());
     } else if (!this.stopped) {
@@ -261,13 +321,21 @@ export class OrchestratorManager {
     }
     if (children.length > 0) {
       await Promise.allSettled(
-        children.map((child) => this.client.closeSession(child.sessionId).catch(() => {})),
+        children.map((child) =>
+          this.client
+            .closeSession(child.sessionId)
+            .catch(() => {})
+            .finally(() => {
+              this.store.removeSession(child.sessionId);
+            }),
+        ),
       );
     }
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.clearSweepTimer();
     while (this.queue.length > 0) {
       this.queue.shift()!.resolve(false);
     }
@@ -275,6 +343,7 @@ export class OrchestratorManager {
       delegation.cancelled = true;
     }
     this.builders.clear();
+    this.keepaliveStates.clear();
 
     const pending = this.startPromise;
     this.startPromise = null;
@@ -290,6 +359,30 @@ export class OrchestratorManager {
     this.mcpServer = null;
     if (server) {
       await server.close();
+    }
+  }
+
+  private ensureSweepTimer(): void {
+    if (this.sweepTimer !== null || this.stopped) return;
+    this.sweepTimer = setInterval(() => {
+      void this.sweep();
+    }, SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
+  }
+
+  private clearSweepTimer(): void {
+    if (this.sweepTimer !== null) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  private async closeBuilderSession(sessionId: string): Promise<void> {
+    this.builders.delete(sessionId);
+    try {
+      await this.client.closeSession(sessionId);
+    } finally {
+      this.store.removeSession(sessionId);
     }
   }
 
@@ -364,7 +457,7 @@ export class OrchestratorManager {
   }
 
   private reusableForSeconds(): number {
-    return Math.max(0, this.config.builderIdleTtlSeconds - REUSABLE_TTL_SAFETY_MARGIN_SECONDS);
+    return Math.floor(computeSoftCutoffMs(this.config) / 1000);
   }
 
   private resolveBuilderEffort(requested?: DelegateTaskArgs["effort"]): string {
@@ -389,7 +482,7 @@ export class OrchestratorManager {
       return false;
     }
     const idleMs = this.now() - record.lastActivityAt;
-    if (idleMs > this.config.builderIdleTtlSeconds * 1000) {
+    if (idleMs >= computeSoftCutoffMs(this.config)) {
       record.cold = true;
       return false;
     }

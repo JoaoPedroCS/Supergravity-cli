@@ -32,7 +32,7 @@ export function getFirstUserPrompt(
   entries: readonly TranscriptEntry[],
 ): string | undefined {
   for (const entry of entries) {
-    if (entry.role === "user" && entry.text.trim().length > 0) {
+    if (entry.role === "user" && !entry.hidden && entry.text.trim().length > 0) {
       return entry.text;
     }
   }
