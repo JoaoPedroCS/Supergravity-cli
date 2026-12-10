@@ -185,15 +185,46 @@ describe("ACP protocol & AcpClient", () => {
   });
 
   it("waits for a concurrent stop before starting a fresh child", async () => {
-    const { client, server } = createConnectedClient();
+    const { client, server } = createConnectedClient(
+      {},
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
     track(client, server);
     await client.start();
+    await client.createSession(process.cwd());
     const stopping = client.stop();
     const starting = client.start();
     await Promise.all([stopping, starting]);
     expect(server.children).toHaveLength(2);
     expect(server.children[0]?.killed).toBe(true);
     expect(server.children[1]?.killed).toBe(false);
+    await client.createSession(process.cwd());
+    const sessionRequests = server.requests.filter(({ method }) => method === "session/new");
+    expect(sessionRequests.map(({ params }) => params.mcpServers)).toEqual([
+      [expect.objectContaining({ name: "supergravity-orchestrator" })],
+      [expect.objectContaining({ name: "supergravity-orchestrator" })],
+    ]);
+  });
+
+  it("reports initialize failure to start callers waiting for crash recovery", async () => {
+    let failInitialize: (() => void) | undefined;
+    const { client, server, store } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index !== 1 || msg.method !== "initialize") return false;
+        failInitialize = () => child.respondError(msg.id!, -32603, "recovery initialize failed");
+        return true;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sessionId = await client.createSession(process.cwd());
+    server.children[0]!.crash(1);
+    await vi.waitFor(() => expect(failInitialize).toBeDefined());
+    const starting = expect(client.start()).rejects.toThrow("recovery initialize failed");
+    failInitialize!();
+    await starting;
+    await vi.waitFor(() => expect(store.getSession(sessionId)?.status).toBe("error"));
+    expect(server.children).toHaveLength(2);
   });
 
   it("terminates a child if stop interrupts its initialize request", async () => {
@@ -231,6 +262,49 @@ describe("ACP protocol & AcpClient", () => {
     expect(server.spawnCalls[1]?.opts).toMatchObject({
       env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "600K" },
     });
+  });
+
+  it("applies a changed restart override received after the child has spawned", async () => {
+    let finishInitialize: (() => void) | undefined;
+    const { client, server } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index !== 1 || msg.method !== "initialize") return false;
+        finishInitialize = () => child.respond(msg.id!, { protocolVersion: 1 });
+        return true;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const restarting = client.restart();
+    await vi.waitFor(() => expect(finishInitialize).toBeDefined());
+    const updating = client.restart({ autoCompactOverride: parseAutoCompactOverride("500k")! });
+    expect(client.restart({ autoCompactOverride: parseAutoCompactOverride("600k")! })).toBe(updating);
+    finishInitialize!();
+    await Promise.all([restarting, updating]);
+    expect(server.spawnCalls[2]?.opts).toMatchObject({
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "600K" },
+    });
+    expect(server.children).toHaveLength(3);
+  });
+
+  it("rejects restart requests during shutdown", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const stopping = client.stop();
+    await expect(client.restart()).rejects.toThrow("stopping");
+    await stopping;
+    expect(server.children).toHaveLength(1);
+  });
+
+  it("rejects a restart interrupted by shutdown", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const restarting = expect(client.restart()).rejects.toThrow("stopped");
+    await client.stop();
+    await restarting;
+    expect(server.children).toHaveLength(1);
   });
 
   it("waits for the session replay before sending a prompt after a crash", async () => {

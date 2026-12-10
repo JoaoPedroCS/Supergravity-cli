@@ -376,6 +376,11 @@ export class OrchestratorManager {
     }
   }
 
+  resume(): void {
+    this.stopped = false;
+    if (this.config.enabled) this.ensureSweepTimer();
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.clearSweepTimer();

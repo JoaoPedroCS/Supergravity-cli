@@ -68,6 +68,11 @@ export interface RestartOptions {
   autoCompactOverride?: ParsedAutoCompactOverride | null;
 }
 
+interface RestartState {
+  promise: Promise<void>;
+  spawnedWith?: { autoCompactOverride: string | undefined };
+}
+
 const MAX_CONSECUTIVE_CRASHES = 3;
 const CRASH_WINDOW_MS = 5000;
 const DEFAULT_KILL_GRACE_MS = 2000;
@@ -100,7 +105,7 @@ export class AcpClient {
   private startPromise: Promise<void> | null = null;
   private transportReadyPromise: Promise<void> | null = null;
   private recoveryPromise: Promise<void> | null = null;
-  private restartPromise: Promise<void> | null = null;
+  private restartState: RestartState | null = null;
   private readonly sessionRecoveryPromises = new Map<string, Promise<void>>();
   private intentionallyStopped = false;
   private stopGeneration = 0;
@@ -146,8 +151,14 @@ export class AcpClient {
 
   async start(): Promise<void> {
     while (this.stopPromise) await this.stopPromise;
+    if (this.transportReadyPromise) {
+      await this.waitForTransportReady();
+      if (this.intentionallyStopped || !this.transport.isConnected()) {
+        throw new Error("agy acp stopped before startup completed");
+      }
+      return;
+    }
     if (this.startPromise) return this.startPromise;
-    if (this.transportReadyPromise) return this.transportReadyPromise;
     if (this.transport.isConnected()) return;
     this.intentionallyStopped = false;
     const promise = this.spawnAndInitialize();
@@ -165,6 +176,7 @@ export class AcpClient {
     this.stopGeneration += 1;
     this.intentionallyStopped = true;
     const starting = this.startPromise;
+    const restarting = this.restartState?.promise;
     const stopping = (async () => {
       await this.orchestrator.stop();
       const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
@@ -174,7 +186,7 @@ export class AcpClient {
         () => this.clearInFlightState(),
         this.recoveryPromise,
       );
-      await starting?.catch(() => {});
+      await Promise.allSettled([starting, restarting]);
     })().finally(() => {
       this.stopPromise = null;
     });
@@ -195,37 +207,54 @@ export class AcpClient {
    * (picking up any updated `autoCompactOverride`), and reload open sessions with replay.
    */
   restart(options?: RestartOptions): Promise<void> {
+    if (this.stopPromise) return Promise.reject(new Error("agy acp is stopping"));
     if (options?.autoCompactOverride !== undefined) {
       this.autoCompactOverride = options.autoCompactOverride?.normalized;
     }
-    if (this.restartPromise) return this.restartPromise;
-    if (this.stopPromise) return this.stopPromise;
 
     const gen = this.stopGeneration;
+    const ensureNotStopped = (): void => {
+      if (this.stopGeneration !== gen) throw new Error("agy acp stopped during restart");
+    };
+    const running = this.restartState;
+    if (running) {
+      const spawnedWith = running.spawnedWith;
+      if (!spawnedWith || spawnedWith.autoCompactOverride === this.autoCompactOverride) {
+        return running.promise;
+      }
+      const promise = running.promise.then(() => {
+        ensureNotStopped();
+        this.restartState = null;
+        if (spawnedWith.autoCompactOverride !== this.autoCompactOverride) return this.restart();
+      }).finally(() => {
+        if (this.restartState?.promise === promise) this.restartState = null;
+      });
+      this.restartState = { promise };
+      return promise;
+    }
+
     this.intentionallyStopped = true;
     this.orchestrator.cancelAllDelegations();
     const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
     const previousRecovery = this.recoveryPromise;
 
-    const transportReady = (async () => {
-      await this.transport.cancelInFlightAndStop(
-        inFlight,
-        this.killGraceMs,
-        () => {
-          this.clearInFlightState();
-          if (inFlight.size > 0) {
-            this.store.markAllInFlightInterrupted("Restarting agy acp...");
-          }
-        },
-        previousRecovery,
-      );
-      if (this.stopGeneration !== gen) {
-        return;
-      }
+    const transportReady = this.transport.cancelInFlightAndStop(
+      inFlight,
+      this.killGraceMs,
+      () => {
+        this.clearInFlightState();
+        if (inFlight.size > 0) {
+          this.store.markAllInFlightInterrupted("Restarting agy acp...");
+        }
+      },
+      previousRecovery,
+    ).then(async () => {
+      ensureNotStopped();
       this.consecutiveCrashCount = 0;
       this.lastCrashAt = 0;
       this.loggedOutMessage = null;
       this.intentionallyStopped = false;
+      restartState.spawnedWith = { autoCompactOverride: this.autoCompactOverride };
       try {
         await this.spawnAndInitialize();
       } catch (error) {
@@ -237,23 +266,27 @@ export class AcpClient {
         }
         throw error;
       }
-    })();
+    });
     this.transportReadyPromise = transportReady;
 
     const restartFlow = transportReady
-      .then(() => this.rehydrateAfterSpawn(transportReady, "apply"))
+      .then(async () => {
+        await this.rehydrateAfterSpawn(transportReady, "apply");
+        ensureNotStopped();
+      })
       .finally(() => {
         if (this.transportReadyPromise === transportReady) this.transportReadyPromise = null;
         if (this.recoveryPromise === restartFlow) {
           this.recoveryPromise = null;
         }
-        if (this.restartPromise === restartFlow) {
-          this.restartPromise = null;
+        if (this.restartState === restartState) {
+          this.restartState = null;
         }
       });
 
+    const restartState: RestartState = { promise: restartFlow };
     this.recoveryPromise = restartFlow;
-    this.restartPromise = restartFlow;
+    this.restartState = restartState;
     return restartFlow;
   }
 
@@ -572,6 +605,7 @@ export class AcpClient {
       onUnexpectedExit: (child, conn) => this.handleUnexpectedExit(child, conn),
       isStopped: () => this.intentionallyStopped,
     });
+    if (!this.intentionallyStopped) this.orchestrator.resume();
     this.agentInfo = parseInitializeResponse(initResponse);
     this.store.setAgentInfo(this.agentInfo);
     this.imagePromptsSupported =
@@ -624,15 +658,7 @@ export class AcpClient {
     const transportReady = previous
       .then(async () => {
         if (this.intentionallyStopped) return;
-        try {
-          await this.spawnAndInitialize();
-        } catch (error) {
-          if (this.intentionallyStopped) return;
-          const message = errorMessage(error);
-          for (const session of this.store.listSessions()) {
-            this.store.setSessionError(session.sessionId, message);
-          }
-        }
+        await this.spawnAndInitialize();
       });
     this.transportReadyPromise = transportReady;
 
