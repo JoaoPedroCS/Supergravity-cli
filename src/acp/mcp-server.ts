@@ -1,0 +1,470 @@
+import crypto from "node:crypto";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
+
+const MCP_PROTOCOL_VERSION = "2024-11-05";
+const MCP_SERVER_NAME = "supergravity-orchestrator";
+const MCP_SERVER_VERSION = "0.1.0";
+const MAX_UNAUTH_BUFFER_BYTES = 64 * 1024;
+
+export const DELEGATE_TASK_EFFORTS = ["low", "medium", "high"] as const;
+export type DelegateTaskEffort = (typeof DELEGATE_TASK_EFFORTS)[number];
+
+export interface DelegateTaskArgs {
+  task: string;
+  session_id?: string;
+  model?: string;
+  effort?: DelegateTaskEffort;
+}
+
+export interface DelegateTaskResult {
+  status: string;
+  [key: string]: unknown;
+}
+
+export interface DelegateTaskToolOptions {
+  builderModel: string;
+  builderEffort: string;
+  maxParallel: number;
+  availableModels: readonly string[];
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required: string[];
+    additionalProperties: false;
+  };
+}
+
+export interface OrchestratorMcpServerOptions {
+  toolOptions: DelegateTaskToolOptions;
+  onDelegateTask: (
+    parentSessionId: string,
+    args: DelegateTaskArgs,
+  ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+}
+
+interface ClientConnectionState {
+  socket: net.Socket;
+  authenticated: boolean;
+  sessionId: string;
+  buffer: string;
+}
+
+const ALLOWED_DELEGATE_ARG_KEYS = new Set(["task", "session_id", "model", "effort"]);
+
+export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpToolDefinition {
+  const modelProperty: Record<string, unknown> = {
+    type: "string",
+    description: "Optional override; defaults to configured Builder model.",
+  };
+  if (options.availableModels.length > 0) {
+    modelProperty.enum = [...options.availableModels];
+  }
+
+  return {
+    name: "delegate_task",
+    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: {
+          type: "string",
+          description: "Self-contained goal, target file paths, and verification command.",
+        },
+        session_id: {
+          type: "string",
+          description: "Optional warm Builder ID from a recent result for quick follow-up fixes.",
+        },
+        model: modelProperty,
+        effort: {
+          type: "string",
+          enum: [...DELEGATE_TASK_EFFORTS],
+        },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+  };
+}
+
+function isDelegateTaskEffort(value: unknown): value is DelegateTaskEffort {
+  return value === "low" || value === "medium" || value === "high";
+}
+
+function parseDelegateTaskArgs(
+  raw: unknown,
+): { ok: true; value: DelegateTaskArgs } | { ok: false; error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "arguments must be an object" };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_DELEGATE_ARG_KEYS.has(key)) {
+      return { ok: false, error: `unexpected argument: ${key}` };
+    }
+  }
+  if (typeof raw.task !== "string" || raw.task.trim().length === 0) {
+    return { ok: false, error: "task must be a non-empty string" };
+  }
+
+  const parsed: DelegateTaskArgs = { task: raw.task };
+
+  if (raw.session_id !== undefined) {
+    const sid = nonEmptyString(raw.session_id);
+    if (!sid) {
+      return { ok: false, error: "session_id must be a non-empty string" };
+    }
+    parsed.session_id = sid;
+  }
+
+  if (raw.model !== undefined) {
+    const model = nonEmptyString(raw.model);
+    if (!model) {
+      return { ok: false, error: "model must be a non-empty string" };
+    }
+    parsed.model = model;
+  }
+
+  if (raw.effort !== undefined) {
+    if (!isDelegateTaskEffort(raw.effort)) {
+      return { ok: false, error: "effort must be one of: low, medium, high" };
+    }
+    parsed.effort = raw.effort;
+  }
+
+  return { ok: true, value: parsed };
+}
+
+function timingSafeTokenMatch(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function resolveShimCommandArgs(): string[] {
+  const currentFile = fileURLToPath(import.meta.url);
+  const isTs = currentFile.endsWith(".ts");
+  const shimPath = path.join(path.dirname(currentFile), isTs ? "mcp-shim.ts" : "mcp-shim.js");
+  if (!isTs) {
+    return [shimPath];
+  }
+  try {
+    const tsxUrl = import.meta.resolve("tsx");
+    return ["--import", tsxUrl, shimPath];
+  } catch {
+    return [shimPath];
+  }
+}
+
+export class OrchestratorMcpServer {
+  private readonly token = crypto.randomBytes(32).toString("hex");
+  private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
+  private readonly clients = new Set<ClientConnectionState>();
+  private toolOptions: DelegateTaskToolOptions;
+  private serializedTool: string;
+  private server: net.Server | null = null;
+  private port: number | null = null;
+  private closed = false;
+
+  constructor(options: OrchestratorMcpServerOptions) {
+    this.toolOptions = {
+      ...options.toolOptions,
+      availableModels: [...options.toolOptions.availableModels],
+    };
+    this.serializedTool = JSON.stringify(buildDelegateTaskTool(this.toolOptions));
+    this.onDelegateTask = options.onDelegateTask;
+  }
+
+  async start(): Promise<number> {
+    if (this.closed) {
+      throw new Error("OrchestratorMcpServer is closed");
+    }
+    if (this.port !== null) {
+      return this.port;
+    }
+    const server = net.createServer((socket) => {
+      this.handleConnection(socket);
+    });
+    this.server = server;
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      await this.close();
+      throw new Error("Failed to resolve OrchestratorMcpServer TCP port");
+    }
+    this.port = address.port;
+    return this.port;
+  }
+
+  getPort(): number {
+    if (this.port === null) {
+      throw new Error("OrchestratorMcpServer is not started");
+    }
+    return this.port;
+  }
+
+  getToken(): string {
+    return this.token;
+  }
+
+  updateToolOptions(patch: Partial<DelegateTaskToolOptions>): boolean {
+    const next: DelegateTaskToolOptions = {
+      builderModel: patch.builderModel ?? this.toolOptions.builderModel,
+      builderEffort: patch.builderEffort ?? this.toolOptions.builderEffort,
+      maxParallel: patch.maxParallel ?? this.toolOptions.maxParallel,
+      availableModels: patch.availableModels
+        ? [...patch.availableModels]
+        : this.toolOptions.availableModels,
+    };
+    const nextSerialized = JSON.stringify(buildDelegateTaskTool(next));
+    if (nextSerialized === this.serializedTool) {
+      return false;
+    }
+    this.toolOptions = next;
+    this.serializedTool = nextSerialized;
+    this.notifyToolsChanged();
+    return true;
+  }
+
+  notifyToolsChanged(): void {
+    const payload = `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`;
+    for (const client of this.clients) {
+      if (client.authenticated && !client.socket.destroyed) {
+        client.socket.write(payload);
+      }
+    }
+  }
+
+  buildMcpServerEntry(parentSessionId: string): McpServerStdio {
+    const port = this.getPort();
+    return {
+      name: MCP_SERVER_NAME,
+      command: process.execPath,
+      args: resolveShimCommandArgs(),
+      env: [
+        { name: "SUPERGRAVITY_MCP_PORT", value: String(port) },
+        { name: "SUPERGRAVITY_MCP_TOKEN", value: this.token },
+        { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: parentSessionId },
+      ],
+    };
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+
+    for (const client of this.clients) {
+      client.socket.destroy();
+    }
+    this.clients.clear();
+
+    const server = this.server;
+    this.server = null;
+    this.port = null;
+    if (!server) return;
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  private handleConnection(socket: net.Socket): void {
+    socket.setNoDelay(true);
+    socket.setEncoding("utf8");
+
+    const state: ClientConnectionState = {
+      socket,
+      authenticated: false,
+      sessionId: "",
+      buffer: "",
+    };
+    this.clients.add(state);
+
+    const cleanup = () => {
+      this.clients.delete(state);
+    };
+    socket.once("close", cleanup);
+    socket.once("error", () => {
+      socket.destroy();
+    });
+
+    socket.on("data", (chunk: string) => {
+      state.buffer += chunk;
+      if (!state.authenticated && state.buffer.length > MAX_UNAUTH_BUFFER_BYTES) {
+        socket.destroy();
+        return;
+      }
+
+      let newlineIdx = state.buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = state.buffer.slice(0, newlineIdx).trim();
+        state.buffer = state.buffer.slice(newlineIdx + 1);
+        newlineIdx = state.buffer.indexOf("\n");
+
+        if (line.length === 0) continue;
+
+        if (!state.authenticated) {
+          if (!this.authenticate(state, line)) {
+            socket.destroy();
+            return;
+          }
+          continue;
+        }
+
+        void this.handleJsonRpcLine(state, line);
+      }
+    });
+  }
+
+  private authenticate(state: ClientConnectionState, line: string): boolean {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!isRecord(parsed) || parsed.type !== "auth") {
+      return false;
+    }
+    const token = nonEmptyString(parsed.token);
+    const sessionId = nonEmptyString(parsed.sessionId);
+    if (!token || !sessionId || !timingSafeTokenMatch(this.token, token)) {
+      return false;
+    }
+    state.authenticated = true;
+    state.sessionId = sessionId;
+    return true;
+  }
+
+  private sendJson(socket: net.Socket, payload: Record<string, unknown>): void {
+    if (!socket.destroyed) {
+      socket.write(`${JSON.stringify(payload)}\n`);
+    }
+  }
+
+  private sendResult(socket: net.Socket, id: string | number | null, result: unknown): void {
+    this.sendJson(socket, { jsonrpc: "2.0", id, result });
+  }
+
+  private sendError(
+    socket: net.Socket,
+    id: string | number | null,
+    code: number,
+    message: string,
+  ): void {
+    this.sendJson(socket, { jsonrpc: "2.0", id, error: { code, message } });
+  }
+
+  private async handleJsonRpcLine(state: ClientConnectionState, line: string): Promise<void> {
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      this.sendError(state.socket, null, -32700, "Parse error");
+      return;
+    }
+
+    if (!isRecord(message) || typeof message.method !== "string") {
+      return;
+    }
+
+    const hasId = message.id !== undefined;
+    const id =
+      typeof message.id === "string" || typeof message.id === "number" || message.id === null
+        ? message.id
+        : null;
+
+    if (message.method === "notifications/initialized") {
+      return;
+    }
+
+    if (message.method === "initialize") {
+      if (hasId) {
+        this.sendResult(state.socket, id, {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: { tools: { listChanged: true } },
+          serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+        });
+      }
+      return;
+    }
+
+    if (message.method === "ping") {
+      if (hasId) {
+        this.sendResult(state.socket, id, {});
+      }
+      return;
+    }
+
+    if (message.method === "tools/list") {
+      if (hasId) {
+        this.sendResult(state.socket, id, {
+          tools: [buildDelegateTaskTool(this.toolOptions)],
+        });
+      }
+      return;
+    }
+
+    if (message.method === "tools/call") {
+      const params = isRecord(message.params) ? message.params : null;
+      const toolName = params ? nonEmptyString(params.name) : undefined;
+      if (toolName !== "delegate_task") {
+        if (hasId) {
+          this.sendError(state.socket, id, -32602, `Unknown tool: ${toolName ?? ""}`);
+        }
+        return;
+      }
+
+      const validated = parseDelegateTaskArgs(params?.arguments);
+      if (!validated.ok) {
+        if (hasId) {
+          this.sendError(state.socket, id, -32602, `Invalid arguments: ${validated.error}`);
+        }
+        return;
+      }
+
+      try {
+        const result = await this.onDelegateTask(state.sessionId, validated.value);
+        if (hasId) {
+          this.sendResult(state.socket, id, {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            ...(result.status === "error" ? { isError: true } : {}),
+          });
+        }
+      } catch (err) {
+        if (hasId) {
+          this.sendResult(state.socket, id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ status: "error", error: errorMessage(err) }),
+              },
+            ],
+            isError: true,
+          });
+        }
+      }
+      return;
+    }
+
+    if (hasId) {
+      this.sendError(state.socket, id, -32601, `Method not found: ${message.method}`);
+    }
+  }
+}

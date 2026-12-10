@@ -1,5 +1,6 @@
-import type { ChildProcess, spawn } from "node:child_process";
+import { spawn as nodeSpawn, type ChildProcess, type spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,11 @@ import {
   normalizePermissionContent,
 } from "../../src/acp/client.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
+import {
+  buildDelegateTaskTool,
+  OrchestratorMcpServer,
+  type DelegateTaskArgs,
+} from "../../src/acp/mcp-server.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
@@ -1189,5 +1195,275 @@ describe("ACP protocol & AcpClient", () => {
     expect(store.getSession(forked)?.modeId).toBe("plan");
 
     expect(server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("OrchestratorMcpServer & stdio MCP shim", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+  });
+
+  it("builds dynamic delegate_task tool schema with availableModels enum, no xhigh effort, and additionalProperties: false", () => {
+    const withModels = buildDelegateTaskTool({
+      builderModel: "gemini-4-neon",
+      builderEffort: "medium",
+      maxParallel: 3,
+      availableModels: ["gemini-4-neon", "claude-opus-5-5"],
+    });
+    expect(withModels.name).toBe("delegate_task");
+    expect(withModels.description).toBe(
+      "Delegate multi-file coding or test loops to a Builder (default: gemini-4-neon/medium). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: 3. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.",
+    );
+    expect(withModels.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        task: {
+          type: "string",
+          description: "Self-contained goal, target file paths, and verification command.",
+        },
+        session_id: {
+          type: "string",
+          description: "Optional warm Builder ID from a recent result for quick follow-up fixes.",
+        },
+        model: {
+          type: "string",
+          enum: ["gemini-4-neon", "claude-opus-5-5"],
+          description: "Optional override; defaults to configured Builder model.",
+        },
+        effort: {
+          type: "string",
+          enum: ["low", "medium", "high"],
+        },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    });
+
+    const withoutModels = buildDelegateTaskTool({
+      builderModel: "default",
+      builderEffort: "high",
+      maxParallel: 2,
+      availableModels: [],
+    });
+    expect(withoutModels.inputSchema.properties.model).toEqual({
+      type: "string",
+      description: "Optional override; defaults to configured Builder model.",
+    });
+    expect(
+      (withoutModels.inputSchema.properties.effort as { enum: string[] }).enum,
+    ).not.toContain("xhigh");
+  });
+
+  it("round-trips MCP JSON-RPC over the real stdio shim, pushes tools/list_changed, rejects bad auth, and exits cleanly", async () => {
+    const calls: Array<{ parentSessionId: string; args: DelegateTaskArgs }> = [];
+    const server = new OrchestratorMcpServer({
+      toolOptions: {
+        builderModel: "gemini-4-neon",
+        builderEffort: "medium",
+        maxParallel: 3,
+        availableModels: ["gemini-4-neon", "claude-opus-5-5"],
+      },
+      onDelegateTask: async (parentSessionId, args) => {
+        calls.push({ parentSessionId, args });
+        if (args.task === "fail-me") {
+          return { status: "error", error: "builder failed", session_id: "b-err" };
+        }
+        return { status: "ok", session_id: "b-1", summary: "done" };
+      },
+    });
+    const port = await server.start();
+    cleanups.push(() => server.close());
+    expect(port).toBeGreaterThan(0);
+
+    // Unauthorized raw socket connection must be closed immediately.
+    const badClosed = await new Promise<boolean>((resolve) => {
+      const sock = net.createConnection({ host: "127.0.0.1", port }, () => {
+        sock.write(
+          `${JSON.stringify({ type: "auth", token: "wrong-token", sessionId: "p-1" })}\n`,
+        );
+      });
+      sock.once("close", () => resolve(true));
+      sock.once("error", () => resolve(true));
+    });
+    expect(badClosed).toBe(true);
+
+    // Spawn the real stdio shim using the ACP McpServer descriptor.
+    const entry = server.buildMcpServerEntry("parent-sess-42");
+    expect(entry.name).toBe("supergravity-orchestrator");
+    expect(entry.command).toBe(process.execPath);
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const item of entry.env) {
+      childEnv[item.name] = item.value;
+    }
+
+    const shim = nodeSpawn(entry.command, entry.args, {
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      if (shim.exitCode === null && !shim.killed) {
+        shim.kill("SIGKILL");
+      }
+    });
+
+    const received: Array<Record<string, unknown>> = [];
+    let stdoutBuf = "";
+    shim.stdout!.setEncoding("utf8");
+    shim.stdout!.on("data", (chunk: string) => {
+      stdoutBuf += chunk;
+      let idx = stdoutBuf.indexOf("\n");
+      while (idx !== -1) {
+        const line = stdoutBuf.slice(0, idx).trim();
+        stdoutBuf = stdoutBuf.slice(idx + 1);
+        if (line.length > 0) {
+          received.push(JSON.parse(line) as Record<string, unknown>);
+        }
+        idx = stdoutBuf.indexOf("\n");
+      }
+    });
+
+    const sendFrame = (frame: Record<string, unknown>) => {
+      shim.stdin!.write(`${JSON.stringify(frame)}\n`);
+    };
+
+    const nextMessage = async (predicate: (msg: Record<string, unknown>) => boolean) => {
+      let found: Record<string, unknown> | undefined;
+      await vi.waitFor(
+        () => {
+          found = received.find(predicate);
+          expect(found).toBeDefined();
+        },
+        { timeout: 5000 },
+      );
+      return found!;
+    };
+
+    // 1. initialize + notifications/initialized + ping
+    sendFrame({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    const initRes = await nextMessage((m) => m.id === 1);
+    expect(initRes.result).toEqual({
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: { listChanged: true } },
+      serverInfo: { name: "supergravity-orchestrator", version: "0.1.0" },
+    });
+
+    sendFrame({ jsonrpc: "2.0", method: "notifications/initialized" });
+    sendFrame({ jsonrpc: "2.0", id: 2, method: "ping" });
+    const pingRes = await nextMessage((m) => m.id === 2);
+    expect(pingRes.result).toEqual({});
+
+    // 2. tools/list
+    sendFrame({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+    const listRes = await nextMessage((m) => m.id === 3);
+    const listedTools = (listRes.result as { tools: Array<{ name: string; description: string }> })
+      .tools;
+    expect(listedTools).toHaveLength(1);
+    expect(listedTools[0]?.name).toBe("delegate_task");
+    expect(listedTools[0]?.description).toContain("gemini-4-neon/medium");
+
+    // 3. tools/call valid + error result + invalid args
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "delegate_task",
+        arguments: {
+          task: "Fix tests in src/a.ts",
+          session_id: "b-prev",
+          model: "claude-opus-5-5",
+          effort: "high",
+        },
+      },
+    });
+    const callOk = await nextMessage((m) => m.id === 4);
+    expect(calls[0]).toEqual({
+      parentSessionId: "parent-sess-42",
+      args: {
+        task: "Fix tests in src/a.ts",
+        session_id: "b-prev",
+        model: "claude-opus-5-5",
+        effort: "high",
+      },
+    });
+    expect(callOk.result).toEqual({
+      content: [{ type: "text", text: JSON.stringify({ status: "ok", session_id: "b-1", summary: "done" }) }],
+    });
+
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "delegate_task",
+        arguments: { task: "fail-me" },
+      },
+    });
+    const callErrResult = await nextMessage((m) => m.id === 5);
+    expect(callErrResult.result).toEqual({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ status: "error", error: "builder failed", session_id: "b-err" }),
+        },
+      ],
+      isError: true,
+    });
+
+    // Reject xhigh effort and empty task
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "delegate_task",
+        arguments: { task: "Work", effort: "xhigh" },
+      },
+    });
+    const invalidEffort = await nextMessage((m) => m.id === 6);
+    expect((invalidEffort.error as { code: number }).code).toBe(-32602);
+
+    sendFrame({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name: "delegate_task",
+        arguments: { task: "   " },
+      },
+    });
+    const invalidTask = await nextMessage((m) => m.id === 7);
+    expect((invalidTask.error as { code: number }).code).toBe(-32602);
+
+    // 4. updateToolOptions pushes notifications/tools/list_changed only on actual change
+    expect(server.updateToolOptions({ builderModel: "gemini-4-neon" })).toBe(false);
+    expect(server.updateToolOptions({ builderModel: "claude-opus-5-5", maxParallel: 5 })).toBe(
+      true,
+    );
+    const changedNotif = await nextMessage(
+      (m) => m.method === "notifications/tools/list_changed",
+    );
+    expect(changedNotif).toEqual({
+      jsonrpc: "2.0",
+      method: "notifications/tools/list_changed",
+    });
+
+    sendFrame({ jsonrpc: "2.0", id: 8, method: "tools/list" });
+    const updatedList = await nextMessage((m) => m.id === 8);
+    const updatedDesc = (updatedList.result as { tools: Array<{ description: string }> }).tools[0]
+      ?.description;
+    expect(updatedDesc).toContain("claude-opus-5-5/medium");
+    expect(updatedDesc).toContain("Max parallel: 5.");
+
+    // 5. Closing stdin makes the shim exit cleanly with code 0
+    const exitCode = await new Promise<number | null>((resolve) => {
+      shim.once("exit", (code) => resolve(code));
+      shim.stdin!.end();
+    });
+    expect(exitCode).toBe(0);
   });
 });
