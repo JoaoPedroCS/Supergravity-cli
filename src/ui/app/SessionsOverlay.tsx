@@ -224,8 +224,8 @@ export function SessionsOverlay({
         .then(async () => {
           const warnings = await restoreSessionSettings(client, store, sessionId, saved);
           store.setActiveSession(sessionId);
-          if (warnings[0]) {
-            onError(warnings[0]);
+          if (warnings.length > 0) {
+            onError(warnings.join(" · "));
           }
         })
         .catch((error) => {
@@ -440,8 +440,8 @@ export function SessionsOverlay({
         .then(async () => {
           const warnings = await restoreSessionSettings(client, store, sessionId, saved);
           store.setActiveSession(sessionId);
-          if (warnings[0]) {
-            onError(warnings[0]);
+          if (warnings.length > 0) {
+            onError(warnings.join(" · "));
           }
         })
         .catch((error) => {

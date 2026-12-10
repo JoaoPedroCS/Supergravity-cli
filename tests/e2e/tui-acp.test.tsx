@@ -475,6 +475,24 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
     }
 
+    it("shows every warning when saved session settings fail to restore", async () => {
+      const { instance, store } = await mountRealApp({
+        ...resumeHandlers(),
+        onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model denied"),
+        onSetConfigOption: (msg, child) => child.respondError(msg.id!, -32000, "mode denied"),
+      });
+      store.setSessionMetaBatch("past-in", { modelId: "claude-opus-5-5", modeId: "plan" });
+      await typeAndSubmit(instance, "/resume old");
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Old chat"));
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => {
+        expect(store.getActiveSession()?.sessionId).toBe("past-in");
+        const frame = instance.lastFrame() ?? "";
+        expect(frame).toContain("model denied");
+        expect(frame).toContain("mode denied");
+      });
+    });
+
     it("resume restores the saved model, effort and mode", async () => {
       const dir = mkTemp("sgy-resume-");
       const metaStore = createLocalSessionMetaStore(path.join(dir, "sessions.json"));
