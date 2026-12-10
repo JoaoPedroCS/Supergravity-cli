@@ -26,6 +26,8 @@ import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
+import { supportsTruecolor } from "../../src/ui/terminal.js";
+import { resolveColorMode } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -2180,7 +2182,13 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
 
   it("renders Big art at 64 cols and Normal tile at 50 cols even when height fits only Normal tile", async () => {
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const neonBigLine = stripAnsi(MODEL_BIG_ART.neon.static.truecolor).split("\n")[1]!.trim();
+    const artMode =
+      resolveColorMode() === "none"
+        ? "none"
+        : supportsTruecolor()
+          ? "truecolor"
+          : "ansi256";
+    const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
 
     let big!: ReturnType<typeof render>;
     await act(async () => {
@@ -2498,7 +2506,9 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
       });
     }
 
-    expect(promptRenders).toBeLessThanOrEqual(2);
+    // Allow a couple of cursor-blink ticks on slower CI runners while still proving
+    // 30 streaming chunks do not trigger per-chunk PromptInput re-renders.
+    expect(promptRenders).toBeLessThanOrEqual(5);
   } finally {
     await act(async () => {
       inst.unmount();

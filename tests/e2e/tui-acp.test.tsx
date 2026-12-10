@@ -12,7 +12,9 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
-import { MODEL_BIG_ART } from "../../src/mascot/model-art.generated.js";
+import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
+import { supportsTruecolor } from "../../src/ui/terminal.js";
+import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
@@ -922,8 +924,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const neonBigLine = stripAnsi(MODEL_BIG_ART.neon.static.truecolor).split("\n")[1]!.trim();
-    const opusBigLine = stripAnsi(MODEL_BIG_ART.opus.static.truecolor).split("\n")[1]!.trim();
+    const artMode =
+      resolveColorMode() === "none"
+        ? "none"
+        : supportsTruecolor()
+          ? "truecolor"
+          : "ansi256";
+    const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
+    const opusBigLine = stripAnsi(getModelBigArtLines("opus", artMode, 0)[1]!).trim();
 
     await vi.waitFor(() => {
       const plain = stripAnsi(instance.lastFrame() ?? "");
