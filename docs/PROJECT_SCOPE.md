@@ -97,9 +97,9 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Resolution:** on Linux/macOS, `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity`). On Windows, `$XDG_STATE_HOME` if set and absolute, else `%LOCALAPPDATA%\supergravity` (fallback `USERPROFILE\AppData\Local\supergravity`).
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically (retrying transient `EPERM`/`EBUSY` renames on Windows).
-  - `config.json`: `quotaEnabled`, `notifications`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `config.json`: `quotaEnabled`, `notifications`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`, `orchestrator` (`enabled: false` by default).
   - `history.json`: per-workspace prompt history (up to 500 entries, consecutive duplicates deduplicated) powering `↑`/`↓` boundary recall and inline `Ctrl+R` reverse search.
-  - `sessions.json`: local renames, colors, extra directories and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
+  - `sessions.json`: local renames, colors, extra directories, optional `role` (`planner`/`builder`) and `parentSessionId`, and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `open-sessions.json`: per-workspace list of open (non-closed) Agents-view sessions (up to 50 per workspace, read-merge-write across concurrent workspaces) so a fresh launch restores them immediately under `Idle` on `←` without calling `session/list` or `session/load` until opened.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
   - `stats.jsonl`: append-only, one record per ACP turn response.
@@ -155,7 +155,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The auto-compact window is 400K, or `autoCompactOverride`, which is passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   - The value is parsed once at launch (and refreshed on `/restart`). Editing it in `/config` shows "Applies on next launch".
   - The footer, `/context`, `/usage` and `/compact` feedback all share this calculation, and the footer colors `Ctx:` by step of the auto-compact window: ≤25% plain, ≤50% yellow, below 90% orange, ≥90% red. `/context` keeps the 80% / 95% severity colors.
-- **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `⇄ remote`, quota and `Ctx:`. The footer is always 1 row, so the bottom chrome is 4 rows (prompt 3 + footer 1). Segments drop in order cycle hint, remote, usage, then the default hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. A transient notice is never dropped: if it does not fit with the mode, the mode is hidden and the notice is truncated with `…` next to Ctx. Effort is not in the footer.
+- **Footer:** `<Footer />` is one row under the prompt, always shown (also with an overlay open). Left: the mode (`▸ default` dim, `▸▸ accept-edits` green, `▸▸ auto` amber `#f59e0b` / yellow, `▸▸ plan` blue `#4285F4`), ` (shift+tab to cycle)`, then the notice or `Esc to interrupt` or `? for shortcuts`. Right: `Orch:` (when `orchestrator.enabled` is true, showing planner → builder models/efforts, active/max builders, and Planner cache warmth), `⇄ remote`, quota and `Ctx:`. The footer is always 1 row, so the bottom chrome is 4 rows (prompt 3 + footer 1). Segments drop in order cycle hint, remote, usage, then the default hint; mode and Ctx stay, and the mode is cut with `…` as a last resort. A transient notice is never dropped: if it does not fit with the mode, the mode is hidden and the notice is truncated with `…` next to Ctx. Effort is not in the footer.
   - `Shift+Tab` cycles agy's permission modes via `session/set_config_option`, guarded against overlapping requests.
 
 ### Quota (`% used`)
@@ -211,7 +211,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/new`: starts a new session alongside current ones with the current new-session defaults.
   - `/model`, `/effort` (`/thought`), `/permissions-mode` (aliases `/permissions`, hidden `/mode`), `/color [name]`: pickers (see below).
   - `/plan`: with no args, it switches to ACP `plan` mode. With args, it forwards `/plan <task>` to agy.
-  - `/usage`, `/quota [refresh|on|off]`, `/config`: the settings modal.
+  - `/usage`, `/quota [refresh|on|off]`, `/config [get|set <key> [value]]`: opens the settings modal, or reads/updates `config.json` keys directly (including `orchestrator.*` and the `subagents.maxParallel` alias; setting builder effort to `xhigh` shows a warning).
   - `/context`: the context panel.
   - `/help`, `/commands`: lists commands and keyboard shortcuts.
   - `/focus`: toggles chat detail.
@@ -265,7 +265,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Real ACP token breakdowns for the last turn and the session; no invented categories.
 - **Settings modal (`/config`, `/usage`, `/quota`):** 4 tabs switched with `←`/`→`; Esc closes it. Works with no active session (global rows stay active; session fields show `no session`).
   - **Status:** app and agy versions, login methods, plan tier, session title and ID (or `no session`), workspace, extra dirs, status, model, effort and mode.
-  - **Config:** searchable. Quota polling, Default model, Default mode, Default effort, Session header, Header size (`full` / `small`), Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons and chat detail.
+  - **Config:** searchable. Quota polling, Default model, Default mode, Default effort, Session header, Header size (`full` / `small`), Auto-compact threshold (tokens, `K`, `M` or `%`, with no "off"), file icons, chat detail, and Orchestrator settings (enable toggle, planner/builder model & effort, `maxParallel`, `builderIdleTtlSeconds`, `plannerCacheKeepalive`).
   - **Usage:** session token totals, context and auto-compact `%`, and the quota bars (`r` refreshes).
   - **Stats:** from `stats.jsonl`.
     - A year heatmap, favorite model, token totals and breakdown, sessions, active days and streaks.
@@ -288,7 +288,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/rename` and `/color` are stored only in `sessions.json`.
 - **Agents view (`←`):**
   - Has a 5-row header bar (`AGENTS_HEADER_ROWS = 5`) that dynamically previews the hovered session's `normal` model tile, accent/session color, workspace folder basename, `agy` version and plan tier, model/mode/effort line, and session counts without mutating `activeSessionId` (the default new-session preview is the saved default model if agy still offers it, else agy's own new-session model recorded from the last `session/new`, never the current session's model; it is used when `+ New session` is focused or no sessions are open).
-  - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
+  - Open sessions are grouped as Needs input, Working and Idle, under group headings. Redundant `[Working]`/`[Idle]` badges are omitted under their matching headings (keeping non-redundant badges like `[Needs Approval]`, `[Needs Input]`, `[Error]`, `[Interrupted]`, plus step progress `done/total`), and the active session is marked with `· current`. Active child builder sessions (`role === "builder"`) render nested under their parent Planner with their warm TTL. The cursor starts on the first item. Pressing `→` (when draft is empty) or `Enter` opens the highlighted session.
   - A single `+ New session` row is pinned below a divider at the bottom of the session list; activating it opens `<ModelPicker />` with inline effort selection to create the session (or creates directly with defaults when no models are known yet).
   - Directly above the bottom draft bar sits a compact Gemini-only quota strip (`Gemini · Session X% · Weekly Y%` or `Quota off · /quota on`), followed by a model-themed rounded draft box (`New chat with <model>… · /commands to see available commands`) and a 1-line default mode and effort strip. Typing a prompt there starts a session; typing a session-less account slash command runs it directly.
   - It never calls `session/list`. On a fresh launch, previously open workspace sessions from `open-sessions.json` appear immediately as `Idle` rows with saved model/effort/mode hover previews and are lazily loaded with `session/load` (restoring their original model, effort, and mode) only when selected.
@@ -300,7 +300,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - The 1st Ctrl+X sends `session/cancel` (for live sessions) and arms a 2 s confirmation.
   - A 2nd press within 2 s sends `session/close` (for live sessions), removes the session from the Agents view and `open-sessions.json`, and never deletes agy disk history (it stays findable via `/resume`). `/clear` also removes the replaced session from `open-sessions.json`.
   - Esc keeps the session.
-- **`/resume [text]`:** `session/list`, filtered to the workspace, with `title · cwd` rows.
+- **`/resume [text]`:** `session/list`, filtered to the workspace and excluding child builder sessions (`role === "builder"`), with `title · cwd` rows.
   - The workspace is `git rev-parse --show-toplevel`, else the current directory.
 
 ### Activity (display only)
@@ -310,12 +310,25 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **File icons:** `fileIcons` is `unicode` (default, so there is no tofu without a Nerd Font), `nerd` or `off`.
 - **Activity dock:** pinned above the prompt.
   - It shows the live `update_steps` checklist (`pending`, `in_progress`, `done`/`completed`, `failed`, `skipped`, `cancelled`; unknown statuses fall back to `pending`; optional `id` and `description`) styled with a left accent bar, progress header (`n/m steps`), muted completed steps (`✓`), and an animated braille spinner (`THINKING_GLYPHS`) on `in_progress` steps, plus a subagent strip.
-  - Non-swarm subagents show while running (`◇ <role> · working`). `/swarm` calls render as a checklist section (`swarm <done>/<total> done`) that keeps finished (`✓ <role> · done`) and failed (`✗ <role> · failed`) agents visible alongside working ones.
+  - Non-swarm subagents show while running (`◇ <role> · working`). Orchestrated child builders show live status, model/effort, and remaining warm TTL in `<SubagentStrip />`. `/swarm` calls render as a checklist section (`swarm <done>/<total> done`) that keeps finished (`✓ <role> · done`) and failed (`✗ <role> · failed`) agents visible alongside working ones.
   - When the turn ends, the checklist is frozen into the transcript. The `update_steps` pill is hidden when its steps parse.
   - Long lists and narrow terminals truncate lines and collapse into bounded overflow markers.
 - **Dock and modals:**
   - With the permission modal open, the dock gets only leftover rows: a summary of at most 2 rows, or nothing.
   - With any other overlay open, the dock gets no rows.
+
+### Hybrid Orchestrator & Sub-Agent Runner
+- **Configuration (`config.json`):** opt-in under `orchestrator` (`enabled: false` by default). Settings: `planner.{model,effort}`, `builder.{model,effort}`, `maxParallel` (default `3`, also accessible as `subagents.maxParallel`), `maxConsecutiveBuilderFailures` (default `2`), `builderIdleTtlSeconds` (default `300`), `maxBuilderTurnsBeforeRecycle` (default `12`), and `plannerCacheKeepalive` (`enabled: false`, `onlyWhileBuildersActive: true`, `intervalSeconds: 240`, `maxPings: 2`, `minContextTokens: 20000`). Editable in `/config` (Config tab or `/config get|set`); setting builder effort to `xhigh` emits a warning.
+- **Local MCP bridge & stdio shim (`src/acp/mcp-server.ts`, `src/acp/mcp-shim.ts`):** a localhost JSON-RPC bridge paired with a zero-dependency stdio shim attached to top-level sessions. When enabled, it exposes a single token-efficient `delegate_task` tool (`task`, optional `session_id`, `model`, `effort` capped to `low|medium|high`) and emits `notifications/tools/list_changed` when toggled. Depth Cap = 1 is enforced by passing `mcpServers: []` when creating child builder sessions.
+- **Orchestrator runtime (`src/acp/orchestrator.ts`):**
+  - Spawns child builder sessions in the shared `agy` process, reuses warm builders by `session_id`, and transparently recycles cold or over-turn (`maxBuilderTurnsBeforeRecycle`) builders (`recycled: true`).
+  - Enforces `maxParallel` via FIFO queueing and applies a permission ceiling derived from the parent session.
+  - Escalates automatically after `maxConsecutiveBuilderFailures` consecutive failures (`status: "escalated"`).
+  - Cascades parent cancellation and close to child builders and returns a compact structured payload to the Planner.
+- **Idle builder reaper & Planner keepalive (`src/acp/orchestrator-reaper.ts`):**
+  - Marks idle builders cold after the soft cutoff (`builderIdleTtlSeconds - 30 s`, default `270 s`) and closes them after the hard TTL (default `300 s`), exempting active, approval-pending, or user-focused builders.
+  - Opt-in `plannerCacheKeepalive` sends bounded hidden keepalive turns to preserve the Planner's prompt cache during long builder runs.
+- **Hygiene & TUI visibility:** child builders are tagged with `role: "builder"` and `parentSessionId` in `sessions.json`, excluded from `/resume`, nested under their parent Planner in the Agents view, displayed with live status and remaining TTL in `<SubagentStrip />`, and summarized in `<Footer />` (`Orch:` with Planner cache warmth).
 
 ### Images
 - **Attaching:**
