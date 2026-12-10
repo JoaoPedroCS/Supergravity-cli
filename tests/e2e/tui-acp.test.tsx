@@ -848,9 +848,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\u001b[B", "\r"]);
     await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
 
-    // /focus toggles chatDetail, /config stickyHeader toggles & persists, /remote-control & /add-dir work
+    // /focus cycles chatDetail (detailed -> balanced -> minimal -> detailed)
     await typeAndSubmit(instance, "/focus");
-    expect(cfgStore.get().chatDetail).toBe("focused");
+    expect(cfgStore.get().chatDetail).toBe("balanced");
+    await typeAndSubmit(instance, "/focus minimal");
+    expect(cfgStore.get().chatDetail).toBe("minimal");
     await typeAndSubmit(instance, "/config");
     await waitForFrame(
       () => instance.lastFrame() ?? "",

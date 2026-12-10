@@ -99,7 +99,13 @@ const WIN_WRITE_CANDIDATES: readonly ClipboardCandidate[] = [
 
 type ClipboardCandidate = { cmd: string; args: readonly string[]; base64?: boolean };
 export type ClipboardOptions = { env?: NodeJS.ProcessEnv; run?: CommandRunner; platform?: NodeJS.Platform };
-export type ClipboardWriteOptions = { env?: NodeJS.ProcessEnv; run?: WriteCommandRunner; platform?: NodeJS.Platform };
+export type ClipboardWriteOptions = {
+  env?: NodeJS.ProcessEnv;
+  run?: WriteCommandRunner;
+  platform?: NodeJS.Platform;
+  /** Optional stdout writer for OSC 52 fallback (defaults to `process.stdout` when TTY). */
+  writeStdout?: (data: string) => void;
+};
 
 const clipboardBackends = new Map<string, "wayland" | "x11">();
 
@@ -345,15 +351,41 @@ export async function readClipboardContent(
   }
 }
 
+const OSC52_MAX_BYTES = 100 * 1024;
+
+function writeOsc52Fallback(
+  text: string,
+  env: NodeJS.ProcessEnv,
+  writeStdout?: (data: string) => void,
+): boolean {
+  const writer =
+    writeStdout ??
+    (process.stdout.isTTY ? (seq: string) => { process.stdout.write(seq); } : undefined);
+  if (!writer) return false;
+  const buf = Buffer.from(text, "utf8");
+  if (buf.byteLength > OSC52_MAX_BYTES) return false;
+  const osc = `\x1b]52;c;${buf.toString("base64")}\x07`;
+  const seq = env.TMUX ? `\x1bPtmux;\x1b${osc}\x1b\\` : osc;
+  writer(seq);
+  return true;
+}
+
 /**
- * Write UTF-8 text to the system clipboard.
- * Throws a `ClipboardWriteError` when no tool is available or writing fails.
+ * Write UTF-8 text to the system clipboard, falling back to OSC 52 on TTYs (SSH/tmux)
+ * when native clipboard tools are unavailable or fail.
+ * Throws a `ClipboardWriteError` when no tool is available and OSC 52 cannot be emitted.
  */
 export async function writeClipboardText(
   text: string,
-  { env = process.env, run = defaultWriteRunner, platform = process.platform }: ClipboardWriteOptions = {},
+  {
+    env = process.env,
+    run = defaultWriteRunner,
+    platform = process.platform,
+    writeStdout,
+  }: ClipboardWriteOptions = {},
 ): Promise<void> {
   const candidates = candidatesFor("write", platform, env);
+  let lastNonMissingError: unknown = null;
 
   for (const candidate of candidates) {
     try {
@@ -364,8 +396,14 @@ export async function writeClipboardText(
       if (isMissingCommand(error)) {
         continue;
       }
-      throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(error)}`);
+      lastNonMissingError = error;
     }
+  }
+  if (writeOsc52Fallback(text, env, writeStdout)) {
+    return;
+  }
+  if (lastNonMissingError !== null) {
+    throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(lastNonMissingError)}`);
   }
   throw new ClipboardWriteError(noToolMessage("write", platform));
 }

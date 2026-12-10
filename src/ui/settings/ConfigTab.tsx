@@ -3,7 +3,7 @@ import { Box, Text } from "ink";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
 import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../domain/models.js";
 import type { AvailableMode, AvailableModel } from "../../types/acp.js";
-import type { FileIconMode, LocalConfig } from "../../store/local-config.js";
+import type { ChatDetail, FileIconMode, LocalConfig } from "../../store/local-config.js";
 import { adjustScrollWindow } from "../slash-menu-layout.js";
 import { useTheme } from "../theme.js";
 
@@ -13,6 +13,12 @@ export const EFFORT_CYCLE: readonly (EffortLevel | undefined)[] = [
 ];
 
 export const FILE_ICON_CYCLE: readonly FileIconMode[] = ["unicode", "nerd", "off"];
+
+const CHAT_DETAIL_NOTES: Record<ChatDetail, string> = {
+  minimal: "Answers & checklists only (Ctrl+O to expand)",
+  balanced: "Grouped action summaries (Ctrl+O to expand)",
+  detailed: "All thoughts & tool calls (Ctrl+O to expand)",
+};
 
 export interface ConfigListLayout {
   showTopLine: boolean;
@@ -64,6 +70,7 @@ export function resolveConfigListLayout({
 export interface ConfigSettingRow {
   id:
     | "quota"
+    | "notifications"
     | "model"
     | "mode"
     | "effort"
@@ -146,8 +153,8 @@ export function buildConfigRows(
       id: "chatdetail",
       label: "Chat view",
       value: localConfig.chatDetail,
-      note: "focused collapses thoughts & tool activity; same as /focus",
-      searchText: "chat view focus focused detailed thinking",
+      note: CHAT_DETAIL_NOTES[localConfig.chatDetail],
+      searchText: "chat view focus minimal balanced detailed thinking",
     },
     {
       id: "autocompact",
@@ -157,6 +164,13 @@ export function buildConfigRows(
         ? { note: "Applies on next launch" }
         : {}),
       searchText: "auto-compact threshold compact window",
+    },
+    {
+      id: "notifications",
+      label: "Notifications",
+      value: localConfig.notifications !== false ? "on" : "off",
+      note: "Terminal bell/alert when a background session needs attention",
+      searchText: "notifications bell alert background attention",
     },
   ];
 }

@@ -72,6 +72,23 @@ export interface TaskStep {
   status: "pending" | "in_progress" | "done" | "failed" | "skipped" | "cancelled";
 }
 
+export interface CollapsedDiffOp {
+  op: " " | "-" | "+" | "…";
+  line: string;
+}
+
+export interface ToolCallDiff {
+  path: string;
+  oldText: string | null;
+  newText: string;
+  /** Precomputed collapsed diff & counts when raw texts exceeded the memory cap. */
+  precomputed?: {
+    added: number;
+    removed: number;
+    ops: readonly CollapsedDiffOp[];
+  };
+}
+
 export interface ToolCallRecord {
   toolCallId: string;
   name: string;
@@ -85,6 +102,7 @@ export interface ToolCallRecord {
   locations: string[];
   exitCode?: number;
   diffPaths?: string[];
+  diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
 }
@@ -127,7 +145,7 @@ export interface PendingPermission {
 }
 
 export type TurnBlock =
-  | { kind: "thought"; text: string }
+  | { kind: "thought"; text: string; startedAt?: number; endedAt?: number }
   | { kind: "text"; text: string }
   | { kind: "tool_call"; toolCallId: string }
   | { kind: "steps"; steps: TaskStep[] };

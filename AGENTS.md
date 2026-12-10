@@ -5,14 +5,12 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 ## Docs (`docs/`)
 | File | Read when |
 |---|---|
-| `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. |
-| `BUGS_OPEN.md` | You pick up work. |
-| `ROADMAP.md` | You plan work: the status, the shipped batches and the agy watch list. |
-| `FUTURE_IDEAS.md` | You look for unscheduled ideas. When you pick one up, move it into `ROADMAP.md`. |
-| `UNSUPPORTED_COMMANDS.md` | Someone asks for a command or feature that is excluded by ACP or by policy. |
+| `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. It also lists the commands and features excluded by ACP or by policy (read it when someone asks for one). |
+| `ROADMAP.md` | You pick up or plan work: open bugs, unscheduled future ideas (when you pick one up, move it into a shipped batch), shipped batches and the agy watch list. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
+| `*_PLAN.md` | Draft plans for roadmap items (flat in `docs/`). |
 
-When you fix a bug, move it from OPEN to FIXED with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
+When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
 ## Commands
 - `npm test`: runs the vitest suite.
@@ -20,7 +18,7 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - `npm run build`: compiles `src/` to `dist/`.
 - `npm run dev`: runs from source. `npm start` runs `dist/cli.js`.
   - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`.
-- `npm run generate:mascot`: regenerates `src/mascot/sprites.generated.ts` from `Mascot-look/genie_34x48.png` and `genie_18x26.png`.
+- `npm run generate:mascot`: regenerates `src/mascot/model-art.generated.ts`.
 
 ## Map
 - **`src/cli.ts`:** flags, the agy version/auth gate, signals, exit codes and terminal restore.
@@ -56,7 +54,7 @@ When you fix a bug, move it from OPEN to FIXED with its commit. When you change 
 - **`src/domain/models.ts`:** model and effort rules.
 - **`src/util/`:** guards, semver, fuzzy match.
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
-- **`src/mascot/`:** the genie and its generated sprites.
+- **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
 ## Layering
 - `ui → store/acp → domain/util`. Lower layers never import from `ui`.

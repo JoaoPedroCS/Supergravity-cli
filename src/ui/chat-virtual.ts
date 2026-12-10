@@ -8,6 +8,7 @@ import {
   isHiddenToolCall,
   outputPreviewLines,
   relativeToolPath,
+  resolveInlineDiffMaxLines,
   resolveToolCallPillStyle,
 } from "./ChatEntryView.js";
 import {
@@ -16,8 +17,11 @@ import {
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
 import { iconForPath } from "./file-icons.js";
+import { layoutMarkdownTable } from "./markdown-table.js";
+import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat } from "./chat-selection.js";
 import { wrapCells } from "./text-layout.js";
+import { buildBalancedRenderItems } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
 export const VIRTUALIZATION_MIN_ENTRIES = 13;
@@ -32,6 +36,7 @@ export interface EstimateEntryOptions {
   stripChoices: boolean;
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
+  transcriptExpanded?: boolean;
 }
 
 export interface VirtualWindowParams {
@@ -45,6 +50,7 @@ export interface VirtualWindowParams {
   cache: EntryHeightCache;
   workspaceRoot?: string;
   hyperlinksEnabled?: boolean;
+  transcriptExpanded?: boolean;
   overscanEntries?: number;
 }
 
@@ -71,9 +77,8 @@ function estimateMarkdownRows(
 
   for (const block of mdBlocks) {
     if (block.kind === "code") {
-      // Single border top + bottom = 2 rows; left/right border + paddingX(1) = 4 cols.
-      const codeWidth = Math.max(1, innerWidth - 4);
-      rows += 2;
+      // CODE_RAIL_BORDER: left rail (1) + paddingLeft(1) = 2 cols, 0 top/bottom borders.
+      const codeWidth = Math.max(1, innerWidth - 2);
       if (block.lang.length > 0) {
         rows += wrapTextInkCompat(block.lang, codeWidth).length;
       }
@@ -82,6 +87,18 @@ function estimateMarkdownRows(
           rows += wrapTextInkCompat(line, codeWidth).length;
         }
       }
+      continue;
+    }
+
+    if (block.kind === "table") {
+      const layout = layoutMarkdownTable(
+        block.headers,
+        block.alignments,
+        block.rows,
+        innerWidth,
+        (cell) => formatInlineLineText(cell, linkOpts),
+      );
+      rows += layout.totalRows;
       continue;
     }
 
@@ -102,8 +119,12 @@ function estimateMarkdownRows(
 function estimateToolCallRows(
   toolCall: ToolCallRecord,
   innerWidth: number,
-  options: Pick<EstimateEntryOptions, "chatDetail" | "fileIcons" | "workspaceRoot">,
+  options: Pick<EstimateEntryOptions, "chatDetail" | "fileIcons" | "workspaceRoot"> & {
+    transcriptExpanded?: boolean;
+  },
 ): number {
+  const expanded = Boolean(options.transcriptExpanded);
+  const detailed = options.chatDetail === "detailed" || expanded;
   const style = resolveToolCallPillStyle(toolCall, undefined, "none");
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
@@ -112,6 +133,14 @@ function estimateToolCallRows(
   const pathLabel =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, options.fileIcons) : "";
+  const diffPreview =
+    toolCall.diffs && toolCall.diffs.length > 0
+      ? buildCompactDiffPreview(toolCall.diffs, {
+          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
+          colorMode: "none",
+          workspaceRoot: options.workspaceRoot,
+        })
+      : null;
 
   const headerParts = [
     `${style.statusIcon}${style.glyph ? ` ${style.glyph}` : ""} ${label}`,
@@ -119,17 +148,37 @@ function estimateToolCallRows(
   if (pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel))) {
     headerParts.push(pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel);
   }
+  if (diffPreview && (diffPreview.added > 0 || diffPreview.removed > 0)) {
+    const statParts: string[] = [];
+    if (diffPreview.added > 0) statParts.push(`+${diffPreview.added}`);
+    if (diffPreview.removed > 0) statParts.push(`−${diffPreview.removed}`);
+    headerParts.push(statParts.join(" "));
+  }
   if (typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0) {
     headerParts.push(`✗ exit ${toolCall.exitCode}`);
   }
   headerParts.push(`[${toolCall.status}]`);
 
   let rows = wrapCells(headerParts.join(" "), innerWidth).length;
-  if (options.chatDetail === "detailed") {
+  if (detailed) {
     if (toolCall.summary !== undefined && baseLabel.length > 0) {
       rows += 1;
     }
-    rows += outputPreviewLines(toolCall.rawOutput).length;
+  }
+  if (diffPreview && diffPreview.lines.length > 0) {
+    const railWidth = Math.max(1, innerWidth - 2);
+    for (const line of diffPreview.lines) {
+      rows += wrapTextInkCompat(line.text.length > 0 ? line.text : " ", railWidth).length;
+    }
+    if (diffPreview.omittedLines > 0) {
+      rows += wrapTextInkCompat(
+        `… +${diffPreview.omittedLines} more diff lines (ctrl+o to expand)`,
+        railWidth,
+      ).length;
+    }
+  }
+  if (detailed) {
+    rows += outputPreviewLines(toolCall.rawOutput, expanded ? 200 : undefined).length;
   }
   return rows;
 }
@@ -180,71 +229,112 @@ export function estimateEntryRows(
     }
   }
 
-  const isFocused = options.chatDetail === "focused";
+  const expanded = Boolean(options.transcriptExpanded);
+  const isMinimal = !expanded && options.chatDetail === "minimal";
+  const isBalanced = !expanded && options.chatDetail === "balanced";
   const blocks: Array<{ kind: "thought" | "text" | "steps" | "tool_call"; rows: number }> = [];
-  if (isFocused) {
-    const summary = formatToolActivitySummary(entry.toolCalls);
-    if (summary.length > 0) {
-      blocks.push({
-        kind: "tool_call",
-        rows: wrapCells(`✓ ${summary}`, innerWidth).length,
-      });
-    }
-  }
 
-  for (let i = 0; i < entry.blocks.length; i += 1) {
-    const block = entry.blocks[i]!;
-    if (block.kind === "thought") {
-      const trimmed = block.text.trim();
-      if (trimmed.length > 0 && !isFocused) {
-        let rows = wrapCells("· Thinking…", innerWidth).length;
-        for (const line of trimmed.split(/\r?\n/)) {
-          if (line.length > 0) {
-            rows += wrapCells(line, thoughtWidth).length;
-          }
-        }
-        blocks.push({ kind: "thought", rows });
-      }
-    } else if (block.kind === "text") {
-      const blockText =
-        options.stripChoices && i === lastTextBlockIdx
-          ? stripTrailingNumberedChoices(block.text)
-          : block.text;
-      if (blockText.length > 0) {
+  if (isBalanced) {
+    const balancedItems = buildBalancedRenderItems(entry, {
+      isStreaming: false,
+      stripChoices: options.stripChoices,
+    });
+    for (const item of balancedItems) {
+      if (item.kind === "thought_summary") {
+        blocks.push({
+          kind: "thought",
+          rows: wrapCells(item.label, innerWidth).length,
+        });
+      } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
+        blocks.push({
+          kind: "tool_call",
+          rows: wrapCells(item.summary, innerWidth).length,
+        });
+      } else if (item.kind === "tool_call") {
+        blocks.push({
+          kind: "tool_call",
+          rows: estimateToolCallRows(item.toolCall, innerWidth, options),
+        });
+      } else if (item.kind === "text") {
         blocks.push({
           kind: "text",
-          rows: estimateMarkdownRows(blockText, innerWidth, options),
+          rows: estimateMarkdownRows(item.text, innerWidth, options),
         });
-      }
-    } else if (block.kind === "steps") {
-      blocks.push({
-        kind: "steps",
-        rows:
-          block.steps.length === 0
-            ? 0
-            : Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1),
-      });
-    } else if (block.kind === "tool_call" && !isFocused) {
-      const tc = toolMap.get(block.toolCallId);
-      if (tc && !isHiddenToolCall(tc)) {
+      } else if (item.kind === "steps") {
         blocks.push({
-          kind: "tool_call",
-          rows: estimateToolCallRows(tc, innerWidth, options),
+          kind: "steps",
+          rows:
+            item.steps.length === 0
+              ? 0
+              : Math.min(FROZEN_CHECKLIST_ROWS, item.steps.length + 1),
         });
       }
     }
-  }
-
-  if (!isFocused) {
-    const placedToolCallIds = new Set(
-      entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-    );
-    for (const tc of entry.toolCalls) {
-      if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+  } else {
+    if (isMinimal) {
+      const summary = formatToolActivitySummary(entry.toolCalls);
+      if (summary.length > 0) {
         blocks.push({
           kind: "tool_call",
-          rows: estimateToolCallRows(tc, innerWidth, options),
+          rows: wrapCells(`✓ ${summary}`, innerWidth).length,
         });
+      }
+    }
+
+    for (let i = 0; i < entry.blocks.length; i += 1) {
+      const block = entry.blocks[i]!;
+      if (block.kind === "thought") {
+        const trimmed = block.text.trim();
+        if (trimmed.length > 0 && !isMinimal) {
+          let rows = wrapCells("· Thinking…", innerWidth).length;
+          for (const line of trimmed.split(/\r?\n/)) {
+            if (line.length > 0) {
+              rows += wrapCells(line, thoughtWidth).length;
+            }
+          }
+          blocks.push({ kind: "thought", rows });
+        }
+      } else if (block.kind === "text") {
+        const blockText =
+          options.stripChoices && i === lastTextBlockIdx
+            ? stripTrailingNumberedChoices(block.text)
+            : block.text;
+        if (blockText.length > 0) {
+          blocks.push({
+            kind: "text",
+            rows: estimateMarkdownRows(blockText, innerWidth, options),
+          });
+        }
+      } else if (block.kind === "steps") {
+        blocks.push({
+          kind: "steps",
+          rows:
+            block.steps.length === 0
+              ? 0
+              : Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1),
+        });
+      } else if (block.kind === "tool_call" && !isMinimal) {
+        const tc = toolMap.get(block.toolCallId);
+        if (tc && !isHiddenToolCall(tc)) {
+          blocks.push({
+            kind: "tool_call",
+            rows: estimateToolCallRows(tc, innerWidth, options),
+          });
+        }
+      }
+    }
+
+    if (!isMinimal) {
+      const placedToolCallIds = new Set(
+        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+      );
+      for (const tc of entry.toolCalls) {
+        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+          blocks.push({
+            kind: "tool_call",
+            rows: estimateToolCallRows(tc, innerWidth, options),
+          });
+        }
       }
     }
   }
@@ -273,7 +363,7 @@ function getCachedEntryRows(
   options: EstimateEntryOptions,
   cache: EntryHeightCache,
 ): number {
-  const key = `${width}:${options.chatDetail}:${options.fileIcons}:${options.stripChoices}:${options.hyperlinksEnabled ? 1 : 0}:${options.workspaceRoot ?? ""}`;
+  const key = `${width}:${options.chatDetail}:${options.transcriptExpanded ? 1 : 0}:${options.fileIcons}:${options.stripChoices}:${options.hyperlinksEnabled ? 1 : 0}:${options.workspaceRoot ?? ""}`;
   let byKey = cache.get(entry);
   if (byKey) {
     const hit = byKey.get(key);
@@ -324,6 +414,7 @@ export function computeVirtualWindow(
           stripChoices,
           workspaceRoot: params.workspaceRoot,
           hyperlinksEnabled: params.hyperlinksEnabled,
+          transcriptExpanded: params.transcriptExpanded,
         },
         params.cache,
       );
@@ -353,6 +444,7 @@ export function computeVirtualWindow(
         stripChoices,
         workspaceRoot: params.workspaceRoot,
         hyperlinksEnabled: params.hyperlinksEnabled,
+        transcriptExpanded: params.transcriptExpanded,
       },
       params.cache,
     );
@@ -415,4 +507,75 @@ export function computeVirtualWindow(
     totalEntryRows,
     virtualized: true,
   };
+}
+
+/**
+ * Recompute `scrollTop` when toggling `transcriptExpanded` while scrolled up so the
+ * top visible entry stays anchored at the top of the viewport.
+ */
+export function computeAnchoredScrollTop(
+  entries: readonly TranscriptEntry[],
+  params: Omit<VirtualWindowParams, "scrollTop" | "overscanEntries" | "transcriptExpanded"> & {
+    scrollTop: number;
+    prevExpanded: boolean;
+    nextExpanded: boolean;
+  },
+): number {
+  const n = entries.length;
+  if (n === 0) return params.scrollTop;
+  const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
+  const safeHeaderRows =
+    Number.isFinite(params.headerRows) && params.headerRows > 0
+      ? Math.floor(params.headerRows)
+      : 0;
+  const entryViewTop = Math.max(0, Math.floor(params.scrollTop) - safeHeaderRows);
+
+  let prevOffset = 0;
+  let anchorIndex = n - 1;
+  let intraEntryOffset = 0;
+  for (let i = 0; i < n; i += 1) {
+    const entry = entries[i]!;
+    const stripChoices =
+      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
+    const rows = getCachedEntryRows(
+      entry,
+      safeWidth,
+      {
+        chatDetail: params.chatDetail,
+        fileIcons: params.fileIcons,
+        stripChoices,
+        workspaceRoot: params.workspaceRoot,
+        hyperlinksEnabled: params.hyperlinksEnabled,
+        transcriptExpanded: params.prevExpanded,
+      },
+      params.cache,
+    );
+    if (prevOffset + rows > entryViewTop) {
+      anchorIndex = i;
+      intraEntryOffset = entryViewTop - prevOffset;
+      break;
+    }
+    prevOffset += rows;
+  }
+
+  let nextOffset = 0;
+  for (let i = 0; i < anchorIndex; i += 1) {
+    const entry = entries[i]!;
+    const stripChoices =
+      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
+    nextOffset += getCachedEntryRows(
+      entry,
+      safeWidth,
+      {
+        chatDetail: params.chatDetail,
+        fileIcons: params.fileIcons,
+        stripChoices,
+        workspaceRoot: params.workspaceRoot,
+        hyperlinksEnabled: params.hyperlinksEnabled,
+        transcriptExpanded: params.nextExpanded,
+      },
+      params.cache,
+    );
+  }
+  return safeHeaderRows + nextOffset + intraEntryOffset;
 }

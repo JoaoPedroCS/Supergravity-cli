@@ -269,6 +269,40 @@ describe("writeClipboardText", () => {
       writeClipboardText("hi", { env: { WAYLAND_DISPLAY: "w", DISPLAY: ":0" }, run, platform: "linux" }),
     ).rejects.toThrow("Install wl-clipboard (wl-copy) or xclip to copy to clipboard");
   });
+
+  it("falls back to OSC 52 (and tmux DCS passthrough) when native tools are unavailable", async () => {
+    const { run } = recordingWriteRunner(() => enoent());
+    const written: string[] = [];
+    await writeClipboardText("hello ssh", {
+      env: {},
+      run,
+      platform: "linux",
+      writeStdout: (seq) => written.push(seq),
+    });
+    const b64 = Buffer.from("hello ssh", "utf8").toString("base64");
+    expect(written).toEqual([`\x1b]52;c;${b64}\x07`]);
+
+    const tmuxWritten: string[] = [];
+    await writeClipboardText("hello tmux", {
+      env: { TMUX: "/tmp/tmux-1000/default,123,0" },
+      run,
+      platform: "linux",
+      writeStdout: (seq) => tmuxWritten.push(seq),
+    });
+    const tmuxB64 = Buffer.from("hello tmux", "utf8").toString("base64");
+    expect(tmuxWritten).toEqual([`\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`]);
+
+    // Exceeding 100 KB cap refuses OSC 52 and throws ClipboardWriteError
+    const huge = "x".repeat(101 * 1024);
+    await expect(
+      writeClipboardText(huge, {
+        env: {},
+        run,
+        platform: "linux",
+        writeStdout: () => {},
+      }),
+    ).rejects.toThrow(ClipboardWriteError);
+  });
 });
 
 describe("macOS clipboard (darwin)", () => {

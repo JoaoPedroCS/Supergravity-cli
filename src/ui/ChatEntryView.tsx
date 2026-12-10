@@ -10,15 +10,20 @@ import type {
 } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
+  formatInlineLineText,
   renderInlineLine,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
   type LinkRenderOptions,
 } from "./chat-markdown.js";
 import { iconForPath } from "./file-icons.js";
+import { layoutMarkdownTable } from "./markdown-table.js";
+import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
+import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
+import { buildBalancedRenderItems } from "./transcript-groups.js";
 
 /**
  * Maximum column width for a right-aligned user message bubble: 80% of the
@@ -191,7 +196,7 @@ const OUTPUT_PREVIEW_LINES = 3;
 const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
 
 /** First lines of `rawOutput.output`, defensively: anything but a string yields nothing. */
-export function outputPreviewLines(rawOutput: unknown): string[] {
+export function outputPreviewLines(rawOutput: unknown, maxLines = OUTPUT_PREVIEW_LINES): string[] {
   if (typeof rawOutput !== "object" || rawOutput === null) return [];
   const output = (rawOutput as { output?: unknown }).output;
   if (typeof output !== "string") return [];
@@ -199,7 +204,7 @@ export function outputPreviewLines(rawOutput: unknown): string[] {
     .replace(OUTPUT_PREAMBLE_RE, "")
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
-    .slice(0, OUTPUT_PREVIEW_LINES);
+    .slice(0, maxLines);
 }
 
 function rawCommand(toolCall: ToolCallRecord): string {
@@ -225,16 +230,21 @@ const CODE_RAIL_BORDER = {
 export const FormattedMarkdown = memo(function FormattedMarkdown({
   text,
   linkOptions,
+  contentWidth = 78,
 }: {
   text: string;
   linkOptions: LinkRenderOptions;
+  contentWidth?: number;
 }): React.JSX.Element {
-  const { semantic } = useTheme();
+  const { accent, colorMode, semantic } = useTheme();
   const blocks = splitMarkdownBlocks(text);
+  const formatCell = (cell: string) => formatInlineLineText(cell, linkOptions);
+
   return (
     <Box flexDirection="column">
       {blocks.map((block, bIdx) => {
         if (block.kind === "code") {
+          const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
           return (
             <Box
               key={`b-${bIdx}`}
@@ -253,16 +263,91 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
                   {block.lang}
                 </Text>
               ) : null}
-              {block.lines.map((line, lIdx) => (
-                <Text key={`c-${lIdx}`}>{line}</Text>
-              ))}
+              {tokenizedLines.map((tokens, lIdx) =>
+                tokens.length === 0 ? (
+                  <Text key={`c-${lIdx}`}>{""}</Text>
+                ) : tokens.length === 1 && tokens[0]!.kind === "plain" ? (
+                  <Text key={`c-${lIdx}`}>{tokens[0]!.text}</Text>
+                ) : (
+                  <Text key={`c-${lIdx}`}>
+                    {tokens.map((tok, tIdx) => {
+                      const color = syntaxTokenColor(tok.kind, semantic);
+                      return color ? (
+                        <Text key={tIdx} color={color}>
+                          {tok.text}
+                        </Text>
+                      ) : (
+                        tok.text
+                      );
+                    })}
+                  </Text>
+                ),
+              )}
             </Box>
           );
         }
+
+        if (block.kind === "table") {
+          const layout = layoutMarkdownTable(
+            block.headers,
+            block.alignments,
+            block.rows,
+            contentWidth,
+            formatCell,
+          );
+          if (layout.mode === "cards") {
+            return (
+              <Box key={`b-${bIdx}`} flexDirection="column">
+                {layout.lines.map((line, lIdx) =>
+                  line.isSpacer ? (
+                    <Text key={`tc-${lIdx}`}>{""}</Text>
+                  ) : (
+                    <Text key={`tc-${lIdx}`}>
+                      <Text color={semantic.borderSubtle}>{"▎ "}</Text>
+                      {line.header ? (
+                        <>
+                          <Text bold>{line.header}</Text>
+                          <Text color={semantic.textMuted}>{": "}</Text>
+                        </>
+                      ) : null}
+                      {line.value}
+                    </Text>
+                  ),
+                )}
+              </Box>
+            );
+          }
+          return (
+            <Box key={`b-${bIdx}`} flexDirection="column">
+              {layout.lines.map((line, lIdx) => {
+                if (line.kind === "border") {
+                  return (
+                    <Text key={`tb-${lIdx}`} color={semantic.borderSubtle}>
+                      {line.text}
+                    </Text>
+                  );
+                }
+                const isHeader = line.kind === "header";
+                return (
+                  <Text key={`tr-${lIdx}`}>
+                    <Text color={semantic.borderSubtle}>{"│"}</Text>
+                    {line.cells.map((cell, cIdx) => (
+                      <React.Fragment key={cIdx}>
+                        <Text bold={isHeader}>{` ${cell} `}</Text>
+                        <Text color={semantic.borderSubtle}>{"│"}</Text>
+                      </React.Fragment>
+                    ))}
+                  </Text>
+                );
+              })}
+            </Box>
+          );
+        }
+
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
             {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic),
+              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic, accent),
             )}
           </Box>
         );
@@ -271,19 +356,61 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
   );
 });
 
+const INLINE_DIFF_DETAILED_MAX_LINES = 8;
+const INLINE_DIFF_BALANCED_MAX_LINES = 4;
+const INLINE_DIFF_EXPANDED_MAX_LINES = 200;
+
+export function resolveInlineDiffMaxLines(
+  chatDetail: ChatDetail,
+  transcriptExpanded: boolean,
+): number {
+  if (transcriptExpanded) return INLINE_DIFF_EXPANDED_MAX_LINES;
+  if (chatDetail === "detailed") return INLINE_DIFF_DETAILED_MAX_LINES;
+  return INLINE_DIFF_BALANCED_MAX_LINES;
+}
+
+function renderDiffDetailLine(line: DetailLine, key: string): React.JSX.Element {
+  return (
+    <Text
+      key={key}
+      color={line.spans ? undefined : line.color}
+      bold={line.spans ? undefined : line.bold}
+      dimColor={line.spans ? undefined : line.dim}
+    >
+      {line.spans && line.spans.length > 0
+        ? line.spans.map((span, sIdx) => (
+            <Text
+              key={sIdx}
+              color={span.color}
+              backgroundColor={span.backgroundColor}
+              bold={span.bold}
+              dimColor={span.dim}
+            >
+              {span.text}
+            </Text>
+          ))
+        : line.text.length > 0
+          ? line.text
+          : " "}
+    </Text>
+  );
+}
+
 export const ToolCallPill = memo(function ToolCallPill({
   toolCall,
   workspaceRoot,
   fileIcons,
   chatDetail,
+  transcriptExpanded = false,
 }: {
   toolCall: ToolCallRecord;
   workspaceRoot?: string;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
+  transcriptExpanded?: boolean;
 }): React.JSX.Element {
   const { accent, colorMode, semantic } = useTheme();
-  const detailed = chatDetail === "detailed";
+  const detailed = chatDetail === "detailed" || transcriptExpanded;
   const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
   const completed = toolCall.status === "completed" || toolCall.status === "answered";
   const baseLabel = toolCall.title || toolCall.name;
@@ -295,7 +422,17 @@ export const ToolCallPill = memo(function ToolCallPill({
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
   const showTitle = toolCall.summary !== undefined && baseLabel.length > 0;
-  const outputLines = detailed ? outputPreviewLines(toolCall.rawOutput) : [];
+  const outputLines = detailed
+    ? outputPreviewLines(toolCall.rawOutput, transcriptExpanded ? 200 : undefined)
+    : [];
+  const diffPreview =
+    toolCall.diffs && toolCall.diffs.length > 0
+      ? buildCompactDiffPreview(toolCall.diffs, {
+          maxLines: resolveInlineDiffMaxLines(chatDetail, transcriptExpanded),
+          colorMode,
+          workspaceRoot,
+        })
+      : null;
 
   return (
     <Box flexDirection="column">
@@ -322,6 +459,17 @@ export const ToolCallPill = memo(function ToolCallPill({
             {pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}
           </Text>
         ) : null}
+        {diffPreview && (diffPreview.added > 0 || diffPreview.removed > 0) ? (
+          <Text>
+            {diffPreview.added > 0 ? (
+              <Text color={semantic.diffAdd}>{`+${diffPreview.added}`}</Text>
+            ) : null}
+            {diffPreview.added > 0 && diffPreview.removed > 0 ? " " : null}
+            {diffPreview.removed > 0 ? (
+              <Text color={semantic.diffRemove}>{`−${diffPreview.removed}`}</Text>
+            ) : null}
+          </Text>
+        ) : null}
         {failed ? (
           <Text color={semantic.statusError}>
             ✗ exit {toolCall.exitCode}
@@ -340,6 +488,25 @@ export const ToolCallPill = memo(function ToolCallPill({
           >
             {rawCommand(toolCall)}
           </Text>
+        </Box>
+      ) : null}
+      {diffPreview && diffPreview.lines.length > 0 ? (
+        <Box
+          flexDirection="column"
+          borderStyle={CODE_RAIL_BORDER}
+          borderLeft={true}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+          borderLeftColor={semantic.borderSubtle}
+          paddingLeft={1}
+        >
+          {diffPreview.lines.map((line, i) => renderDiffDetailLine(line, `d-${i}`))}
+          {diffPreview.omittedLines > 0 ? (
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+              {`… +${diffPreview.omittedLines} more diff lines (ctrl+o to expand)`}
+            </Text>
+          ) : null}
         </Box>
       ) : null}
       {outputLines.map((line, i) => (
@@ -474,6 +641,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   linkOptions,
   clock,
   maxUserWidth,
+  contentWidth = 80,
+  transcriptExpanded = false,
 }: {
   entry: TranscriptEntry;
   stripChoices: boolean;
@@ -481,6 +650,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   linkOptions: LinkRenderOptions;
   clock?: AnimationClock;
   maxUserWidth?: number;
+  contentWidth?: number;
+  transcriptExpanded?: boolean;
 }): React.JSX.Element {
   const { userBar, accent, dimAccent, semantic } = useTheme();
 
@@ -531,9 +702,76 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  const isFocused = linkOptions.chatDetail === "focused";
+  const isMinimal = !transcriptExpanded && linkOptions.chatDetail === "minimal";
+  const isBalanced = !transcriptExpanded && linkOptions.chatDetail === "balanced";
   const renderedBlocks: RenderedBlock[] = [];
-  if (isFocused) {
+  if (isBalanced) {
+    const balancedItems = buildBalancedRenderItems(entry, { isStreaming, stripChoices });
+    for (const item of balancedItems) {
+      if (item.kind === "thought_summary") {
+        renderedBlocks.push({
+          key: item.key,
+          kind: "focused-thought",
+          node: item.isLive ? (
+            <ThinkingIndicator active={true} clock={clock} />
+          ) : (
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+              {item.label}
+            </Text>
+          ),
+        });
+      } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
+        renderedBlocks.push({
+          key: item.key,
+          kind: "tool_call",
+          node: (
+            <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+              {item.summary}
+            </Text>
+          ),
+        });
+      } else if (item.kind === "tool_call") {
+        renderedBlocks.push({
+          key: item.key,
+          kind: "tool_call",
+          node: (
+            <ToolCallPill
+              toolCall={item.toolCall}
+              workspaceRoot={linkOptions.workspaceRoot}
+              fileIcons={linkOptions.fileIcons}
+              chatDetail={linkOptions.chatDetail}
+              transcriptExpanded={transcriptExpanded}
+            />
+          ),
+        });
+      } else if (item.kind === "text") {
+        renderedBlocks.push({
+          key: item.key,
+          kind: "text",
+          node: (
+            <FormattedMarkdown
+              text={item.text}
+              linkOptions={linkOptions}
+              contentWidth={Math.max(1, contentWidth - 2)}
+            />
+          ),
+        });
+      } else if (item.kind === "steps") {
+        renderedBlocks.push({
+          key: item.key,
+          kind: "steps",
+          node: (
+            <TaskChecklist
+              steps={item.steps}
+              maxRows={FROZEN_CHECKLIST_ROWS}
+              running={isStreaming}
+              clock={clock}
+            />
+          ),
+        });
+      }
+    }
+  } else if (isMinimal) {
     const visibleToolCalls = entry.toolCalls.filter((tc) => !isHiddenToolCall(tc));
     const hasThoughts = entry.blocks.some(
       (b) => b.kind === "thought" && b.text.trim().length > 0,
@@ -560,6 +798,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               workspaceRoot={linkOptions.workspaceRoot}
               fileIcons={linkOptions.fileIcons}
               chatDetail={linkOptions.chatDetail}
+              transcriptExpanded={transcriptExpanded}
             />
           ),
         });
@@ -583,79 +822,89 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
-  for (let i = 0; i < entry.blocks.length; i += 1) {
-    const block = entry.blocks[i]!;
-    if (block.kind === "thought") {
-      const trimmedThought = block.text.trim();
-      if (trimmedThought.length > 0 && !isFocused) {
+  if (!isBalanced) {
+    for (let i = 0; i < entry.blocks.length; i += 1) {
+      const block = entry.blocks[i]!;
+      if (block.kind === "thought") {
+        const trimmedThought = block.text.trim();
+        if (trimmedThought.length > 0 && !isMinimal) {
+          renderedBlocks.push({
+            key: `blk-thought-${i}`,
+            kind: "thought",
+            thought: trimmedThought,
+          });
+        }
+      } else if (block.kind === "text") {
+        const blockText =
+          stripChoices && i === lastTextBlockIdx
+            ? stripTrailingNumberedChoices(block.text)
+            : block.text;
+        if (blockText.length > 0) {
+          renderedBlocks.push({
+            key: `blk-text-${i}`,
+            kind: "text",
+            node: (
+              <FormattedMarkdown
+                text={blockText}
+                linkOptions={linkOptions}
+                contentWidth={Math.max(1, contentWidth - 2)}
+              />
+            ),
+          });
+        }
+      } else if (block.kind === "steps") {
         renderedBlocks.push({
-          key: `blk-thought-${i}`,
-          kind: "thought",
-          thought: trimmedThought,
-        });
-      }
-    } else if (block.kind === "text") {
-      const blockText =
-        stripChoices && i === lastTextBlockIdx
-          ? stripTrailingNumberedChoices(block.text)
-          : block.text;
-      if (blockText.length > 0) {
-        renderedBlocks.push({
-          key: `blk-text-${i}`,
-          kind: "text",
-          node: <FormattedMarkdown text={blockText} linkOptions={linkOptions} />,
-        });
-      }
-    } else if (block.kind === "steps") {
-      renderedBlocks.push({
-        key: `blk-steps-${i}`,
-        kind: "steps",
-        node: (
-          <TaskChecklist
-            steps={block.steps}
-            maxRows={FROZEN_CHECKLIST_ROWS}
-            running={isStreaming}
-            clock={clock}
-          />
-        ),
-      });
-    } else if (block.kind === "tool_call" && !isFocused) {
-      const tc = toolMap.get(block.toolCallId);
-      if (tc && !isHiddenToolCall(tc)) {
-        renderedBlocks.push({
-          key: `blk-tool-${tc.toolCallId}`,
-          kind: "tool_call",
+          key: `blk-steps-${i}`,
+          kind: "steps",
           node: (
-            <ToolCallPill
-              toolCall={tc}
-              workspaceRoot={linkOptions.workspaceRoot}
-              fileIcons={linkOptions.fileIcons}
-              chatDetail={linkOptions.chatDetail}
+            <TaskChecklist
+              steps={block.steps}
+              maxRows={FROZEN_CHECKLIST_ROWS}
+              running={isStreaming}
+              clock={clock}
             />
           ),
         });
+      } else if (block.kind === "tool_call" && !isMinimal) {
+        const tc = toolMap.get(block.toolCallId);
+        if (tc && !isHiddenToolCall(tc)) {
+          renderedBlocks.push({
+            key: `blk-tool-${tc.toolCallId}`,
+            kind: "tool_call",
+            node: (
+              <ToolCallPill
+                toolCall={tc}
+                workspaceRoot={linkOptions.workspaceRoot}
+                fileIcons={linkOptions.fileIcons}
+                chatDetail={linkOptions.chatDetail}
+                transcriptExpanded={transcriptExpanded}
+              />
+            ),
+          });
+        }
       }
     }
-  }
 
-  if (!isFocused) {
-    const placedToolCallIds = new Set(
-      entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
-    );
-    for (const tc of entry.toolCalls) {
-      if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
-        renderedBlocks.push({
-          key: `blk-tool-${tc.toolCallId}`,
-          kind: "tool_call",
-          node: (
-            <ToolCallPill
-              toolCall={tc}
-              workspaceRoot={linkOptions.workspaceRoot}
-              fileIcons={linkOptions.fileIcons}
-              chatDetail={linkOptions.chatDetail}
-            />
-          ),
-        });
+    if (!isMinimal) {
+      const placedToolCallIds = new Set(
+        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+      );
+      for (const tc of entry.toolCalls) {
+        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+          renderedBlocks.push({
+            key: `blk-tool-${tc.toolCallId}`,
+            kind: "tool_call",
+            node: (
+              <ToolCallPill
+                toolCall={tc}
+                workspaceRoot={linkOptions.workspaceRoot}
+                fileIcons={linkOptions.fileIcons}
+                chatDetail={linkOptions.chatDetail}
+                transcriptExpanded={transcriptExpanded}
+              />
+            ),
+          });
+        }
       }
     }
   }

@@ -4,6 +4,7 @@ import { LOGGED_OUT_MESSAGE, LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-
 import type { QuotaManager } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import { writeClipboardText as defaultWriteClipboardText } from "../../input/clipboard.js";
+import type { ChatDetail } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type { SessionState } from "../../types/acp.js";
@@ -41,8 +42,8 @@ export interface SlashContext {
   setBannerError(msg: string | null): void;
   /** Persists the quota toggle (`/quota on|off`) through the App's config handling. */
   setQuotaEnabled(enabled: boolean): void;
-  /** Flips and persists `chatDetail` (`/focus`). */
-  toggleChatDetail(): "focused" | "detailed";
+  /** Cycles or sets `chatDetail` (`/focus [minimal|balanced|detailed]`). */
+  toggleChatDetail(explicit?: ChatDetail): ChatDetail;
   /** Show a transient 2 s notice on the status line (never overrides `exitNotice`). */
   showStatusNotice(message: string): void;
   /** Clipboard text writer (injectable for tests). */
@@ -316,8 +317,20 @@ const remoteControlHandler: SessionlessSlashHandler = (ctx, args) => {
     .catch((error) => ctx.setBannerError(errorMessage(error)));
 };
 
-const focusHandler: SlashHandler = (ctx) => {
-  const next = ctx.toggleChatDetail();
+const focusHandler: SlashHandler = (ctx, args) => {
+  const raw = args.trim().toLowerCase();
+  let explicit: ChatDetail | undefined;
+  if (raw.length > 0) {
+    if (raw === "minimal" || raw === "focused") explicit = "minimal";
+    else if (raw === "balanced") explicit = "balanced";
+    else if (raw === "detailed") explicit = "detailed";
+    else {
+      ctx.setBannerError("Usage: /focus [minimal|balanced|detailed]");
+      return;
+    }
+  }
+  const next = ctx.toggleChatDetail(explicit);
+  ctx.showStatusNotice(`Chat detail: ${next} (Ctrl+O to expand)`);
   ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
 };
 

@@ -29,6 +29,10 @@ import {
   type LocalConfigStore,
 } from "./store/local-config.js";
 import {
+  createLocalHistoryStore,
+  type LocalHistoryStore,
+} from "./store/local-history.js";
+import {
   createLocalStatsStore,
   type LocalStatsStore,
 } from "./store/local-stats.js";
@@ -65,6 +69,7 @@ export interface MainDeps {
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
+  localHistoryStore?: LocalHistoryStore;
   quotaManager?: QuotaManager;
   localConfigStore?: LocalConfigStore;
   statsStore?: LocalStatsStore;
@@ -240,6 +245,9 @@ export async function main(
   const openSessionsStore =
     deps.openSessionsStore ??
     createLocalOpenSessionsStore(path.join(stateDir, "open-sessions.json"));
+  const localHistoryStore =
+    deps.localHistoryStore ??
+    createLocalHistoryStore(path.join(stateDir, "history.json"));
   const statsStore =
     deps.statsStore ?? createLocalStatsStore(path.join(stateDir, "stats.jsonl"));
   const store = new SessionStore({
@@ -398,6 +406,7 @@ export async function main(
         remoteControl: rc,
         localConfigStore,
         openSessionsStore,
+        localHistoryStore,
         launchAutoCompact,
         statsStore,
         appVersion,

@@ -2,9 +2,10 @@ import { useMemo, useState } from "react";
 import type { Key } from "ink";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
 import type { ParsedAutoCompactOverride } from "../../store/auto-compact.js";
-import type {
-  LocalConfig,
-  LocalConfigPatch,
+import {
+  CHAT_DETAIL_CYCLE,
+  type LocalConfig,
+  type LocalConfigPatch,
 } from "../../store/local-config.js";
 import { isSgrMouseSequence } from "../terminal.js";
 import { useWindowedList } from "../use-windowed-list.js";
@@ -110,6 +111,9 @@ export function useConfigTab({
       case "quota":
         onUpdateConfig({ quotaEnabled: !localConfig.quotaEnabled });
         break;
+      case "notifications":
+        onUpdateConfig({ notifications: localConfig.notifications === false });
+        break;
       case "model": {
         const cycle = [undefined, ...catalog.models.map((m) => m.modelId)];
         if (cycle.length > 1) {
@@ -150,11 +154,13 @@ export function useConfigTab({
         });
         break;
       }
-      case "chatdetail":
+      case "chatdetail": {
+        const i = CHAT_DETAIL_CYCLE.indexOf(localConfig.chatDetail);
         onUpdateConfig({
-          chatDetail: localConfig.chatDetail === "focused" ? "detailed" : "focused",
+          chatDetail: CHAT_DETAIL_CYCLE[(i + 1) % CHAT_DETAIL_CYCLE.length]!,
         });
         break;
+      }
       case "autocompact":
         setEditBuffer(localConfig.autoCompactOverride ?? "");
         setEditError(null);

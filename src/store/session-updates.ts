@@ -16,6 +16,8 @@ import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-step
 
 export interface UpdateContext {
   nextEntryId(): string;
+  /** Live clock for thought duration tracking; omitted during history replay. */
+  now?: () => number;
 }
 
 /** Returns the next session state, or `null` when the update changes nothing. */
@@ -84,26 +86,56 @@ export function prepareActiveTurn(
   };
 }
 
+function closeTrailingThought(list: TurnBlock[], now?: number): TurnBlock[] {
+  if (now === undefined || list.length === 0) {
+    return list;
+  }
+  const last = list[list.length - 1];
+  if (last && last.kind === "thought" && last.startedAt !== undefined && last.endedAt === undefined) {
+    const copy = list.slice();
+    copy[copy.length - 1] = { ...last, endedAt: now };
+    return copy;
+  }
+  return list;
+}
+
 export function appendTurnBlock(
   list: TurnBlock[],
   next: TurnBlock,
+  now?: number,
 ): TurnBlock[] {
   if (next.kind === "tool_call") {
     if (list.some((b) => b.kind === "tool_call" && b.toolCallId === next.toolCallId)) {
       return list;
     }
-    return [...list, next];
+    return [...closeTrailingThought(list, now), next];
   }
   if (next.kind === "steps") {
-    return [...list, next];
+    return [...closeTrailingThought(list, now), next];
   }
   const last = list[list.length - 1];
-  if (last && last.kind === next.kind) {
+  if (next.kind === "thought") {
+    if (last && last.kind === "thought") {
+      const copy = list.slice();
+      copy[copy.length - 1] = {
+        ...last,
+        text: `${last.text}${next.text}`,
+      };
+      return copy;
+    }
+    return [
+      ...list,
+      now !== undefined && next.startedAt === undefined
+        ? { ...next, startedAt: now }
+        : next,
+    ];
+  }
+  if (last && last.kind === "text") {
     const copy = list.slice();
-    copy[copy.length - 1] = { kind: next.kind, text: `${last.text}${next.text}` };
+    copy[copy.length - 1] = { kind: "text", text: `${last.text}${next.text}` };
     return copy;
   }
-  return [...list, next];
+  return [...closeTrailingThought(list, now), next];
 }
 
 function normalizeAvailableCommands(raw: unknown): AvailableCommand[] | null {
@@ -200,16 +232,17 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
       return null;
     }
     const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
+    const ts = ctx.now?.();
     const nextTurn: TranscriptEntry =
       kind === "thought"
         ? {
             ...turn,
-            blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }),
+            blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }, ts),
           }
         : {
             ...turn,
             text: `${turn.text}${chunk}`,
-            blocks: appendTurnBlock(turn.blocks, { kind: "text", text: chunk }),
+            blocks: appendTurnBlock(turn.blocks, { kind: "text", text: chunk }, ts),
           };
     const status: SessionStatus =
       session.status === "waiting_approval"
@@ -278,7 +311,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       blocks:
         existingIndex >= 0
           ? turn.blocks
-          : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }),
+          : appendTurnBlock(turn.blocks, { kind: "tool_call", toolCallId }, ctx.now?.()),
     },
   };
 };

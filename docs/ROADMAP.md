@@ -1,6 +1,38 @@
 # Supergravity — Roadmap
 
-**Status:** Batches 1–10 and the UI performance/code-size review are shipped. Pick work from [BUGS_OPEN.md](./BUGS_OPEN.md) or [FUTURE_IDEAS.md](./FUTURE_IDEAS.md). When you pick up an idea, add it here as a batch.
+**Status:** Batches 1–10 and the UI performance/code-size review are shipped. Pick work from **Open Bugs** or **Future Ideas** below. When you pick up an idea, move it into a batch here. Every item must keep the invariants in `AGENTS.md`.
+
+## Open Bugs
+When you fix one, move it to [BUGS_FIXED.md](./BUGS_FIXED.md) with its commit.
+
+### Needs a person at a real terminal
+These can't be checked in a pty:
+- Ctrl+V image paste on X11 (verified on Wayland).
+
+Verified on a real terminal (Konsole and Zed on Arch/Wayland):
+- `Ctrl+V` image paste on Wayland, dragging image files into the prompt (`[Image #N]` chip), usage gradient in truecolor and 16-color (`COLORTERM= TERM=xterm sgy`), mouse wheel scrolling, clicking model art tiles, footer at narrow/wide widths, `/resume` preserving model/effort/mode, `/config` default model + `/new`, Agents view draft bar, Konsole Kitty keyboard protocol (`Shift+Tab`, `Ctrl+Enter`, `Esc`, double `Ctrl+C`), and Konsole `Shift+Arrow` + `Ctrl+Shift+C` (in Zed, `Ctrl+Shift+C` is intercepted by Zed's `terminal::Copy`; `Ctrl+C` with a prompt selection copies without clearing the prompt).
+
+Startup, resize, Esc, Ctrl+C exit and terminal restore passed a pty smoke test against agy 1.5.25 (L2 in [BUGS_FIXED.md](./BUGS_FIXED.md)).
+
+## Future Ideas
+These ideas are not scheduled. All entries are classified by importance from `0` to `100` (higher = more important) and difficulty (`Easy`, `Medium`, `Hard`, `Very Hard`), ordered from highest importance to lowest.
+
+1. **[70/100 | Easy] Real-terminal manual verification on macOS and Windows:**
+  - Run manual smoke checks on **macOS Terminal.app**, **macOS iTerm2**, and **Windows Terminal (PowerShell)**: `agy.cmd`/`agy.exe` launch, `%LOCALAPPDATA%\supergravity` state files, `WT_SESSION`/`iTerm.app` truecolor & `Terminal.app` fallback, `Ctrl+V` text & image paste (`pbpaste`/`pngpaste`/`osascript`, PowerShell), `/copy` & drag-selection, drag-drop paths, OSC 8 `file://` links, and `Ctrl+C` ×2 clean exit/restore without orphaned `agy` processes.
+2. **[60/100 | Very Hard] Supergravity orchestrator & model/effort balancer:**
+  - Build Supergravity's own orchestration layer and load/task balancer so Supergravity handles multi-step/multi-agent orchestration directly, allowing per-task or per-role effort selection and matching/routing different models to different subtasks (via `session/set_model` and `session/set_config_option`).
+  - Draft plan: [HYBRID_ORCHESTRATOR_PLAN.md](./plan/HYBRID_ORCHESTRATOR_PLAN.md)
+3. **[55/100 | Hard] Custom live subagent runner + plugin (Claude Code-style bottom dock):**
+  - Since `agy acp` marks `invoke_subagent` as `completed` immediately on background launch and does not stream live child progress/tokens over ACP, build our own subagent tool/runner (e.g. MCP tool + model-facing skill/plugin) that executes subagents and streams live status, elapsed time, and token counts to Supergravity's bottom `SubagentStrip`.
+  - Draft plan: [SUBAGENT_ORCHESTRATION_PLAN.md](./plan/SUBAGENT_ORCHESTRATION_PLAN.md)
+4. **[45/100 | Medium] `/handoff` command:**
+  - Add a `/handoff [focus]` slash command that distills the current session's relevant context (goal, key decisions, touched files, and next steps, optionally steered by `[focus]`) and starts a fresh session (`session/new`) pre-filled or seeded with the handoff summary, keeping the `AGENTS.md` invariants (no hidden prompt overhead; local-only slash handling unless `agy acp` advertises it).
+5. **[40/100 | Easy] Setting to hide hints:**
+  - A `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
+6. **[30/100 | Hard] Voice input (speech-to-text):**
+  - Explore adding voice input / transcription directly in the TUI, evaluating feasibility, runtime/startup weight, and local vs. external dependencies.
+7. **[30/100 | Very Hard] Custom secure web remote-control UI:**
+  - Explore building our own web interface for remote control (replacing/supplementing `agy`'s current remote control UI) hosted from the user's PC and accessible from mobile devices, with a strong focus on authentication, transport security, and safe command exposure.
 
 ## Shipped
 Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
@@ -22,11 +54,12 @@ Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT
 | 8D: Checklists & swarm strip | `34af83f`..`c860a7f` | Live `agy acp` 1.5.25 `update_steps` and `/swarm` fixtures; `failed`/`skipped`/`cancelled` step statuses, optional `id`/`description`, narrow-terminal truncation, and `swarm <done>/<total> done` checklist section |
 | 9: Slash autocomplete, writing bar, chat polish & Agents view | `4693d5c`..`86cec4d` | Dropdown-first `Enter`/`Tab` and `/permissions-mode`, agy-aligned `<ModeBar />`, `Esc`/`Ctrl+X` interrupt and `Ctrl+Enter` force-send, token `Ctx:`, `?` shortcuts and `/commands`, soft-wrap cursor navigation, braille `<ThinkingIndicator />`, right-aligned user bubbles, styled `<TaskChecklist />` spinner, mouse drag auto-copy (`?1002h`), unified `Ctrl+V` paste, decluttered `<Header />`, `"Current chat"` default title, Agents view `→` / hover preview / pinned `+ New session` picker / Gemini quota strip / decluttered row badges (`· current`), `/clear` in-place reset vs `/new`, prompt readline + `Shift+Arrow` shortcuts, and tool-call/checklist color hierarchy |
 | 10: Defaults, footer and color polish | `e19ba1a`..`f4636a8` | Quota ring glyphs removed, fixed blue→red usage gradient (`usage-color.ts`) and neutral `/usage` headers, saved default model and mode (`auto`) for every new session, Agents draft preview of the saved defaults, `/resume` restores the session's own model, effort and mode, effort in the header (or on the prompt border when the header scrolls), one-line `<Footer />` replacing `<ModeBar />` and `<StatusLine />`, context color steps toward auto-compact, `Ctrl+Shift+C` copies the prompt selection (kitty keyboard protocol, CSI-u Esc) |
-| 15: UI performance & code-size review | `9a03e64..HEAD` | Final benchmark: `--version` 262.51→32.44 ms (8.1×), `dist/cli.js` import 236.99→12.89 ms (18.4×), streaming 801.69→24.51 ms (32.7×; stdout 55,630→5,909 B, −89.4%), long-chat scroll/drag 279.04→24.18 ms (11.5×), model-art import 8.82→3.23 ms (2.7×), 10k `@` mentions 8.46→3.05 ms (2.8×), permission diff 22.45→0.92 ms (24.4×), 10k stats 10.94→8.14 ms (1.3×, JSONL I/O-bound). `dist` 2,645,792→1,844,848 B (−801 KB). Every source file is ≤705 lines. |
+| 15: UI performance & code-size review | `9a03e64..HEAD` | Final benchmark: `--version` 262.51→32.44 ms (8.1×), `dist/cli.js` import 236.99→12.89 ms (18.4×), streaming 801.69→24.51 ms (32.7×; stdout 55,630→5,909 B, −89.4%), long-chat scroll/drag 279.04→24.18 ms (11.5×), model-art import 8.82→3.23 ms (2.7×), 10k `@` mentions 8.46→3.05 ms (2.8×), permission diff 22.45→0.92 ms (24.4×), 10k stats 10.94→8.14 ms (1.3×, JSONL I/O-bound). `dist` 2,645,792→1,844,848 B (−801 KB). Every source file remains well under the 1000-line cap. |
 | 16: Future Ideas ≥ 60/100 | `846fe7d..67447ef` | Truthful `/compact` feedback on `agy 1.5.25` summarization usage, content-anchored chat mouse selection across scrolling, `Shift+Enter` newline in `PromptInput`, Claude Code-style compact `/focus` mode, left-margin exclusion on right-aligned user bubbles, mouse click/drag selection + auto-copy in `PromptInput`, `HH:MM` message timestamps, and consistent header brand color with model-themed `Model` and `Effort` values |
 | 17: Selection, semantic colors, `/color` palette & Agents persistence | `79b1664..fe7c746` | `PromptInput` `ArrowUp`/`ArrowDown` boundary jump to start/end, 12 curated truecolor `/color` accents with ANSI16 fallbacks and legacy aliases, semantic color palette (`semantic-colors.ts`) scoping model accent to identity/chrome, Ink-aligned chat selection overlay + scroll-bar clipping + synchronous drag-scroll anchoring, and per-workspace `open-sessions.json` lazy restoration in the Agents view |
 | 18: macOS & Windows support | `63826fb..72ae0df` | macOS (`pbpaste`/`pbcopy`, `pngpaste` + `osascript`) and Windows (`powershell.exe`/`pwsh`) clipboard backends, Windows `agy` `PATH`/`PATHEXT` spawn resolution (`ComSpec` for `.cmd`/`.bat`, `taskkill /T /F`), `%LOCALAPPDATA%\supergravity` state dir and `EPERM`/`EBUSY` atomic rename retries, Windows drive/UNC image paths and `~\` expansion, `WT_SESSION`/`iTerm.app` truecolor detection, and 3-OS GitHub Actions CI matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`) |
-| 19: Enterprise CLI UI polish & periodic tiles | `HEAD` | Modern `11×3` / `5×2` `<ModelArt />` periodic tiles with left-rail `▎`, rounded atomic mass, calibrated element palettes (`symbolHex`, `tileAtomicMass`), Hydrogen low-effort hue preservation, dedicated `argon` big sprite, structural semantic tokens (`borderSubtle`, `borderStrong`, `textMuted`, `textFaint`, `surfaceCode`), geometric header status icons and clean metadata, `<Welcome />` launchpad with shortcut grid, colored element badges in `<ModelListView />`, left-rail `<TaskChecklist />` with micro progress bar, left-rail code blocks, `dimAccent` user bubbles and active prompt border, segmented `<SettingsModal />` tabs, and left-rail `<PermissionModal />` with keycap hints |
+| 19: Enterprise CLI UI polish & periodic tiles | `feb0f01` | Modern `11×3` / `5×2` `<ModelArt />` periodic tiles with left-rail `▎`, rounded atomic mass, calibrated element palettes (`symbolHex`, `tileAtomicMass`), Hydrogen low-effort hue preservation, dedicated `argon` big sprite, structural semantic tokens (`borderSubtle`, `borderStrong`, `textMuted`, `textFaint`, `surfaceCode`), geometric header status icons and clean metadata, `<Welcome />` launchpad with shortcut grid, colored element badges in `<ModelListView />`, left-rail `<TaskChecklist />` with micro progress bar, left-rail code blocks, `dimAccent` user bubbles and active prompt border, segmented `<SettingsModal />` tabs, and left-rail `<PermissionModal />` with keycap hints |
+| 20: Everyday UX & transcript upgrade | `HEAD` | Persistent workspace prompt history (`history.json`, `↑`/`↓` at visual boundaries with draft/image preservation, inline `Ctrl+R` reverse search), zero-dep syntax highlighting (`syntax-highlight.ts`), full inline markdown (`#`–`######`, italic, strikethrough, blockquotes, lists) and responsive GFM tables (`markdown-table.ts` with narrow stacked cards), inline edit diffs in transcript (`+N −M`, syntax-colored context, intra-line emphasis, 64 KB memory guardrail), 3-level `/focus` (`minimal` / `balanced` / `detailed` with deterministic action grouping, thought duration tracking, and per-session in-place `Ctrl+O` expand/collapse with scroll anchoring), background session attention badges & throttled bell/OSC 9 alerts, and OSC 52 clipboard fallback (with tmux passthrough) |
 
 ## Watch list (blocked on agy)
 Re-check on every agy update with an ACP probe:
@@ -39,4 +72,4 @@ Re-check on every agy update with an ACP probe:
 - **Auto-compact notice:** agy sends no ACP signal when it auto-compacts. If one appears, reuse the `/compact` feedback line.
 - **`/compact` post-compaction `usage_update`:** `agy 1.5.25` emits `usage_update` for the summarization call during `/compact` and only emits the reduced post-compaction count on the next turn. Re-check on future `agy` releases.
 - **ACP `plan` update:** agy sends `update_steps` instead. The checklist already accepts both.
-- **Excluded commands:** re-check the ACP-blocked entries in [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
+- **Excluded commands:** re-check the ACP-blocked entries in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).

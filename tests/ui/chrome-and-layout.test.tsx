@@ -1650,6 +1650,7 @@ describe("planFooter", () => {
       hintText: "? for shortcuts",
       showCycle: true,
       showHint: true,
+      showAttention: false,
       showRemote: false,
       showUsage: true,
     });
@@ -1669,6 +1670,7 @@ describe("planFooter", () => {
       hintText: "? for shortcuts",
       showCycle: false,
       showHint: false,
+      showAttention: false,
       showRemote: false,
       showUsage: false,
     });
@@ -1690,6 +1692,47 @@ describe("planFooter", () => {
     const plan = planFooter({ ...base, remoteText: "⇄ remote", columns: 70 });
     expect(plan.showRemote).toBe(false);
     expect(plan.showUsage).toBe(true);
+  });
+
+  it("keeps background attention badge above hints, remote, and usage", () => {
+    const plan = planFooter({
+      ...base,
+      attentionText: "◆ 1 needs approval",
+      remoteText: "⇄ remote",
+      columns: 60,
+    });
+    expect(plan.showAttention).toBe(true);
+    expect(plan.showRemote).toBe(false);
+    expect(plan.showUsage).toBe(false);
+    expect(plan.showHint).toBe(false);
+
+    const rendered = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <Footer
+          modeId="auto"
+          availableModes={[{ id: "auto", name: "Auto" }]}
+          contextUsage={{ used: 1000, size: 100000 }}
+          launchAutoCompact={null}
+          backgroundAttention={{ needsApproval: 1, needsInput: 2 }}
+          columns={90}
+        />
+      </ThemeProvider>,
+    );
+    expect(rendered.lastFrame() ?? "").toContain("◆ 1 needs approval");
+
+    const inputOnly = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <Footer
+          modeId="auto"
+          availableModes={[{ id: "auto", name: "Auto" }]}
+          contextUsage={{ used: 1000, size: 100000 }}
+          launchAutoCompact={null}
+          backgroundAttention={{ needsApproval: 0, needsInput: 2 }}
+          columns={90}
+        />
+      </ThemeProvider>,
+    );
+    expect(inputOnly.lastFrame() ?? "").toContain("◈ 2 need input");
   });
 });
 

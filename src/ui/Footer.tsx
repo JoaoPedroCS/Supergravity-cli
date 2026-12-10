@@ -96,6 +96,27 @@ export function formatStatusLineContext(
   return { text, level: contextLevel(pct) };
 }
 
+export interface BackgroundAttention {
+  needsApproval: number;
+  needsInput: number;
+}
+
+export function formatBackgroundAttention(
+  attention: BackgroundAttention | null | undefined,
+): { text: string; kind: "approval" | "input" } | null {
+  if (!attention) return null;
+  if (attention.needsApproval > 0) {
+    return { text: `◆ ${attention.needsApproval} needs approval`, kind: "approval" };
+  }
+  if (attention.needsInput > 0) {
+    return {
+      text: `◈ ${attention.needsInput} ${attention.needsInput === 1 ? "needs" : "need"} input`,
+      kind: "input",
+    };
+  }
+  return null;
+}
+
 export interface FooterPlanInput {
   columns: number;
   modeText: string;
@@ -103,6 +124,7 @@ export interface FooterPlanInput {
   hintText: string;
   /** True when `hintText` is a transient notice, which is never dropped. */
   hintIsNotice: boolean;
+  attentionText?: string | null;
   remoteText: string | null;
   usageText: string | null;
   ctxText: string;
@@ -116,23 +138,35 @@ export interface FooterPlan {
   hintText: string;
   showCycle: boolean;
   showHint: boolean;
+  showAttention: boolean;
   showRemote: boolean;
   showUsage: boolean;
 }
 
 /**
  * Decide which footer segments fit on one row. Drop order: cycle hint,
- * remote, usage. Default hints then drop before the mode is cut; a notice
- * is never dropped and instead replaces the mode. Ctx always stays.
+ * remote, usage, default hint, then background attention (only if even
+ * mode + attention + ctx cannot fit). A notice is never dropped and instead
+ * replaces the mode. Ctx always stays.
  */
 export function planFooter(input: FooterPlanInput): FooterPlan {
-  const { columns, modeText, hintText, hintIsNotice, remoteText, usageText, ctxText } = input;
+  const {
+    columns,
+    modeText,
+    hintText,
+    hintIsNotice,
+    attentionText = null,
+    remoteText,
+    usageText,
+    ctxText,
+  } = input;
   const plan: FooterPlan = {
     modeText,
     showMode: true,
     hintText,
     showCycle: input.canCycle,
     showHint: true,
+    showAttention: attentionText !== null,
     showRemote: remoteText !== null,
     showUsage: usageText !== null,
   };
@@ -144,6 +178,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
         ? cellWidth(plan.showMode ? SEP + plan.hintText : plan.hintText)
         : 0);
     const right = [
+      plan.showAttention ? attentionText : null,
       plan.showRemote ? remoteText : null,
       plan.showUsage ? usageText : null,
       ctxText,
@@ -159,6 +194,7 @@ export function planFooter(input: FooterPlanInput): FooterPlan {
     () => {
       if (!hintIsNotice) plan.showHint = false;
     },
+    () => (plan.showAttention = false),
   ];
   for (const drop of drops) {
     if (fits()) return plan;
@@ -186,6 +222,8 @@ export interface FooterProps {
   isTurnRunning?: boolean;
   quotaState?: QuotaViewState | null;
   remoteActive?: boolean;
+  /** Background sessions waiting for approval or user input/error. */
+  backgroundAttention?: BackgroundAttention | null;
   launchAutoCompact: ParsedAutoCompactOverride | null;
   columns?: number;
 }
@@ -200,6 +238,7 @@ export const Footer = React.memo(function Footer({
   isTurnRunning = false,
   quotaState = null,
   remoteActive = false,
+  backgroundAttention = null,
   launchAutoCompact,
   columns: overrideColumns,
 }: FooterProps): React.JSX.Element {
@@ -214,6 +253,7 @@ export const Footer = React.memo(function Footer({
     launchAutoCompact,
   );
   const quota = formatStatusLineQuota(quotaState, modelId ? { modelId } : {});
+  const attention = formatBackgroundAttention(backgroundAttention);
   const hintText = notice ?? (isTurnRunning ? INTERRUPT_TEXT : SHORTCUT_TEXT);
   const plan = planFooter({
     columns,
@@ -221,6 +261,7 @@ export const Footer = React.memo(function Footer({
     canCycle: availableModes.length > 1,
     hintText,
     hintIsNotice: notice !== null,
+    attentionText: attention?.text ?? null,
     remoteText: remoteActive ? REMOTE_TEXT : null,
     usageText: quota?.text ?? null,
     ctxText,
@@ -258,6 +299,21 @@ export const Footer = React.memo(function Footer({
         ) : null}
       </Text>
       <Text wrap="truncate">
+        {plan.showAttention && attention ? (
+          <>
+            <Text
+              color={
+                attention.kind === "approval"
+                  ? theme.semantic.statusWarning
+                  : theme.semantic.statusInput
+              }
+              bold
+            >
+              {attention.text}
+            </Text>
+            <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
+          </>
+        ) : null}
         {plan.showRemote ? (
           <>
             <Text color={theme.semantic.statusSuccess}>{REMOTE_TEXT}</Text>

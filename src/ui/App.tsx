@@ -6,18 +6,22 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useInput, useStdin } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore } from "../store/local-config.js";
+import {
+  mergePromptHistory,
+  type LocalHistoryStore,
+} from "../store/local-history.js";
 import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
-import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
+import type { AvailableCommand, PromptImage, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
@@ -31,7 +35,7 @@ import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
-import { Footer } from "./Footer.js";
+import { Footer, type BackgroundAttention } from "./Footer.js";
 import {
   PromptInput,
   type PendingDraft,
@@ -93,6 +97,8 @@ export interface AppProps {
   localConfigStore?: LocalConfigStore;
   /** Local persistent workspace open sessions (`open-sessions.json`). */
   openSessionsStore?: LocalOpenSessionsStore;
+  /** Local persistent prompt history (`history.json`). */
+  localHistoryStore?: LocalHistoryStore;
   launchAutoCompact?: ParsedAutoCompactOverride | null;
   /** Local persistent usage stats store (`stats.jsonl`). */
   statsStore?: LocalStatsStore;
@@ -176,6 +182,7 @@ export function App({
   remoteControl,
   localConfigStore,
   openSessionsStore,
+  localHistoryStore,
   launchAutoCompact = null,
   statsStore,
   appVersion,
@@ -208,6 +215,16 @@ export function App({
     getLocalMetaSnapshot,
     getLocalMetaSnapshot,
   );
+  const subscribeBadges = useCallback(
+    (listener: () => void) => store.subscribeBadges(listener),
+    [store],
+  );
+  const getBadgesSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
+  const badges = useSyncExternalStore(
+    subscribeBadges,
+    getBadgesSnapshot,
+    getBadgesSnapshot,
+  );
 
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
@@ -225,6 +242,11 @@ export function App({
     launchAutoCompact,
   );
   const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
+  const [expandedBySession, setExpandedBySession] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const bumpHistoryRevision = useCallback(() => setHistoryRevision((n) => n + 1), []);
   const nextDraftIdRef = useRef(0);
   const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -314,6 +336,51 @@ export function App({
   const activeSessionId = activeSession?.sessionId ?? null;
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
+  const activeTranscriptExpanded = activeSessionId
+    ? (expandedBySession.get(activeSessionId) ?? false)
+    : false;
+  const toggleTranscriptExpanded = useCallback(() => {
+    const sid = activeSessionRef.current?.sessionId;
+    if (!sid) return;
+    setExpandedBySession((prev) => {
+      const nextExpanded = !(prev.get(sid) ?? false);
+      const next = new Map(prev);
+      next.set(sid, nextExpanded);
+      showStatusNotice(
+        nextExpanded
+          ? "Expanded transcript details (Ctrl+O to collapse)"
+          : "Collapsed transcript details (Ctrl+O to expand)",
+      );
+      return next;
+    });
+  }, [showStatusNotice]);
+
+  useInput(
+    (input, key) => {
+      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
+        toggleTranscriptExpanded();
+      }
+    },
+    { isActive: overlay === null && activeSessionId !== null },
+  );
+
+  const { stdin } = useStdin();
+  useEffect(() => {
+    if (!stdin || overlay !== null || !activeSessionId) {
+      return undefined;
+    }
+    const onData = (chunk: string | Buffer) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (text === "\u001b[111;5u") {
+        toggleTranscriptExpanded();
+      }
+    };
+    stdin.on("data", onData);
+    return () => {
+      stdin.off("data", onData);
+    };
+  }, [stdin, overlay, activeSessionId, toggleTranscriptExpanded]);
+
   const isTurnRunning =
     activeSession !== null && isSessionTurnRunning(activeSession.status);
 
@@ -338,6 +405,47 @@ export function App({
   const { localConfig } = config;
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
+
+  const backgroundAttention = useMemo<BackgroundAttention>(() => {
+    let needsApproval = 0;
+    let needsInput = 0;
+    for (const badge of badges) {
+      if (badge.isActive) continue;
+      if (badge.status === "waiting_approval") needsApproval += 1;
+      else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
+    }
+    return { needsApproval, needsInput };
+  }, [badges]);
+
+  const prevBadgeStatusRef = useRef<Map<string, SessionStatus>>(new Map());
+  const lastBellAtRef = useRef(0);
+  useEffect(() => {
+    const prev = prevBadgeStatusRef.current;
+    const nextMap = new Map<string, SessionStatus>();
+    let alertBadge: (typeof badges)[number] | null = null;
+    for (const b of badges) {
+      nextMap.set(b.sessionId, b.status);
+      if (
+        !b.isActive &&
+        (b.status === "waiting_approval" || b.status === "waiting_input") &&
+        prev.get(b.sessionId) !== b.status
+      ) {
+        alertBadge = b;
+      }
+    }
+    prevBadgeStatusRef.current = nextMap;
+    if (!alertBadge || localConfig.notifications === false || !process.stdout.isTTY) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastBellAtRef.current < 5_000) {
+      return;
+    }
+    lastBellAtRef.current = now;
+    const label = alertBadge.overrideTitle || alertBadge.title || "Background session";
+    const reason = alertBadge.status === "waiting_approval" ? "needs approval" : "needs input";
+    process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
+  }, [badges, localConfig.notifications]);
   const newSessionDefaults = useMemo(
     () => newSessionDefaultsFromConfig(localConfig),
     [localConfig.defaultModel, localConfig.defaultEffort, localConfig.defaultMode],
@@ -382,7 +490,23 @@ export function App({
     promptInputRef,
     onRestoreDraft: restoreDraft,
     onRemovePersistedSession: openSessions.removePersistedSession,
+    localHistoryStore,
+    onHistoryRecorded: bumpHistoryRevision,
   });
+
+  const historyEntries = useMemo(() => {
+    const cwd = activeSession?.cwd || workspaceRoot;
+    const persisted = localHistoryStore?.list(cwd) ?? [];
+    const sessionPrompts: string[] = [];
+    if (activeSession) {
+      for (const entry of activeSession.entries) {
+        if (entry.role === "user") {
+          sessionPrompts.push(entry.text);
+        }
+      }
+    }
+    return mergePromptHistory(persisted, sessionPrompts);
+  }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, historyRevision]);
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
@@ -600,6 +724,7 @@ export function App({
             onCancel={submission.handleCancelTurn}
             onOpenSwitcher={handleOpenSwitcher}
             onOpenHelp={submission.handleOpenHelp}
+            historyEntries={historyEntries}
             imagesSupported={imagesSupported}
             onAttachError={setBannerError}
             onCopySelection={handleCopySelection}
@@ -634,6 +759,7 @@ export function App({
             workspaceRoot={workspaceRoot}
             fileIcons={localConfig.fileIcons}
             chatDetail={localConfig.chatDetail}
+            transcriptExpanded={activeTranscriptExpanded}
             columns={columns}
             onCopySelection={handleCopySelection}
           />
@@ -712,6 +838,7 @@ export function App({
           onOpenSwitcher={handleOpenSwitcher}
           onOpenHelp={submission.handleOpenHelp}
           onCycleMode={actions.cycleMode}
+          historyEntries={historyEntries}
           imagesSupported={imagesSupported}
           onAttachError={setBannerError}
           onCopySelection={handleCopySelection}
@@ -728,6 +855,7 @@ export function App({
           isTurnRunning={isTurnRunning}
           quotaState={quotaState}
           remoteActive={remoteStatus?.state === "active"}
+          backgroundAttention={backgroundAttention}
           launchAutoCompact={activeAutoCompact}
           columns={columns}
         />

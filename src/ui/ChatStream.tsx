@@ -18,7 +18,11 @@ import {
   computeUserBubbleMaxWidth,
   TranscriptEntryView,
 } from "./ChatEntryView.js";
-import { computeVirtualWindow, type EntryHeightCache } from "./chat-virtual.js";
+import {
+  computeAnchoredScrollTop,
+  computeVirtualWindow,
+  type EntryHeightCache,
+} from "./chat-virtual.js";
 import { useTheme } from "./theme.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
@@ -51,8 +55,10 @@ export interface ChatStreamProps {
   hyperlinksEnabled?: boolean;
   /** File-type icon style for tool-call paths (default `unicode`). */
   fileIcons?: FileIconMode;
-  /** `focused` collapses thoughts and tool details; `detailed` is the full view (default). */
+  /** `minimal` / `balanced` / `detailed` transcript detail level (default `detailed`). */
   chatDetail?: ChatDetail;
+  /** Per-session `Ctrl+O` in-place expansion of collapsed thoughts, actions, and diffs. */
+  transcriptExpanded?: boolean;
   /** Optional animation clock override (primarily for tests). */
   clock?: AnimationClock;
   /** Optional terminal column override from `<App />` so resize reflows on the first frame. */
@@ -78,6 +84,7 @@ export const ChatStream = memo(function ChatStream({
   hyperlinksEnabled,
   fileIcons = "unicode",
   chatDetail = "detailed",
+  transcriptExpanded = false,
   clock,
   columns,
   onCopySelection,
@@ -150,6 +157,35 @@ export const ChatStream = memo(function ChatStream({
     });
   }, [stdin, scrollKeysActive, mouseScrollActive]);
 
+  // Anchor scroll on the top visible entry when toggling Ctrl+O while scrolled up.
+  const prevExpandedRef = useRef(transcriptExpanded);
+  useEffect(() => {
+    const prevExpanded = prevExpandedRef.current;
+    prevExpandedRef.current = transcriptExpanded;
+    if (prevExpanded === transcriptExpanded || pinnedTop === null) {
+      return;
+    }
+    const anchored = computeAnchoredScrollTop(entries, {
+      viewportHeight,
+      headerRows,
+      width: contentWidth,
+      chatDetail,
+      fileIcons,
+      holdLastEntry:
+        hideTrailingChoices &&
+        activeTurn === null &&
+        entries.length > 0 &&
+        entries[entries.length - 1]!.role === "assistant",
+      cache: entryHeightCacheRef.current,
+      workspaceRoot,
+      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+      scrollTop: pinnedTop,
+      prevExpanded,
+      nextExpanded: transcriptExpanded,
+    });
+    setPinnedTop(anchored);
+  }, [transcriptExpanded]);
+
   const selectionCacheKey = useMemo(
     () => ({}),
     [
@@ -159,6 +195,7 @@ export const ChatStream = memo(function ChatStream({
       contentWidth,
       viewportHeight,
       chatDetail,
+      transcriptExpanded,
       fileIcons,
       hideTrailingChoices,
     ],
@@ -220,6 +257,7 @@ export const ChatStream = memo(function ChatStream({
         cache: entryHeightCacheRef.current,
         workspaceRoot,
         hyperlinksEnabled: linkOptions.hyperlinksEnabled,
+        transcriptExpanded,
       }),
     [
       entries,
@@ -232,6 +270,7 @@ export const ChatStream = memo(function ChatStream({
       holdLastEntry,
       workspaceRoot,
       linkOptions.hyperlinksEnabled,
+      transcriptExpanded,
     ],
   );
   const visibleEntries =
@@ -285,6 +324,8 @@ export const ChatStream = memo(function ChatStream({
                   linkOptions={linkOptions}
                   clock={clock}
                   maxUserWidth={entry.role === "user" ? maxUserWidth : undefined}
+                  contentWidth={contentWidth}
+                  transcriptExpanded={transcriptExpanded}
                 />
               );
             })}
@@ -302,6 +343,8 @@ export const ChatStream = memo(function ChatStream({
                 linkOptions={linkOptions}
                 clock={clock}
                 maxUserWidth={activeTurn.role === "user" ? maxUserWidth : undefined}
+                contentWidth={contentWidth}
+                transcriptExpanded={transcriptExpanded}
               />
             ) : null}
           </Box>

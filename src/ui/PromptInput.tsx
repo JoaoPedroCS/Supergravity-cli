@@ -20,6 +20,11 @@ import type { FileIconMode } from "../store/local-config.js";
 import { PromptDropdown } from "./PromptDropdown.js";
 import { usePromptDropdown } from "./use-prompt-dropdown.js";
 import {
+  formatHistorySearchLine,
+  useHistorySearch,
+  type SavedHistoryDraft,
+} from "./use-history-search.js";
+import {
   EMPTY_STATE,
   attachImage,
   chipId,
@@ -139,6 +144,15 @@ export interface PromptInputProps {
     text: string,
     options: { imagesSupported: boolean },
   ) => Promise<PromptImage | null>;
+  /** Prompt history entries (oldest → newest) for ArrowUp/ArrowDown and Ctrl+R. */
+  historyEntries?: readonly string[];
+}
+
+const EMPTY_HISTORY: readonly string[] = [];
+
+interface HistoryNavState {
+  index: number | null;
+  savedDraft: SavedHistoryDraft | null;
 }
 
 /**
@@ -176,6 +190,7 @@ export const PromptInput = React.memo(function PromptInput({
   fileIcons = "unicode",
   listWorkspaceEntries = listWorkspaceFiles,
   loadPastedImage = imageFromPastedTextAsync,
+  historyEntries = EMPTY_HISTORY,
   ref,
 }: PromptInputProps): React.JSX.Element {
   const { accent, dimAccent, colorMode, semantic } = useTheme();
@@ -193,6 +208,7 @@ export const PromptInput = React.memo(function PromptInput({
     : (explicitSessionColor ?? (hasDraft ? (dimAccent ?? accent) : semantic.borderSubtle));
   const stateRef = useRef<InputState>(state);
   const desiredColRef = useRef<number | null>(null);
+  const historyNavRef = useRef<HistoryNavState>({ index: null, savedDraft: null });
   // A clipboard read that finishes after the input was cleared, submitted or unmounted
   // must not revive a chip: reads are tagged with a generation and dropped when stale.
   const clipboardGenRef = useRef(0);
@@ -205,9 +221,16 @@ export const PromptInput = React.memo(function PromptInput({
     };
   }, []);
 
-  const commitState = (next: InputState, preserveDesiredCol = false): void => {
+  const commitState = (
+    next: InputState,
+    preserveDesiredCol = false,
+    preserveHistoryNav = false,
+  ): void => {
     if (!preserveDesiredCol) {
       desiredColRef.current = null;
+    }
+    if (!preserveHistoryNav && next.value !== stateRef.current.value) {
+      historyNavRef.current = { index: null, savedDraft: null };
     }
     if (next.value !== stateRef.current.value) {
       next = {
@@ -223,8 +246,29 @@ export const PromptInput = React.memo(function PromptInput({
   const resetInput = (next: InputState): void => {
     clipboardGenRef.current += 1;
     desiredColRef.current = null;
+    historyNavRef.current = { index: null, savedDraft: null };
     commitState({ ...next, dropdownDismissed: false, suggestionNavigated: false });
   };
+
+  const historySearch = useHistorySearch({
+    entries: historyEntries,
+    onAccept: (text) => {
+      resetInput({
+        ...EMPTY_STATE,
+        value: text,
+        cursor: text.length,
+      });
+    },
+    onCancel: (draft) => {
+      historyNavRef.current = { index: null, savedDraft: null };
+      commitState({
+        ...EMPTY_STATE,
+        value: draft.value,
+        cursor: draft.cursor,
+        images: draft.images,
+      });
+    },
+  });
 
   const dropdown = usePromptDropdown({
     state,
@@ -436,6 +480,20 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
+      if (historySearch.active) {
+        historySearch.handleKey(input, key);
+        return;
+      }
+
+      if (key.ctrl && !key.shift && !key.meta && input === "r") {
+        historySearch.open({
+          value: current.value,
+          cursor: current.cursor,
+          images: current.images,
+        });
+        return;
+      }
+
       if (key.escape) {
         if (dropdown.handleEscape(current)) {
           return;
@@ -561,13 +619,79 @@ export const PromptInput = React.memo(function PromptInput({
         );
         if (moved !== null) {
           desiredColRef.current = moved.desiredCol;
-          commitState(moveCursor(current, moved.cursor, key.shift), true);
-        } else {
+          commitState(moveCursor(current, moved.cursor, key.shift), true, true);
+        } else if (key.shift) {
           const boundary = direction === 1 ? current.value.length : 0;
           if (current.cursor !== boundary) {
-            commitState(moveCursor(current, boundary, key.shift));
-          } else if (!key.shift && getSelectionRange(current) !== null) {
-            commitState({ ...current, selectionAnchor: null });
+            commitState(moveCursor(current, boundary, true), false, true);
+          }
+        } else if (direction === -1) {
+          const nav = historyNavRef.current;
+          if (nav.index === null && current.value.length > 0 && current.cursor > 0) {
+            commitState(moveCursor(current, 0, false), false, true);
+          } else if (nav.index === null && historyEntries.length > 0) {
+            const nextIndex = historyEntries.length - 1;
+            const entry = historyEntries[nextIndex]!;
+            historyNavRef.current = {
+              index: nextIndex,
+              savedDraft: {
+                value: current.value,
+                cursor: current.cursor,
+                images: current.images,
+              },
+            };
+            commitState(
+              { ...EMPTY_STATE, value: entry, cursor: entry.length },
+              false,
+              true,
+            );
+          } else if (nav.index !== null && nav.index > 0) {
+            const nextIndex = nav.index - 1;
+            const entry = historyEntries[nextIndex]!;
+            historyNavRef.current = { ...nav, index: nextIndex };
+            commitState(
+              { ...EMPTY_STATE, value: entry, cursor: entry.length },
+              false,
+              true,
+            );
+          } else if (getSelectionRange(current) !== null) {
+            commitState({ ...current, selectionAnchor: null }, false, true);
+          }
+        } else {
+          const nav = historyNavRef.current;
+          if (nav.index !== null) {
+            if (nav.index < historyEntries.length - 1) {
+              const nextIndex = nav.index + 1;
+              const entry = historyEntries[nextIndex]!;
+              historyNavRef.current = { ...nav, index: nextIndex };
+              commitState(
+                { ...EMPTY_STATE, value: entry, cursor: entry.length },
+                false,
+                true,
+              );
+            } else {
+              const draft = nav.savedDraft;
+              historyNavRef.current = { index: null, savedDraft: null };
+              commitState(
+                draft
+                  ? {
+                      ...EMPTY_STATE,
+                      value: draft.value,
+                      cursor: draft.cursor,
+                      images: draft.images,
+                    }
+                  : EMPTY_STATE,
+                false,
+                true,
+              );
+            }
+          } else {
+            const boundary = current.value.length;
+            if (current.cursor !== boundary) {
+              commitState(moveCursor(current, boundary, false), false, true);
+            } else if (getSelectionRange(current) !== null) {
+              commitState({ ...current, selectionAnchor: null }, false, true);
+            }
           }
         }
         return;
@@ -679,16 +803,39 @@ export const PromptInput = React.memo(function PromptInput({
     onCopySelection: () => copySelectedTextRef.current(),
   });
 
+  const historySearchBar = historySearch.active
+    ? formatHistorySearchLine(
+        historySearch.query,
+        historySearch.match,
+        historySearch.matchPosition,
+        historySearch.matchCount,
+        terminalColumns,
+      )
+    : null;
+
   return (
     <Box flexDirection="column" flexShrink={0} width={columns}>
-      <PromptDropdown
-        items={dropdown.items}
-        selectedIndex={dropdown.selectedIndex}
-        windowStart={dropdown.windowStart}
-        columns={terminalColumns}
-        maxHeightRows={Math.max(1, terminalRows - 3)}
-        accentColor={caretColor}
-      />
+      {historySearchBar ? (
+        <Box flexShrink={0} paddingX={1}>
+          <Text wrap="truncate">
+            <Text color={caretColor} bold>
+              {historySearchBar.head}
+            </Text>
+            <Text color={historySearch.match !== null ? undefined : semantic.textMuted}>
+              {historySearchBar.rest}
+            </Text>
+          </Text>
+        </Box>
+      ) : (
+        <PromptDropdown
+          items={dropdown.items}
+          selectedIndex={dropdown.selectedIndex}
+          windowStart={dropdown.windowStart}
+          columns={terminalColumns}
+          maxHeightRows={Math.max(1, terminalRows - 3)}
+          accentColor={caretColor}
+        />
+      )}
 
       {showBorderLabel ? (
         <Text wrap="truncate">

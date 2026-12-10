@@ -16,11 +16,7 @@ With **Gemini 4 Neon** putting Antigravity back on the map — and Google's stud
 
 Requires **Node.js 24+** and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
 
-```bash
-npm i -g supergravity-cli
-```
-
-### From source
+### From source (recommended until published to npm)
 
 ```bash
 git clone https://github.com/JoaoPedroCS/Supergravity-cli.git
@@ -28,6 +24,12 @@ cd Supergravity-cli
 npm install
 npm run build
 npm link
+```
+
+Once published to npm:
+
+```bash
+npm i -g supergravity-cli
 ```
 
 ## Usage
@@ -65,7 +67,9 @@ Local config, session metadata, and usage stats are stored in `~/.local/state/su
 
 ## Platform Support
 
-Tested on Linux (Wayland, Konsole and Zed). X11 clipboard image paste, macOS, and Windows have not been verified yet — cross-platform support is tracked in [docs/FUTURE_IDEAS.md](./docs/FUTURE_IDEAS.md).
+- **Linux:** Tested on Wayland (Konsole, Zed) and X11 (`wl-clipboard`, `xclip`/`xsel`).
+- **macOS & Windows:** First-class support implemented in Batch 18 (`pbpaste`/`pbcopy`/`pngpaste`/`osascript`, PowerShell clipboard, Windows `PATH`/`PATHEXT` spawn resolution, `%LOCALAPPDATA%\supergravity`, and 3-OS CI), pending additional real-terminal verification.
+- **SSH / headless tmux:** Automatic OSC 52 clipboard fallback when native clipboard tools are unavailable.
 
 ## Disclaimers
 

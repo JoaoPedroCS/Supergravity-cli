@@ -344,7 +344,10 @@ export class SessionStore {
     if (!Object.hasOwn(SESSION_UPDATE_HANDLERS, kind)) {
       return;
     }
-    const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, this.updateCtx);
+    const ctx = this.loadingSessions.has(sessionId)
+      ? this.updateCtx
+      : { nextEntryId: this.updateCtx.nextEntryId, now: this.now };
+    const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, ctx);
     if (next) {
       if (kind === "current_mode_update" || kind === "config_option_update") {
         this.persistSettingsChange(session, next);

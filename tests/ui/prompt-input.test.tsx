@@ -2276,8 +2276,140 @@ describe("PromptInput ArrowUp/ArrowDown boundary jump", () => {
     const { type } = await renderInput({
       columns: 40,
       onRecallQueued,
+      historyEntries: ["older prompt"],
     });
     await type("\u001b[A");
     expect(onRecallQueued).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", () => {
+  const UP = "\u001b[A";
+  const DOWN = "\u001b[B";
+  const SHIFT_UP = "\u001b[1;2A";
+  const CTRL_R = "\x12";
+  const ESC = "\u001b";
+
+  it("cycles through history on ArrowUp/ArrowDown and restores draft with image chips", async () => {
+    const readClipboardImage = vi.fn(async () => PNG_A);
+    const { instance, props, type } = await renderInput({
+      columns: 60,
+      historyEntries: ["first cmd", "second cmd"],
+      readClipboardImage,
+    });
+
+    await type("my draft ");
+    await type(CTRL_V);
+    expect(instance.lastFrame() ?? "").toContain("[Image #1]");
+
+    // First ArrowUp jumps cursor to 0 (boundary jump); second ArrowUp enters history.
+    await type(UP);
+    await type(UP);
+    expect(instance.lastFrame() ?? "").toContain("second cmd");
+    expect(instance.lastFrame() ?? "").not.toContain("[Image #1]");
+
+    await type(UP);
+    expect(instance.lastFrame() ?? "").toContain("first cmd");
+
+    // ArrowDown back through history and past newest restores exact draft + image chip.
+    await type(DOWN);
+    expect(instance.lastFrame() ?? "").toContain("second cmd");
+
+    await type(DOWN);
+    expect(instance.lastFrame() ?? "").toContain("my draft [Image #1]");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("my draft", {
+      images: [PNG_A],
+      displayText: "my draft [Image #1] ",
+    });
+  });
+
+  it("navigates multiline lines before recalling history and never triggers history on Shift+Arrow", async () => {
+    const { instance, props, type } = await renderInput({
+      columns: 40,
+      historyEntries: ["old history"],
+    });
+
+    await type("line1");
+    await type("\n");
+    await type("line2");
+    // Shift+ArrowUp only selects; never recalls history.
+    await type(SHIFT_UP);
+    await type(SHIFT_UP);
+    expect(instance.lastFrame() ?? "").not.toContain("old history");
+
+    // Clear and test multiline boundary walk.
+    const multi = await renderInput({
+      columns: 40,
+      historyEntries: ["recalled"],
+    });
+    await multi.type("aa");
+    await multi.type("\n");
+    await multi.type("bb");
+    await multi.type(UP); // moves to line 1 (cursor 2)
+    expect(multi.instance.lastFrame() ?? "").not.toContain("recalled");
+    await multi.type(UP); // jumps to cursor 0
+    expect(multi.instance.lastFrame() ?? "").not.toContain("recalled");
+    await multi.type(UP); // enters history
+    expect(multi.instance.lastFrame() ?? "").toContain("recalled");
+    await multi.type("\r");
+    expect(multi.props.onSubmit).toHaveBeenCalledWith("recalled");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("falls back to history when queue is empty (onRecallQueued returns false)", async () => {
+    const onRecallQueued = vi.fn(() => false);
+    const { instance, props, type } = await renderInput({
+      columns: 40,
+      onRecallQueued,
+      historyEntries: ["from history"],
+    });
+    await type(UP);
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+    expect(instance.lastFrame() ?? "").toContain("from history");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("from history");
+  });
+
+  it("supports inline Ctrl+R reverse search, cycling matches, accepting with Enter, and restoring draft on Esc", async () => {
+    const { instance, props, type } = await renderInput({
+      columns: 80,
+      historyEntries: [
+        "fix login bug",
+        "add dark theme",
+        "fix footer alignment",
+      ],
+    });
+
+    await type("wip");
+    await type(CTRL_R);
+    expect(instance.lastFrame() ?? "").toContain("reverse-i-search");
+
+    await type("fix");
+    expect(instance.lastFrame() ?? "").toContain("fix footer alignment");
+    expect(instance.lastFrame() ?? "").toContain("(1/2)");
+
+    // Cycle to older match
+    await type(CTRL_R);
+    expect(instance.lastFrame() ?? "").toContain("fix login bug");
+    expect(instance.lastFrame() ?? "").toContain("(2/2)");
+
+    // Esc restores pre-search draft (wait for Ink's bare-ESC disambiguation timeout)
+    await type(ESC);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("wip");
+
+    // Re-open, filter, and accept with Enter
+    await type(CTRL_R);
+    await type("theme");
+    await type("\r");
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("add dark theme");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("add dark theme");
   });
 });

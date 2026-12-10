@@ -6,11 +6,26 @@ import { nonEmptyString } from "../util/guards.js";
 import { isValidEffortLevel, type EffortLevel } from "../domain/models.js";
 
 export type FileIconMode = "nerd" | "unicode" | "off";
-export type ChatDetail = "focused" | "detailed";
+export type ChatDetail = "minimal" | "balanced" | "detailed";
 export type HeaderSize = "full" | "small";
+
+export const CHAT_DETAIL_CYCLE: readonly ChatDetail[] = [
+  "detailed",
+  "balanced",
+  "minimal",
+];
+
+function parseChatDetail(value: unknown): ChatDetail | undefined {
+  if (value === "focused") return "minimal";
+  if (value === "minimal" || value === "balanced" || value === "detailed") {
+    return value;
+  }
+  return undefined;
+}
 
 export interface LocalConfig {
   quotaEnabled: boolean;
+  notifications?: boolean;
   stickyHeader: boolean;
   headerSize: HeaderSize;
   fileIcons: FileIconMode;
@@ -32,6 +47,7 @@ const oneOf =
 /** One entry per config key: its default (if any) and a parser returning `undefined` for invalid input. */
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
+  notifications: { parse: bool },
   stickyHeader: { default: true, parse: bool },
   headerSize: {
     default: "full" as HeaderSize,
@@ -43,7 +59,7 @@ const FIELDS = {
   },
   chatDetail: {
     default: "detailed" as ChatDetail,
-    parse: oneOf<ChatDetail>(["focused", "detailed"]),
+    parse: parseChatDetail,
   },
   defaultModel: { parse: nonEmptyString },
   defaultMode: { default: "auto", parse: nonEmptyString },
@@ -60,6 +76,7 @@ export interface LocalConfigStore {
   get(): LocalConfig;
   update(patch: LocalConfigPatch): LocalConfig;
   setQuotaEnabled(enabled: boolean): LocalConfig;
+  setNotifications?(enabled: boolean): LocalConfig;
   setDefaultModel(modelId: string | undefined): LocalConfig;
   setDefaultEffort(effort: EffortLevel | undefined): LocalConfig;
   setDefaultMode(modeId: string): LocalConfig;
@@ -71,6 +88,7 @@ export interface LocalConfigStore {
 }
 
 function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
+  const notifications = FIELDS.notifications.parse(raw.notifications);
   const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
   const defaultEffort = FIELDS.defaultEffort.parse(raw.defaultEffort);
   const autoCompactOverride = FIELDS.autoCompactOverride.parse(raw.autoCompactOverride);
@@ -81,6 +99,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
+    ...(notifications !== undefined ? { notifications } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
     ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
@@ -102,7 +121,7 @@ function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "heade
   return (FIELDS[key].parse(value) as LocalConfig[K] | undefined) ?? base[key];
 }
 
-function resolveOptionalField<K extends "defaultModel" | "defaultEffort" | "autoCompactOverride">(
+function resolveOptionalField<K extends "notifications" | "defaultModel" | "defaultEffort" | "autoCompactOverride">(
   key: K,
   base: LocalConfig,
   patch: LocalConfigPatch,
@@ -118,6 +137,7 @@ function resolveOptionalField<K extends "defaultModel" | "defaultEffort" | "auto
 }
 
 function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConfig {
+  const notifications = resolveOptionalField("notifications", base, patch);
   const defaultModel = resolveOptionalField("defaultModel", base, patch);
   const defaultEffort = resolveOptionalField("defaultEffort", base, patch);
   const autoCompactOverride = resolveOptionalField("autoCompactOverride", base, patch);
@@ -128,6 +148,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
+    ...(notifications !== undefined ? { notifications } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
     ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
@@ -189,6 +210,7 @@ function buildConfigStore(
     get: () => current,
     update,
     setQuotaEnabled: (quotaEnabled) => update({ quotaEnabled }),
+    setNotifications: (notifications) => update({ notifications }),
     setDefaultModel: (defaultModel) => update({ defaultModel }),
     setDefaultEffort: (defaultEffort) => update({ defaultEffort }),
     setDefaultMode: (defaultMode) => update({ defaultMode }),

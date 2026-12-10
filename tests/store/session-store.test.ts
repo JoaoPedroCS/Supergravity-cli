@@ -130,7 +130,7 @@ describe("SessionStore", () => {
     const bgState = store.getSession("s-bg");
     expect(bgState?.status).toBe("thinking");
     expect(bgState?.activeTurn?.text).toBe("Chunk 1 Chunk 2");
-    expect(bgState?.activeTurn?.blocks.find((b) => b.kind === "thought")).toEqual({
+    expect(bgState?.activeTurn?.blocks.find((b) => b.kind === "thought")).toMatchObject({
       kind: "thought",
       text: "Thinking... ",
     });
@@ -1297,6 +1297,115 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     const replayed = store.getSession("s-replay")!;
     for (const entry of replayed.entries) {
       expect(entry.timestamp).toBeUndefined();
+    }
+  });
+
+  test("captures bounded tool call diffs and precomputes oversized diffs above 64KB", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-diff"));
+    store.beginTurn("s-diff", "edit");
+
+    store.applySessionUpdate("s-diff", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-small",
+      name: "edit_file",
+      title: "Edit theme.ts",
+      kind: "edit",
+      status: "completed",
+      content: [
+        {
+          type: "diff",
+          path: "/repo/src/ui/theme.ts",
+          oldText: "const a = 1;\nconst b = 2;\n",
+          newText: "const a = 1;\nconst b = 3;\nconst c = 4;\n",
+        },
+      ],
+    });
+
+    const bigOld = Array.from({ length: 2_000 }, (_, i) => `const line_${i} = ${i};`).join("\n");
+    const bigNew = `${bigOld}\nconst addedLine = 9999;\n`;
+    expect(bigOld.length + bigNew.length).toBeGreaterThan(64_000);
+
+    store.applySessionUpdate("s-diff", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-big",
+      name: "edit_file",
+      title: "Edit huge.ts",
+      kind: "edit",
+      status: "completed",
+      content: [
+        {
+          type: "diff",
+          path: "/repo/src/huge.ts",
+          oldText: bigOld,
+          newText: bigNew,
+        },
+      ],
+    });
+
+    const active = store.getSession("s-diff")!.activeTurn!;
+    const smallTc = active.toolCalls.find((tc) => tc.toolCallId === "tc-small")!;
+    expect(smallTc.diffPaths).toEqual(["/repo/src/ui/theme.ts"]);
+    expect(smallTc.diffs).toHaveLength(1);
+    expect(smallTc.diffs![0]!.precomputed).toBeUndefined();
+    expect(smallTc.diffs![0]!.oldText).toContain("const b = 2;");
+
+    const bigTc = active.toolCalls.find((tc) => tc.toolCallId === "tc-big")!;
+    expect(bigTc.diffs).toHaveLength(1);
+    expect(bigTc.diffs![0]!.oldText).toBeNull();
+    expect(bigTc.diffs![0]!.newText).toBe("");
+    expect(bigTc.diffs![0]!.precomputed).toBeDefined();
+    expect(bigTc.diffs![0]!.precomputed!.added).toBeGreaterThanOrEqual(1);
+  });
+
+  test("tracks thought duration on live turns and omits it on replayed history", () => {
+    let now = 10_000;
+    const store = new SessionStore({ now: () => now });
+    store.upsertSession(makeSession("s-thought"));
+    store.beginTurn("s-thought", "think about this");
+
+    now = 12_000;
+    store.applySessionUpdate("s-thought", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "step 1 " },
+    });
+    now = 15_000;
+    store.applySessionUpdate("s-thought", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "step 2" },
+    });
+    now = 20_000;
+    store.applySessionUpdate("s-thought", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Done." },
+    });
+    store.completeTurn("s-thought", "end_turn");
+
+    const assistant = store.getSession("s-thought")!.entries[1]!;
+    const thought = assistant.blocks[0]!;
+    expect(thought.kind).toBe("thought");
+    if (thought.kind === "thought") {
+      expect(thought.startedAt).toBe(12_000);
+      expect(thought.endedAt).toBe(20_000);
+    }
+
+    // Replayed history does not fabricate thought timestamps
+    store.upsertSession(makeSession("s-replay-thought"));
+    store.beginLoad("s-replay-thought");
+    store.applySessionUpdate("s-replay-thought", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "old thought" },
+    });
+    store.applySessionUpdate("s-replay-thought", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "old answer" },
+    });
+    store.finishLoad("s-replay-thought", META, { replayed: false });
+    const replayedThought = store.getSession("s-replay-thought")!.entries[0]?.blocks[0];
+    expect(replayedThought?.kind).toBe("thought");
+    if (replayedThought?.kind === "thought") {
+      expect(replayedThought.startedAt).toBeUndefined();
+      expect(replayedThought.endedAt).toBeUndefined();
     }
   });
 });

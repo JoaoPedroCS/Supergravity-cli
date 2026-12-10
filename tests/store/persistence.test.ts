@@ -24,6 +24,12 @@ import {
   saveSessionMeta,
 } from "../../src/store/local-session-meta.js";
 import {
+  createLocalHistoryStore,
+  loadPromptHistory,
+  MAX_HISTORY_ENTRIES,
+  mergePromptHistory,
+} from "../../src/store/local-history.js";
+import {
   createInMemoryOpenSessionsStore,
   createLocalOpenSessionsStore,
   loadOpenSessions,
@@ -403,11 +409,18 @@ describe("local-config", () => {
     expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
     const store = createLocalConfigStore(f);
     store.setFileIcons("nerd");
-    store.setChatDetail("focused");
+    store.setChatDetail("minimal");
     if (process.platform !== "win32") {
       expect(fs.statSync(f).mode & 0o777).toBe(0o600);
     }
-    expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "nerd", chatDetail: "focused" });
+    expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "nerd", chatDetail: "minimal" });
+
+    store.setChatDetail("balanced");
+    expect(loadLocalConfig(f)).toMatchObject({ chatDetail: "balanced" });
+
+    // Backwards-compatible migration: legacy "focused" maps silently to "minimal".
+    fs.writeFileSync(f, '{"chatDetail":"focused"}');
+    expect(loadLocalConfig(f)).toMatchObject({ chatDetail: "minimal" });
   });
 
   it("defaults headerSize to full, ignores invalid values, and persists setHeaderSize at 0600", () => {
@@ -897,6 +910,60 @@ describe("local-open-sessions (open-sessions.json)", () => {
       expect(mem.getForWorkspace("/ws/m")).toEqual([]);
       saveOpenSessions({}, file);
       expect(loadOpenSessions(file)).toEqual({});
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("local-history (history.json)", () => {
+  it("persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-"));
+    try {
+      const file = path.join(dir, "history.json");
+      fs.writeFileSync(file, "{not-valid-json");
+      expect(loadPromptHistory(file)).toEqual([]);
+
+      let now = 1000;
+      const store = createLocalHistoryStore(file, () => ++now);
+      store.record("   ", "/ws/a");
+      store.record("first prompt", "/ws/a");
+      store.record("first prompt", "/ws/a"); // consecutive duplicate ignored
+      store.record("other workspace", "/ws/b");
+      store.record("second prompt", "/ws/a");
+
+      if (process.platform !== "win32") {
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
+
+      const reloaded = createLocalHistoryStore(file);
+      expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual([
+        "first prompt",
+        "second prompt",
+      ]);
+      expect(reloaded.list("/ws/b").map((e) => e.text)).toEqual(["other workspace"]);
+      expect(reloaded.list().map((e) => e.text)).toEqual([
+        "first prompt",
+        "other workspace",
+        "second prompt",
+      ]);
+
+      // Seam deduplication when merging persisted + current-session prompts
+      expect(
+        mergePromptHistory(reloaded.list("/ws/a"), [
+          "second prompt",
+          "third prompt",
+          "third prompt",
+        ]),
+      ).toEqual(["first prompt", "second prompt", "third prompt"]);
+
+      // Cap at MAX_HISTORY_ENTRIES (500)
+      for (let i = 0; i < MAX_HISTORY_ENTRIES + 25; i++) {
+        reloaded.record(`entry-${i}`, "/ws/cap");
+      }
+      const capped = loadPromptHistory(file);
+      expect(capped).toHaveLength(MAX_HISTORY_ENTRIES);
+      expect(capped[capped.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

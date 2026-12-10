@@ -148,7 +148,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
   { name: "quota", description: "Show account quota usage (refresh | on | off)" },
   { name: "config", description: "Open settings, status, usage, and stats panel" },
-  { name: "focus", description: "Toggle focused / detailed chat view" },
+  { name: "focus", description: "Cycle chat view (detailed | balanced | minimal)" },
   { name: "copy", description: "Copy the last response or a code block" },
   { name: "fork", description: "Copy this conversation into a new session" },
   {
@@ -297,6 +297,9 @@ export function formatHelpText(
     "  ? — Show commands and shortcuts (when input is empty)",
     "  ← / → — Open Agents view (← on empty prompt) / open session or switch tabs",
     "  Shift+Tab — Cycle permission mode",
+    "  ↑ / ↓ — Navigate lines or recall prompt history at boundary",
+    "  Ctrl+R — Reverse-search prompt history",
+    "  Ctrl+O — Expand/collapse thoughts, tool groups, and diffs in place",
     "  Ctrl+G / Ctrl+Enter — Interrupt and send immediately",
     "  Ctrl+V — Paste image from clipboard",
     "  PgUp/PgDn — Scroll chat history",

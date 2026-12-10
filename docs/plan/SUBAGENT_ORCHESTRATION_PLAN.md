@@ -1,6 +1,6 @@
 # Sub-Agent Orchestration & Local MCP Planning
 
-**Source:** [FUTURE_IDEAS.md](./FUTURE_IDEAS.md) item #4 (`[55/100 | Hard] Custom live subagent runner + plugin (Claude Code-style bottom dock)`)
+**Source:** [ROADMAP.md](./ROADMAP.md#future-ideas) Future Ideas item #4 (`[55/100 | Hard] Custom live subagent runner + plugin (Claude Code-style bottom dock)`)
 
 This document defines the architecture, configuration, and implementation plan for running interactive, model-selectable sub-agents as visible windows inside the `agy` TUI using a local MCP server.
 

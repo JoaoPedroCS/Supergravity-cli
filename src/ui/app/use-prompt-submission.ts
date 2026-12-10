@@ -5,7 +5,13 @@ import {
   parseAutoCompactOverride,
   type ParsedAutoCompactOverride,
 } from "../../store/auto-compact.js";
-import type { LocalConfig, LocalConfigPatch } from "../../store/local-config.js";
+import {
+  CHAT_DETAIL_CYCLE,
+  type ChatDetail,
+  type LocalConfig,
+  type LocalConfigPatch,
+} from "../../store/local-config.js";
+import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { isSessionTurnRunning } from "../../store/session-transitions.js";
 import type {
@@ -52,6 +58,8 @@ export interface PromptSubmissionDeps {
   promptInputRef: React.RefObject<PromptInputHandle | null>;
   onRestoreDraft: (draft: Omit<PendingDraft, "id">) => void;
   onRemovePersistedSession?: (sessionId: string) => void;
+  localHistoryStore?: LocalHistoryStore | undefined;
+  onHistoryRecorded?: () => void;
 }
 
 export interface PromptSubmissionActions {
@@ -96,6 +104,8 @@ export function usePromptSubmission({
   promptInputRef,
   onRestoreDraft,
   onRemovePersistedSession,
+  localHistoryStore,
+  onHistoryRecorded,
 }: PromptSubmissionDeps): PromptSubmissionActions {
   const mountedRef = useRef(true);
   const pendingCompactRef = useRef<Map<string, { before: ContextUsage | null }>>(
@@ -259,9 +269,13 @@ export function usePromptSubmission({
       openOverlay: setOverlay,
       setBannerError,
       setQuotaEnabled: toggleQuota,
-      toggleChatDetail: () => {
-        const next =
-          localConfigRef.current.chatDetail === "focused" ? "detailed" : "focused";
+      toggleChatDetail: (explicit?: ChatDetail) => {
+        const next: ChatDetail =
+          explicit ??
+          CHAT_DETAIL_CYCLE[
+            (CHAT_DETAIL_CYCLE.indexOf(localConfigRef.current.chatDetail) + 1) %
+              CHAT_DETAIL_CYCLE.length
+          ]!;
         updateConfig({ chatDetail: next });
         return next;
       },
@@ -346,6 +360,11 @@ export function usePromptSubmission({
         text,
         ...(attachments ? { attachments } : {}),
       };
+      const historyText = (attachments?.displayText ?? text).trim();
+      if (historyText.length > 0 && localHistoryStore) {
+        localHistoryStore.record(historyText, session.cwd || workspaceRoot);
+        onHistoryRecorded?.();
+      }
       if (force) {
         promptQueue.forceSend(sessionId, prompt);
         return;
@@ -365,6 +384,9 @@ export function usePromptSubmission({
       sendPromptNow,
       promptQueue.enqueue,
       promptQueue.forceSend,
+      localHistoryStore,
+      onHistoryRecorded,
+      workspaceRoot,
     ],
   );
 

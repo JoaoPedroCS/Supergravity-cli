@@ -97,7 +97,8 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Resolution:** on Linux/macOS, `$XDG_STATE_HOME/supergravity` (fallback `~/.local/state/supergravity`). On Windows, `$XDG_STATE_HOME` if set and absolute, else `%LOCALAPPDATA%\supergravity` (fallback `USERPROFILE\AppData\Local\supergravity`).
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically (retrying transient `EPERM`/`EBUSY` renames on Windows).
-  - `config.json`: `quotaEnabled`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `config.json`: `quotaEnabled`, `notifications`, `defaultModel`, `defaultEffort`, `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`.
+  - `history.json`: per-workspace prompt history (up to 500 entries, consecutive duplicates deduplicated) powering `↑`/`↓` boundary recall and inline `Ctrl+R` reverse search.
   - `sessions.json`: local renames, colors, extra directories and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `open-sessions.json`: per-workspace list of open (non-closed) Agents-view sessions (up to 50 per workspace, read-merge-write across concurrent workspaces) so a fresh launch restores them immediately under `Idle` on `←` without calling `session/list` or `session/load` until opened.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
@@ -121,9 +122,12 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Each turn is drawn in arrival order: thoughts (a dim "Thinking…" block), text, then tool calls. Live thinking uses the themed `<ThinkingIndicator />` with a braille spinner (`⠋`–`⠏`), falling back to `· Thinking…` when inactive or static.
   - User messages are right-aligned inside a bounded rounded bubble (up to 80% of the viewport width, clamped on narrow terminals) using the model or session accent border color.
   - Sent/completed `HH:MM` local timestamps are shown under live user messages and completed assistant messages (omitted on replayed history without timestamps, in-flight turns, and system notices).
-- **Chat detail:** `chatDetail` is toggled by `/focus` or `/config`.
-  - `focused`: Claude Code-style compact focus mode — shows live `<ThinkingIndicator />` and only the currently active tool call while running, then collapses finished tool activity into a single summary line above the final output (hiding completed thoughts).
-  - `detailed` (default): also shows the raw command and the first 3 output lines.
+- **Chat detail:** `chatDetail` is cycled by `/focus [minimal|balanced|detailed]` or `/config` (legacy `"focused"` in `config.json` migrates silently to `"minimal"`). `Ctrl+O` toggles per-session in-place expansion of collapsed thoughts, action groups, tool output, and inline diffs without changing `config.json`.
+  - `minimal`: compact focus mode — shows live `<ThinkingIndicator />` and only the currently active tool call while running, then collapses finished tool activity into a single summary line above the final output (hiding completed thoughts).
+  - `balanced`: groups consecutive thoughts (`◦ Thought for 18s`), reads/searches (`• Explored …`), and commands (`• Ran …`), collapses `>= 4` consecutive middle action groups into a single expandable summary, and keeps edits (with `+N −M` stats and 4-line diff preview), active calls, and failures visible.
+  - `detailed` (default): shows every thought, tool call, raw command, first 3 output lines, and up to 8 inline diff lines per edit (syntax-colored context + intra-line emphasis).
+- **Markdown & code:** Zero-dependency syntax highlighting for JS/TS, Python, Shell, JSON, Go/Rust/C/C++/Java, YAML/TOML/SQL/CSS/HTML, and diffs; headings (`#`–`######`), bold, italic, strikethrough, blockquotes, lists, and responsive GFM tables (falling back to stacked `▎ Header: Value` cards on narrow terminals).
+- **Background attention & OSC 52:** The footer prioritizes a background attention badge (`◆ N needs approval` / `◈ N need input`) above hints/remote/usage, and emits a throttled terminal bell + OSC 9 alert when a background session transitions into `waiting_approval` or `waiting_input` (toggleable via `notifications` in `/config`). Clipboard writes fall back to OSC 52 (with tmux DCS passthrough, capped at 100 KB) on TTYs when native clipboard tools are unavailable.
 - **Links:** Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. Control characters are stripped from URLs, and `file://` paths are shown relative to the workspace.
 - **Theme (`theme.ts`):**
   - The active model and effort set accent, dim and intensity tokens.
@@ -358,4 +362,23 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   3. On exit, return to full screen and `session/load` the session.
 - "Show all projects" and a custom-directory picker for sessions.
 - An inventory of native agy commands (pass-through, can be done locally, or not available).
-- Excluded commands and features: [UNSUPPORTED_COMMANDS.md](./UNSUPPORTED_COMMANDS.md).
+
+## Unsupported Commands and Excluded Features
+These are commands and features left out on purpose because of ACP limits or policy, and what would unblock each one. The routing rule for slash commands is in `AGENTS.md`.
+
+### Commands
+| Command | Why not | Unblocked by |
+|---|---|---|
+| `/memory` | agy doesn't advertise it. agy's memory and rules live under `~/.gemini/antigravity*`, which we never read. | agy advertising `/memory` or a documented ACP memory API |
+| `/rewind` | agy 1.5.25 doesn't advertise it. `session/fork` has no documented fork point; `forkAtStepIndex` is internal. The SDK draft `session/fork { cursorId }` needs the `session.cursors` client capability. | agy advertising `rewind`, or a documented fork point that needs no client capability |
+| `/permissions` rule editing | ACP exposes only the 4 permission modes, not per-tool allow and deny rules. Mode switching works through `/permissions`, `/mode` and the mode bar. | A documented ACP permission-rules API |
+| `/login` | Login is CLI-only on purpose (`agy acp --login`). | A product decision |
+
+### Excluded features
+| Feature | Why not | Unblocked by |
+|---|---|---|
+| Reading `~/.gemini/antigravity*`, OAuth tokens, the keyring or daemon state (#57) | Privacy and agy policy | Never. Use ACP, `agy usage --json` and `agy remote-control`. |
+| `_meta.antigravity.systemPrompt.append` | Adds tokens to every turn | Never |
+| `_meta.antigravity.autoReview` | Undocumented internal field | A documented ACP field |
+
+Re-check the ACP-blocked rows on each agy update (see the watch list in [ROADMAP.md](./ROADMAP.md#watch-list-blocked-on-agy)).

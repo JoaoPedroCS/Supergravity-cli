@@ -168,11 +168,25 @@ export function PermissionModal({
               <Text
                 key={clampedScroll + index}
                 wrap="truncate"
-                color={line.color}
-                bold={line.bold}
-                dimColor={line.dim}
+                color={line.spans ? undefined : line.color}
+                bold={line.spans ? undefined : line.bold}
+                dimColor={line.spans ? undefined : line.dim}
               >
-                {line.text.length > 0 ? line.text : " "}
+                {line.spans && line.spans.length > 0
+                  ? line.spans.map((span, sIdx) => (
+                      <Text
+                        key={sIdx}
+                        color={span.color}
+                        backgroundColor={span.backgroundColor}
+                        bold={span.bold}
+                        dimColor={span.dim}
+                      >
+                        {span.text}
+                      </Text>
+                    ))
+                  : line.text.length > 0
+                    ? line.text
+                    : " "}
               </Text>
             ))}
           {overflows ? (

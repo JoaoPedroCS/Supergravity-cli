@@ -16,7 +16,17 @@ import {
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
-import { parseInlineSegments, renderInlineLine } from "../../src/ui/chat-markdown.js";
+import {
+  formatInlineLineText,
+  parseInlineSegments,
+  renderInlineLine,
+  splitMarkdownBlocks,
+} from "../../src/ui/chat-markdown.js";
+import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
+import {
+  langFromFilePath,
+  tokenizeCodeLines,
+} from "../../src/ui/syntax-highlight.js";
 import {
   computeVirtualWindow,
   estimateEntryRows,
@@ -342,8 +352,8 @@ describe("ChatStream", () => {
     });
     const restoredFrame = instance.lastFrame() ?? "";
     expect(restoredFrame).toContain("Choose a theme:");
-    expect(restoredFrame).toContain("- [1] Red");
-    expect(restoredFrame).toContain("- [2] Blue");
+    expect(restoredFrame).toContain("• [1] Red");
+    expect(restoredFrame).toContain("• [2] Blue");
   });
 
   it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
@@ -969,7 +979,7 @@ describe("focused / detailed chat view and file icons", () => {
   it("focused hides thought text of a finished turn; detailed shows it", async () => {
     const focused = await frame({
       entries: [thoughtEntry],
-      chatDetail: "focused",
+      chatDetail: "minimal",
     });
     expect(focused).not.toContain("secret reasoning");
     expect(focused).not.toContain("Thinking");
@@ -984,7 +994,7 @@ describe("focused / detailed chat view and file icons", () => {
   it("focused shows one dim Thinking line while the turn runs", async () => {
     const out = await frame({
       activeTurn: { ...thoughtEntry, text: "" },
-      chatDetail: "focused",
+      chatDetail: "minimal",
     });
     expect(out).toContain("· Thinking…");
     expect(out).not.toContain("secret reasoning");
@@ -1019,7 +1029,7 @@ describe("focused / detailed chat view and file icons", () => {
     expect(stripAnsiDetailed).toMatch(/a\n[^\n]*b\n[^\n]*c/);
     expect(stripAnsiDetailed).not.toMatch(/\bd\b/);
     expect(stripAnsiDetailed).not.toContain("Command exited");
-    const focused = await frame({ entries: [entry], chatDetail: "focused" });
+    const focused = await frame({ entries: [entry], chatDetail: "minimal" });
     expect(focused).toContain("Ran 1 shell command");
     expect(focused).not.toContain("ls -la");
     expect(focused).not.toContain("List files");
@@ -1101,7 +1111,7 @@ describe("focused / detailed chat view and file icons", () => {
         mk("t3", "Run tests", "execute", "in_progress"),
       ],
     };
-    const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "focused" });
+    const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "minimal" });
     expect(streamingOut).toContain("Thinking…");
     expect(streamingOut).toContain("Run tests");
     expect(streamingOut).not.toContain("Read a.ts");
@@ -1123,7 +1133,7 @@ describe("focused / detailed chat view and file icons", () => {
         mk("t3", "List files", "execute", "completed"),
       ],
     };
-    const finishedOut = await frame({ entries: [finishedTurn], chatDetail: "focused" });
+    const finishedOut = await frame({ entries: [finishedTurn], chatDetail: "minimal" });
     expect(finishedOut).not.toContain("Read a.ts");
     expect(finishedOut).not.toContain("Read b.ts");
     expect(finishedOut).not.toContain("List files");
@@ -1145,7 +1155,7 @@ describe("focused / detailed chat view and file icons", () => {
         mk("t4", "Read d.ts", "read", "completed"),
       ],
     };
-    const toolOnlyOut = await frame({ entries: [toolOnlyTurn], chatDetail: "focused" });
+    const toolOnlyOut = await frame({ entries: [toolOnlyTurn], chatDetail: "minimal" });
     expect(toolOnlyOut).toContain("Read 4 files");
 
     const sixToolsEntry: TranscriptEntry = {
@@ -1159,7 +1169,7 @@ describe("focused / detailed chat view and file icons", () => {
     };
     const focusedRows = estimateEntryRows(sixToolsEntry, 80, {
       stripChoices: false,
-      chatDetail: "focused",
+      chatDetail: "minimal",
       fileIcons: "unicode",
     });
     const detailedRows = estimateEntryRows(sixToolsEntry, 80, {
@@ -2471,7 +2481,7 @@ describe("ChatStream viewport virtualization", () => {
       stripChoices: false,
     });
     const focusedWide = estimateEntryRows(richEntry, 80, {
-      chatDetail: "focused",
+      chatDetail: "minimal",
       fileIcons: "unicode",
       stripChoices: false,
     });
@@ -2513,7 +2523,7 @@ describe("ChatStream viewport virtualization", () => {
       scrollTop: 0,
       headerRows: 0,
       width: 80,
-      chatDetail: "focused",
+      chatDetail: "minimal",
       fileIcons: "unicode",
       holdLastEntry: false,
       cache,
@@ -2553,7 +2563,7 @@ describe("ChatStream viewport virtualization", () => {
     const tick = () => new Promise((r) => setTimeout(r, 30));
     const renderAt = (opts: {
       width: number;
-      chatDetail: "detailed" | "focused";
+      chatDetail: "detailed" | "minimal";
       fileIcons?: "unicode" | "nerd" | "off";
       headerNode?: React.ReactNode;
       activeTurn?: TranscriptEntry | null;
@@ -2602,7 +2612,7 @@ describe("ChatStream viewport virtualization", () => {
 
     // Toggle chatDetail to "focused" (collapses thoughts & tool details)
     await act(async () => {
-      instance.rerender(renderAt({ width: 40, chatDetail: "focused" }));
+      instance.rerender(renderAt({ width: 40, chatDetail: "minimal" }));
       await tick();
     });
     const focusedFrame = assertTailPinned("Entry 59:");
@@ -2613,7 +2623,7 @@ describe("ChatStream viewport virtualization", () => {
       instance.rerender(
         renderAt({
           width: 40,
-          chatDetail: "focused",
+          chatDetail: "minimal",
           fileIcons: "off",
           headerNode: React.createElement(Header, {
             session: makeSession({ title: "Non-sticky Header" }),
@@ -2631,7 +2641,7 @@ describe("ChatStream viewport virtualization", () => {
       instance.rerender(
         renderAt({
           width: 40,
-          chatDetail: "focused",
+          chatDetail: "minimal",
           activeTurn: makeAssistantEntry(
             "live-turn",
             "Streaming reply that grows across several wrapped lines in a narrow 40-column viewport ending with TAIL_END_MARKER",
@@ -2644,7 +2654,7 @@ describe("ChatStream viewport virtualization", () => {
 
     // Scrolling up in a 60-entry virtualized stream reveals earlier entries and returns to tail on PgDn
     await act(async () => {
-      instance.rerender(renderAt({ width: 80, chatDetail: "focused" }));
+      instance.rerender(renderAt({ width: 80, chatDetail: "minimal" }));
       await tick();
     });
     assertTailPinned("Entry 59:");
@@ -2740,7 +2750,7 @@ describe("ChatStream viewport virtualization", () => {
       .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
       .split("\n");
     const firstBulletLine = baseLines[0] ?? "";
-    const dashCol = firstBulletLine.indexOf("-");
+    const dashCol = firstBulletLine.indexOf("•");
     expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2) = col 4
 
     // Drag across the indented bullet on row 0 (1-based x = dashCol+1 .. dashCol+10)
@@ -2758,7 +2768,7 @@ describe("ChatStream viewport virtualization", () => {
       instance.stdin.write(`\u001b[<0;${dashCol + 10};1m`);
       await tick();
     });
-    expect(onCopy).toHaveBeenCalledWith("- item one");
+    expect(onCopy).toHaveBeenCalledWith("• item one");
 
     // 2. Wide Unicode characters (2-cell CJK) align by terminal cell column, not UTF-16 offset
     const wideLines = ["a界b界c"];
@@ -2913,5 +2923,313 @@ describe("ChatStream viewport virtualization", () => {
     const indicatorLine = plainLines.find((line) => line.includes("more lines"));
     expect(indicatorLine).toBeDefined();
     expect(indicatorLine).not.toContain("BLEED_MARKER");
+  });
+});
+
+describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => {
+  it("tokenizes multi-language code blocks, threads block comments, and short-circuits on colorMode=none", () => {
+    const tsLines = [
+      "/* multi-line",
+      "   comment */ const count = 42;",
+      'function greet(name: string) { return "hi"; }',
+    ];
+    const colored = tokenizeCodeLines(tsLines, "ts", "truecolor");
+    expect(colored[0]).toEqual([{ kind: "comment", text: "/* multi-line" }]);
+    expect(colored[1]?.[0]).toEqual({ kind: "comment", text: "   comment */" });
+    expect(colored[1]?.some((t) => t.kind === "keyword" && t.text === "const")).toBe(true);
+    expect(colored[1]?.some((t) => t.kind === "number" && t.text === "42")).toBe(true);
+    expect(colored[2]?.some((t) => t.kind === "function" && t.text === "greet")).toBe(true);
+    expect(colored[2]?.some((t) => t.kind === "type" && t.text === "string")).toBe(true);
+    expect(colored[2]?.some((t) => t.kind === "string" && t.text === '"hi"')).toBe(true);
+
+    const diffLines = tokenizeCodeLines(
+      ["--- a/x.ts", "+++ b/x.ts", "@@ -1,2 +1,2 @@", "-old", "+new"],
+      "diff",
+      "ansi16",
+    );
+    expect(diffLines[2]?.[0]?.kind).toBe("diffHunk");
+    expect(diffLines[3]?.[0]?.kind).toBe("diffRemove");
+    expect(diffLines[4]?.[0]?.kind).toBe("diffAdd");
+
+    const plain = tokenizeCodeLines(tsLines, "ts", "none");
+    expect(plain[1]).toEqual([{ kind: "plain", text: tsLines[1] }]);
+
+    expect(langFromFilePath("src/ui/App.tsx")).toBe("tsx");
+    expect(langFromFilePath("scripts/run.py")).toBe("py");
+    expect(langFromFilePath("README.unknown")).toBe("");
+  });
+
+  it("parses headings h1-h6, italic, strike, blockquotes, and lists without italicizing snake_case", () => {
+    expect(parseInlineSegments("use *italic* and _also_ and ~~gone~~ with foo_bar_baz")).toEqual([
+      { kind: "plain", value: "use " },
+      { kind: "italic", value: "italic" },
+      { kind: "plain", value: " and " },
+      { kind: "italic", value: "also" },
+      { kind: "plain", value: " and " },
+      { kind: "strike", value: "gone" },
+      { kind: "plain", value: " with foo_bar_baz" },
+    ]);
+
+    const linkOpts = { hyperlinksEnabled: false };
+    expect(formatInlineLineText("#### Heading 4", linkOpts)).toBe("Heading 4");
+    expect(formatInlineLineText("> quoted *prose*", linkOpts)).toBe("▎ quoted prose");
+    expect(formatInlineLineText("  - bullet item", linkOpts)).toBe("  • bullet item");
+    expect(formatInlineLineText("1. ordered item", linkOpts)).toBe("1. ordered item");
+  });
+
+  it("parses and lays out GFM tables as Unicode grids on wide terminals and stacked cards on narrow terminals", () => {
+    const md = [
+      "| Name | Score | Notes |",
+      "| :--- | ---: | :---: |",
+      "| `a | b` | 99 | A\\|B |",
+      "| Beta | 85 | OK |",
+    ].join("\n");
+
+    const blocks = splitMarkdownBlocks(md);
+    expect(blocks).toHaveLength(1);
+    const table = blocks[0]!;
+    expect(table.kind).toBe("table");
+    if (table.kind === "table") {
+      expect(table.headers).toEqual(["Name", "Score", "Notes"]);
+      expect(table.alignments).toEqual(["left", "right", "center"]);
+      expect(table.rows[0]).toEqual(["`a | b`", "99", "A|B"]);
+
+      const wide = layoutMarkdownTable(table.headers, table.alignments, table.rows, 60);
+      expect(wide.mode).toBe("grid");
+      expect(wide.totalRows).toBe(6);
+
+      const narrow = layoutMarkdownTable(table.headers, table.alignments, table.rows, 18);
+      expect(narrow.mode).toBe("cards");
+      expect(narrow.totalRows).toBeGreaterThan(0);
+    }
+
+    // Mid-stream incomplete table (no separator row yet) stays plain text
+    const partial = splitMarkdownBlocks("| ColA | ColB |\n| val1 | val2 |");
+    expect(partial).toHaveLength(1);
+    expect(partial[0]?.kind).toBe("text");
+  });
+
+  it("renders syntax-highlighted code, tables, and blockquotes and matches estimateEntryRows", () => {
+    const md = [
+      "#### Summary",
+      "> Important note",
+      "",
+      "| File | Status |",
+      "| --- | --- |",
+      "| App.tsx | Ready |",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    const entry = assistantEntry({ id: "md-1", role: "assistant", text: md, toolCalls: [] });
+    const wideInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <FormattedMarkdown
+          text={md}
+          contentWidth={70}
+          linkOptions={{
+            hyperlinksEnabled: false,
+            fileIcons: "unicode",
+            chatDetail: "detailed",
+          }}
+        />
+      </ThemeProvider>,
+    );
+    const wideFrame = wideInst.lastFrame() ?? "";
+    expect(wideFrame).toContain("Summary");
+    expect(wideFrame).toContain("▎ Important note");
+    expect(wideFrame).toContain("┌");
+    expect(wideFrame).toContain("App.tsx");
+    expect(wideFrame).toContain("const ok = true;");
+
+    const narrowInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <FormattedMarkdown
+          text={"| A | B | C | D |\n| - | - | - | - |\n| 1 | 2 | 3 | 4 |"}
+          contentWidth={20}
+          linkOptions={{
+            hyperlinksEnabled: false,
+            fileIcons: "unicode",
+            chatDetail: "detailed",
+          }}
+        />
+      </ThemeProvider>,
+    );
+    expect(narrowInst.lastFrame() ?? "").toContain("▎ A: 1");
+
+    const estimated = estimateEntryRows(entry, 72, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+    });
+    expect(estimated).toBeGreaterThan(8);
+  });
+});
+
+describe("Inline diffs in transcript (Track 3)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("renders +N -M counts, syntax-colored context, intra-line emphasis, and collapses >8 lines", () => {
+    const oldLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i};`).join("\n");
+    const newLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i + 100};`).join("\n");
+
+    const entry: TranscriptEntry = {
+      id: "diff-1",
+      role: "assistant",
+      text: "Updated values.",
+      blocks: [
+        { kind: "tool_call", toolCallId: "tc-edit" },
+        { kind: "text", text: "Updated values." },
+      ],
+      toolCalls: [
+        {
+          toolCallId: "tc-edit",
+          name: "edit_file",
+          title: "Edit values.ts",
+          kind: "edit",
+          status: "completed",
+          locations: ["/repo/src/values.ts"],
+          diffPaths: ["/repo/src/values.ts"],
+          diffs: [
+            {
+              path: "/repo/src/values.ts",
+              oldText: oldLines,
+              newText: newLines,
+            },
+          ],
+        },
+      ],
+    };
+
+    const inst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+        <ChatStream
+          entries={[entry]}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          workspaceRoot="/repo"
+          chatDetail="detailed"
+        />
+      </ThemeProvider>,
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toContain("+12");
+    expect(frame).toContain("−12");
+    expect(frame).toContain("- const value_0 = 0;");
+    expect(frame).toContain("more diff lines (ctrl+o to expand)");
+
+    const estimated = estimateEntryRows(entry, 80, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      workspaceRoot: "/repo",
+    });
+    // Header(1) + 8 diff lines + 1 omitted hint + gap(1) + text(1) + marginBottom(1) = 13
+    expect(estimated).toBeGreaterThanOrEqual(12);
+  });
+});
+
+describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("groups thoughts, reads/searches, and commands in balanced mode while keeping edits and failures visible", () => {
+    const entry: TranscriptEntry = {
+      id: "bal-1",
+      role: "assistant",
+      text: "Fixed the bug.",
+      blocks: [
+        { kind: "thought", text: "Analyzing code", startedAt: 1000, endedAt: 19_000 },
+        { kind: "tool_call", toolCallId: "r1" },
+        { kind: "tool_call", toolCallId: "r2" },
+        { kind: "tool_call", toolCallId: "s1" },
+        { kind: "tool_call", toolCallId: "e1" },
+        { kind: "tool_call", toolCallId: "c1" },
+        { kind: "tool_call", toolCallId: "c2" },
+        { kind: "tool_call", toolCallId: "f1" },
+        { kind: "text", text: "Fixed the bug." },
+      ],
+      toolCalls: [
+        { toolCallId: "r1", name: "read_file", title: "Read Header.tsx", kind: "read", status: "completed", locations: ["/repo/src/Header.tsx"] },
+        { toolCallId: "r2", name: "read_file", title: "Read Footer.tsx", kind: "read", status: "completed", locations: ["/repo/src/Footer.tsx"] },
+        { toolCallId: "s1", name: "grep", title: "Search", kind: "search", status: "completed", locations: [] },
+        {
+          toolCallId: "e1",
+          name: "edit_file",
+          title: "Edit Header.tsx",
+          kind: "edit",
+          status: "completed",
+          locations: ["/repo/src/Header.tsx"],
+          diffPaths: ["/repo/src/Header.tsx"],
+          diffs: [{ path: "/repo/src/Header.tsx", oldText: "const a = 1;", newText: "const a = 2;" }],
+        },
+        { toolCallId: "c1", name: "run_command", title: "Run build", kind: "execute", status: "completed", locations: [], rawInput: { CommandLine: "npm run build" } },
+        { toolCallId: "c2", name: "run_command", title: "Run test", kind: "execute", status: "completed", locations: [], rawInput: { CommandLine: "npm test" } },
+        { toolCallId: "f1", name: "run_command", title: "Lint failed", kind: "execute", status: "failed", exitCode: 1, locations: [] },
+      ],
+    };
+
+    const balancedInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream
+          entries={[entry]}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          workspaceRoot="/repo"
+          chatDetail="balanced"
+        />
+      </ThemeProvider>,
+    );
+    const balFrame = balancedInst.lastFrame() ?? "";
+    expect(balFrame).toContain("Thought for 18s");
+    expect(balFrame).toContain("Explored 2 files, 1 search (Header.tsx, +1)");
+    expect(balFrame).toContain("Edit Header.tsx");
+    expect(balFrame).toContain("+1 −1");
+    expect(balFrame).toContain("Ran 2 commands (+1 · npm test)");
+    expect(balFrame).toContain("Lint failed");
+    expect(balFrame).toContain("Fixed the bug.");
+
+    // Ctrl+O expanded view reveals full thought text and individual tool calls
+    const expandedInst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream
+          entries={[entry]}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          workspaceRoot="/repo"
+          chatDetail="balanced"
+          transcriptExpanded={true}
+        />
+      </ThemeProvider>,
+    );
+    const expFrame = expandedInst.lastFrame() ?? "";
+    expect(expFrame).toContain("Analyzing code");
+    expect(expFrame).toContain("Read Header.tsx");
+    expect(expFrame).toContain("Read Footer.tsx");
+
+    const balancedEst = estimateEntryRows(entry, 80, {
+      chatDetail: "balanced",
+      fileIcons: "unicode",
+      stripChoices: false,
+      workspaceRoot: "/repo",
+      transcriptExpanded: false,
+    });
+    const expandedEst = estimateEntryRows(entry, 80, {
+      chatDetail: "balanced",
+      fileIcons: "unicode",
+      stripChoices: false,
+      workspaceRoot: "/repo",
+      transcriptExpanded: true,
+    });
+    expect(expandedEst).toBeGreaterThan(balancedEst);
   });
 });

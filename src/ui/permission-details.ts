@@ -1,169 +1,200 @@
-import type { PendingPermission, PermissionContent } from "../types/acp.js";
+import path from "node:path";
+import type {
+  CollapsedDiffOp,
+  PendingPermission,
+  PermissionContent,
+  ToolCallDiff,
+} from "../types/acp.js";
+import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
+import {
+  langFromFilePath,
+  normalizeHighlightLang,
+  syntaxTokenColor,
+  tokenizeCodeLine,
+} from "./syntax-highlight.js";
 import { cellWidth } from "./text-layout.js";
 import type { ColorMode } from "./theme.js";
 
-/** One terminal row of the permission modal's scrollable detail area. */
+export { diffLines };
+
+/** Styled inline span inside a `PermissionDetailLine` (used for syntax & intra-line diffs). */
+export interface DetailSpan {
+  text: string;
+  color?: string;
+  backgroundColor?: string;
+  bold?: boolean;
+  dim?: boolean;
+}
+
+/** One terminal row of the permission modal's scrollable detail area or inline diff preview. */
 export interface PermissionDetailLine {
   text: string;
   color?: string;
   bold?: boolean;
   dim?: boolean;
+  spans?: readonly DetailSpan[];
 }
 
 export type DetailLine = PermissionDetailLine;
 
-type DiffOp = { op: " " | "-" | "+"; line: string };
+export interface CompactDiffPreview {
+  added: number;
+  removed: number;
+  lines: DetailLine[];
+  omittedLines: number;
+}
 
 const DIFF_CONTEXT_LINES = 3;
-const MAX_MYERS_EDITS = 2_000;
+const DIFF_REMOVE_BG = "#3F1D24";
+const DIFF_ADD_BG = "#143322";
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
-function appendMyersDiff(
-  ops: DiffOp[],
-  a: readonly string[],
-  b: readonly string[],
-  start: number,
-  n: number,
-  m: number,
-): void {
-  if (n === 0) {
-    for (let j = 0; j < m; j += 1) ops.push({ op: "+", line: b[start + j]! });
-    return;
-  }
-  if (m === 0) {
-    for (let i = 0; i < n; i += 1) ops.push({ op: "-", line: a[start + i]! });
-    return;
-  }
-
-  const maxD = Math.min(n + m, MAX_MYERS_EDITS);
-  const offset = maxD;
-  const v = new Int32Array(2 * maxD + 1);
-  const trace: Int32Array[] = [];
-  let foundD = -1;
-
-  for (let d = 0; d <= maxD; d += 1) {
-    if (d > 0) {
-      trace.push(v.slice(offset - (d - 1), offset + d));
-    }
-    for (let k = -d; k <= d; k += 2) {
-      let x: number;
-      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
-        x = v[offset + k + 1]!;
-      } else {
-        x = v[offset + k - 1]! + 1;
-      }
-      let y = x - k;
-      while (x < n && y < m && a[start + x] === b[start + y]) {
-        x += 1;
-        y += 1;
-      }
-      v[offset + k] = x;
-      if (x >= n && y >= m) {
-        foundD = d;
-        break;
-      }
-    }
-    if (foundD !== -1) {
-      break;
-    }
-  }
-
-  if (foundD === -1) {
-    for (let i = 0; i < n; i += 1) ops.push({ op: "-", line: a[start + i]! });
-    for (let j = 0; j < m; j += 1) ops.push({ op: "+", line: b[start + j]! });
-    return;
-  }
-
-  const revOps: DiffOp[] = [];
-  let x = n;
-  let y = m;
-  for (let d = foundD; d > 0; d -= 1) {
-    const prevV = trace[d - 1]!;
-    const prevOffset = d - 1;
-    const k = x - y;
-    const prevK =
-      k === -d || (k !== d && prevV[prevOffset + k - 1]! < prevV[prevOffset + k + 1]!)
-        ? k + 1
-        : k - 1;
-    const prevX = prevV[prevOffset + prevK]!;
-    const prevY = prevX - prevK;
-
-    while (x > prevX && y > prevY) {
-      x -= 1;
-      y -= 1;
-      revOps.push({ op: " ", line: a[start + x]! });
-    }
-    if (x === prevX) {
-      y -= 1;
-      revOps.push({ op: "+", line: b[start + y]! });
-    } else {
-      x -= 1;
-      revOps.push({ op: "-", line: a[start + x]! });
-    }
-  }
-  while (x > 0 && y > 0) {
-    x -= 1;
-    y -= 1;
-    revOps.push({ op: " ", line: a[start + x]! });
-  }
-
-  // Emit in forward order, placing removals before additions within each changed hunk.
-  let idx = revOps.length - 1;
-  while (idx >= 0) {
-    if (revOps[idx]!.op === " ") {
-      ops.push(revOps[idx]!);
-      idx -= 1;
-      continue;
-    }
-    const removals: DiffOp[] = [];
-    const additions: DiffOp[] = [];
-    while (idx >= 0 && revOps[idx]!.op !== " ") {
-      const entry = revOps[idx]!;
-      if (entry.op === "-") {
-        removals.push(entry);
-      } else {
-        additions.push(entry);
-      }
-      idx -= 1;
-    }
-    for (const r of removals) ops.push(r);
-    for (const add of additions) ops.push(add);
-  }
+function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
+  if (!workspaceRoot) return filePath;
+  const rel = path.relative(workspaceRoot, filePath);
+  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
 }
 
-/**
- * Line diff of `oldText` → `newText` (common prefix/suffix trimmed, Myers O(ND) on the rest).
- */
-export function diffLines(oldText: string | null, newText: string): DiffOp[] {
-  const a = oldText === null ? [] : splitLines(oldText);
-  const b = splitLines(newText);
+function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: number } {
+  const minLen = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  return { prefix, suffix };
+}
 
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) {
-    start += 1;
+function buildInlineDiffSpans(
+  sign: "-" | "+",
+  line: string,
+  prefix: number,
+  suffix: number,
+  color: string | undefined,
+  bgColor: string | undefined,
+): DetailSpan[] | undefined {
+  const midEnd = line.length - suffix;
+  if (prefix === 0 && suffix === 0) return undefined;
+  if (midEnd <= prefix) return undefined;
+
+  const spans: DetailSpan[] = [{ text: `${sign} ${line.slice(0, prefix)}`, color }];
+  spans.push({
+    text: line.slice(prefix, midEnd),
+    color,
+    backgroundColor: bgColor,
+    bold: true,
+  });
+  if (suffix > 0) {
+    spans.push({ text: line.slice(midEnd), color });
   }
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA -= 1;
-    endB -= 1;
+  return spans;
+}
+
+function formatContextSpans(
+  line: string,
+  filePath: string,
+  semantic: SemanticPalette,
+  colorMode: ColorMode,
+): DetailSpan[] | undefined {
+  if (colorMode === "none" || line.length === 0) return undefined;
+  const lang = normalizeHighlightLang(langFromFilePath(filePath));
+  if (lang === "plain") return undefined;
+  const { tokens } = tokenizeCodeLine(line, lang, false);
+  if (tokens.length === 0) return undefined;
+  const spans: DetailSpan[] = [{ text: "  ", dim: true }];
+  for (const tok of tokens) {
+    const color = syntaxTokenColor(tok.kind, semantic);
+    spans.push(color ? { text: tok.text, color, dim: true } : { text: tok.text, dim: true });
+  }
+  return spans;
+}
+
+function collapsedOpsToDetailLines(
+  filePath: string,
+  collapsedOps: readonly CollapsedDiffOp[],
+  semantic: SemanticPalette,
+  colorMode: ColorMode,
+): DetailLine[] {
+  const lines: DetailLine[] = [];
+  let idx = 0;
+
+  while (idx < collapsedOps.length) {
+    const entry = collapsedOps[idx]!;
+    if (entry.op === " ") {
+      const spans = formatContextSpans(entry.line, filePath, semantic, colorMode);
+      lines.push({
+        text: `  ${entry.line}`,
+        dim: true,
+        ...(spans ? { spans } : {}),
+      });
+      idx += 1;
+      continue;
+    }
+
+    if (entry.op === "…") {
+      lines.push({ text: `  ${entry.line}`, dim: true });
+      idx += 1;
+      continue;
+    }
+
+    // Collect contiguous removal + addition block to pair lines for intra-line emphasis.
+    const removals: string[] = [];
+    const additions: string[] = [];
+    while (idx < collapsedOps.length && collapsedOps[idx]!.op === "-") {
+      removals.push(collapsedOps[idx]!.line);
+      idx += 1;
+    }
+    while (idx < collapsedOps.length && collapsedOps[idx]!.op === "+") {
+      additions.push(collapsedOps[idx]!.line);
+      idx += 1;
+    }
+
+    const pairCount = Math.min(removals.length, additions.length);
+    const removeBg = colorMode === "truecolor" ? DIFF_REMOVE_BG : undefined;
+    const addBg = colorMode === "truecolor" ? DIFF_ADD_BG : undefined;
+
+    for (let i = 0; i < removals.length; i += 1) {
+      const line = removals[i]!;
+      let spans: DetailSpan[] | undefined;
+      if (i < pairCount && colorMode !== "none") {
+        const { prefix, suffix } = commonPrefixSuffix(line, additions[i]!);
+        spans = buildInlineDiffSpans("-", line, prefix, suffix, semantic.diffRemove, removeBg);
+      }
+      lines.push({
+        text: `- ${line}`,
+        color: semantic.diffRemove,
+        ...(spans ? { spans } : {}),
+      });
+    }
+
+    for (let i = 0; i < additions.length; i += 1) {
+      const line = additions[i]!;
+      let spans: DetailSpan[] | undefined;
+      if (i < pairCount && colorMode !== "none") {
+        const { prefix, suffix } = commonPrefixSuffix(removals[i]!, line);
+        spans = buildInlineDiffSpans("+", line, prefix, suffix, semantic.diffAdd, addBg);
+      }
+      lines.push({
+        text: `+ ${line}`,
+        color: semantic.diffAdd,
+        ...(spans ? { spans } : {}),
+      });
+    }
   }
 
-  const ops: DiffOp[] = [];
-  for (let i = 0; i < start; i += 1) {
-    ops.push({ op: " ", line: a[i]! });
-  }
-  appendMyersDiff(ops, a, b, start, endA - start, endB - start);
-  for (let i = endA; i < a.length; i += 1) {
-    ops.push({ op: " ", line: a[i]! });
-  }
-  return ops;
+  return lines;
 }
 
 /**
@@ -171,50 +202,97 @@ export function diffLines(oldText: string | null, newText: string): DiffOp[] {
  * lines are ever elided; every added or removed line stays visible.
  */
 function diffToLines(
-  path: string,
+  filePath: string,
   oldText: string | null,
   newText: string,
   semantic: SemanticPalette,
+  colorMode: ColorMode,
 ): DetailLine[] {
   const ops = diffLines(oldText, newText);
-  const lines: DetailLine[] = [
-    { text: `${oldText === null ? "New file" : "Diff"}: ${path}`, color: semantic.filePath, bold: true },
-  ];
+  const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
+  const header: DetailLine = {
+    text: `${oldText === null ? "New file" : "Diff"}: ${filePath}`,
+    color: semantic.filePath,
+    bold: true,
+  };
+  return [header, ...collapsedOpsToDetailLines(filePath, collapsed, semantic, colorMode)];
+}
 
-  let idx = 0;
-  while (idx < ops.length) {
-    const op = ops[idx]!;
-    if (op.op !== " ") {
-      lines.push({
-        text: `${op.op} ${op.line}`,
-        color: op.op === "+" ? semantic.diffAdd : semantic.diffRemove,
-      });
-      idx += 1;
-      continue;
-    }
-    let runEnd = idx;
-    while (runEnd < ops.length && ops[runEnd]!.op === " ") {
-      runEnd += 1;
-    }
-    const keepHead = idx === 0 ? 0 : DIFF_CONTEXT_LINES;
-    const keepTail = runEnd === ops.length ? 0 : DIFF_CONTEXT_LINES;
-    const runLength = runEnd - idx;
-    if (runLength <= keepHead + keepTail + 1) {
-      for (let k = idx; k < runEnd; k += 1) {
-        lines.push({ text: `  ${ops[k]!.line}`, dim: true });
-      }
-    } else {
-      for (let k = idx; k < idx + keepHead; k += 1) {
-        lines.push({ text: `  ${ops[k]!.line}`, dim: true });
-      }
-      lines.push({ text: `  ⋯ ${runLength - keepHead - keepTail} unchanged lines`, dim: true });
-      for (let k = runEnd - keepTail; k < runEnd; k += 1) {
-        lines.push({ text: `  ${ops[k]!.line}`, dim: true });
-      }
-    }
-    idx = runEnd;
+/** Compute total added/removed line counts across a tool call's diffs. */
+export function computeToolDiffStats(
+  diffs: readonly ToolCallDiff[] | undefined,
+): { added: number; removed: number } {
+  if (!diffs || diffs.length === 0) {
+    return { added: 0, removed: 0 };
   }
-  return lines;
+  let added = 0;
+  let removed = 0;
+  for (const diff of diffs) {
+    if (diff.precomputed) {
+      added += diff.precomputed.added;
+      removed += diff.precomputed.removed;
+    } else {
+      const stats = computeDiffStats(diffLines(diff.oldText, diff.newText));
+      added += stats.added;
+      removed += stats.removed;
+    }
+  }
+  return { added, removed };
+}
+
+/**
+ * Build a bounded inline diff preview for transcript rendering (sharing syntax-colored
+ * context and intra-line emphasis with `PermissionModal`).
+ */
+export function buildCompactDiffPreview(
+  diffs: readonly ToolCallDiff[],
+  options: {
+    maxLines: number;
+    colorMode: ColorMode;
+    workspaceRoot?: string;
+    contextLines?: number;
+  },
+): CompactDiffPreview {
+  const semantic = resolveSemanticPalette(options.colorMode);
+  const contextLines = options.contextLines ?? 2;
+  let added = 0;
+  let removed = 0;
+  const allLines: DetailLine[] = [];
+
+  for (const diff of diffs) {
+    let collapsed: readonly CollapsedDiffOp[];
+    if (diff.precomputed) {
+      added += diff.precomputed.added;
+      removed += diff.precomputed.removed;
+      collapsed = diff.precomputed.ops;
+    } else {
+      const ops = diffLines(diff.oldText, diff.newText);
+      const stats = computeDiffStats(ops);
+      added += stats.added;
+      removed += stats.removed;
+      collapsed = collapseDiffOps(ops, contextLines);
+    }
+
+    if (diffs.length > 1) {
+      allLines.push({
+        text: relativeDiffPath(diff.path, options.workspaceRoot),
+        color: semantic.filePath,
+        bold: true,
+      });
+    }
+    allLines.push(...collapsedOpsToDetailLines(diff.path, collapsed, semantic, options.colorMode));
+  }
+
+  const cap = Math.max(0, options.maxLines);
+  if (allLines.length <= cap) {
+    return { added, removed, lines: allLines, omittedLines: 0 };
+  }
+  return {
+    added,
+    removed,
+    lines: allLines.slice(0, cap),
+    omittedLines: allLines.length - cap,
+  };
 }
 
 function formatCommand(command: unknown): string | null {
@@ -272,6 +350,7 @@ function inputToLines(rawInput: unknown, semantic: SemanticPalette): DetailLine[
 function contentToLines(
   content: PermissionContent[],
   semantic: SemanticPalette,
+  colorMode: ColorMode,
 ): DetailLine[] {
   const lines: DetailLine[] = [];
   for (const block of content) {
@@ -279,7 +358,7 @@ function contentToLines(
       lines.push({ text: "" });
     }
     if (block.kind === "diff") {
-      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic));
+      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode));
     } else {
       for (const line of splitLines(block.text)) {
         lines.push({ text: line });
@@ -287,6 +366,36 @@ function contentToLines(
     }
   }
   return lines;
+}
+
+function sliceSpansForPieces(
+  spans: readonly DetailSpan[],
+  pieces: readonly string[],
+): DetailSpan[][] {
+  const result: DetailSpan[][] = [];
+  let spanIdx = 0;
+  let spanOffset = 0;
+
+  for (const piece of pieces) {
+    let remaining = piece.length;
+    const pieceSpans: DetailSpan[] = [];
+    while (remaining > 0 && spanIdx < spans.length) {
+      const span = spans[spanIdx]!;
+      const available = span.text.length - spanOffset;
+      const take = Math.min(remaining, available);
+      if (take > 0) {
+        pieceSpans.push({ ...span, text: span.text.slice(spanOffset, spanOffset + take) });
+        spanOffset += take;
+        remaining -= take;
+      }
+      if (spanOffset >= span.text.length) {
+        spanIdx += 1;
+        spanOffset = 0;
+      }
+    }
+    result.push(pieceSpans);
+  }
+  return result;
 }
 
 /**
@@ -355,7 +464,7 @@ export function buildPermissionDetailLines(
 ): DetailLine[] {
   const semantic = resolveSemanticPalette(colorMode);
   const logical = [...inputToLines(permission.rawInput, semantic)];
-  const content = contentToLines(permission.content ?? [], semantic);
+  const content = contentToLines(permission.content ?? [], semantic, colorMode);
   if (logical.length > 0 && content.length > 0) {
     logical.push({ text: "" });
   }
@@ -363,8 +472,18 @@ export function buildPermissionDetailLines(
 
   const rows: DetailLine[] = [];
   for (const line of logical) {
-    for (const piece of wrapText(line.text, width)) {
-      rows.push({ ...line, text: piece });
+    const pieces = wrapText(line.text, width);
+    if (line.spans && pieces.length === 1) {
+      rows.push({ ...line, text: pieces[0]! });
+    } else if (line.spans) {
+      const sliced = sliceSpansForPieces(line.spans, pieces);
+      for (let i = 0; i < pieces.length; i += 1) {
+        rows.push({ ...line, text: pieces[i]!, spans: sliced[i] });
+      }
+    } else {
+      for (const piece of pieces) {
+        rows.push({ ...line, text: piece });
+      }
     }
   }
   return rows;

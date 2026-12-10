@@ -1,8 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PNG } from "pngjs";
 import { renderHalfBlocks } from "./generate-mascot.js";
+
+interface PngInstance {
+  width: number;
+  data: Uint8Array;
+}
+
+interface PngCtor {
+  new (opts: { width: number; height: number }): PngInstance;
+  sync: { write(png: PngInstance): Uint8Array };
+}
+
+async function loadPngCtor(): Promise<PngCtor | null> {
+  try {
+    const mod = (await import("pngjs" as string)) as { PNG?: PngCtor };
+    return mod.PNG ?? null;
+  } catch {
+    return null;
+  }
+}
 
 interface Rgb {
   r: number;
@@ -810,7 +828,7 @@ function renderMockHeader(spec: ModelArtSpec, normalLines: string[]): string[] {
   return normalLines.map((tileLine, i) => `  ${tileLine}  ${info[i]}`);
 }
 
-function renderGridToPng(grid: PixelGrid, scale = PNG_SCALE): PNG {
+function renderGridToPng(PNG: PngCtor, grid: PixelGrid, scale = PNG_SCALE): PngInstance {
   const h = grid.length;
   const w = grid[0]?.length ?? 0;
   const png = new PNG({ width: w * scale, height: h * scale });
@@ -835,8 +853,9 @@ function renderGridToPng(grid: PixelGrid, scale = PNG_SCALE): PNG {
   return png;
 }
 
-function generateAllPreviews(): void {
+async function generateAllPreviews(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
+  const PNG = await loadPngCtor();
 
   const gallerySections: string[] = [
     "Supergravity — Model Art Previews (8 active agy acp models × 3 sizes)",
@@ -873,11 +892,13 @@ function generateAllPreviews(): void {
 
     fs.writeFileSync(path.join(OUT_DIR, `${spec.id}.ansi`), modelAnsi, "utf8");
 
-    const png = renderGridToPng(canvas.grid);
-    fs.writeFileSync(
-      path.join(OUT_DIR, `${spec.id}-big.png`),
-      PNG.sync.write(png),
-    );
+    if (PNG) {
+      const png = renderGridToPng(PNG, canvas.grid);
+      fs.writeFileSync(
+        path.join(OUT_DIR, `${spec.id}-big.png`),
+        PNG.sync.write(png),
+      );
+    }
 
     gallerySections.push(modelAnsi);
     gallerySections.push("-".repeat(72));
@@ -886,26 +907,30 @@ function generateAllPreviews(): void {
 
   fs.writeFileSync(GALLERY_ANSI_PATH, gallerySections.join("\n"), "utf8");
 
-  // Build stacked contact sheet PNG (8 logos with 4px padding between them)
-  const padPx = 4;
-  const sheetGridHeight = bigGrids.length * BIG_HEIGHT + (bigGrids.length + 1) * padPx;
-  const sheetGrid: PixelGrid = Array.from({ length: sheetGridHeight }, () =>
-    Array<Pixel>(BIG_WIDTH + padPx * 2).fill(null),
-  );
-  bigGrids.forEach((g, idx) => {
-    const startY = padPx + idx * (BIG_HEIGHT + padPx);
-    for (let y = 0; y < BIG_HEIGHT; y++) {
-      for (let x = 0; x < BIG_WIDTH; x++) {
-        sheetGrid[startY + y]![padPx + x] = g[y]![x]!;
+  if (PNG) {
+    // Build stacked contact sheet PNG (8 logos with 4px padding between them)
+    const padPx = 4;
+    const sheetGridHeight = bigGrids.length * BIG_HEIGHT + (bigGrids.length + 1) * padPx;
+    const sheetGrid: PixelGrid = Array.from({ length: sheetGridHeight }, () =>
+      Array<Pixel>(BIG_WIDTH + padPx * 2).fill(null),
+    );
+    bigGrids.forEach((g, idx) => {
+      const startY = padPx + idx * (BIG_HEIGHT + padPx);
+      for (let y = 0; y < BIG_HEIGHT; y++) {
+        for (let x = 0; x < BIG_WIDTH; x++) {
+          sheetGrid[startY + y]![padPx + x] = g[y]![x]!;
+        }
       }
-    }
-  });
-  const sheetPng = renderGridToPng(sheetGrid, 6);
-  fs.writeFileSync(GALLERY_PNG_PATH, PNG.sync.write(sheetPng));
+    });
+    const sheetPng = renderGridToPng(PNG, sheetGrid, 6);
+    fs.writeFileSync(GALLERY_PNG_PATH, PNG.sync.write(sheetPng));
+  } else {
+    console.warn("Skipping PNG previews: optional dev package 'pngjs' is not installed.");
+  }
 
   console.log(
     `Generated ${MODEL_SPECS.length} model previews in ${path.relative(ROOT_DIR, OUT_DIR)} and ${path.relative(ROOT_DIR, GALLERY_ANSI_PATH)}.`,
   );
 }
 
-generateAllPreviews();
+void generateAllPreviews();

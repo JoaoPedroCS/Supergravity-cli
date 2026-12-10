@@ -148,8 +148,20 @@ export function applyCompleteTurn(
 
   let nextEntries = session.entries;
   if (activeTurn) {
+    const lastBlock = activeTurn.blocks[activeTurn.blocks.length - 1];
+    const finalizedBlocks =
+      lastBlock &&
+      lastBlock.kind === "thought" &&
+      lastBlock.startedAt !== undefined &&
+      lastBlock.endedAt === undefined
+        ? [
+            ...activeTurn.blocks.slice(0, -1),
+            { ...lastBlock, endedAt: now },
+          ]
+        : activeTurn.blocks;
     const finalizedTurn: TranscriptEntry = {
       ...activeTurn,
+      blocks: finalizedBlocks,
       timestamp: now,
       ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
     };

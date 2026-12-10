@@ -4,18 +4,29 @@ import React from "react";
 import { Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SemanticPalette } from "./semantic-colors.js";
+import {
+  parseTableRowCells,
+  parseTableSeparator,
+  type TableAlign,
+} from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
 
 export { supportsHyperlinks };
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
-const INLINE_TOKEN_RE = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\(([^)\s]+)\))/g;
-const HEADING_RE = /^(#{1,3})\s+(.*)$/;
+const INLINE_TOKEN_RE =
+  /(`[^`]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[([^\]]+)\]\(([^)\s]+)\)|\*[^*\s](?:[^*\n]*[^*\s])?\*|(?<![A-Za-z0-9_])_[^_\s](?:[^_\n]*[^_\s])?_(?![A-Za-z0-9_]))/g;
+const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
+const UNORDERED_LIST_RE = /^(\s*)[-*]\s+(.*)$/;
+const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
 
 export type TextSegment =
   | { kind: "plain"; value: string }
   | { kind: "bold"; value: string }
+  | { kind: "italic"; value: string }
+  | { kind: "strike"; value: string }
   | { kind: "code"; value: string }
   | { kind: "link"; label: string; url: string };
 
@@ -28,7 +39,8 @@ export interface LinkRenderOptions {
 
 export type MarkdownBlock =
   | { kind: "text"; lines: string[] }
-  | { kind: "code"; lang: string; lines: string[] };
+  | { kind: "code"; lang: string; lines: string[] }
+  | { kind: "table"; headers: string[]; alignments: TableAlign[]; rows: string[][] };
 
 /**
  * Strip trailing plain-text numbered choices (e.g. `- [1] Red`, `1. Alpha`) emitted
@@ -126,19 +138,11 @@ function formatMarkdownLink(
   return `${display} (${url})`;
 }
 
-/**
- * Return the visible terminal text of one inline markdown line (stripping delimiters
- * and OSC 8 escapes so terminal cell width matches Ink's layout).
- */
-export function formatInlineLineText(
-  line: string,
+function formatInlineSegmentsText(
+  text: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
 ): string {
-  const headingMatch = HEADING_RE.exec(line);
-  if (headingMatch) {
-    return headingMatch[2] ?? "";
-  }
-  const segments = parseInlineSegments(line);
+  const segments = parseInlineSegments(text);
   if (segments.length === 0) {
     return "";
   }
@@ -159,13 +163,46 @@ export function formatInlineLineText(
 }
 
 /**
- * Parse a single markdown line into inline plain, bold, code, and link segments.
+ * Return the visible terminal text of one inline markdown line (stripping delimiters
+ * and OSC 8 escapes so terminal cell width matches Ink's layout).
+ */
+export function formatInlineLineText(
+  line: string,
+  options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): string {
+  const headingMatch = HEADING_RE.exec(line);
+  if (headingMatch) {
+    return formatInlineSegmentsText(headingMatch[2] ?? "", options);
+  }
+  const quoteMatch = BLOCKQUOTE_RE.exec(line);
+  if (quoteMatch) {
+    return `▎ ${formatInlineSegmentsText(quoteMatch[1] ?? "", options)}`;
+  }
+  const ulMatch = UNORDERED_LIST_RE.exec(line);
+  if (ulMatch) {
+    return `${ulMatch[1] ?? ""}• ${formatInlineSegmentsText(ulMatch[2] ?? "", options)}`;
+  }
+  const olMatch = ORDERED_LIST_RE.exec(line);
+  if (olMatch) {
+    return `${olMatch[1] ?? ""}${olMatch[2] ?? ""} ${formatInlineSegmentsText(olMatch[3] ?? "", options)}`;
+  }
+  return formatInlineSegmentsText(line, options);
+}
+
+/**
+ * Parse a single markdown line into inline plain, bold, italic, strike, code, and link segments.
  */
 export function parseInlineSegments(line: string): TextSegment[] {
   if (line.length === 0) {
     return [];
   }
-  if (!line.includes("`") && !line.includes("*") && !line.includes("[")) {
+  if (
+    !line.includes("`") &&
+    !line.includes("*") &&
+    !line.includes("_") &&
+    !line.includes("~") &&
+    !line.includes("[")
+  ) {
     return [{ kind: "plain", value: line }];
   }
 
@@ -182,8 +219,17 @@ export function parseInlineSegments(line: string): TextSegment[] {
       segments.push({ kind: "code", value: token.slice(1, -1) });
     } else if (token.startsWith("**") && token.endsWith("**")) {
       segments.push({ kind: "bold", value: token.slice(2, -2) });
+    } else if (token.startsWith("~~") && token.endsWith("~~")) {
+      segments.push({ kind: "strike", value: token.slice(2, -2) });
     } else if (match[2] !== undefined && match[3] !== undefined) {
       segments.push({ kind: "link", label: match[2], url: match[3] });
+    } else if (
+      (token.startsWith("*") && token.endsWith("*")) ||
+      (token.startsWith("_") && token.endsWith("_"))
+    ) {
+      segments.push({ kind: "italic", value: token.slice(1, -1) });
+    } else {
+      segments.push({ kind: "plain", value: token });
     }
     lastIndex = idx + token.length;
   }
@@ -195,6 +241,51 @@ export function parseInlineSegments(line: string): TextSegment[] {
   return segments;
 }
 
+function renderSegments(
+  segments: readonly TextSegment[],
+  linkOptions: LinkRenderOptions,
+  semantic: SemanticPalette,
+): React.ReactNode {
+  return segments.map((seg, i) => {
+    if (seg.kind === "code") {
+      return (
+        <Text key={i} color={semantic.codeInline}>
+          {seg.value}
+        </Text>
+      );
+    }
+    if (seg.kind === "bold") {
+      return (
+        <Text key={i} bold>
+          {seg.value}
+        </Text>
+      );
+    }
+    if (seg.kind === "italic") {
+      return (
+        <Text key={i} italic>
+          {seg.value}
+        </Text>
+      );
+    }
+    if (seg.kind === "strike") {
+      return (
+        <Text key={i} strikethrough>
+          {seg.value}
+        </Text>
+      );
+    }
+    if (seg.kind === "link") {
+      return (
+        <Text key={i} color={semantic.link} underline>
+          {formatMarkdownLink(seg.label, seg.url, linkOptions)}
+        </Text>
+      );
+    }
+    return seg.value;
+  });
+}
+
 /**
  * Render one inline markdown line as an Ink `<Text>` element.
  */
@@ -203,12 +294,54 @@ export function renderInlineLine(
   keyPrefix: string,
   linkOptions: LinkRenderOptions,
   semantic: SemanticPalette,
+  accent?: string,
 ): React.JSX.Element {
   const headingMatch = HEADING_RE.exec(line);
   if (headingMatch) {
+    const level = headingMatch[1]?.length ?? 1;
+    const headingColor = level <= 2 ? accent : semantic.textMuted;
+    const segments = parseInlineSegments(headingMatch[2] ?? "");
     return (
-      <Text key={keyPrefix} bold>
-        {headingMatch[2]}
+      <Text key={keyPrefix} bold color={headingColor}>
+        {renderSegments(segments, linkOptions, semantic)}
+      </Text>
+    );
+  }
+
+  const quoteMatch = BLOCKQUOTE_RE.exec(line);
+  if (quoteMatch) {
+    const segments = parseInlineSegments(quoteMatch[1] ?? "");
+    return (
+      <Text key={keyPrefix}>
+        <Text color={semantic.borderSubtle}>{"▎ "}</Text>
+        <Text color={semantic.textMuted}>
+          {renderSegments(segments, linkOptions, semantic)}
+        </Text>
+      </Text>
+    );
+  }
+
+  const ulMatch = UNORDERED_LIST_RE.exec(line);
+  if (ulMatch) {
+    const indent = ulMatch[1] ?? "";
+    const segments = parseInlineSegments(ulMatch[2] ?? "");
+    return (
+      <Text key={keyPrefix}>
+        <Text color={semantic.textMuted}>{`${indent}• `}</Text>
+        {renderSegments(segments, linkOptions, semantic)}
+      </Text>
+    );
+  }
+
+  const olMatch = ORDERED_LIST_RE.exec(line);
+  if (olMatch) {
+    const indent = olMatch[1] ?? "";
+    const marker = olMatch[2] ?? "";
+    const segments = parseInlineSegments(olMatch[3] ?? "");
+    return (
+      <Text key={keyPrefix}>
+        <Text color={semantic.textMuted}>{`${indent}${marker} `}</Text>
+        {renderSegments(segments, linkOptions, semantic)}
       </Text>
     );
   }
@@ -223,36 +356,67 @@ export function renderInlineLine(
 
   return (
     <Text key={keyPrefix}>
-      {segments.map((seg, i) => {
-        if (seg.kind === "code") {
-          return (
-            <Text key={i} color={semantic.codeInline}>
-              {seg.value}
-            </Text>
-          );
-        }
-        if (seg.kind === "bold") {
-          return (
-            <Text key={i} bold>
-              {seg.value}
-            </Text>
-          );
-        }
-        if (seg.kind === "link") {
-          return (
-            <Text key={i} color={semantic.link} underline>
-              {formatMarkdownLink(seg.label, seg.url, linkOptions)}
-            </Text>
-          );
-        }
-        return seg.value;
-      })}
+      {renderSegments(segments, linkOptions, semantic)}
     </Text>
   );
 }
 
+function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
+  const out: MarkdownBlock[] = [];
+  let textBuf: string[] = [];
+
+  const flushText = () => {
+    if (textBuf.length > 0) {
+      out.push({ kind: "text", lines: textBuf });
+      textBuf = [];
+    }
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const headerLine = lines[i]!;
+    const sepLine = lines[i + 1];
+    const headerCells = sepLine !== undefined ? parseTableRowCells(headerLine) : null;
+    const alignments =
+      headerCells && sepLine !== undefined
+        ? parseTableSeparator(sepLine, headerCells.length)
+        : null;
+
+    if (headerCells && alignments) {
+      flushText();
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length) {
+        const rowLine = lines[j]!;
+        if (rowLine.trim().length === 0) {
+          break;
+        }
+        const cells = parseTableRowCells(rowLine);
+        if (!cells) {
+          break;
+        }
+        const normalized = Array.from(
+          { length: headerCells.length },
+          (_, idx) => cells[idx] ?? "",
+        );
+        rows.push(normalized);
+        j += 1;
+      }
+      out.push({ kind: "table", headers: headerCells, alignments, rows });
+      i = j;
+      continue;
+    }
+
+    textBuf.push(headerLine);
+    i += 1;
+  }
+
+  flushText();
+  return out;
+}
+
 /**
- * Split markdown text into alternating prose text and fenced code blocks.
+ * Split markdown text into alternating prose text, GFM tables, and fenced code blocks.
  */
 export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   const rawLines = text.split(/\r?\n/);
@@ -266,7 +430,7 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
     if (trimmed.startsWith("```")) {
       if (!inCode) {
         if (buffer.length > 0) {
-          blocks.push({ kind: "text", lines: buffer });
+          blocks.push(...splitTextAndTableBlocks(buffer));
           buffer = [];
         }
         inCode = true;
@@ -283,11 +447,11 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   }
 
   if (buffer.length > 0) {
-    blocks.push(
-      inCode
-        ? { kind: "code", lang: codeLang, lines: buffer }
-        : { kind: "text", lines: buffer },
-    );
+    if (inCode) {
+      blocks.push({ kind: "code", lang: codeLang, lines: buffer });
+    } else {
+      blocks.push(...splitTextAndTableBlocks(buffer));
+    }
   }
 
   return blocks;

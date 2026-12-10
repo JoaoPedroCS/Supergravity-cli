@@ -1,6 +1,6 @@
 # Cache-Aware Hybrid Orchestrator Plan
 
-**Source:** [FUTURE_IDEAS.md](./FUTURE_IDEAS.md) item #3 (`[60/100 | Very Hard] Supergravity orchestrator & model/effort balancer`)
+**Source:** [ROADMAP.md](./ROADMAP.md#future-ideas) Future Ideas item #3 (`[60/100 | Very Hard] Supergravity orchestrator & model/effort balancer`)
 
 This document specifies how to build a custom **Planner + Builder Orchestrator** inside the `agy` TUI. It lets users pick their own models and reasoning efforts for planning vs. building while preserving `agy` prompt-cache efficiency and quota.
 

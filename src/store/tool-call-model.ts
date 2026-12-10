@@ -1,8 +1,10 @@
 import type {
+  ToolCallDiff,
   ToolCallKind,
   ToolCallRecord,
   ToolCallStatus,
 } from "../types/acp.js";
+import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
 import { extractQuestions } from "./ask-question.js";
 
@@ -68,16 +70,58 @@ function parseExitCode(rawOutput: unknown): number | undefined {
   return typeof code === "number" && Number.isInteger(code) ? code : undefined;
 }
 
-function parseDiffPaths(content: unknown): string[] | undefined {
-  if (!Array.isArray(content)) return undefined;
+const MAX_RAW_DIFF_CHARS = 64_000;
+const MAX_PRECOMPUTED_DIFF_OPS = 250;
+
+function parseToolDiffs(content: unknown): {
+  diffPaths?: string[];
+  diffs?: ToolCallDiff[];
+} {
+  if (!Array.isArray(content)) return {};
   const paths: string[] = [];
+  const diffs: ToolCallDiff[] = [];
   for (const item of content) {
     if (isRecord(item) && item.type === "diff") {
       const p = nonEmptyString(item.path);
-      if (p && !paths.includes(p)) paths.push(p);
+      if (!p) continue;
+      if (!paths.includes(p)) paths.push(p);
+      if (typeof item.newText === "string") {
+        const oldText = typeof item.oldText === "string" ? item.oldText : null;
+        const newText = item.newText;
+        if ((oldText?.length ?? 0) + newText.length > MAX_RAW_DIFF_CHARS) {
+          const ops = diffLines(oldText, newText);
+          const stats = computeDiffStats(ops);
+          const collapsed = collapseDiffOps(ops, 3);
+          const boundedOps =
+            collapsed.length > MAX_PRECOMPUTED_DIFF_OPS
+              ? [
+                  ...collapsed.slice(0, MAX_PRECOMPUTED_DIFF_OPS),
+                  {
+                    op: "…" as const,
+                    line: `… +${collapsed.length - MAX_PRECOMPUTED_DIFF_OPS} more diff lines`,
+                  },
+                ]
+              : collapsed;
+          diffs.push({
+            path: p,
+            oldText: null,
+            newText: "",
+            precomputed: {
+              added: stats.added,
+              removed: stats.removed,
+              ops: boundedOps,
+            },
+          });
+        } else {
+          diffs.push({ path: p, oldText, newText });
+        }
+      }
     }
   }
-  return paths.length > 0 ? paths : undefined;
+  return {
+    ...(paths.length > 0 ? { diffPaths: paths } : {}),
+    ...(diffs.length > 0 ? { diffs } : {}),
+  };
 }
 
 /** Tool names agy uses to start subagents (`invoke_subagent` observed on 1.5.25). */
@@ -141,7 +185,9 @@ export function parseToolCall(
   const summary = parseSummary(update) ?? existing?.summary;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
-  const diffPaths = parseDiffPaths(update.content) ?? existing?.diffPaths;
+  const parsedDiffs = parseToolDiffs(update.content);
+  const diffPaths = parsedDiffs.diffPaths ?? existing?.diffPaths;
+  const diffs = parsedDiffs.diffs ?? existing?.diffs;
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
   const hasValidSteps =
@@ -169,6 +215,7 @@ export function parseToolCall(
     locations,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
+    ...(diffs !== undefined ? { diffs } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
   };
