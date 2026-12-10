@@ -564,9 +564,8 @@ export function App({
         config: localConfig.orchestrator,
         activeSession,
         orchestrator: client.orchestrator,
-        store,
       }),
-    [localConfig.orchestrator, activeSession, badges, client.orchestrator, store],
+    [localConfig.orchestrator, activeSession, badges, client.orchestrator],
   );
 
   const activeQueue =

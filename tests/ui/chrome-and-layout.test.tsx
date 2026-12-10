@@ -20,6 +20,7 @@ import {
   type ToolCallRecord,
 } from "../../src/types/acp.js";
 import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
+import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display.js";
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
@@ -2823,6 +2824,51 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
       }),
     ).toEqual({
       modeId: "auto",
+    });
+  });
+
+  it("only builds OrchestratorFooterStatus for role === 'planner' sessions", () => {
+    const store = new SessionStore();
+    const config = {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "high" as const },
+      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
+      maxParallel: 3,
+    };
+
+    const plainSession = createSessionState("s-plain", "/repo", {
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+    });
+    store.upsertSession(plainSession);
+
+    expect(
+      buildOrchestratorFooterStatus({
+        config,
+        activeSession: plainSession,
+        orchestrator: undefined,
+      }),
+    ).toBeUndefined();
+
+    store.setSessionRole("s-plain", "planner");
+    const plannerSession = store.getSession("s-plain")!;
+    expect(
+      buildOrchestratorFooterStatus({
+        config,
+        activeSession: plannerSession,
+        orchestrator: undefined,
+      }),
+    ).toEqual({
+      plannerLabel: "Neon(high)",
+      builderLabel: "Hydrogen(med)",
+      activeBuilders: 0,
+      maxParallel: 3,
+      cacheStatus: "cold",
     });
   });
 });

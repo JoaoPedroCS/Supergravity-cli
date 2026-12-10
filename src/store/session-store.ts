@@ -147,7 +147,11 @@ export class SessionStore {
     );
   }
 
-  setSessionRole(sessionId: string, role: SessionRole, parentSessionId?: string): void {
+  setSessionRole(
+    sessionId: string,
+    role: SessionRole | undefined,
+    parentSessionId?: string,
+  ): void {
     const patch: SessionMetaPatch = {
       role,
       ...(parentSessionId !== undefined ? { parentSessionId } : {}),
@@ -155,9 +159,10 @@ export class SessionStore {
     this.updateLocalMeta(this.localMetaStore.setSessionMeta(sessionId, patch), sessionId);
     const session = this.sessions.get(sessionId);
     if (session) {
+      const { role: _prevRole, ...rest } = session;
       this.commitSession(session, {
-        ...session,
-        role,
+        ...rest,
+        ...(role !== undefined ? { role } : {}),
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
         lastActivityAt: session.lastActivityAt ?? this.now(),
       });
@@ -603,6 +608,7 @@ export class SessionStore {
       prev.firstPrompt !== stored.firstPrompt ||
       prev.cwd !== stored.cwd ||
       prev.status !== stored.status ||
+      prev.role !== stored.role ||
       prev.taskSteps !== stored.taskSteps;
     if (badgeChanged) {
       this.invalidateBadges();

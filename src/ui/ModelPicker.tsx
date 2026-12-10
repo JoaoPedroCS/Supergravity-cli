@@ -168,8 +168,10 @@ export function ModelPicker({
   const safeColumns = useTerminalColumns(columns);
   const effortBarMaxWidth = Math.max(12, safeColumns - 8 - (listLayout.showBorder ? 4 : 2));
 
+  const isCustomOrchestratorActive = session.role === "planner";
+
   const initialTopIndex = useMemo(() => {
-    if (isOrchestratorModel(session.modelId)) {
+    if (isCustomOrchestratorActive || isOrchestratorModel(session.modelId)) {
       const groupIdx = topLevelItems.findIndex((item) => item.kind === "orchestrator");
       if (groupIdx >= 0) {
         return groupIdx;
@@ -179,9 +181,12 @@ export function ModelPicker({
       (item) => item.kind === "model" && item.model.modelId === session.modelId,
     );
     return idx >= 0 ? idx : 0;
-  }, [topLevelItems, session.modelId]);
+  }, [topLevelItems, session.modelId, isCustomOrchestratorActive]);
 
   const initialPresetIndex = useMemo(() => {
+    if (isCustomOrchestratorActive && hasCustomInPresetView) {
+      return 0;
+    }
     const idx = orchestratorPresets.findIndex(
       (preset) => preset.model.modelId === session.modelId,
     );
@@ -189,7 +194,7 @@ export function ModelPicker({
       return hasCustomInPresetView ? idx + 1 : idx;
     }
     return 0;
-  }, [orchestratorPresets, session.modelId, hasCustomInPresetView]);
+  }, [orchestratorPresets, session.modelId, hasCustomInPresetView, isCustomOrchestratorActive]);
 
   const [view, setView] = useState<PickerView>("list");
   const [selectedPresetIndex, setSelectedPresetIndex] = useState(initialPresetIndex);
@@ -290,11 +295,11 @@ export function ModelPicker({
         ? `(current · ${shortName})`
         : "(current)";
     }
-    if (orchestratorConfig?.enabled) {
-      return "(custom)";
+    if (isCustomOrchestratorActive) {
+      return "● active";
     }
     return null;
-  }, [activeOrchestratorPreset, session.modelId, orchestratorConfig?.enabled]);
+  }, [activeOrchestratorPreset, session.modelId, isCustomOrchestratorActive]);
 
   const customSummary = useMemo(() => {
     if (!canConfigureCustom) return undefined;
@@ -417,7 +422,7 @@ export function ModelPicker({
         {...(hasCustomInPresetView
           ? {
               customSummary,
-              customActive: Boolean(orchestratorConfig?.enabled),
+              customActive: isCustomOrchestratorActive,
               onSelectCustom: () => setView("custom_orchestrator"),
             }
           : {})}
@@ -471,7 +476,9 @@ export function ModelPicker({
         <ModelListView
           items={topLevelItems}
           session={session}
+          isCustomOrchestratorActive={isCustomOrchestratorActive}
           currentOrchestratorBadge={currentOrchestratorBadge}
+          {...(customSummary ? { customOrchestratorSummary: customSummary } : {})}
           selectedIndex={nav.selectedIndex}
           windowStart={nav.windowStart}
           above={nav.above}

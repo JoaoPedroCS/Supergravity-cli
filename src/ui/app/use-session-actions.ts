@@ -35,8 +35,8 @@ export function useSessionActions({
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
 
-  const selectModelAndEffort = useCallback(
-    async (modelId: string, effort?: string) => {
+  const applyModelAndEffort = useCallback(
+    async (modelId: string, effort: string | undefined, role: "planner" | undefined) => {
       setBannerError(null);
       closeOverlay();
       const session = activeSessionRef.current;
@@ -44,25 +44,21 @@ export function useSessionActions({
         return;
       }
       const sessionId = session.sessionId;
+      const modelChanged = modelId !== session.modelId;
       // A failed switch is reported in the banner only: the session keeps its
       // state, so a pending permission stays on screen and can still be answered.
-      if (modelId !== session.modelId) {
+      if (modelChanged) {
         try {
           await client.setModel(sessionId, modelId);
         } catch (error) {
           setBannerError(`Failed to change model: ${errorMessage(error)}`);
           return;
         }
-        if (effort && effort.length > 0) {
-          try {
-            await client.setConfigOption(sessionId, "thought_level", effort);
-          } catch (error) {
-            setBannerError(`Failed to change thought_level: ${errorMessage(error)}`);
-          }
-        }
-        return;
       }
-      if (effort && effort.length > 0 && effort !== session.thoughtLevel) {
+      if (session.role !== role) {
+        store.setSessionRole(sessionId, role);
+      }
+      if (effort && effort.length > 0 && (modelChanged || effort !== session.thoughtLevel)) {
         try {
           await client.setConfigOption(sessionId, "thought_level", effort);
         } catch (error) {
@@ -70,7 +66,12 @@ export function useSessionActions({
         }
       }
     },
-    [client, setBannerError, closeOverlay],
+    [client, store, setBannerError, closeOverlay],
+  );
+
+  const selectModelAndEffort = useCallback(
+    (modelId: string, effort?: string) => applyModelAndEffort(modelId, effort, undefined),
+    [applyModelAndEffort],
   );
 
   const selectConfig = useCallback(
@@ -252,10 +253,10 @@ export function useSessionActions({
       options: { saveAsDefault: boolean },
     ) => {
       const notice = applyCustomOrchestratorConfig(selection, options.saveAsDefault);
-      void selectModelAndEffort(selection.plannerModelId, selection.plannerEffort);
+      void applyModelAndEffort(selection.plannerModelId, selection.plannerEffort, "planner");
       showStatusNotice?.(notice);
     },
-    [applyCustomOrchestratorConfig, selectModelAndEffort, showStatusNotice],
+    [applyCustomOrchestratorConfig, applyModelAndEffort, showStatusNotice],
   );
 
   const selectDefaultModel = useCallback(

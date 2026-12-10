@@ -2299,7 +2299,16 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
 
     await client.start();
 
-    // 1. Loading a normal/resumed session attaches supergravity-orchestrator MCP and marks it planner
+    // 0. Loading a plain session (no persisted role) does NOT stamp role: "planner" or attach MCP
+    await client.loadSession("plain-session-1", "/repo");
+    const plainLoadReq = server.requests.find(
+      (r) => r.method === "session/load" && r.params.sessionId === "plain-session-1",
+    )!;
+    expect(plainLoadReq.params.mcpServers).toEqual([]);
+    expect(store.getSession("plain-session-1")?.role).toBeUndefined();
+
+    // 1. Loading a session that already had role: "planner" in localMeta attaches MCP and preserves role
+    store.setSessionRole("resumed-planner-1", "planner");
     await client.loadSession("resumed-planner-1", "/repo");
     const plannerLoadReq = server.requests.find(
       (r) => r.method === "session/load" && r.params.sessionId === "resumed-planner-1",

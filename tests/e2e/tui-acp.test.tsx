@@ -1474,7 +1474,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("displays Orch: status in Footer when orchestrator is enabled", async () => {
+  it("displays Orch: status in Footer only for planner sessions and clears it when switching to a regular model", async () => {
     const configDir = mkTemp("sgy-e2e-orch-footer-");
     const configStore = createLocalConfigStore(path.join(configDir, "config.json"));
     configStore.update({
@@ -1486,13 +1486,34 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     });
 
-    const { server, instance } = await mountRealApp(
+    const { server, store, sessionId, instance } = await mountRealApp(
       {},
       { localConfigStore: configStore },
     );
 
+    // Plain session (role undefined) must NOT show Orch: even when orchestrator.enabled is true
+    await vi.waitFor(() => {
+      expect(instance.lastFrame() ?? "").not.toContain("Orch:");
+    });
+
+    // Marking the session as planner shows Orch: in the Footer
+    await act(async () => {
+      store.setSessionRole(sessionId!, "planner");
+    });
     await vi.waitFor(() => {
       expect(instance.lastFrame() ?? "").toContain("Orch:");
+    });
+
+    // Switching back to a regular model via /model clears role and removes Orch: from Footer
+    await typeAndSubmit(instance, "/model");
+    await vi.waitFor(() => {
+      expect(instance.lastFrame() ?? "").toContain("Select Model");
+    });
+    // Orchestrator is focused initially; press Up to highlight Gemini 4 Neon and Enter to select
+    await writeKeys(instance, ["\u001b[A", "\r"]);
+    await vi.waitFor(() => {
+      expect(store.getSession(sessionId!)?.role).toBeUndefined();
+      expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
     expect(server.invariantErrors).toEqual([]);
   });

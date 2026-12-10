@@ -200,6 +200,13 @@ export class OrchestratorManager {
     );
   }
 
+  isPlannerSession(sessionId: string): boolean {
+    return (
+      this.store.getSession(sessionId)?.role === "planner" ||
+      this.store.getSessionLocalMeta(sessionId)?.role === "planner"
+    );
+  }
+
   async getMcpServersForNewSession(): Promise<{
     slotId: string | undefined;
     mcpServers: McpServerStdio[];
@@ -217,11 +224,10 @@ export class OrchestratorManager {
   }
 
   async getMcpServersForExistingSession(sessionId: string): Promise<McpServerStdio[]> {
-    if (!this.config.enabled || this.stopped || this.isBuilderSession(sessionId)) {
+    if (!this.config.enabled || this.stopped || !this.isPlannerSession(sessionId)) {
       return [];
     }
     const server = await this.ensureServerStarted();
-    this.registerParentSession(sessionId);
     return [server.buildMcpServerEntry(sessionId)];
   }
 

@@ -39,36 +39,30 @@ export function buildOrchestratorFooterStatus(options: {
   config: OrchestratorConfig | undefined;
   activeSession: SessionState | null;
   orchestrator: OrchestratorManager | undefined;
-  store: SessionStore;
 }): OrchestratorFooterStatus | undefined {
-  const { config, activeSession, orchestrator, store } = options;
-  if (!config?.enabled || !activeSession) {
+  const { config, activeSession, orchestrator } = options;
+  if (!config?.enabled || !activeSession || activeSession.role !== "planner") {
     return undefined;
   }
-  const plannerSessionId =
-    activeSession.role === "builder" && activeSession.parentSessionId
-      ? activeSession.parentSessionId
-      : activeSession.sessionId;
-  const plannerSession = store.getSession(plannerSessionId) ?? activeSession;
-  const plannerModelId = config.planner.model ?? plannerSession.modelId;
-  const plannerEffort = config.planner.effort ?? (plannerSession.thoughtLevel || undefined);
-  const builderModelId = config.builder.model ?? plannerSession.modelId;
+  const plannerModelId = config.planner.model ?? activeSession.modelId;
+  const plannerEffort = config.planner.effort ?? (activeSession.thoughtLevel || undefined);
+  const builderModelId = config.builder.model ?? activeSession.modelId;
   const builderEffort = config.builder.effort ?? "medium";
 
   return {
     plannerLabel: formatModelWithEffort(
       plannerModelId,
       plannerEffort,
-      plannerSession.availableModels,
+      activeSession.availableModels,
     ),
     builderLabel: formatModelWithEffort(
       builderModelId,
       builderEffort,
-      plannerSession.availableModels,
+      activeSession.availableModels,
     ),
     activeBuilders: orchestrator ? orchestrator.getActiveBuilderCount() : 0,
     maxParallel: config.maxParallel,
-    cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(plannerSessionId) : "cold",
+    cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(activeSession.sessionId) : "cold",
   };
 }
 

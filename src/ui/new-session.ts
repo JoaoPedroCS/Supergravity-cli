@@ -171,8 +171,9 @@ export function buildDefaultsTemplateSession(
     source.availableModels.some((m) => m.modelId === defaults.modelId)
       ? defaults.modelId
       : source.modelId;
+  const { role: _sourceRole, parentSessionId: _sourceParent, ...rest } = source;
   return {
-    ...source,
+    ...rest,
     modelId,
     thoughtLevel: defaults?.effort ?? source.thoughtLevel,
     entries: [],

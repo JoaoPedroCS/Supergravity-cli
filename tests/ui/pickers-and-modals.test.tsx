@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
-import type { LocalConfig } from "../../src/store/local-config.js";
+import { DEFAULT_ORCHESTRATOR_CONFIG, type LocalConfig } from "../../src/store/local-config.js";
 import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stats.js";
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
@@ -1264,6 +1264,112 @@ describe("ModelPicker", () => {
       },
       { saveAsDefault: true },
     );
+  });
+
+  it("scopes Orchestrator active indicator and initial focus to role === 'planner' sessions only", async () => {
+    const orchestratorConfig = {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "medium" as const },
+      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
+    };
+    const baseModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+
+    // 1. Planner session: focuses Orchestrator row, shows ● active on Orchestrator (NOT Neon),
+    //    and shows (active) on Custom Orchestrator in preset sub-view.
+    const plannerSession = modelSession({
+      sessionId: "s-planner",
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+      role: "planner",
+      availableModels: baseModels,
+    });
+    let plannerInst!: ReturnType<typeof render>;
+    await act(async () => {
+      plannerInst = render(
+        React.createElement(ModelPicker, {
+          session: plannerSession,
+          hasHistory: false,
+          orchestratorConfig,
+          columns: 100,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const plannerFrame = plannerInst.lastFrame() ?? "";
+    const plannerLines = plannerFrame.split("\n");
+    const orchLine = plannerLines.find((l) => l.includes("[OR] Orchestrator")) ?? "";
+    const neonLine = plannerLines.find((l) => l.includes("Gemini 4 Neon")) ?? "";
+    expect(orchLine).toContain("▎ [OR] Orchestrator");
+    expect(orchLine).toContain("● active");
+    expect(neonLine).not.toContain("● active");
+
+    // Pressing Enter opens Orchestrator Presets with Custom Orchestrator marked (active)
+    await act(async () => {
+      plannerInst.stdin.write("\r");
+    });
+    const presetFrame = plannerInst.lastFrame() ?? "";
+    expect(presetFrame).toContain("Custom Orchestrator");
+    expect(presetFrame).toContain("(active)");
+    await act(async () => {
+      plannerInst.unmount();
+    });
+
+    // 2. Plain session (role undefined) even when orchestratorConfig.enabled is true:
+    //    focuses Gemini 4 Neon with ● active, Orchestrator has NO active/custom badge,
+    //    and Custom Orchestrator in preset sub-view has NO (active) badge.
+    const plainSession = modelSession({
+      sessionId: "s-plain",
+      modelId: "gemini-4-neon",
+      thoughtLevel: "medium",
+      availableModels: baseModels,
+    });
+    let plainInst!: ReturnType<typeof render>;
+    await act(async () => {
+      plainInst = render(
+        React.createElement(ModelPicker, {
+          session: plainSession,
+          hasHistory: false,
+          orchestratorConfig,
+          columns: 100,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const plainFrame = plainInst.lastFrame() ?? "";
+    const plainLines = plainFrame.split("\n");
+    const plainOrchLine = plainLines.find((l) => l.includes("[OR] Orchestrator")) ?? "";
+    const plainNeonLine = plainLines.find((l) => l.includes("Gemini 4 Neon")) ?? "";
+    expect(plainNeonLine).toContain("▎");
+    expect(plainNeonLine).toContain("● active");
+    expect(plainOrchLine).not.toContain("● active");
+    expect(plainOrchLine).not.toContain("(custom)");
+
+    // Move down to Orchestrator row and open presets sub-view
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => {
+        plainInst.stdin.write("\u001b[B");
+      });
+    }
+    await act(async () => {
+      plainInst.stdin.write("\r");
+    });
+    const plainPresetFrame = plainInst.lastFrame() ?? "";
+    expect(plainPresetFrame).toContain("Custom Orchestrator");
+    expect(plainPresetFrame).not.toContain("(active)");
+    await act(async () => {
+      plainInst.unmount();
+    });
   });
 
   it("confirms mid-session Planner model switch in Custom Orchestrator when hasHistory is true", async () => {

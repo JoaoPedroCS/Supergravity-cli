@@ -460,7 +460,11 @@ export function SessionsOverlay({
   }
 
   if (creatingNewSession && effectiveTemplate) {
-    const launchNewSession = (modelId: string, effort?: string) => {
+    const launchNewSession = (
+      modelId: string,
+      effort: string | undefined,
+      role: "planner" | undefined,
+    ) => {
       setCreatingNewSession(false);
       onClose();
       void createAndActivateSession(
@@ -473,9 +477,13 @@ export function SessionsOverlay({
           ...(effort ? { effort } : {}),
         },
         onError,
-      ).catch((error) => {
-        onError(`Failed to create session: ${errorMessage(error)}`);
-      });
+      )
+        .then((sessionId) => {
+          store.setSessionRole(sessionId, role);
+        })
+        .catch((error) => {
+          onError(`Failed to create session: ${errorMessage(error)}`);
+        });
     };
     return (
       <ThemeProvider modelId={defaultModelId} effort={defaultEffort}>
@@ -486,12 +494,12 @@ export function SessionsOverlay({
           orchestratorConfig={orchestratorConfig}
           maxHeightRows={rows}
           columns={columns}
-          onSelect={launchNewSession}
+          onSelect={(modelId, effort) => launchNewSession(modelId, effort, undefined)}
           {...(onSelectCustomOrchestrator
             ? {
                 onSelectCustomOrchestrator: (selection, options) => {
                   onSelectCustomOrchestrator(selection, options);
-                  launchNewSession(selection.plannerModelId, selection.plannerEffort);
+                  launchNewSession(selection.plannerModelId, selection.plannerEffort, "planner");
                 },
               }
             : {})}

@@ -84,7 +84,9 @@ function ElementBadge({
 export function ModelListView({
   items,
   session,
+  isCustomOrchestratorActive,
   currentOrchestratorBadge,
+  customOrchestratorSummary,
   selectedIndex,
   windowStart,
   above,
@@ -97,7 +99,9 @@ export function ModelListView({
 }: {
   items: readonly ModelPickerItem[];
   session: SessionState;
+  isCustomOrchestratorActive: boolean;
   currentOrchestratorBadge: string | null;
+  customOrchestratorSummary?: string;
   selectedIndex: number;
   windowStart: number;
   above: number;
@@ -151,7 +155,9 @@ export function ModelListView({
                       ) : null}
                       <Box flexShrink={1} overflow="hidden">
                         <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
-                          — Planner + Executor presets
+                          {isCustomOrchestratorActive && customOrchestratorSummary
+                            ? `— ${customOrchestratorSummary}`
+                            : "— Planner + Executor presets"}
                         </Text>
                       </Box>
                       <Text color={selected ? accent : semantic.textFaint} dimColor={!selected}>▸</Text>
@@ -171,7 +177,7 @@ export function ModelListView({
                         {` ${modelName}`}
                       </Text>
                     </Box>
-                    {item.model.modelId === session.modelId ? (
+                    {!isCustomOrchestratorActive && item.model.modelId === session.modelId ? (
                       <Box flexShrink={0}>
                         <Text color={semantic.statusSuccess}>● active</Text>
                       </Box>
@@ -213,7 +219,7 @@ export function ModelListView({
                   levels={levels}
                   selectedIndex={effortIndex}
                   currentValue={
-                    focusedModel.modelId === session.modelId
+                    !isCustomOrchestratorActive && focusedModel.modelId === session.modelId
                       ? session.thoughtLevel
                       : undefined
                   }
