@@ -1,4 +1,4 @@
-import { type ChildProcess, type spawn, execFileSync } from "node:child_process";
+import { type ChildProcess, type spawn, execFile, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,8 +6,10 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  markWrappedChild,
   resolveAgySpawn,
   runAgyCommand,
+  terminateChildProcess,
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
 import { checkAgyAvailability } from "../../src/acp/client.js";
@@ -21,6 +23,8 @@ import {
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
+
+vi.mock(import("node:child_process"), { spy: true });
 
 // ---- agy-command ----
 class FakeChild extends EventEmitter {
@@ -176,6 +180,52 @@ describe("runAgyCommand", () => {
       expect(result.stdout).not.toContain("\uFFFD");
     }
   });
+
+  it("drains both pipes after process exit within the command deadline", async () => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    const payload = "x".repeat(1024 * 1024);
+    const { promise } = runAgyCommand(["usage", "--json"], {
+      timeoutMs: 5_000,
+      output: { maxBytes: 2 * 1024 * 1024, onOverflow: "fail" },
+      spawnImpl: fakeSpawn(child),
+    });
+    child.stdout.write("{");
+    child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(1_500);
+    child.stdout.end(payload);
+    child.stderr.end("late warning");
+    child.emit("close", 0, null);
+    const result = await promise;
+    expect(result.kind).toBe("exit");
+    if (result.kind !== "exit") return;
+    expect(result.stdout.length).toBe(payload.length + 1);
+    expect(result.stderr).toBe("late warning");
+  });
+});
+
+describe("terminateChildProcess", () => {
+  it("waits for taskkill before terminating a Windows batch wrapper", async () => {
+    const fakeChild = Object.assign(new FakeChild(), { pid: 1234 });
+    const child = fakeChild as unknown as ChildProcess;
+    const taskkill = vi.mocked(execFile);
+    await taskkill.withImplementation(() => child, async () => {
+      markWrappedChild(child);
+      const done = vi.fn();
+      const pending = terminateChildProcess(child, 50, "win32").then(done);
+
+      expect(taskkill).toHaveBeenCalledWith(
+        "taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Object), expect.any(Function),
+      );
+      expect(fakeChild.killCalls).toEqual([]);
+      await Promise.resolve();
+      expect(done).not.toHaveBeenCalled();
+
+      taskkill.mock.lastCall![3]!(null, "", "");
+      await pending;
+      expect(fakeChild.killCalls).toEqual([]);
+    });
+  });
 });
 
 describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
@@ -186,6 +236,20 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       wrapped: false,
       windowsHide: false,
     });
+  });
+
+  it("rejects Windows batch shim paths subject to cmd variable expansion", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-path-"));
+    try {
+      const bin = path.join(tmp, "%build%");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
+      expect(() =>
+        resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: bin } }),
+      ).toThrow(/cmd\.exe/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("prefers agy.exe over agy.cmd, resolves .cmd/.bat via ComSpec, and respects case-insensitive Path", () => {

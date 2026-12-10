@@ -61,6 +61,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
           child.stdout.write("agy 1.5.25\nUsage: agy acp\n");
           child.exitCode = 0;
           child.emit("exit", 0, null);
+          child.emit("close", 0, null);
         });
         return child as unknown as ChildProcess;
       }),
@@ -74,6 +75,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
           child.stdout.write("agy 1.4.2\n");
           child.exitCode = 0;
           child.emit("exit", 0, null);
+          child.emit("close", 0, null);
         });
         return child as unknown as ChildProcess;
       }),
