@@ -1482,7 +1482,7 @@ describe("TaskChecklist active spinner and styling", () => {
   });
 
   it("renders a styled left bar, progress summary, distinct step markers, and animates in_progress steps on clock ticks", async () => {
-    const enabledClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const enabledClock = new AnimationClock({ intervalMs: 60, enabled: true });
     const steps = [
       { title: "Done step", status: "done" as const },
       { title: "Active step", status: "in_progress" as const },
@@ -1515,7 +1515,7 @@ describe("TaskChecklist active spinner and styling", () => {
     expect(initialFrame).toContain("– Skipped step");
 
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 110));
+      await new Promise((resolve) => setTimeout(resolve, 200));
     });
 
     expect(enabledClock.getTick()).toBeGreaterThanOrEqual(2);
@@ -1538,7 +1538,7 @@ describe("TaskChecklist active spinner and styling", () => {
   });
 
   it("forwards clock and running state through ChatStream and ActivityDock", async () => {
-    const enabledClock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const enabledClock = new AnimationClock({ intervalMs: 80, enabled: true });
     const frozenEntry: TranscriptEntry = {
       id: "turn-frozen",
       role: "assistant",

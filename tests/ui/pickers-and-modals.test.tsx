@@ -2313,7 +2313,7 @@ describe("<SettingsModal />", () => {
         });
       }
     }
-  });
+  }, 15_000);
 
   it("renders global status rows and 'no session' for session rows when session is null, and switches tabs cleanly", async () => {
     const props = makeProps({

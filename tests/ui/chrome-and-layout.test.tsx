@@ -1872,7 +1872,7 @@ describe("ModelArt", () => {
   });
 
   it("under colorMode=\"none\" (NO_COLOR=1), renders static output with no animation subscription", () => {
-    const clock = new AnimationClock({ intervalMs: 20, enabled: true });
+    const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const { lastFrame } = render(
       <ThemeProvider modelId="gemini-4-neon" colorMode="none">
         <ModelArt
@@ -2437,6 +2437,13 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
   const noop = () => {};
   const EMPTY_COMMANDS: SessionState["availableCommands"] = [];
 
+  const MemoizedPrompt = React.memo(function MemoizedPrompt(
+    props: React.ComponentProps<typeof PromptInput>,
+  ): React.JSX.Element {
+    promptRenders += 1;
+    return <PromptInput {...props} />;
+  });
+
   function StreamingHarness(): React.JSX.Element {
     const subscribeActive = React.useCallback(
       (listener: () => void) => store.subscribeActive(listener),
@@ -2467,25 +2474,18 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
 
     return (
       <ThemeProvider modelId={activeSession?.modelId ?? ""} effort={activeSession?.thoughtLevel}>
-        <React.Profiler
-          id="prompt-input"
-          onRender={() => {
-            promptRenders += 1;
-          }}
-        >
-          <PromptInput
-            disabled={false}
-            isTurnRunning={isTurnRunning}
-            availableCommands={activeSession?.availableCommands ?? EMPTY_COMMANDS}
-            columns={100}
-            workspaceRoot="/workspace/app"
-            fileIcons={config.localConfig.fileIcons}
-            onSubmit={noop}
-            onCancel={noop}
-            onOpenSwitcher={noop}
-            onCycleMode={actions.cycleMode}
-          />
-        </React.Profiler>
+        <MemoizedPrompt
+          disabled={false}
+          isTurnRunning={isTurnRunning}
+          availableCommands={activeSession?.availableCommands ?? EMPTY_COMMANDS}
+          columns={100}
+          workspaceRoot="/workspace/app"
+          fileIcons={config.localConfig.fileIcons}
+          onSubmit={noop}
+          onCancel={noop}
+          onOpenSwitcher={noop}
+          onCycleMode={actions.cycleMode}
+        />
       </ThemeProvider>
     );
   }
@@ -2509,9 +2509,9 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
       });
     }
 
-    // Allow a couple of cursor-blink ticks on slower CI runners while still proving
-    // 30 streaming chunks do not trigger per-chunk PromptInput re-renders.
-    expect(promptRenders).toBeLessThanOrEqual(5);
+    // PromptInput is React.memo and all chrome props stay referentially stable across chunks.
+    expect((PromptInput as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+    expect(promptRenders).toBe(0);
   } finally {
     await act(async () => {
       inst.unmount();

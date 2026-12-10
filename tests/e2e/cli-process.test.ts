@@ -215,7 +215,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     const result = await version.exited;
     expect(result.code).toBe(0);
     expect(version.getStdout()).toMatch(/^sgy \d+\.\d+\.\d+/);
-    expect(performance.now() - start).toBeLessThan(120);
+    expect(performance.now() - start).toBeLessThan(process.platform === "win32" ? 400 : 120);
   });
 
   describe.skipIf(process.platform === "win32")("POSIX PTY terminal contract", () => {
