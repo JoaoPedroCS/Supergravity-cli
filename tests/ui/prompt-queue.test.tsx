@@ -95,7 +95,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("second");
     await q.submit("third");
     expect(q.sent()).toHaveLength(1);
-    expect(q.frame()).toContain("2 queued · ↑ edit · Ctrl+Enter send now · Esc interrupt");
+    expect(q.frame()).toContain("2 queued · ↑ edit · Ctrl+G / Ctrl+Enter send now · Esc interrupt");
     expect(q.frame()).toContain("› second");
 
     await q.finish(q.ids[0]!);
@@ -224,6 +224,27 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.finish(q.ids[0]!, "cancelled");
     expect(q.sent()).toHaveLength(2);
     expect(q.sent()[1]).toEqual([{ type: "text", text: "urgent fix" }]);
+    expect(q.frame()).not.toContain("paused");
+  });
+
+  it("Ctrl+G with a draft while a turn is running cancels the active turn and sends the draft immediately", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await act(async () => {
+      q.instance.stdin.write("urgent via ctrl-g");
+    });
+    await q.settle();
+    await act(async () => {
+      q.instance.stdin.write("\x07");
+    });
+    await q.settle();
+
+    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
+    expect(q.sent()).toHaveLength(1);
+
+    await q.finish(q.ids[0]!, "cancelled");
+    expect(q.sent()).toHaveLength(2);
+    expect(q.sent()[1]).toEqual([{ type: "text", text: "urgent via ctrl-g" }]);
     expect(q.frame()).not.toContain("paused");
   });
 

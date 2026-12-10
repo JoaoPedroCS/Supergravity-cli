@@ -296,7 +296,7 @@ export function formatHelpText(
     "  ? — Show commands and shortcuts (when input is empty)",
     "  ← / → — Open Agents view (← on empty prompt) / open session or switch tabs",
     "  Shift+Tab — Cycle permission mode",
-    "  Ctrl+Enter — Interrupt and send immediately",
+    "  Ctrl+G / Ctrl+Enter — Interrupt and send immediately",
     "  Ctrl+V — Paste image from clipboard",
     "  PgUp/PgDn — Scroll chat history",
     "  Esc — Cancel turn or dismiss overlay",

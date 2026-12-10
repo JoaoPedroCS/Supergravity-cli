@@ -100,7 +100,7 @@ export interface PromptInputProps {
    */
   /** Called on Enter, also while a turn runs (the App queues the prompt then). */
   onSubmit: (text: string, attachments?: PromptAttachments) => void;
-  /** Called on Ctrl+Enter to interrupt any running turn and send immediately. */
+  /** Called on Ctrl+G or Ctrl+Enter to interrupt any running turn and send immediately. */
   onForceSend?: (text: string, attachments?: PromptAttachments) => void;
   /** Enter on an empty prompt (resumes a paused queue). */
   onSubmitEmpty?: () => void;
@@ -450,6 +450,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if (
+        (key.ctrl && !key.shift && !key.meta && input === "g") ||
         (key.return && key.ctrl && !key.shift && !key.meta) ||
         isCtrlEnterSequence(input)
       ) {

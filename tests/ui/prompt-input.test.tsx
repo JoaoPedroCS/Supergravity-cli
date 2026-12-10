@@ -1579,6 +1579,36 @@ describe("PromptInput turn interrupt (Ctrl+X) and force-send (Ctrl+Enter)", () =
     expect(onSubmit).toHaveBeenLastCalledWith("line1\nline2");
   });
 
+  it("Ctrl+G invokes onForceSend with draft or empty input while running (legacy BEL and Kitty CSI-u)", async () => {
+    const onForceSend = vi.fn();
+    const { type } = await renderInput({
+      isTurnRunning: true,
+      onForceSend,
+    });
+
+    await type("send now");
+    await type("\x07");
+    expect(onForceSend).toHaveBeenCalledTimes(1);
+    expect(onForceSend).toHaveBeenLastCalledWith("send now");
+
+    // Empty input + Ctrl+G while running dispatches "" to promote the queued head
+    await type("\x07");
+    expect(onForceSend).toHaveBeenCalledTimes(2);
+    expect(onForceSend).toHaveBeenLastCalledWith("");
+
+    // Kitty CSI-u Ctrl+G press + release fires once
+    await type("kitty g");
+    await type("\u001b[103;5:1u");
+    await type("\u001b[103;5:3u");
+    expect(onForceSend).toHaveBeenCalledTimes(3);
+    expect(onForceSend).toHaveBeenLastCalledWith("kitty g");
+
+    // Ctrl+Shift+G does not trigger force-send
+    await type("not shift");
+    await type("\u001b[103;6u");
+    expect(onForceSend).toHaveBeenCalledTimes(3);
+  });
+
   it("supports Shift+Enter newline insertion via Kitty CSI-u and xterm modifyOtherKeys", async () => {
     expect(isShiftEnterSequence("\u001b[13;2u")).toBe(true);
     expect(isShiftEnterSequence("[13;2u")).toBe(true);

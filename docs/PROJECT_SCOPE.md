@@ -180,10 +180,10 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `Esc` dismisses it.
 - **Running turns:**
   - `Esc` (after dismissing any open dropdown) or `Ctrl+X` interrupts the running turn via `session/cancel`, preserves the draft, shows `"Interrupting…"`, and cancels any pending force-send.
-  - `Ctrl+Enter` cancels the running turn and force-sends the current draft (or queued head on empty input) as soon as cancellation settles, without overlapping turns.
+  - `Ctrl+G` or `Ctrl+Enter` cancels the running turn and force-sends the current draft (or queued head on empty input) as soon as cancellation settles, without overlapping turns.
   - Enter during a turn queues the prompt for that session. Local slash commands still run at once.
 - **Prompt queue:** in memory only.
-  - Queued prompts are pinned above the prompt (`⏳ N queued · ↑ edit · Ctrl+Enter send now · Esc interrupt`, up to 3 shown).
+  - Queued prompts are pinned above the prompt (`⏳ N queued · ↑ edit · Ctrl+G / Ctrl+Enter send now · Esc interrupt`, up to 3 shown).
   - They are sent verbatim, one per turn, when that session's turn ends `done`/`idle`. Each session drains on its own, in the background too.
   - An interrupted or errored turn, or a failed send, pauses the queue (`⏸ … paused`). A failed prompt goes back to the front.
   - Enter on an empty prompt resumes the queue. `↑` on an empty prompt pulls the newest queued prompt back into the input.

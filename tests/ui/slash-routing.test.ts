@@ -282,7 +282,7 @@ describe("formatCompactFeedback and /compact help hint", () => {
   it("formatHelpText includes a Shortcuts section with all core keybindings", () => {
     const help = formatHelpText([]);
     expect(help).toContain("Shortcuts:");
-    for (const key of ["?", "←", "→", "Shift+Tab", "Ctrl+Enter", "Ctrl+V", "PgUp/PgDn", "Esc"]) {
+    for (const key of ["?", "←", "→", "Shift+Tab", "Ctrl+G", "Ctrl+Enter", "Ctrl+V", "PgUp/PgDn", "Esc"]) {
       expect(help).toContain(key);
     }
   });

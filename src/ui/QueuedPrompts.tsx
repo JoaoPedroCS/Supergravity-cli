@@ -30,7 +30,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   if (prompts.length === 0 || maxRows < 1) return null;
   const title = paused
     ? `⏸ ${prompts.length} queued · paused · Enter sends next · ↑ edit`
-    : `⏳ ${prompts.length} queued · ↑ edit · Ctrl+Enter send now · Esc interrupt`;
+    : `⏳ ${prompts.length} queued · ↑ edit · Ctrl+G / Ctrl+Enter send now · Esc interrupt`;
   const visible = Math.min(prompts.length, MAX_VISIBLE_QUEUED, maxRows - 1);
   const hidden = prompts.length - visible;
   const showOverflow = hidden > 0 && maxRows - 1 > visible;
