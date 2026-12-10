@@ -4,12 +4,13 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLoggedStream } from "../../src/acp/transport.js";
+import { AgyTransport, createLoggedStream } from "../../src/acp/transport.js";
 import {
   AcpClient,
   checkAgyAvailability,
   normalizePermissionContent,
 } from "../../src/acp/client.js";
+import { PermissionBroker } from "../../src/acp/permissions.js";
 import { createDebugLogger } from "../../src/acp/debug-log.js";
 import {
   buildDelegateTaskTool,
@@ -139,6 +140,121 @@ describe("ACP protocol & AcpClient", () => {
     return client;
   };
 
+  it("rewrites frozen session notifications without modifying the source", async () => {
+    const notification = Object.freeze({
+      jsonrpc: "2.0" as const,
+      method: "session/update",
+      params: {},
+    });
+    const stream = createLoggedStream({
+      readable: new ReadableStream({ start(controller) {
+        controller.enqueue(notification);
+        controller.close();
+      } }),
+      writable: new WritableStream(),
+    }, createDebugLogger({ enabled: false }));
+    expect((await stream.readable.getReader().read()).value).toMatchObject({
+      method: "_supergravity/session_update",
+    });
+    expect(notification.method).toBe("session/update");
+  });
+
+  it("forwards a custom environment without an auto-compact override", async () => {
+    const server = new FakeAgyServer();
+    const transport = new AgyTransport();
+    try {
+      await transport.spawnAndInitialize({
+        isolated: false,
+        spawnFn: server.spawnFn,
+        debugLogger: createDebugLogger({ enabled: false }),
+        appVersion: "test",
+        env: { TEST_AGY_ENV: "present", BROWSER: "true" },
+        onSessionUpdate: () => {},
+        onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+        onUnexpectedExit: () => {},
+        isStopped: () => false,
+      });
+      expect(server.spawnCalls[0]?.opts).toMatchObject({
+        env: { TEST_AGY_ENV: "present", BROWSER: "false", AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      });
+    } finally {
+      transport.teardown(true);
+      expect(server.invariantErrors).toEqual([]);
+    }
+  });
+
+  it("waits for a concurrent stop before starting a fresh child", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const stopping = client.stop();
+    const starting = client.start();
+    await Promise.all([stopping, starting]);
+    expect(server.children).toHaveLength(2);
+    expect(server.children[0]?.killed).toBe(true);
+    expect(server.children[1]?.killed).toBe(false);
+  });
+
+  it("terminates a child if stop interrupts its initialize request", async () => {
+    const { client, server } = createConnectedClient({
+      onMessage(msg) {
+        return msg.method === "initialize";
+      },
+    });
+    track(client, server);
+    const started = Promise.allSettled([client.start()]);
+    await vi.waitFor(() => expect(server.requests[0]?.method).toBe("initialize"));
+    await client.stop();
+    expect(await started).toMatchObject([{ status: "rejected" }]);
+    expect(server.children[0]?.killed).toBe(true);
+  });
+
+  it("cancels an already-aborted permission without creating a pending prompt", async () => {
+    const store = new SessionStore();
+    const broker = new PermissionBroker(store);
+    const response = broker.handleRequest(
+      { sessionId: "aborted", toolCall: { toolCallId: "tool" }, options: [] },
+      AbortSignal.abort(),
+    );
+    const first = await Promise.race([response, Promise.resolve("pending")]);
+    expect(first).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("retains the latest override supplied during a restart", async () => {
+    const { client, server } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const restarting = client.restart();
+    expect(client.restart({ autoCompactOverride: parseAutoCompactOverride("600k")! })).toBe(restarting);
+    await restarting;
+    expect(server.spawnCalls[1]?.opts).toMatchObject({
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "600K" },
+    });
+  });
+
+  it("waits for the session replay before sending a prompt after a crash", async () => {
+    let finishLoad: (() => void) | undefined;
+    const { client, server } = createConnectedClient({
+      onMessage(msg, child, index) {
+        if (index === 1 && msg.method === "session/load") {
+          finishLoad = () => child.respond(msg.id!, {});
+          return true;
+        }
+        return false;
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sessionId = await client.createSession(process.cwd());
+    server.children[0]!.crash(1);
+    const prompt = client.sendPrompt(sessionId, "after recovery");
+    const settled = Promise.allSettled([prompt]);
+    await vi.waitFor(() => expect(finishLoad).toBeDefined());
+    expect(server.requests.some((req) => req.method === "session/prompt")).toBe(false);
+    finishLoad!();
+    expect(await settled).toEqual([{ status: "fulfilled", value: undefined }]);
+  });
+
   it("spawns default vs --isolated, sends {}, logs frames, forwards autoCompactOverride, and handles startup auth errors", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-proto-"));
     tempDirs.push(dir);
@@ -159,7 +275,7 @@ describe("ACP protocol & AcpClient", () => {
     expect(s1.spawnCalls[0]?.args).toEqual(["acp"]);
     expect((s1.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("600K");
     expect(s2.spawnCalls[0]?.args).toEqual(["acp", "--process-per-session"]);
-    expect((s2.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env).toBeUndefined();
+    expect((s2.spawnCalls[0]?.opts as { env?: NodeJS.ProcessEnv })?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
 
     logger.close();
     const lines = fs
@@ -2343,6 +2459,27 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(persistedBuilderLoadReq.params.mcpServers).toEqual([]);
 
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("does not persist a planner role when loading its fork fails", async () => {
+    const { client, store, server } = createConnectedClient({
+      onSessionLoad(msg, child) {
+        child.respondError(msg.id!, -32000, "load failed");
+      },
+    }, {
+      orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true },
+    });
+    cleanups.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    await client.start();
+    const planner = await client.createSession(process.cwd(), { role: "planner" });
+    await expect(client.forkSession(planner)).rejects.toThrow("loading the copy failed");
+    const forkedId = server.requests.find((req) => req.method === "session/load")?.params.sessionId;
+    expect(typeof forkedId).toBe("string");
+    expect(store.getSessionLocalMeta(String(forkedId))).toBeUndefined();
+    expect(store.getSession(String(forkedId))).toBeUndefined();
   });
 
   it("attaches orchestrator MCP on session/fork, binds the forked session ID, and enforces Depth Cap = 1 on builder forks", async () => {

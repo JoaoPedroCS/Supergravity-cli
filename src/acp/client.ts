@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import {
   methods,
   type ClientConnection,
+  type McpServer,
   type RequestPermissionOutcome,
   type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
@@ -95,6 +96,7 @@ export class AcpClient {
   private readonly permissions: PermissionBroker;
   readonly orchestrator: OrchestratorManager;
 
+  private stopPromise: Promise<void> | null = null;
   private startPromise: Promise<void> | null = null;
   private transportReadyPromise: Promise<void> | null = null;
   private recoveryPromise: Promise<void> | null = null;
@@ -110,7 +112,7 @@ export class AcpClient {
   /** Sessions closed via `session/close`; crash recovery must never reload them. */
   private readonly closedSessions = new Set<string>();
   private imagePromptsSupported = false;
-  private readonly reloadingSessions = new Set<string>();
+  private readonly sessionLoads = new Map<string, Promise<void>>();
   private agentInfo: AgentInfo = parseInitializeResponse(undefined);
   private loggedOutMessage: string | null = null;
 
@@ -143,8 +145,10 @@ export class AcpClient {
   }
 
   async start(): Promise<void> {
-    if (this.transport.isConnected()) return;
+    while (this.stopPromise) await this.stopPromise;
     if (this.startPromise) return this.startPromise;
+    if (this.transportReadyPromise) return this.transportReadyPromise;
+    if (this.transport.isConnected()) return;
     this.intentionallyStopped = false;
     const promise = this.spawnAndInitialize();
     this.startPromise = promise;
@@ -156,24 +160,26 @@ export class AcpClient {
   }
 
   /** Cancel in-flight turns, close the connection, SIGTERM `agy acp`, and SIGKILL after grace. */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
     this.stopGeneration += 1;
-    const alreadyStopped =
-      this.intentionallyStopped &&
-      this.transport.connection === null &&
-      this.transport.child === null;
     this.intentionallyStopped = true;
-    await this.orchestrator.stop();
-    if (alreadyStopped) {
-      return;
-    }
-    const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
-    await this.transport.cancelInFlightAndStop(
-      inFlight,
-      this.killGraceMs,
-      () => this.clearInFlightState(),
-      this.recoveryPromise,
-    );
+    const starting = this.startPromise;
+    const stopping = (async () => {
+      await this.orchestrator.stop();
+      const inFlight = collectInFlightSessionIds(this.activeTurns, this.store);
+      await this.transport.cancelInFlightAndStop(
+        inFlight,
+        this.killGraceMs,
+        () => this.clearInFlightState(),
+        this.recoveryPromise,
+      );
+      await starting?.catch(() => {});
+    })().finally(() => {
+      this.stopPromise = null;
+    });
+    this.stopPromise = stopping;
+    return stopping;
   }
 
   /** Synchronous last-resort teardown for the process `exit` handler. */
@@ -189,12 +195,11 @@ export class AcpClient {
    * (picking up any updated `autoCompactOverride`), and reload open sessions with replay.
    */
   restart(options?: RestartOptions): Promise<void> {
-    if (this.restartPromise) {
-      return this.restartPromise;
-    }
     if (options?.autoCompactOverride !== undefined) {
       this.autoCompactOverride = options.autoCompactOverride?.normalized;
     }
+    if (this.restartPromise) return this.restartPromise;
+    if (this.stopPromise) return this.stopPromise;
 
     const gen = this.stopGeneration;
     this.intentionallyStopped = true;
@@ -232,39 +237,13 @@ export class AcpClient {
         }
         throw error;
       }
-    })().finally(() => {
-      if (this.transportReadyPromise === transportReady) {
-        this.transportReadyPromise = null;
-      }
-    });
+    })();
     this.transportReadyPromise = transportReady;
 
     const restartFlow = transportReady
-      .then(async () => {
-        const recoveryConn = this.transport.connection;
-        if (
-          this.intentionallyStopped ||
-          this.stopGeneration !== gen ||
-          !recoveryConn ||
-          recoveryConn.signal.aborted
-        ) {
-          return;
-        }
-        await rehydrateSessionsLifecycle({
-          conn: recoveryConn,
-          store: this.store,
-          closedSessions: this.closedSessions,
-          sessionRecoveryPromises: this.sessionRecoveryPromises,
-          isRecoveryActive: () =>
-            !this.intentionallyStopped &&
-            this.transport.connection === recoveryConn &&
-            !recoveryConn.signal.aborted,
-          loadSession: (session) =>
-            this.runLoad(session.sessionId, session.cwd, { replay: "apply" }, recoveryConn),
-          restoreOnError: true,
-        });
-      })
+      .then(() => this.rehydrateAfterSpawn(transportReady, "apply"))
       .finally(() => {
+        if (this.transportReadyPromise === transportReady) this.transportReadyPromise = null;
         if (this.recoveryPromise === restartFlow) {
           this.recoveryPromise = null;
         }
@@ -332,24 +311,45 @@ export class AcpClient {
   async loadSession(sessionId: string, cwd: string): Promise<void> {
     this.closedSessions.delete(sessionId);
     await this.waitForSessionRecovery(sessionId);
-    await this.runLoad(sessionId, cwd, {
-      replay: !this.activeTurns.has(sessionId) ? "apply" : "suppress",
-    });
+    while (this.sessionLoads.has(sessionId)) {
+      await this.sessionLoads.get(sessionId)?.catch(() => {});
+      await this.waitForSessionRecovery(sessionId);
+    }
+    if (this.closedSessions.has(sessionId)) return;
+    const conn = this.transport.requireConnection();
+    return this.trackSessionLoad(
+      sessionId,
+      this.runLoad(sessionId, cwd, {
+        replay: this.activeTurns.has(sessionId) ? "suppress" : "apply",
+      }, conn),
+    );
   }
 
   /** `/reload`: clear transcript and replay stored history. Rejects while a turn is in flight. */
   async reloadSession(sessionId: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
+    if (this.sessionLoads.has(sessionId)) throw new Error("A reload is already running");
     const conn = this.transport.requireConnection();
-    return reloadSessionLifecycle({
-      conn,
-      store: this.store,
+    return this.trackSessionLoad(
       sessionId,
-      turnActive: this.activeTurns.has(sessionId),
-      reloadingSessions: this.reloadingSessions,
-      closedSessions: this.closedSessions,
-      loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
-    });
+      reloadSessionLifecycle({
+        conn,
+        store: this.store,
+        sessionId,
+        turnActive: this.activeTurns.has(sessionId),
+        closedSessions: this.closedSessions,
+        loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
+      }),
+    );
+  }
+
+  private async trackSessionLoad(sessionId: string, load: Promise<void>): Promise<void> {
+    this.sessionLoads.set(sessionId, load);
+    try {
+      await load;
+    } finally {
+      this.sessionLoads.delete(sessionId);
+    }
   }
 
   /** `/fork`: copy a session into a new one; returns the new session id. Sends no prompt. */
@@ -361,31 +361,29 @@ export class AcpClient {
       ? await this.orchestrator.getMcpServersForNewSession()
       : { slotId: undefined, mcpServers: [] };
     try {
-      return await forkSessionLifecycle({
-        conn: this.transport.requireConnection(),
+      const conn = this.transport.requireConnection();
+      const forkedId = await forkSessionLifecycle({
+        conn,
         store: this.store,
         info: this.agentInfo,
         sourceId: sessionId,
         turnActive: this.activeTurns.has(sessionId),
         mcpServers,
         loadApply: (newId, cwd, additionalDirectories) =>
-          this.runLoad(newId, cwd, { replay: "apply", additionalDirectories }),
+          this.runLoad(newId, cwd, { replay: "apply", additionalDirectories, mcpServers }, conn),
         onResponse: (response) => {
           this.noteAccountTier(response);
-          if (isPlanner) {
-            this.orchestrator.bindParentSession(slotId, response.sessionId);
-            this.orchestrator.registerParentSession(response.sessionId);
-          } else if (isBuilder) {
-            this.store.setSessionRole(
-              response.sessionId,
-              "builder",
-              this.store.getSession(sessionId)?.parentSessionId,
-            );
-          }
           const metadata = extractSessionMetadata(response);
           this.orchestrator.updateAvailableModels(metadata.availableModels);
         },
       });
+      if (isPlanner) {
+        this.orchestrator.bindParentSession(slotId, forkedId);
+        this.orchestrator.registerParentSession(forkedId);
+      } else if (isBuilder) {
+        this.store.setSessionRole(forkedId, "builder", this.store.getSession(sessionId)?.parentSessionId);
+      }
+      return forkedId;
     } catch (error) {
       if (slotId) {
         this.orchestrator.unbindSession(slotId);
@@ -532,10 +530,14 @@ export class AcpClient {
   private async runLoad(
     sessionId: string,
     cwd: string,
-    options: { replay: "apply" | "suppress"; additionalDirectories?: string[] },
+    options: {
+      replay: "apply" | "suppress";
+      additionalDirectories?: string[];
+      mcpServers?: McpServer[];
+    },
     connOverride?: ClientConnection,
   ): Promise<void> {
-    const mcpServers = await this.orchestrator.getMcpServersForExistingSession(sessionId);
+    const mcpServers = options.mcpServers ?? await this.orchestrator.getMcpServersForExistingSession(sessionId);
     await loadSessionLifecycle({
       conn: connOverride ?? this.transport.requireConnection(),
       store: this.store,
@@ -553,7 +555,7 @@ export class AcpClient {
         this.orchestrator.updateAvailableModels(metadata.availableModels);
       },
     });
-    if (mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
+    if (!options.mcpServers && mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
       this.orchestrator.registerParentSession(sessionId);
     }
   }
@@ -618,7 +620,7 @@ export class AcpClient {
       return;
     }
 
-    const previous = this.recoveryPromise ?? Promise.resolve();
+    const previous = (this.recoveryPromise ?? Promise.resolve()).catch(() => {});
     const transportReady = previous
       .then(async () => {
         if (this.intentionallyStopped) return;
@@ -631,33 +633,45 @@ export class AcpClient {
             this.store.setSessionError(session.sessionId, message);
           }
         }
-      })
-      .finally(() => {
-        if (this.transportReadyPromise === transportReady) this.transportReadyPromise = null;
       });
     this.transportReadyPromise = transportReady;
 
     const recovery = transportReady
-      .then(async () => {
-        const recoveryConn = this.transport.connection;
-        if (this.intentionallyStopped || !recoveryConn || recoveryConn.signal.aborted) return;
-        await rehydrateSessionsLifecycle({
-          conn: recoveryConn,
-          store: this.store,
-          closedSessions: this.closedSessions,
-          sessionRecoveryPromises: this.sessionRecoveryPromises,
-          isRecoveryActive: () =>
-            !this.intentionallyStopped &&
-            this.transport.connection === recoveryConn &&
-            !recoveryConn.signal.aborted,
-          loadSession: (session) =>
-            this.runLoad(session.sessionId, session.cwd, { replay: "suppress" }, recoveryConn),
-        });
+      .then(() => this.rehydrateAfterSpawn(transportReady, "suppress"))
+      .catch((error: unknown) => {
+        if (this.intentionallyStopped) return;
+        for (const session of this.store.listSessions()) {
+          this.store.setSessionError(session.sessionId, errorMessage(error));
+        }
       })
       .finally(() => {
+        if (this.transportReadyPromise === transportReady) this.transportReadyPromise = null;
         if (this.recoveryPromise === recovery) this.recoveryPromise = null;
       });
     this.recoveryPromise = recovery;
+  }
+
+  private rehydrateAfterSpawn(ready: Promise<void>, replay: "apply" | "suppress"): Promise<void> | undefined {
+    try {
+      const conn = this.transport.connection;
+      if (this.intentionallyStopped || !conn || conn.signal.aborted || this.transportReadyPromise !== ready) {
+        return;
+      }
+      return rehydrateSessionsLifecycle({
+        conn,
+        store: this.store,
+        closedSessions: this.closedSessions,
+        sessionRecoveryPromises: this.sessionRecoveryPromises,
+        sessionLoads: this.sessionLoads,
+        isRecoveryActive: () =>
+          !this.intentionallyStopped && this.transport.connection === conn && !conn.signal.aborted,
+        loadSession: (session) => this.runLoad(session.sessionId, session.cwd, { replay }, conn),
+        restoreOnError: replay === "apply",
+      });
+    } finally {
+      // Publish per-session replay promises before releasing transport waiters.
+      if (this.transportReadyPromise === ready) this.transportReadyPromise = null;
+    }
   }
 
   private async waitForTransportReady(): Promise<void> {

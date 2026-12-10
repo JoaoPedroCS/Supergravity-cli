@@ -162,20 +162,16 @@ export async function reloadSessionLifecycle(args: {
   store: SessionStore;
   sessionId: string;
   turnActive: boolean;
-  reloadingSessions: Set<string>;
   closedSessions: Set<string>;
   loadApply: (sessionId: string, cwd: string) => Promise<void>;
 }): Promise<void> {
-  const { conn, store, sessionId, turnActive, reloadingSessions, closedSessions, loadApply } = args;
+  const { conn, store, sessionId, turnActive, closedSessions, loadApply } = args;
   const session = store.getSession(sessionId);
   if (!session) {
     throw new Error("No active session");
   }
   if (turnActive) {
     throw new Error("Wait for the turn to finish before /reload");
-  }
-  if (reloadingSessions.has(sessionId)) {
-    throw new Error("A reload is already running");
   }
   const savedSettings = captureSessionSettings(store, session);
   const snapshot = {
@@ -184,7 +180,6 @@ export async function reloadSessionLifecycle(args: {
     taskSteps: session.taskSteps,
   };
   try {
-    reloadingSessions.add(sessionId);
     closedSessions.delete(sessionId);
     await loadApply(sessionId, session.cwd);
     if (!closedSessions.has(sessionId) && !conn.signal.aborted) {
@@ -196,10 +191,8 @@ export async function reloadSessionLifecycle(args: {
       await restoreSessionSettings(settingsClient, store, sessionId, savedSettings);
     }
   } catch (error) {
-    store.restoreTranscript(sessionId, snapshot);
+    if (!closedSessions.has(sessionId)) store.restoreTranscript(sessionId, snapshot);
     throw new Error(`${errorMessage(error)}. Try /reload again.`);
-  } finally {
-    reloadingSessions.delete(sessionId);
   }
 }
 
@@ -485,6 +478,7 @@ export async function rehydrateSessionsLifecycle(args: {
   store: SessionStore;
   closedSessions: Set<string>;
   sessionRecoveryPromises: Map<string, Promise<void>>;
+  sessionLoads: ReadonlyMap<string, Promise<void>>;
   isRecoveryActive: () => boolean;
   loadSession: (session: SessionState) => Promise<void>;
   restoreOnError?: boolean;
@@ -494,6 +488,7 @@ export async function rehydrateSessionsLifecycle(args: {
     store,
     closedSessions,
     sessionRecoveryPromises,
+    sessionLoads,
     isRecoveryActive,
     loadSession,
     restoreOnError = false,
@@ -507,19 +502,22 @@ export async function rehydrateSessionsLifecycle(args: {
   await Promise.allSettled(
     sessions.map((session) => {
       const perSession = (async () => {
-        if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
+        const pending = sessionLoads.get(session.sessionId);
+        if (pending) await pending.catch(() => {});
+        const current = store.getSession(session.sessionId);
+        if (!current || !isRecoveryActive() || closedSessions.has(session.sessionId)) {
           return;
         }
-        const savedSettings = captureSessionSettings(store, session);
+        const savedSettings = captureSessionSettings(store, current);
         const snapshot = restoreOnError
           ? {
-              entries: session.entries,
-              activeTurn: session.activeTurn,
-              taskSteps: session.taskSteps,
+              entries: current.entries,
+              activeTurn: current.activeTurn,
+              taskSteps: current.taskSteps,
             }
           : null;
         try {
-          await loadSession(session);
+          await loadSession(current);
           if (isRecoveryActive() && !closedSessions.has(session.sessionId)) {
             await restoreSessionSettings(settingsClient, store, session.sessionId, savedSettings);
           }

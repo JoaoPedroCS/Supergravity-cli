@@ -29,7 +29,7 @@ export class PermissionBroker {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
-    if (!isRecord(params) || typeof params.sessionId !== "string") {
+    if (signal.aborted || !isRecord(params) || typeof params.sessionId !== "string") {
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
     }
     const { sessionId, toolCall, options } = params;

@@ -1,4 +1,4 @@
-import type { spawn, ChildProcess } from "node:child_process";
+import { execFileSync, type spawn, type ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import {
   client,
@@ -56,7 +56,7 @@ export function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stre
         if (loggingEnabled) {
           safeLog(debugLogger, "in", message);
         }
-        // Rewrite incoming session/update in-place to an internal method so
+        // Rewrite incoming session/update to an internal method so
         // ClientApp's built-in SessionUpdateRouter does not reject or drop
         // valid-for-store payloads while preserving FIFO dispatch ordering.
         if (
@@ -64,7 +64,8 @@ export function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stre
           !("id" in message) &&
           message.method === methods.client.session.update
         ) {
-          message.method = SESSION_UPDATE_INTERNAL_METHOD;
+          controller.enqueue({ ...message, method: SESSION_UPDATE_INTERNAL_METHOD });
+          return;
         }
         controller.enqueue(message);
       },
@@ -121,22 +122,33 @@ export function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stre
 export function teardownChildAndConnection(
   child: ChildProcess | null,
   conn: ClientConnection | null,
-  { kill = true }: { kill?: boolean } = {},
+  { kill = true, wrapped = false }: { kill?: boolean; wrapped?: boolean } = {},
 ): void {
+  let treeTerminated = false;
+  if (kill && wrapped && child?.pid !== undefined && child.exitCode == null && child.signalCode == null) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        timeout: 500,
+        stdio: "ignore",
+      });
+      treeTerminated = true;
+    } catch {
+      // Fall back to signaling the wrapper.
+    }
+  }
   try {
     conn?.close();
   } catch {
     // Ignore connection close errors during teardown.
   }
-  if (!child) {
-    return;
-  }
+  if (!child) return;
   try {
     child.stdin?.end();
   } catch {
     // Ignore stdin close errors during teardown.
   }
-  if (kill && !child.killed && child.exitCode == null && child.signalCode == null) {
+  if (kill && !treeTerminated && !child.killed && child.exitCode == null && child.signalCode == null) {
     try {
       child.kill("SIGTERM");
     } catch {
@@ -169,6 +181,8 @@ export interface AgyTransportOptions {
 const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
 
 export class AgyTransport {
+  private platform: NodeJS.Platform = process.platform;
+  private wrapped = false;
   child: ChildProcess | null = null;
   connection: ClientConnection | null = null;
 
@@ -198,7 +212,7 @@ export class AgyTransport {
     const child = this.child;
     this.connection = null;
     this.child = null;
-    teardownChildAndConnection(child, conn, { kill });
+    teardownChildAndConnection(child, conn, { kill, wrapped: this.wrapped });
     return child;
   }
 
@@ -220,8 +234,14 @@ export class AgyTransport {
       ]);
     }
     onBeforeTeardown();
+    const platform = this.platform;
+    const wrapped = this.wrapped;
+    if (wrapped && this.child) {
+      // Preserve the wrapper PID until taskkill has targeted its tree.
+      await terminateChildProcess(this.child, killGraceMs, platform);
+    }
     const child = this.teardown(false);
-    const terminated = child ? terminateChildProcess(child, killGraceMs) : Promise.resolve();
+    const terminated = child && !wrapped ? terminateChildProcess(child, killGraceMs, platform) : undefined;
     if (recoveryPromise) {
       await recoveryPromise.catch(() => {});
     }
@@ -231,8 +251,9 @@ export class AgyTransport {
   async spawnAndInitialize(options: AgyTransportOptions): Promise<InitializeResponse> {
     const args = options.isolated ? ["acp", "--process-per-session"] : ["acp"];
     const baseEnv = options.env ?? process.env;
+    const platform = options.platform ?? process.platform;
     const resolved = resolveAgySpawn(args, {
-      platform: options.platform ?? process.platform,
+      platform,
       env: baseEnv,
     });
     let child: ChildProcess;
@@ -241,14 +262,14 @@ export class AgyTransport {
         stdio: ["pipe", "pipe", "pipe"],
         ...(resolved.windowsHide ? { windowsHide: true } : {}),
         ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        ...(options.autoCompactOverride
-          ? {
-              env: {
-                ...baseEnv,
-                AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride,
-              },
-            }
-          : {}),
+        env: {
+          ...baseEnv,
+          AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+          BROWSER: "false",
+          ...(options.autoCompactOverride
+            ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride }
+            : {}),
+        },
       });
     } catch (error) {
       throw formatStartupError(error);
@@ -258,7 +279,7 @@ export class AgyTransport {
     }
 
     if (!child.stdin || !child.stdout) {
-      teardownChildAndConnection(child, null);
+      teardownChildAndConnection(child, null, { wrapped: resolved.wrapped });
       throw new Error("Spawned 'agy acp' process is missing stdio pipes.");
     }
 
@@ -294,6 +315,8 @@ export class AgyTransport {
       );
 
     const conn = app.connect(stream);
+    this.platform = platform;
+    this.wrapped = resolved.wrapped;
     this.child = child;
     this.connection = conn;
 
@@ -338,6 +361,9 @@ export class AgyTransport {
         methods.agent.initialize,
         initRequest,
       );
+      if (options.isStopped() || this.child !== child || deathHandled) {
+        throw new Error("agy acp stopped during initialization");
+      }
       initialized = true;
       detachStderr();
       return initResponse;
@@ -350,7 +376,7 @@ export class AgyTransport {
       if (this.connection === conn) {
         this.connection = null;
       }
-      teardownChildAndConnection(child, conn);
+      teardownChildAndConnection(child, conn, { wrapped: resolved.wrapped });
       throw formatStartupError(error, capturedStderr);
     }
   }
