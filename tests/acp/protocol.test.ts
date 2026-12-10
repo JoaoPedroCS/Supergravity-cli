@@ -2074,6 +2074,21 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("errors before prompting when the configured builder model is unavailable", async () => {
+    const { server, client } = createConnectedClient({}, { orchestratorConfig: {
+      ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, builder: { model: "gemini-4-hydrogen" },
+    } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(server.requests.find((r) => r.method === "session/new")!.params);
+    cleanups.push(() => mcp.close());
+    const result = await mcp.callDelegateTask({ task: "first" });
+    expect(result.status).toBe("error");
+    expect(server.prompts).toHaveLength(0);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it.each(["exception", "ACP rejection"])("cleans up failed builder setup after %s", async (failure) => {
     const { server, store, client } = createConnectedClient(
       {

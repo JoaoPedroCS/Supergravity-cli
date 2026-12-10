@@ -623,7 +623,7 @@ export class OrchestratorManager {
             effort: targetEffort,
             ...(targetMode ? { modeId: targetMode } : {}),
           },
-          { missingModel: "skip" },
+          { missingModel: "warn" },
         );
 
         if (this.stopped || delegation.cancelled || !this.store.getSession(parentSessionId)) {
@@ -665,7 +665,7 @@ export class OrchestratorManager {
         }
         if (Object.keys(updates).length > 0) {
           const warnings = await applySessionSettings(this.client, this.store, record.sessionId, updates, {
-            missingModel: "skip",
+            missingModel: "warn",
           });
           if (warnings.length > 0) setupError = warnings.join(" · ");
           const updated = this.store.getSession(record.sessionId);
