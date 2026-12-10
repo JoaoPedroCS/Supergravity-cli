@@ -108,7 +108,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 ### Layout
 - **Sizing:**
   - The root is terminal columns × rows. The prompt box and footer never shrink; only the chat viewport does.
-  - Resize is debounced 50 ms, then the screen is cleared and redrawn.
+  - Resize events are coalesced on a ~34 ms (~30 fps) cadence through a synchronized stdout proxy that suppresses Ink's unsynchronized resize clears and stale-dimension frames, then repaints atomically from cursor home inside DEC 2026 synchronized output (`BSU`/`ESU`).
 - **Rendering:** Ink incremental rendering is enabled. `<ChatStream />` virtualizes the transcript and caches measured row heights by terminal width for long-chat scrolling.
 - **Header:**
   - `stickyHeader` sets where it goes: `pinned` (default) keeps it above the chat, and `scroll with chat` puts it at the top of the transcript. When the header scrolls with the chat, the effort is shown as a label on the prompt's top border instead.

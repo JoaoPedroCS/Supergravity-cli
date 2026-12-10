@@ -16,7 +16,7 @@ import {
 } from "../store/local-stats.js";
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
 import { ConfigTabView } from "./settings/ConfigTab.js";
 import { useConfigTab } from "./settings/use-config-tab.js";
@@ -146,7 +146,7 @@ export function SettingsModal({
   onRefreshQuota,
   onClose,
 }: SettingsModalProps): React.JSX.Element {
-  const { columns: safeColumns } = useTerminalSize(columns);
+  const safeColumns = useTerminalColumns(columns);
 
   const layout = resolveOuterLayout(maxHeightRows);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);

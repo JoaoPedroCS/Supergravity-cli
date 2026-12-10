@@ -17,7 +17,7 @@ import {
 } from "./effort-catalog.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { EffortBar } from "./EffortBar.js";
 import { PickerFrame } from "./use-windowed-list.js";
 
@@ -152,7 +152,7 @@ export function EffortPicker({
     Boolean(savedDefaultEffort),
     maxHeightRows,
   );
-  const { columns: safeColumns } = useTerminalSize(columns);
+  const safeColumns = useTerminalColumns(columns);
   const barWidth = Math.max(
     12,
     safeColumns - (layout.showBorder ? 4 : 2),

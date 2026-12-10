@@ -91,6 +91,8 @@ export interface PromptInputProps {
   borderLabel?: { text: string; color?: string };
   /** Optional terminal column override (defaults to `useTerminalColumns()`). */
   columns?: number;
+  /** Optional terminal row override (defaults to `useTerminalSize()`). */
+  rows?: number;
   /** Declarative draft to restore into an empty input (e.g. failed Agents-view submit). */
   pendingDraft?: PendingDraft | null;
   onPendingDraftConsumed?: (id: number) => void;
@@ -152,6 +154,7 @@ export const PromptInput = React.memo(function PromptInput({
   accentColor,
   borderLabel,
   columns,
+  rows,
   pendingDraft = null,
   onPendingDraftConsumed,
   onSubmit,
@@ -179,7 +182,7 @@ export const PromptInput = React.memo(function PromptInput({
   const effectiveBorderColor = disabled
     ? "gray"
     : (resolveSessionColorInk(accentColor, colorMode) ?? accent);
-  const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns);
+  const { columns: terminalColumns, rows: terminalRows } = useTerminalSize(columns, rows);
   const { stdin } = useStdin();
 
   const [state, setState] = useState<InputState>(EMPTY_STATE);

@@ -1,6 +1,8 @@
-import { Text } from "ink";
+import { Box, Text, render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef, type RefObject } from "react";
 import { describe, expect, it, test, vi, afterEach, beforeEach } from "vitest";
@@ -16,81 +18,265 @@ import {
 } from "../../src/ui/animation-clock.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import {
-  CLEAR_SCREEN,
-  DEFAULT_RESIZE_DEBOUNCE_MS,
+  BEGIN_SYNC_OUTPUT,
+  CURSOR_HOME,
+  DEFAULT_RESIZE_THROTTLE_MS,
   DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
+  END_SYNC_OUTPUT,
+  RESIZE_SUBSCRIBE_SYMBOL,
+  createSmoothResizeStdout,
   extractPrintableInput,
   extractSgrMouseClicks,
   extractSgrMousePointerEvents,
   extractSgrMouseWheelEvents,
-  installResizeClear,
   isSgrMouseSequence,
   supportsHyperlinks,
 } from "../../src/ui/terminal.js";
+import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 
 // ---- terminal ----
 class FakeStdout extends EventEmitter {
+  isTTY = true;
   columns = 80;
   rows = 24;
   readonly writes: string[] = [];
-  write(data: string): boolean {
-    this.writes.push(data);
+  write(data: string | Uint8Array): boolean {
+    this.writes.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
     return true;
   }
 }
 
-describe("installResizeClear", () => {
-  it("debounces rapid resizes by ~50ms, then clears once and triggers a redraw (#47)", () => {
+describe("createSmoothResizeStdout", () => {
+  it("coalesces rapid resizes on a fixed cadence, suppresses unsynchronized clear writes, and repaints atomically inside BSU/ESU", () => {
     vi.useFakeTimers();
     try {
       expect(DISABLE_AUTOWRAP).toBe("\u001b[?7l");
       expect(ENABLE_AUTOWRAP).toBe("\u001b[?7h");
-      expect(DEFAULT_RESIZE_DEBOUNCE_MS).toBe(50);
+      expect(DEFAULT_RESIZE_THROTTLE_MS).toBeGreaterThan(0);
 
-      const stdout = new FakeStdout();
-      const order: string[] = [];
-      const instance = { clear: vi.fn(() => order.push("clear")) };
-      const onRedraw = vi.fn(() => order.push("redraw"));
-      const dispose = installResizeClear(stdout, instance, {
-        debounceMs: 50,
-        onRedraw,
-      });
+      const realStdout = new FakeStdout();
+      const controller = createSmoothResizeStdout(
+        realStdout as unknown as NodeJS.WriteStream,
+        { throttleMs: 34 },
+      );
+      const inkResizeListener = vi.fn();
+      controller.stdout.on("resize", inkResizeListener);
 
-      // Rapid drag events should coalesce into one clear + redraw after 50ms.
-      stdout.columns = 100;
-      stdout.emit("resize");
-      vi.advanceTimersByTime(20);
-      stdout.columns = 90;
-      stdout.emit("resize");
-      vi.advanceTimersByTime(20);
-      stdout.columns = 80;
-      stdout.emit("resize");
+      const reactResizeListener = vi.fn();
+      const subscribe = (
+        controller.stdout as unknown as Record<
+          symbol,
+          (fn: () => void) => () => void
+        >
+      )[RESIZE_SUBSCRIBE_SYMBOL];
+      const unsubscribeReact = subscribe(reactResizeListener);
 
-      expect(stdout.writes).toEqual([]);
-      expect(onRedraw).not.toHaveBeenCalled();
+      const instance = {
+        clear: vi.fn(() => {
+          // Simulates Ink's log.clear() writing unsynchronized eraseLines to stdout.
+          controller.stdout.write("\u001b[2K\u001b[1A");
+        }),
+      };
+      controller.attach(instance);
 
-      vi.advanceTimersByTime(50);
-      expect(stdout.writes).toEqual([CLEAR_SCREEN]);
-      expect(order).toEqual(["clear", "redraw"]);
+      // Rapid drag events within one throttle window coalesce into one update,
+      // and committed dimensions stay frozen until the flush so renders never mismatch.
+      realStdout.columns = 100;
+      realStdout.emit("resize");
+      expect(controller.stdout.columns).toBe(80);
+      // Stale-dimension frames (e.g. an animation tick) emitted while a resize is
+      // pending are dropped instead of writing misaligned diffs to the resized viewport.
+      controller.stdout.write(BEGIN_SYNC_OUTPUT);
+      controller.stdout.write("stale-80-col-frame");
+      controller.stdout.write(END_SYNC_OUTPUT);
+      expect(realStdout.writes).toEqual([]);
 
-      // A spurious resize with the same size does not blank the screen.
-      stdout.emit("resize");
+      vi.advanceTimersByTime(15);
+      realStdout.columns = 90;
+      realStdout.emit("resize");
+      vi.advanceTimersByTime(15);
+      realStdout.columns = 84;
+      realStdout.emit("resize");
+
+      expect(inkResizeListener).not.toHaveBeenCalled();
+      expect(reactResizeListener).not.toHaveBeenCalled();
+      expect(realStdout.writes).toEqual([]);
+
+      // Fixed cadence fires at 34ms (not reset by intermediate events during drag).
+      vi.advanceTimersByTime(4);
+      expect(controller.stdout.columns).toBe(84);
+      expect(inkResizeListener).not.toHaveBeenCalled();
+      expect(instance.clear).toHaveBeenCalledTimes(1);
+      expect(reactResizeListener).toHaveBeenCalledTimes(1);
+      // Unsynchronized clear writes from instance.clear() must never reach realStdout.
+      expect(realStdout.writes).toEqual([]);
+
+      // The next synchronized frame repaints atomically from cursor home in a single write.
+      const lines = Array.from({ length: 24 }, (_, i) => `row-${i}`);
+      controller.stdout.write(BEGIN_SYNC_OUTPUT);
+      controller.stdout.write(lines.join("\n"));
+      controller.stdout.write(END_SYNC_OUTPUT);
+
+      expect(realStdout.writes).toHaveLength(1);
+      const frame = realStdout.writes[0]!;
+      expect(frame.startsWith(BEGIN_SYNC_OUTPUT)).toBe(true);
+      expect(frame.endsWith(END_SYNC_OUTPUT)).toBe(true);
+      expect(frame).toContain(CURSOR_HOME);
+      expect(frame).toContain("row-0");
+      expect(frame).toContain("row-23");
+
+      // A normal non-resize synchronized frame is also coalesced into one atomic write without home-clear.
+      controller.stdout.write(BEGIN_SYNC_OUTPUT);
+      controller.stdout.write("\u001b[1Aupdated");
+      controller.stdout.write(END_SYNC_OUTPUT);
+      expect(realStdout.writes).toHaveLength(2);
+      expect(realStdout.writes[1]).toBe(`${BEGIN_SYNC_OUTPUT}\u001b[1Aupdated${END_SYNC_OUTPUT}`);
+
+      // A spurious resize with identical size does nothing.
+      realStdout.emit("resize");
       vi.advanceTimersByTime(100);
-      expect(stdout.writes).toHaveLength(1);
+      expect(reactResizeListener).toHaveBeenCalledTimes(1);
 
-      // Disposing cancels any pending timer and removes the listener.
-      stdout.rows = 50;
-      stdout.emit("resize");
-      dispose();
+      // A round-trip shrink-then-restore within one window still triggers a clean repaint.
+      realStdout.columns = 70;
+      realStdout.emit("resize");
+      realStdout.columns = 84;
+      realStdout.emit("resize");
+      vi.advanceTimersByTime(34);
+      expect(reactResizeListener).toHaveBeenCalledTimes(2);
+
+      // Disposing cancels pending timers and detaches listeners.
+      realStdout.rows = 40;
+      realStdout.emit("resize");
+      unsubscribeReact();
+      controller.dispose();
       vi.advanceTimersByTime(100);
-      expect(stdout.writes).toHaveLength(1);
+      expect(reactResizeListener).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("drives a real Ink fullscreen app across shrink and grow drags with zero unsynchronized clears or stale frames", async () => {
+    const rawChunks: string[] = [];
+    const realStdout = Object.assign(new PassThrough(), {
+      isTTY: true,
+      columns: 100,
+      rows: 30,
+    });
+    const origWrite = realStdout.write.bind(realStdout);
+    realStdout.write = ((chunk: unknown, ...args: unknown[]) => {
+      rawChunks.push(
+        typeof chunk === "string"
+          ? chunk
+          : Buffer.from(chunk as Uint8Array).toString("utf8"),
+      );
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+    }) as typeof realStdout.write;
+
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+
+    function ResizableDemo(): React.JSX.Element {
+      const { columns, rows } = useTerminalSize();
+      return (
+        <Box flexDirection="column" width={columns} height={rows}>
+          <Text>{`HEADER ${columns}x${rows}`}</Text>
+          <Box flexGrow={1} />
+          <Text>{`FOOTER ${columns}x${rows}`}</Text>
+        </Box>
+      );
+    }
+
+    const controller = createSmoothResizeStdout(
+      realStdout as unknown as NodeJS.WriteStream,
+      { throttleMs: 20 },
+    );
+    const instance = inkRender(<ResizableDemo />, {
+      ...INK_RENDER_OPTIONS,
+      interactive: true,
+      stdout: controller.stdout,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    });
+    controller.attach(instance);
+
+    try {
+      await vi.waitFor(() => {
+        const joined = stripVTControlCharacters(rawChunks.join(""));
+        expect(joined).toContain("HEADER 100x30");
+        expect(joined).toContain("FOOTER 100x30");
+      });
+
+      // Capture only writes emitted during and after resize drags.
+      rawChunks.length = 0;
+
+      // Rapid shrink drag (both width and height shrinking).
+      for (const [cols, rows] of [
+        [95, 28],
+        [88, 26],
+        [80, 24],
+      ] as const) {
+        realStdout.columns = cols;
+        realStdout.rows = rows;
+        realStdout.emit("resize");
+        await new Promise((r) => setTimeout(r, 8));
+      }
+
+      await vi.waitFor(() => {
+        const joined = stripVTControlCharacters(rawChunks.join(""));
+        expect(joined).toContain("HEADER 80x24");
+        expect(joined).toContain("FOOTER 80x24");
+      });
+
+      // Rapid grow drag (both width and height growing).
+      for (const [cols, rows] of [
+        [92, 27],
+        [104, 31],
+        [110, 32],
+      ] as const) {
+        realStdout.columns = cols;
+        realStdout.rows = rows;
+        realStdout.emit("resize");
+        await new Promise((r) => setTimeout(r, 8));
+      }
+
+      await vi.waitFor(() => {
+        const joined = stripVTControlCharacters(rawChunks.join(""));
+        expect(joined).toContain("HEADER 110x32");
+        expect(joined).toContain("FOOTER 110x32");
+      });
+
+      // Wait past any pending timers to confirm no delayed clear/flash arrives.
+      await new Promise((r) => setTimeout(r, 80));
+
+      const frameWrites = rawChunks.filter((c) => c.length > 0);
+      expect(frameWrites.length).toBeGreaterThan(0);
+
+      for (const chunk of frameWrites) {
+        // Never emit an unsynchronized screen clear or line erase.
+        if (chunk.includes("\u001b[2J") || chunk.includes("\u001b[2K") || chunk.includes("\u001b[K") || chunk.includes("\u001b[J")) {
+          expect(chunk.startsWith(BEGIN_SYNC_OUTPUT)).toBe(true);
+          expect(chunk.endsWith(END_SYNC_OUTPUT)).toBe(true);
+        }
+        // Never emit CSI 2J at all (avoids scrollback push / blanking).
+        expect(chunk).not.toContain("\u001b[2J");
+        // Never emit a stale 100x30 frame after resize began.
+        expect(stripVTControlCharacters(chunk)).not.toContain("100x30");
+      }
+    } finally {
+      controller.dispose();
+      instance.unmount();
+      await instance.waitUntilExit().catch(() => {});
     }
   });
 });

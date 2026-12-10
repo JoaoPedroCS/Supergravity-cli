@@ -12,7 +12,13 @@ import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
 import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
 import type { SessionStore } from "../../src/store/session-store.js";
-import { DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, ENABLE_SGR_MOUSE } from "../../src/ui/terminal.js";
+import {
+  BEGIN_SYNC_OUTPUT,
+  DISABLE_SGR_MOUSE,
+  ENABLE_AUTOWRAP,
+  ENABLE_SGR_MOUSE,
+  END_SYNC_OUTPUT,
+} from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { makeSession } from "../helpers/ui.js";
 
@@ -96,7 +102,9 @@ def forward_sig(signum, _frame):
 signal.signal(signal.SIGTERM, forward_sig)
 signal.signal(signal.SIGINT, forward_sig)
 
-fds = [master, proc.stderr.fileno()]
+stdin_fd = sys.stdin.fileno()
+fds = [master, proc.stderr.fileno(), stdin_fd]
+stdin_buf = b""
 while fds:
     try:
         r, _, _ = select.select(fds, [], [], 0.2)
@@ -113,10 +121,20 @@ while fds:
         if fd == master:
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
+        elif fd == stdin_fd:
+            stdin_buf += chunk
+            while b"\\n" in stdin_buf:
+                line, stdin_buf = stdin_buf.split(b"\\n", 1)
+                parts = line.decode("utf-8", "ignore").strip().split()
+                if len(parts) == 3 and parts[0] == "resize":
+                    cols, rows = int(parts[1]), int(parts[2])
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGWINCH)
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
-    if proc.poll() is not None and not r:
+    if proc.poll() is not None and not [f for f in r if f != stdin_fd]:
         break
 
 os.close(master)
@@ -330,6 +348,55 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(res.code).toBe(EXIT_CODE_SIGTERM);
       expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
       expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
+    },
+  );
+
+  it(
+    "handles rapid PTY shrink/grow resizes with balanced synchronized frames and zero unsynchronized clears",
+    { timeout: 10_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], {
+        ...env,
+        FAKE_AGY_RECORD_FILE: recordFile,
+      });
+      await vi.waitFor(() => expect(proc.getStdout()).toContain("Supergravity"), {
+        timeout: 8000,
+      });
+      // Allow initial frame + Kitty probe to settle before measuring resize output.
+      await new Promise((r) => setTimeout(r, 250));
+      const beforeOffset = proc.getStdout().length;
+
+      for (const [cols, rows] of [
+        [100, 30],
+        [92, 28],
+        [84, 25],
+        [76, 22],
+        [96, 28],
+      ] as const) {
+        proc.child.stdin?.write(`resize ${cols} ${rows}\n`);
+        await new Promise((r) => setTimeout(r, 12));
+      }
+      await new Promise((r) => setTimeout(r, 150));
+
+      const resizeOutput = proc.getStdout().slice(beforeOffset);
+      expect(resizeOutput.length).toBeGreaterThan(0);
+      expect(resizeOutput).toContain(BEGIN_SYNC_OUTPUT);
+      expect(resizeOutput).toContain(END_SYNC_OUTPUT);
+      expect(resizeOutput).not.toContain("\u001b[2J");
+
+      // Strip every balanced BSU..ESU synchronized block; nothing outside should erase the screen or lines.
+      const outsideSync = resizeOutput.replace(
+        /\u001b\[\?2026h[\s\S]*?\u001b\[\?2026l/g,
+        "",
+      );
+      expect(outsideSync).not.toContain(BEGIN_SYNC_OUTPUT);
+      expect(outsideSync).not.toContain(END_SYNC_OUTPUT);
+      expect(outsideSync).not.toMatch(/\u001b\[[0-2]?[JK]/);
+
+      proc.child.kill("SIGTERM");
+      const res = await proc.exited;
+      expect(res.code).toBe(EXIT_CODE_SIGTERM);
     },
   );
   });

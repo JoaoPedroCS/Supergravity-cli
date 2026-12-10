@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useStdout } from "ink";
 import stringWidth from "string-width";
 import { isRecord } from "../util/guards.js";
+import { RESIZE_SUBSCRIBE_SYMBOL } from "./terminal.js";
 
 const PRINTABLE_ASCII_RE = /^[ -~]*$/;
 const SINGLE_PRINTABLE_ASCII_RE = /^[ -~]$/;
@@ -161,6 +162,10 @@ function readStdoutSize(stdout: unknown): TerminalSize {
   };
 }
 
+type ResizeSubscriberStream = {
+  [RESIZE_SUBSCRIBE_SYMBOL]?: (listener: () => void) => () => void;
+};
+
 /**
  * Return `{ columns, rows }`, subscribing to `stdout` resize events only for dimensions
  * that were not explicitly overridden.
@@ -182,6 +187,10 @@ export function useTerminalSize(
     const onResize = () => {
       setResizeTick((tick) => tick + 1);
     };
+    const subscribe = (stdout as ResizeSubscriberStream)[RESIZE_SUBSCRIBE_SYMBOL];
+    if (subscribe) {
+      return subscribe(onResize);
+    }
     stdout.on("resize", onResize);
     return () => {
       stdout.off("resize", onResize);

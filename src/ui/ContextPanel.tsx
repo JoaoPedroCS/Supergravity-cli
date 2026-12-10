@@ -15,7 +15,7 @@ import {
 } from "./token-format.js";
 import { fitLayout } from "./fit-layout.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { contextLevelColor } from "./usage-color.js";
 import { groupRuns } from "./use-windowed-list.js";
@@ -242,7 +242,7 @@ export function ContextPanel({
   columns,
   onClose,
 }: ContextPanelProps): React.JSX.Element {
-  const { columns: safeColumns } = useTerminalSize(columns);
+  const safeColumns = useTerminalColumns(columns);
   const isWide = safeColumns >= WIDE_LAYOUT_MIN_COLUMNS;
 
   useInput((_input, key) => {

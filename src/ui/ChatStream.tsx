@@ -55,6 +55,8 @@ export interface ChatStreamProps {
   chatDetail?: ChatDetail;
   /** Optional animation clock override (primarily for tests). */
   clock?: AnimationClock;
+  /** Optional terminal column override from `<App />` so resize reflows on the first frame. */
+  columns?: number;
   /** Called with extracted plain text when the user completes a mouse drag selection. */
   onCopySelection?: (text: string) => void;
 }
@@ -77,6 +79,7 @@ export const ChatStream = memo(function ChatStream({
   fileIcons = "unicode",
   chatDetail = "detailed",
   clock,
+  columns,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
   const { semantic } = useTheme();
@@ -105,7 +108,11 @@ export const ChatStream = memo(function ChatStream({
   const stdoutColumns = (stdout as { columns?: number } | undefined)?.columns ?? 80;
   const stdoutRows = (stdout as { rows?: number } | undefined)?.rows ?? 24;
   const contentWidth =
-    viewport.hasMeasured && viewport.width > 0 ? viewport.width : stdoutColumns;
+    columns !== undefined && columns > 0
+      ? columns
+      : viewport.hasMeasured && viewport.width > 0
+        ? viewport.width
+        : stdoutColumns;
   const viewportHeight =
     viewport.hasMeasured && viewport.height > 0 ? viewport.height : stdoutRows;
   const headerRows = headerNode && headerMetrics.hasMeasured ? headerMetrics.height : 0;

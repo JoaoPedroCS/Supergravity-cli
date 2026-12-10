@@ -13,7 +13,7 @@ import {
   getEffortLevelsForModel,
 } from "./effort-catalog.js";
 import { collapseWhitespace, resolvePickerChromeLayout } from "./slash-menu-layout.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalColumns } from "./text-layout.js";
 import { ConfirmPrompt } from "./ConfirmPrompt.js";
 import { PickerFrame, useWindowedList } from "./use-windowed-list.js";
 import { ModelListView, type ModelPickerItem } from "./ModelListView.js";
@@ -124,7 +124,7 @@ export function ModelPicker({
     maxHeightRows: listBudgetRows,
     hasFooter: true,
   });
-  const { columns: safeColumns } = useTerminalSize(columns);
+  const safeColumns = useTerminalColumns(columns);
   const effortBarMaxWidth = Math.max(12, safeColumns - 8 - (listLayout.showBorder ? 4 : 2));
 
   const initialTopIndex = useMemo(() => {

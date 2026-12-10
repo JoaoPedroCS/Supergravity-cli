@@ -590,6 +590,7 @@ export function App({
             isTurnRunning={false}
             availableCommands={EMPTY_COMMANDS}
             columns={columns}
+            rows={rows}
             pendingDraft={pendingDraft}
             onPendingDraftConsumed={clearPendingDraft}
             workspaceRoot={workspaceRoot}
@@ -632,6 +633,7 @@ export function App({
             workspaceRoot={workspaceRoot}
             fileIcons={localConfig.fileIcons}
             chatDetail={localConfig.chatDetail}
+            columns={columns}
             onCopySelection={handleCopySelection}
           />
         ) : (
@@ -692,6 +694,7 @@ export function App({
           accentColor={activeAccentColor}
           {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
           columns={columns}
+          rows={rows}
           pendingDraft={pendingDraft}
           onPendingDraftConsumed={clearPendingDraft}
           workspaceRoot={workspaceRoot}

@@ -35,11 +35,12 @@ import {
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import type { AcpClientLike } from "./ui/App.js";
 import {
+  createSmoothResizeStdout,
   DISABLE_AUTOWRAP,
   DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
   ENABLE_SGR_MOUSE,
-  installResizeClear,
+  type SmoothResizeController,
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
 
@@ -270,6 +271,7 @@ export async function main(
   quotaManager.start();
 
   let inkInstance: Instance | null = null;
+  let resizeController: SmoothResizeController | null = null;
   let remoteControl: RemoteControlRunner | null = null;
   let mouseReportingActive = false;
   let autowrapDisabled = false;
@@ -321,6 +323,10 @@ export async function main(
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
   // safe to call more than once. Also restore mouse reporting and auto-wrap.
   const restoreTerminal = (): void => {
+    if (resizeController) {
+      resizeController.dispose();
+      resizeController = null;
+    }
     if (mouseReportingActive) {
       mouseReportingActive = false;
       try {
@@ -399,18 +405,18 @@ export async function main(
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 
-    inkInstance = renderApp(makeAppElement(), INK_RENDER_OPTIONS);
+    resizeController = createSmoothResizeStdout(outStream);
+    inkInstance = renderApp(makeAppElement(), {
+      ...INK_RENDER_OPTIONS,
+      stdout: resizeController.stdout,
+    });
+    resizeController.attach(inkInstance);
     outStream.write(DISABLE_AUTOWRAP);
     autowrapDisabled = true;
     if (mouseEnabled) {
       outStream.write(ENABLE_SGR_MOUSE);
       mouseReportingActive = true;
     }
-    const disposeResizeClear = installResizeClear(outStream, inkInstance, {
-      onRedraw: () => {
-        inkInstance?.rerender(makeAppElement());
-      },
-    });
 
     try {
       const exitResult = await inkInstance.waitUntilExit();
@@ -418,7 +424,8 @@ export async function main(
         process.exitCode = exitResult;
       }
     } finally {
-      disposeResizeClear();
+      resizeController?.dispose();
+      resizeController = null;
     }
   } catch (error) {
     logError(formatCliStartupError(error));

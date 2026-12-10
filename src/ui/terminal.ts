@@ -1,11 +1,25 @@
-/** Erase the whole screen and move the cursor home. */
-export const CLEAR_SCREEN = "\u001b[2J\u001b[H";
+/** Begin Synchronized Output (DEC mode 2026). */
+export const BEGIN_SYNC_OUTPUT = "\u001b[?2026h";
+/** End Synchronized Output (DEC mode 2026). */
+export const END_SYNC_OUTPUT = "\u001b[?2026l";
+/** Move cursor to top-left (1,1). */
+export const CURSOR_HOME = "\u001b[1;1H";
+/** Move cursor to top-left (1,1) and erase down to the bottom of the screen. */
+const HOME_AND_ERASE_DOWN = "\u001b[1;1H\u001b[J";
+/** Move cursor to column 1, reset SGR attributes, and erase to end of line. */
+const LINE_RESET_AND_ERASE = "\u001b[1G\u001b[0m\u001b[K";
+/** Reset SGR attributes and erase from cursor to end of screen. */
+const RESET_AND_ERASE_DOWN = "\u001b[0m\u001b[J";
+/** Hide cursor sequence that Ink may emit ahead of its first frame. */
+const HIDE_CURSOR = "\u001b[?25l";
 /** Disable terminal line auto-wrap so resize clips instead of reflowing old rows. */
 export const DISABLE_AUTOWRAP = "\u001b[?7l";
 /** Restore terminal line auto-wrap on exit. */
 export const ENABLE_AUTOWRAP = "\u001b[?7h";
-/** Default debounce interval (ms) before clearing and redrawing after a resize. */
-export const DEFAULT_RESIZE_DEBOUNCE_MS = 50;
+/** Default throttle interval (ms) coalescing resize events (~30 fps, matching Ink's maxFps). */
+export const DEFAULT_RESIZE_THROTTLE_MS = 34;
+/** Symbol allowing `useTerminalSize` to subscribe to coalesced resize ticks without waking Ink's own handler. */
+export const RESIZE_SUBSCRIBE_SYMBOL = Symbol("supergravity.resizeSubscribe");
 /** Enable X10/SGR mouse reporting (wheel + button-event drag + clicks in SGR coordinate format). */
 export const ENABLE_SGR_MOUSE = "\u001b[?1000h\u001b[?1002h\u001b[?1006h";
 /** Disable SGR mouse reporting (every enabled mode paired on exit). */
@@ -188,63 +202,253 @@ export function supportsHyperlinks(env: NodeJS.ProcessEnv = process.env): boolea
 export interface ResizableStdout {
   columns?: number;
   rows?: number;
-  write(data: string): unknown;
+  write(data: string | Uint8Array, ...args: unknown[]): unknown;
   prependListener(event: "resize", listener: () => void): unknown;
   off(event: "resize", listener: () => void): unknown;
 }
 
-export interface ResizeClearOptions {
-  /** Delay (ms) to wait for drag resizes to settle before clearing (default 50ms). */
-  debounceMs?: number;
-  /** Trigger a fresh render after the debounced clear. */
-  onRedraw?: () => void;
+export interface SmoothResizeStdoutOptions {
+  /** Fixed-cadence coalescing window (ms) for rapid resize events (default 34ms ≈ 30 fps). */
+  throttleMs?: number;
+}
+
+export interface SmoothResizeController {
+  /** Proxy stdout stream to pass to Ink's `render(..., { stdout })`. */
+  stdout: NodeJS.WriteStream;
+  /** Bind the Ink instance once `render()` returns so resizes reset incremental state cleanly. */
+  attach(instance: { clear(): void }): void;
+  /** Stop listening to resizes and cancel any pending resize timer. */
+  dispose(): void;
+}
+
+const RESIZE_EVENT_METHODS = new Set<string | symbol>([
+  "on",
+  "addListener",
+  "prependListener",
+  "once",
+  "prependOnceListener",
+  "off",
+  "removeListener",
+]);
+
+function formatFullRepaint(body: string, rows: number | undefined): string {
+  let prefix = "";
+  let frame = body;
+  if (frame.startsWith(HIDE_CURSOR)) {
+    prefix = HIDE_CURSOR;
+    frame = frame.slice(HIDE_CURSOR.length);
+  }
+  if (frame.startsWith(HOME_AND_ERASE_DOWN)) {
+    frame = frame.slice(HOME_AND_ERASE_DOWN.length);
+  }
+  const lines = frame.split("\n");
+  if (rows !== undefined && rows > 0 && lines.length >= rows && !frame.endsWith("\n")) {
+    return `${prefix}${CURSOR_HOME}${lines.map((line) => `${LINE_RESET_AND_ERASE}${line}`).join("\n")}`;
+  }
+  return `${prefix}${CURSOR_HOME}${RESET_AND_ERASE_DOWN}${frame}`;
 }
 
 /**
- * Debounce terminal resizes so rapid window drags coalesce into one full clear
- * (`\x1b[2J\x1b[H`) and redraw at the settled size. Returns a disposer.
+ * Wrap `realStdout` for Ink so terminal resizes repaint smoothly without flicker:
+ * - Suppresses Ink's raw `"resize"` listener (which emits unsynchronized `log.clear()`
+ *   and renders a stale React tree before `useTerminalSize()` updates).
+ * - Coalesces rapid drag resizes on a fixed cadence (~30 fps) and keeps reported
+ *   dimensions aligned until each flush.
+ * - Coalesces every DEC 2026 synchronized update (`BSU..ESU`) into a single `write()`
+ *   syscall, and turns resize frames into atomic home-anchored repaints inside `BSU..ESU`.
  */
-export function installResizeClear(
-  stdout: ResizableStdout,
-  instance: { clear(): void },
-  options: ResizeClearOptions = {},
-): () => void {
-  const debounceMs = options.debounceMs ?? DEFAULT_RESIZE_DEBOUNCE_MS;
-  let lastColumns = stdout.columns;
-  let lastRows = stdout.rows;
+export function createSmoothResizeStdout(
+  realStdout: ResizableStdout,
+  options: SmoothResizeStdoutOptions = {},
+): SmoothResizeController {
+  const throttleMs = options.throttleMs ?? DEFAULT_RESIZE_THROTTLE_MS;
+  let committedColumns = realStdout.columns;
+  let committedRows = realStdout.rows;
+  let lastObservedColumns = realStdout.columns;
+  let lastObservedRows = realStdout.rows;
+  let sawResizeSinceCommit = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let inkInstance: { clear(): void } | null = null;
+  let suppressWrites = false;
+  let pendingFullRepaint = false;
+  let inSyncBatch = false;
+  let syncChunks: string[] = [];
+  let disposed = false;
+  const resizeListeners = new Set<() => void>();
 
-  const flush = (): void => {
+  const invokeTrailingCallback = (rest: unknown[]): void => {
+    const maybeCb = rest[rest.length - 1];
+    if (typeof maybeCb === "function") {
+      queueMicrotask(maybeCb as () => void);
+    }
+  };
+
+  const flushSyncBody = (body: string, rest: unknown[]): boolean => {
+    if (sawResizeSinceCommit && inkInstance) {
+      invokeTrailingCallback(rest);
+      return true;
+    }
+    if (pendingFullRepaint && body.length > 0) {
+      pendingFullRepaint = false;
+      return Boolean(
+        realStdout.write(
+          `${BEGIN_SYNC_OUTPUT}${formatFullRepaint(body, committedRows)}${END_SYNC_OUTPUT}`,
+          ...rest,
+        ),
+      );
+    }
+    return Boolean(
+      realStdout.write(`${BEGIN_SYNC_OUTPUT}${body}${END_SYNC_OUTPUT}`, ...rest),
+    );
+  };
+
+  const write = (chunk: unknown, ...rest: unknown[]): boolean => {
+    if (suppressWrites) {
+      invokeTrailingCallback(rest);
+      return true;
+    }
+
+    const str =
+      typeof chunk === "string"
+        ? chunk
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk).toString("utf8")
+          : null;
+
+    if (str !== null) {
+      if (!inSyncBatch && str === BEGIN_SYNC_OUTPUT) {
+        inSyncBatch = true;
+        syncChunks = [];
+        return true;
+      }
+      if (!inSyncBatch && str.startsWith(BEGIN_SYNC_OUTPUT) && str.endsWith(END_SYNC_OUTPUT)) {
+        const body = str.slice(BEGIN_SYNC_OUTPUT.length, -END_SYNC_OUTPUT.length);
+        return flushSyncBody(body, rest);
+      }
+      if (inSyncBatch) {
+        if (str === END_SYNC_OUTPUT) {
+          inSyncBatch = false;
+          const body = syncChunks.join("");
+          syncChunks = [];
+          return flushSyncBody(body, rest);
+        }
+        if (str.endsWith(END_SYNC_OUTPUT)) {
+          inSyncBatch = false;
+          syncChunks.push(str.slice(0, -END_SYNC_OUTPUT.length));
+          const body = syncChunks.join("");
+          syncChunks = [];
+          return flushSyncBody(body, rest);
+        }
+        syncChunks.push(str);
+        return true;
+      }
+    }
+
+    return Boolean(realStdout.write(chunk as string | Uint8Array, ...rest));
+  };
+
+  const subscribeResize = (listener: () => void): (() => void) => {
+    resizeListeners.add(listener);
+    return () => {
+      resizeListeners.delete(listener);
+    };
+  };
+
+  const proxy = new Proxy(realStdout as unknown as NodeJS.WriteStream, {
+    get(target, prop) {
+      if (prop === "columns") {
+        return committedColumns;
+      }
+      if (prop === "rows") {
+        return committedRows;
+      }
+      if (prop === "write") {
+        return write;
+      }
+      if (prop === RESIZE_SUBSCRIBE_SYMBOL) {
+        return subscribeResize;
+      }
+      if (RESIZE_EVENT_METHODS.has(prop)) {
+        const method = Reflect.get(target, prop, target);
+        if (typeof method === "function") {
+          return (event: unknown, ...args: unknown[]) => {
+            if (event === "resize") {
+              return proxy;
+            }
+            return Reflect.apply(method, target, [event, ...args]);
+          };
+        }
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const flushResize = (): void => {
     timer = null;
-    stdout.write(CLEAR_SCREEN);
-    // Reset Ink's frame bookkeeping so the next frame is drawn from the top.
-    instance.clear();
-    options.onRedraw?.();
-  };
-
-  const onResize = (): void => {
-    if (stdout.columns === lastColumns && stdout.rows === lastRows) {
+    if (disposed || !sawResizeSinceCommit) {
       return;
     }
-    lastColumns = stdout.columns;
-    lastRows = stdout.rows;
-    if (timer !== null) {
-      clearTimeout(timer);
+    sawResizeSinceCommit = false;
+    committedColumns = realStdout.columns;
+    committedRows = realStdout.rows;
+
+    if (inkInstance) {
+      suppressWrites = true;
+      try {
+        inkInstance.clear();
+      } finally {
+        suppressWrites = false;
+      }
+      pendingFullRepaint = true;
     }
-    if (debounceMs <= 0) {
-      flush();
-      return;
+
+    for (const listener of resizeListeners) {
+      listener();
     }
-    timer = setTimeout(flush, debounceMs);
-    timer.unref?.();
   };
 
-  stdout.prependListener("resize", onResize);
-  return () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+  const onRealResize = (): void => {
+    if (
+      realStdout.columns === lastObservedColumns &&
+      realStdout.rows === lastObservedRows
+    ) {
+      return;
     }
-    stdout.off("resize", onResize);
+    lastObservedColumns = realStdout.columns;
+    lastObservedRows = realStdout.rows;
+    sawResizeSinceCommit = true;
+    if (throttleMs <= 0) {
+      flushResize();
+      return;
+    }
+    if (timer === null) {
+      timer = setTimeout(flushResize, throttleMs);
+      timer.unref?.();
+    }
+  };
+
+  realStdout.prependListener("resize", onRealResize);
+
+  return {
+    stdout: proxy,
+    attach(instance: { clear(): void }): void {
+      inkInstance = instance;
+    },
+    dispose(): void {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      inSyncBatch = false;
+      syncChunks = [];
+      pendingFullRepaint = false;
+      resizeListeners.clear();
+      realStdout.off("resize", onRealResize);
+    },
   };
 }
