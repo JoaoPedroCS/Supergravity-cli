@@ -16,6 +16,7 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { SessionStore } from "../../src/store/session-store.js";
 import {
   createConnectedClient,
+  defaultSessionNewPayload,
   FakeAgyServer,
   FakeChildProcess,
   type RpcMessage,
@@ -1101,6 +1102,92 @@ describe("ACP protocol & AcpClient", () => {
     expect(client.isLoggedOut()).toBe(true);
     await client.restart();
     expect(client.isLoggedOut()).toBe(false);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("restores model, effort, and mode across restart(), crash recovery, /reload, and /fork", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-restore-settings-"));
+    tempDirs.push(dir);
+    const metaFile = path.join(dir, "sessions.json");
+
+    const { server, store, client } = createConnectedClient(
+      {
+        capabilities: {
+          loadSession: true,
+          sessionCapabilities: { fork: {}, resume: {} },
+        },
+        onSessionLoad: (msg, child) => {
+          const sid = String(msg.params?.sessionId ?? "");
+          // Simulate agy replaying its default config during session/load and returning defaults.
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "config_option_update",
+              configId: "thought_level",
+              value: "high",
+            },
+          });
+          child.notify("session/update", {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "current_mode_update",
+              currentModeId: "default",
+            },
+          });
+          child.respond(msg.id!, defaultSessionNewPayload(sid));
+        },
+      },
+      { store: new SessionStore({ localMetaStore: createLocalSessionMetaStore(metaFile) }) },
+    );
+    track(client, server);
+    await client.start();
+
+    const s1 = await client.createSession("/ws");
+    const s2 = await client.createSession("/ws");
+    await client.setModel(s1, "claude-opus-5-5");
+    await client.setConfigOption(s1, "thought_level", "low");
+    await client.setConfigOption(s1, "mode", "plan");
+    await client.setConfigOption(s2, "thought_level", "xhigh");
+    await client.setConfigOption(s2, "mode", "plan");
+
+    // 1. /restart restores both sessions' model, effort, and mode.
+    await client.restart();
+    expect(store.getSession(s1)?.modelId).toBe("claude-opus-5-5");
+    expect(store.getSession(s1)?.thoughtLevel).toBe("low");
+    expect(store.getSession(s1)?.modeId).toBe("plan");
+    expect(store.getSession(s2)?.modelId).toBe("gemini-4-neon");
+    expect(store.getSession(s2)?.thoughtLevel).toBe("xhigh");
+    expect(store.getSession(s2)?.modeId).toBe("plan");
+    // Replayed defaults during session/load must not clobber sessions.json.
+    expect(store.getSessionLocalMeta(s1)).toMatchObject({
+      modelId: "claude-opus-5-5",
+      thoughtLevel: "low",
+      modeId: "plan",
+    });
+
+    // 2. Crash recovery restores both sessions' model, effort, and mode.
+    server.children[server.children.length - 1]!.crash(1);
+    await vi.waitFor(() => expect(server.children).toHaveLength(3));
+    await client.listSessions(); // drains recoveryPromise
+    expect(store.getSession(s1)?.modelId).toBe("claude-opus-5-5");
+    expect(store.getSession(s1)?.thoughtLevel).toBe("low");
+    expect(store.getSession(s1)?.modeId).toBe("plan");
+    expect(store.getSession(s2)?.modelId).toBe("gemini-4-neon");
+    expect(store.getSession(s2)?.thoughtLevel).toBe("xhigh");
+    expect(store.getSession(s2)?.modeId).toBe("plan");
+
+    // 3. /reload preserves model, effort, and mode.
+    await client.reloadSession(s1);
+    expect(store.getSession(s1)?.modelId).toBe("claude-opus-5-5");
+    expect(store.getSession(s1)?.thoughtLevel).toBe("low");
+    expect(store.getSession(s1)?.modeId).toBe("plan");
+
+    // 4. /fork carries over the source session's model, effort, and mode.
+    const forked = await client.forkSession(s1);
+    expect(store.getSession(forked)?.modelId).toBe("claude-opus-5-5");
+    expect(store.getSession(forked)?.thoughtLevel).toBe("low");
+    expect(store.getSession(forked)?.modeId).toBe("plan");
+
     expect(server.invariantErrors).toEqual([]);
   });
 });

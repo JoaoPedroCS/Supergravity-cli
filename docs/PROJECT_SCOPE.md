@@ -74,7 +74,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Crash recovery:**
   1. In-flight turns become `interrupted`, and their permission prompts clear.
   2. agy is respawned and `initialize` runs again.
-  3. `session/load` runs for every session that is open and not closed, with its `additionalDirectories` when advertised.
+  3. `session/load` runs for every session that is open and not closed, with its `additionalDirectories` when advertised, then restores each session's previous model, effort, and mode via `session/set_model` and `session/set_config_option`.
   - A load failure marks only that session `error`.
 - **Terminal:**
   - The app runs in the alternate screen with the cursor hidden, auto-wrap off, and SGR mouse (clicks, wheel, and button-event drag `?1002h`) on unless `--no-mouse` is given.
@@ -216,15 +216,15 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `/copy`: copies the last reply, or picks a code block or a recent reply, via `wl-copy`/`xclip`.
     - Picker previews are limited to 256 characters; copied content remains complete.
   - `/init`: sends an explicit prompt to write or update `AGENTS.md`. It asks `y/N` first if `AGENTS.md` exists.
-  - `/fork`: `session/fork`, titled `<title> (fork)`, then `session/load` to fill the transcript.
+  - `/fork`: `session/fork`, titled `<title> (fork)`, then `session/load` to fill the transcript and restore the source session's model, effort, and mode.
     - It needs advertised `fork`. It is blocked mid-turn, and a closed source stays closed.
   - `/add-dir <path>`: re-attaches the session via `session/resume` with the full `additionalDirectories` list, which replays nothing.
     - It needs `resume` and `additionalDirectories`, and is blocked mid-turn.
     - The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
-  - `/reload`: clears the transcript and replays agy's in-process history via `session/load`.
+  - `/reload`: clears the transcript and replays agy's in-process history via `session/load`, restoring the session's model, effort, and mode afterward.
     - It is refused while a turn runs. If the load fails, the old transcript stays.
     - Turns from another agy window appear after `/restart` or restarting Supergravity (see the baseline).
-  - `/restart`: stops `agy acp` in-place, respawns and re-initializes it (picking up updated `autoCompactOverride`, new skills/commands, and external turns), and reloads every open non-closed session with replay (restoring a session's transcript if its load fails).
+  - `/restart`: stops `agy acp` in-place, respawns and re-initializes it (picking up updated `autoCompactOverride`, new skills/commands, and external turns), and reloads every open non-closed session with replay while restoring each session's model, effort, and mode (restoring a session's transcript if its load fails).
     - Works without an active session (from the empty screen and Agents view).
     - Asks `y/N` confirmation first when any session has a running turn; confirming cancels in-flight turns before restarting.
   - `/logout`: only when agy advertises `auth.logout`. It asks `y/N`, then sends ACP `logout`. Every session becomes `error`, and prompts are blocked with a hint to log in and restart.

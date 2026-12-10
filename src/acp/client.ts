@@ -224,6 +224,7 @@ export class AcpClient {
           return;
         }
         await rehydrateSessionsLifecycle({
+          conn: recoveryConn,
           store: this.store,
           closedSessions: this.closedSessions,
           sessionRecoveryPromises: this.sessionRecoveryPromises,
@@ -280,13 +281,15 @@ export class AcpClient {
   /** `/reload`: clear transcript and replay stored history. Rejects while a turn is in flight. */
   async reloadSession(sessionId: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
+    const conn = this.transport.requireConnection();
     return reloadSessionLifecycle({
+      conn,
       store: this.store,
       sessionId,
       turnActive: this.activeTurns.has(sessionId),
       reloadingSessions: this.reloadingSessions,
       closedSessions: this.closedSessions,
-      loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }),
+      loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
     });
   }
 
@@ -533,6 +536,7 @@ export class AcpClient {
         const recoveryConn = this.transport.connection;
         if (this.intentionallyStopped || !recoveryConn || recoveryConn.signal.aborted) return;
         await rehydrateSessionsLifecycle({
+          conn: recoveryConn,
           store: this.store,
           closedSessions: this.closedSessions,
           sessionRecoveryPromises: this.sessionRecoveryPromises,

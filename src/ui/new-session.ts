@@ -1,32 +1,22 @@
 import type { SessionStore } from "../store/session-store.js";
 import type { SessionState } from "../types/acp.js";
-import { baseModelId, isOrchestratorModel } from "../domain/models.js";
 import type {
   SessionLocalMeta,
   SessionSettings,
 } from "../store/local-session-meta.js";
 import type { LocalConfig } from "../store/local-config.js";
-import { errorMessage } from "../util/guards.js";
+import {
+  applySessionSettings,
+  restoreSessionSettings,
+  type NewSessionDefaults,
+} from "../acp/session-settings.js";
 import type { AcpClientLike } from "./App.js";
 
-/** Model/effort/mode applied to a session (saved defaults or a restore target). */
-export interface NewSessionDefaults {
-  modelId?: string;
-  effort?: string;
-  modeId?: string;
-}
+export { applySessionSettings, restoreSessionSettings, type NewSessionDefaults };
 
 export interface CreatedSession {
   sessionId: string;
   warnings: string[];
-}
-
-function levelsFor(session: SessionState, modelId: string): string[] | null {
-  const map = session.modelThoughtLevels;
-  if (!map) {
-    return null;
-  }
-  return map[modelId] ?? map[baseModelId(modelId)] ?? null;
 }
 
 /**
@@ -66,121 +56,6 @@ export function newSessionDefaultsFromConfig(
     ...(config.defaultEffort ? { effort: config.defaultEffort } : {}),
     ...(config.defaultMode ? { modeId: config.defaultMode } : {}),
   };
-}
-/**
- * Apply model, then effort, then mode to an existing session through
- * `session/set_model` and `session/set_config_option` only. A model agy no longer
- * offers is a warning (`"warn"`) or silently ignored (`"skip"`); a mode agy doesn't
- * list is always ignored silently. Returns the warnings.
- */
-export async function applySessionSettings(
-  client: Pick<AcpClientLike, "setModel" | "setConfigOption">,
-  store: Pick<SessionStore, "getSession">,
-  sessionId: string,
-  defaults: NewSessionDefaults,
-  opts: { missingModel: "warn" | "skip" },
-): Promise<string[]> {
-  const warnings: string[] = [];
-  const created = store.getSession(sessionId);
-  const targetModel = defaults.modelId ?? created?.modelId;
-  let modelOk = true;
-
-  if (defaults.modelId && defaults.modelId !== created?.modelId) {
-    if (
-      created &&
-      !created.availableModels.some((m) => m.modelId === defaults.modelId)
-    ) {
-      if (opts.missingModel === "warn") {
-        warnings.push(
-          `Default model ${defaults.modelId} isn't available in this session`,
-        );
-      }
-      modelOk = false;
-    } else {
-      try {
-        await client.setModel(sessionId, defaults.modelId);
-      } catch (error) {
-        warnings.push(`Failed to apply default model: ${errorMessage(error)}`);
-        modelOk = false;
-      }
-    }
-  }
-
-  const latest = store.getSession(sessionId) ?? created;
-  const applyEffort = async (): Promise<string | undefined> => {
-    if (
-      !modelOk ||
-      !defaults.effort ||
-      !targetModel ||
-      isOrchestratorModel(targetModel)
-    ) {
-      return;
-    }
-    const levels = latest ? levelsFor(latest, targetModel) : null;
-    const listed =
-      levels?.includes(defaults.effort) ??
-      latest?.availableThoughtLevels.some((l) => l.value === defaults.effort) ??
-      false;
-    if (!listed || defaults.effort === latest?.thoughtLevel) {
-      return;
-    }
-    try {
-      await client.setConfigOption(sessionId, "thought_level", defaults.effort);
-    } catch (error) {
-      return `Failed to apply default effort: ${errorMessage(error)}`;
-    }
-  };
-  const applyMode = async (): Promise<string | undefined> => {
-    if (
-      !defaults.modeId ||
-      defaults.modeId === latest?.modeId ||
-      !latest?.availableModes.some((m) => m.id === defaults.modeId)
-    ) {
-      return;
-    }
-    try {
-      await client.setConfigOption(sessionId, "mode", defaults.modeId);
-    } catch (error) {
-      return `Failed to apply default mode: ${errorMessage(error)}`;
-    }
-  };
-  const [effortWarning, modeWarning] = await Promise.all([
-    applyEffort(),
-    applyMode(),
-  ]);
-  if (effortWarning) {
-    warnings.push(effortWarning);
-  }
-  if (modeWarning) {
-    warnings.push(modeWarning);
-  }
-  return warnings;
-}
-
-/**
- * After a resume, put back the model, effort and mode the session last ran with.
- * A model agy no longer offers is skipped silently.
- */
-export function restoreSessionSettings(
-  client: Pick<AcpClientLike, "setModel" | "setConfigOption">,
-  store: Pick<SessionStore, "getSession">,
-  sessionId: string,
-  saved: SessionSettings | undefined,
-): Promise<string[]> {
-  if (!saved) {
-    return Promise.resolve([]);
-  }
-  return applySessionSettings(
-    client,
-    store,
-    sessionId,
-    {
-      ...(saved.modelId ? { modelId: saved.modelId } : {}),
-      ...(saved.thoughtLevel ? { effort: saved.thoughtLevel } : {}),
-      ...(saved.modeId ? { modeId: saved.modeId } : {}),
-    },
-    { missingModel: "skip" },
-  );
 }
 
 /**

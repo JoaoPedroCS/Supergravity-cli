@@ -1399,7 +1399,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   it("/restart respawns agy acp, confirms y/N when a turn is running, and works without an active session", async () => {
     let holdPrompt = false;
     let loadCount = 0;
-    const { server, store, sessionId, instance } = await mountRealApp({
+    const { server, store, client, sessionId, instance } = await mountRealApp({
       onSessionPrompt: (msg, child) => {
         if (holdPrompt) {
           return;
@@ -1420,11 +1420,22 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       },
     });
 
-    // 1. Idle /restart respawns immediately without confirmation.
+    // Change model, effort, and mode before /restart; agy's session/load returns defaults.
+    await client.setModel(sessionId!, "claude-opus-5-5");
+    await client.setConfigOption(sessionId!, "thought_level", "low");
+    await client.setConfigOption(sessionId!, "mode", "plan");
+
+    // 1. Idle /restart respawns immediately without confirmation and restores model/effort/mode.
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(2));
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("reloaded-1"));
     expect(instance.lastFrame() ?? "").toContain("Restarted agy acp");
+    await vi.waitFor(() => {
+      const recovered = store.getSession(sessionId!);
+      expect(recovered?.modelId).toBe("claude-opus-5-5");
+      expect(recovered?.thoughtLevel).toBe("low");
+      expect(recovered?.modeId).toBe("plan");
+    });
 
     // 2. Running turn asks y/N: 'n' cancels without respawning; 'y' interrupts and restarts.
     holdPrompt = true;

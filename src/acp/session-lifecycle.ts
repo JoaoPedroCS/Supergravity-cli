@@ -28,6 +28,11 @@ import {
   type RawLoadSessionResponse,
   type RawNewSessionResponse,
 } from "./session-config.js";
+import {
+  captureSessionSettings,
+  restoreSessionSettings,
+  type SessionSettingsClient,
+} from "./session-settings.js";
 import { normalizeTurnUsage } from "./usage.js";
 
 export const FORK_UNSUPPORTED_MESSAGE = "This agy version can't fork sessions";
@@ -106,6 +111,7 @@ export async function loadSessionLifecycle(args: {
   } else {
     store.resetTranscript(sessionId);
   }
+  store.beginLoad(sessionId);
 
   try {
     const response = await conn.agent.request<RawLoadSessionResponse>(
@@ -147,6 +153,7 @@ export async function loadSessionLifecycle(args: {
  * Rejects while a turn is in flight. Sends no prompt text.
  */
 export async function reloadSessionLifecycle(args: {
+  conn: ClientConnection;
   store: SessionStore;
   sessionId: string;
   turnActive: boolean;
@@ -154,7 +161,7 @@ export async function reloadSessionLifecycle(args: {
   closedSessions: Set<string>;
   loadApply: (sessionId: string, cwd: string) => Promise<void>;
 }): Promise<void> {
-  const { store, sessionId, turnActive, reloadingSessions, closedSessions, loadApply } = args;
+  const { conn, store, sessionId, turnActive, reloadingSessions, closedSessions, loadApply } = args;
   const session = store.getSession(sessionId);
   if (!session) {
     throw new Error("No active session");
@@ -165,6 +172,7 @@ export async function reloadSessionLifecycle(args: {
   if (reloadingSessions.has(sessionId)) {
     throw new Error("A reload is already running");
   }
+  const savedSettings = captureSessionSettings(store, session);
   const snapshot = {
     entries: session.entries,
     activeTurn: session.activeTurn,
@@ -174,6 +182,14 @@ export async function reloadSessionLifecycle(args: {
     reloadingSessions.add(sessionId);
     closedSessions.delete(sessionId);
     await loadApply(sessionId, session.cwd);
+    if (!closedSessions.has(sessionId) && !conn.signal.aborted) {
+      const settingsClient = createDirectSettingsClient({
+        conn,
+        store,
+        isActive: (sid) => !closedSessions.has(sid) && !conn.signal.aborted,
+      });
+      await restoreSessionSettings(settingsClient, store, sessionId, savedSettings);
+    }
   } catch (error) {
     store.restoreTranscript(sessionId, snapshot);
     throw new Error(`${errorMessage(error)}. Try /reload again.`);
@@ -207,6 +223,7 @@ export async function forkSessionLifecycle(args: {
   if (turnActive) {
     throw new Error("Wait for the turn to finish before /fork");
   }
+  const savedSettings = captureSessionSettings(store, source);
   const dirs = info.sessionCapabilities.additionalDirectories
     ? storedDirectories(store, sourceId)
     : [];
@@ -227,6 +244,14 @@ export async function forkSessionLifecycle(args: {
       // Best-effort cleanup of the failed fork; never touch agy disk history.
     }
     throw new Error(`Forked, but loading the copy failed: ${errorMessage(error)}`);
+  }
+  if (!conn.signal.aborted) {
+    const settingsClient = createDirectSettingsClient({
+      conn,
+      store,
+      isActive: () => !conn.signal.aborted,
+    });
+    await restoreSessionSettings(settingsClient, store, newId, savedSettings);
   }
   if (dirs.length > 0) {
     store.setSessionAdditionalDirectories(newId, dirs);
@@ -415,10 +440,37 @@ export async function sendPromptLifecycle(args: {
 }
 
 /**
+ * Direct `session/set_model` + `session/set_config_option` runner bound to a
+ * specific connection (bypasses `waitForSessionRecovery` so recovery/reload/fork
+ * can restore settings without deadlocking).
+ */
+export function createDirectSettingsClient(args: {
+  conn: ClientConnection;
+  store: SessionStore;
+  isActive: (sessionId: string) => boolean;
+}): SessionSettingsClient {
+  const { conn, store, isActive } = args;
+  return {
+    setModel: async (sessionId, modelId) => {
+      if (!isActive(sessionId)) return;
+      await conn.agent.request("session/set_model", { sessionId, modelId });
+      if (!isActive(sessionId)) return;
+      store.applyConfig(sessionId, { modelId });
+    },
+    setConfigOption: async (sessionId, configId, value) => {
+      if (!isActive(sessionId)) return;
+      await setConfigOptionLifecycle({ conn, store, sessionId, configId, value });
+    },
+  };
+}
+
+/**
  * Concurrently reload all non-closed sessions after crash recovery or `/restart`,
- * isolating per-session load errors so one broken session never blocks or fails others.
+ * isolating per-session load errors so one broken session never blocks or fails others,
+ * and restoring each session's model, effort, and mode after load.
  */
 export async function rehydrateSessionsLifecycle(args: {
+  conn: ClientConnection;
   store: SessionStore;
   closedSessions: Set<string>;
   sessionRecoveryPromises: Map<string, Promise<void>>;
@@ -427,6 +479,7 @@ export async function rehydrateSessionsLifecycle(args: {
   restoreOnError?: boolean;
 }): Promise<void> {
   const {
+    conn,
     store,
     closedSessions,
     sessionRecoveryPromises,
@@ -435,12 +488,18 @@ export async function rehydrateSessionsLifecycle(args: {
     restoreOnError = false,
   } = args;
   const sessions = store.listSessions().filter((s) => !closedSessions.has(s.sessionId));
+  const settingsClient = createDirectSettingsClient({
+    conn,
+    store,
+    isActive: (sid) => isRecoveryActive() && !closedSessions.has(sid),
+  });
   await Promise.allSettled(
     sessions.map((session) => {
       const perSession = (async () => {
         if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
           return;
         }
+        const savedSettings = captureSessionSettings(store, session);
         const snapshot = restoreOnError
           ? {
               entries: session.entries,
@@ -450,6 +509,9 @@ export async function rehydrateSessionsLifecycle(args: {
           : null;
         try {
           await loadSession(session);
+          if (isRecoveryActive() && !closedSessions.has(session.sessionId)) {
+            await restoreSessionSettings(settingsClient, store, session.sessionId, savedSettings);
+          }
         } catch (error) {
           if (!isRecoveryActive() || closedSessions.has(session.sessionId)) {
             return;

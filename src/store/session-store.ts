@@ -263,6 +263,11 @@ export class SessionStore {
     this.commitSession(session, next);
   }
 
+  /** Mark a session as loading so replayed config updates never overwrite `sessions.json`. */
+  beginLoad(sessionId: string): void {
+    this.loadingSessions.add(sessionId);
+  }
+
   /** A load failed on a session that stays open: it no longer blocks settings persistence. */
   abortLoad(sessionId: string): void {
     this.loadingSessions.delete(sessionId);
