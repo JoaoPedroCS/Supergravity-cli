@@ -86,7 +86,6 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
 - Don't test constants, colors, ANSI details, animation frames or exact copy.
 
 ## Working rules
-- Work on `master`. Never create branches or worktrees.
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
