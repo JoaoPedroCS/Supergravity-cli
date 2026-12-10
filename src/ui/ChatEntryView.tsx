@@ -463,10 +463,14 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
       : entry.text;
     return (
       <Box flexDirection="row" marginBottom={1} gap={1}>
-        <Text bold color="yellow">
-          [system]
-        </Text>
-        <Text dimColor>{displayText}</Text>
+        <Box flexShrink={0}>
+          <Text bold color="yellow">
+            [system]
+          </Text>
+        </Box>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
+          <Text dimColor>{displayText}</Text>
+        </Box>
       </Box>
     );
   }
@@ -617,10 +621,12 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
 
   return (
     <Box flexDirection="row" marginBottom={1} gap={1}>
-      <Text bold color={accent}>
-        ◆
-      </Text>
-      <Box flexDirection="column" flexGrow={1}>
+      <Box flexShrink={0}>
+        <Text bold color={accent}>
+          ◆
+        </Text>
+      </Box>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
         {isEmptyStreaming ? <ThinkingIndicator active={true} clock={clock} /> : null}
         {renderedBlocks.map((item, idx) => {
           const prev = idx > 0 ? renderedBlocks[idx - 1] : undefined;

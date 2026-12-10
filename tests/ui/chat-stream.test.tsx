@@ -2603,4 +2603,42 @@ describe("ChatStream viewport virtualization", () => {
     }
     assertTailPinned("Entry 59:");
   });
+
+  it("wraps long assistant and system messages inside the viewport without clipping trailing characters", async () => {
+    const entries: TranscriptEntry[] = [
+      assistantEntry({
+        id: "wrap-1",
+        role: "assistant",
+        text: "8. Footer at ~30 / 60 / 80 / 120 columns, with sticky header on and off (effort moves to prompt border when off)",
+        toolCalls: [],
+      }),
+      {
+        id: "wrap-sys",
+        role: "system",
+        text: "This is a long system message that wraps cleanly inside a narrow viewport",
+        toolCalls: [],
+        blocks: [],
+      },
+    ];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { flexDirection: "column", width: 89, height: 10 },
+          React.createElement(ChatStream, {
+            entries,
+            activeTurn: null,
+            hideTrailingChoices: false,
+          }),
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const collapsed = (instance.lastFrame() ?? "").replace(/\s+/g, " ");
+    expect(collapsed).toContain("(effort moves to prompt border when off)");
+    expect(collapsed).toContain(
+      "[system] This is a long system message that wraps cleanly inside a narrow viewport",
+    );
+  });
 });
