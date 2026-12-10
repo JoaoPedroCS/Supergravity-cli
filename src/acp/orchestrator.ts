@@ -664,9 +664,10 @@ export class OrchestratorManager {
           updates.modeId = parent.modeId;
         }
         if (Object.keys(updates).length > 0) {
-          await applySessionSettings(this.client, this.store, record.sessionId, updates, {
+          const warnings = await applySessionSettings(this.client, this.store, record.sessionId, updates, {
             missingModel: "skip",
           });
+          if (warnings.length > 0) setupError = warnings.join(" · ");
           const updated = this.store.getSession(record.sessionId);
           if (updated) {
             record.modelId = updated.modelId;

@@ -2057,6 +2057,23 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  it("returns an error and sends no prompt when a reused builder rejects settings", async () => {
+    const { server, client } = createConnectedClient({
+      onSetConfigOption: (message, child) => child.respondError(message.id!, -32603, "effort rejected"),
+    }, { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } });
+    cleanups.push(() => client.stop());
+    await client.start();
+    await client.createSession("/repo");
+    const mcp = await connectMcpClientFromNewSession(server.requests.find((r) => r.method === "session/new")!.params);
+    cleanups.push(() => mcp.close());
+    const first = await mcp.callDelegateTask({ task: "first", effort: "medium" });
+    expect(first.status).toBe("completed");
+    const second = await mcp.callDelegateTask({ task: "second", session_id: first.session_id, effort: "high" });
+    expect(second.status).toBe("error");
+    expect(server.prompts).toHaveLength(1);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it.each(["exception", "ACP rejection"])("cleans up failed builder setup after %s", async (failure) => {
     const { server, store, client } = createConnectedClient(
       {
