@@ -4571,3 +4571,14 @@ describe("tab-indented text layout", () => {
     expect(lines.slice(0, frame.length)).toEqual(frame);
   });
 });
+
+describe("code block language header width", () => {
+  it("keeps the header whole when it fits and truncates it to the width otherwise", async () => {
+    const { formatCodeLangHeader } = await import("../../src/ui/chat-markdown.js");
+    expect(formatCodeLangHeader("ts", 8)).toBe("── ts ──");
+    expect(formatCodeLangHeader("ts", 7)).toHaveLength(7);
+    expect(formatCodeLangHeader("ts", 7).endsWith("…")).toBe(true);
+    expect(formatCodeLangHeader("日本", 10)).toBe("── 日本 ──");
+    expect(formatCodeLangHeader("日本", 9).endsWith("…")).toBe(true);
+  });
+});
