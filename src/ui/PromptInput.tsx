@@ -41,7 +41,13 @@ import {
   type HistoryNav,
 } from "./prompt-keys.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
-import { moveCursorVerticallyVisual } from "./prompt-wrap.js";
+import {
+  computeVisualRows,
+  moveCursorVerticallyVisual,
+  visualRowOf,
+  type VisualRow,
+} from "./prompt-wrap.js";
+import { PromptWindow, promptBodyRows, scrollWindowStart } from "./prompt-window.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
@@ -134,6 +140,14 @@ export interface PromptInputProps {
 
 const EMPTY_HISTORY: readonly string[] = [];
 
+const chipCharWidth = (ch: string): number => (chipId(ch) !== null ? expandChips(ch).length : 1);
+
+interface VisualRowsCache {
+  value: string;
+  width: number;
+  rows: readonly VisualRow[];
+}
+
 /**
  * Render the bottom prompt input bar with multi-line cursor editing (`\` + Enter or
  * Alt+Enter insert a line break; pastes use bracketed paste), `/` slash-command autocomplete,
@@ -189,6 +203,19 @@ export const PromptInput = React.memo(function PromptInput({
   const desiredColRef = useRef<number | null>(null);
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
   const consumedDraftIdRef = useRef<number | null>(null);
+  const visualRowsRef = useRef<VisualRowsCache | null>(null);
+  const windowStartRef = useRef(0);
+  // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text.
+  const innerWidth = Math.max(1, terminalColumns - 6);
+  const visualRowsOf = (value: string): readonly VisualRow[] => {
+    const cached = visualRowsRef.current;
+    if (cached?.value === value && cached.width === innerWidth) {
+      return cached.rows;
+    }
+    const rows = computeVisualRows(value, innerWidth, 0, chipCharWidth);
+    visualRowsRef.current = { value, width: innerWidth, rows };
+    return rows;
+  };
 
   const commitState = (
     next: InputState,
@@ -499,8 +526,6 @@ export const PromptInput = React.memo(function PromptInput({
         ) {
           return;
         }
-        // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text flex item.
-        const innerWidth = Math.max(1, terminalColumns - 6);
         const moved = moveCursorVerticallyVisual(
           current.value,
           current.cursor,
@@ -508,13 +533,8 @@ export const PromptInput = React.memo(function PromptInput({
           innerWidth,
           {
             desiredCol: desiredColRef.current ?? undefined,
-            firstLinePrefixCols: 0,
-            ...(current.images.length > 0
-              ? {
-                  charWidth: (ch: string) =>
-                    chipId(ch) !== null ? expandChips(ch).length : 1,
-                }
-              : {}),
+            charWidth: chipCharWidth,
+            rows: visualRowsOf(current.value),
           },
         );
         if (moved !== null) {
@@ -612,17 +632,26 @@ export const PromptInput = React.memo(function PromptInput({
   );
 
   const selection = getSelectionRange(state);
-  const hasImages = state.images.length > 0;
-  const beforeCursor = hasImages
-    ? expandChips(state.value.slice(0, state.cursor))
-    : state.value.slice(0, state.cursor);
+  const display = state.images.length > 0 ? expandChips : (text: string): string => text;
   const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
   const charAtCursor = state.value.slice(state.cursor, cursorEnd);
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
   const onBlank = charAtCursor === "" || charAtCursor === "\n";
-  const cursorChar = onBlank ? " " : hasImages ? expandChips(charAtCursor) : charAtCursor;
+  const cursorChar = onBlank ? " " : display(charAtCursor);
   const afterCursorValue = state.value.slice(onBlank ? state.cursor : cursorEnd);
-  const afterCursor = hasImages ? expandChips(afterCursorValue) : afterCursorValue;
+
+  const visualRows = visualRowsOf(state.value);
+  const bodyRows = promptBodyRows(terminalRows);
+  const windowed = visualRows.length > bodyRows;
+  const cursorRow = visualRowOf(visualRows, state.cursor);
+  if (windowed) {
+    windowStartRef.current = scrollWindowStart(
+      windowStartRef.current,
+      cursorRow,
+      bodyRows - 1,
+      visualRows.length,
+    );
+  }
 
   const labelText = borderLabel?.text ?? "";
   const showBorderLabel =
@@ -639,6 +668,7 @@ export const PromptInput = React.memo(function PromptInput({
     stateRef,
     commitState,
     onCopySelection: () => copySelectedTextRef.current(),
+    firstVisibleRow: windowed ? windowStartRef.current : 0,
   });
 
   const historySearchBar = historySearch.active
@@ -700,29 +730,38 @@ export const PromptInput = React.memo(function PromptInput({
             {"> "}
           </Text>
         </Box>
-        <Text>
-          {selection ? (
-            <>
-              {hasImages
-                ? expandChips(state.value.slice(0, selection.start))
-                : state.value.slice(0, selection.start)}
-              <Text inverse={!disabled}>
-                {hasImages
-                  ? expandChips(state.value.slice(selection.start, selection.end))
-                  : state.value.slice(selection.start, selection.end)}
-              </Text>
-              {hasImages
-                ? expandChips(state.value.slice(selection.end))
-                : state.value.slice(selection.end)}
-            </>
-          ) : (
-            <>
-              {beforeCursor}
-              <Text inverse={!disabled}>{cursorChar}</Text>
-              {afterCursor}
-            </>
-          )}
-        </Text>
+        {windowed ? (
+          <PromptWindow
+            value={state.value}
+            rows={visualRows}
+            start={windowStartRef.current}
+            height={bodyRows - 1}
+            cursorRow={cursorRow}
+            cursor={state.cursor}
+            cursorEnd={cursorEnd}
+            selection={selection}
+            inverse={!disabled}
+            display={display}
+          />
+        ) : (
+          <Text>
+            {selection ? (
+              <>
+                {display(state.value.slice(0, selection.start))}
+                <Text inverse={!disabled}>
+                  {display(state.value.slice(selection.start, selection.end))}
+                </Text>
+                {display(state.value.slice(selection.end))}
+              </>
+            ) : (
+              <>
+                {display(state.value.slice(0, state.cursor))}
+                <Text inverse={!disabled}>{cursorChar}</Text>
+                {display(afterCursorValue)}
+              </>
+            )}
+          </Text>
+        )}
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor>{placeholder}</Text>
         ) : null}

@@ -2479,4 +2479,26 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenLastCalledWith("z");
   });
+
+  it("caps a long draft to a window around the caret and still sends all of it", async () => {
+    const lines = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`);
+    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+
+    await type(`\u001b[200~${lines.join("\n")}\u001b[201~`);
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+    expect(frame).toContain("line 200");
+    expect(frame).not.toContain("line 100");
+    expect(frame).toMatch(/↑ \d+ more lines/);
+
+    await type("\u001b[A".repeat(195));
+    const scrolled = instance.lastFrame() ?? "";
+    expect(scrolled.split("\n").length).toBeLessThanOrEqual(12);
+    expect(scrolled).toContain("line 5");
+    expect(scrolled).not.toContain("line 200");
+    expect(scrolled).toMatch(/↓ \d+ more lines/);
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(lines.join("\n"));
+  });
 });
