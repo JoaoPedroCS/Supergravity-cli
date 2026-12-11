@@ -160,6 +160,7 @@ export function SessionSwitcher({
     groups,
     resolvedKey,
     pendingRemoveSessionId,
+    pendingRemoveWasBusy,
     hoveredPreview,
     getSelectedKey,
     clearConfirm,
@@ -208,12 +209,12 @@ export function SessionSwitcher({
           ...(isBuilder ? { isBuilder: true } : {}),
         });
         if (pendingRemoveSessionId === badge.sessionId) {
-          list.push({ kind: "pending", badge });
+          list.push({ kind: "pending", badge, wasBusy: pendingRemoveWasBusy });
         }
       }
     }
     return list;
-  }, [badges, groups, localMeta, pendingRemoveSessionId]);
+  }, [badges, groups, localMeta, pendingRemoveSessionId, pendingRemoveWasBusy]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
