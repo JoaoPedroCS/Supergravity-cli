@@ -70,6 +70,23 @@ export function expandChips(text: string): string {
   return text.replace(PRIVATE_USE_REGEX, (char) => `[Image #${chipId(char) ?? "?"}]`);
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** Code units segmented around the cursor; longer clusters are split at this window. */
+const GRAPHEME_WINDOW = 64;
+
+/** Index where the grapheme cluster ending at `index` starts. */
+export function prevGraphemeBoundary(value: string, index: number): number {
+  const from = Math.max(0, index - GRAPHEME_WINDOW);
+  const last = graphemes.segment(value.slice(from, index)).containing(index - from - 1);
+  return last ? from + last.index : index;
+}
+
+/** Index just past the grapheme cluster starting at `index`. */
+export function nextGraphemeBoundary(value: string, index: number): number {
+  const first = graphemes.segment(value.slice(index, index + GRAPHEME_WINDOW)).containing(0);
+  return first ? index + first.segment.length : index;
+}
+
 function clampCursor(value: string, cursor: number): number {
   return Math.max(0, Math.min(cursor, value.length));
 }
@@ -289,7 +306,7 @@ function nextWordBoundary(value: string, cursor: number): number {
   return i;
 }
 
-/** Delete the active selection, or the single character/chip before `cursor` on Backspace. */
+/** Delete the active selection, or the grapheme/chip before `cursor` on Backspace. */
 function deleteSelectionOrBackward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
@@ -298,10 +315,10 @@ function deleteSelectionOrBackward(state: InputState): InputState {
   if (state.cursor <= 0) {
     return state;
   }
-  return replaceRange(state, state.cursor - 1, state.cursor);
+  return replaceRange(state, prevGraphemeBoundary(state.value, state.cursor), state.cursor);
 }
 
-/** Delete the active selection, or the single character/chip at `cursor` on Forward Delete. */
+/** Delete the active selection, or the grapheme/chip at `cursor` on Forward Delete. */
 function deleteSelectionOrForward(state: InputState): InputState {
   const sel = getSelectionRange(state);
   if (sel) {
@@ -310,7 +327,7 @@ function deleteSelectionOrForward(state: InputState): InputState {
   if (state.cursor >= state.value.length) {
     return state;
   }
-  return replaceRange(state, state.cursor, state.cursor + 1);
+  return replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor));
 }
 
 /** Kill from the start of the current line up to `cursor` (`Ctrl+U`). */
@@ -395,7 +412,7 @@ export function handleEditingKey(
     if (!key.shift && !key.meta && state.value.length === 0) {
       return null;
     }
-    return moveCursor(state, state.cursor - 1, Boolean(key.shift));
+    return moveCursor(state, prevGraphemeBoundary(state.value, state.cursor), Boolean(key.shift));
   }
 
   if (key.rightArrow) {
@@ -406,7 +423,7 @@ export function handleEditingKey(
     if (sel) {
       return { ...state, cursor: sel.end, selectionAnchor: null };
     }
-    return moveCursor(state, state.cursor + 1, Boolean(key.shift));
+    return moveCursor(state, nextGraphemeBoundary(state.value, state.cursor), Boolean(key.shift));
   }
 
   if (key.backspace) {
