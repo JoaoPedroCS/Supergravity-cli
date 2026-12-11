@@ -2506,6 +2506,33 @@ describe("PromptInput long-paste folding and height cap", () => {
     expect(props.onSubmit).toHaveBeenCalledWith(pasted);
   });
 
+  it("keeps a folded paste verbatim when a prompt with an image is restored", async () => {
+    const pasted = makeLines(12, "kept");
+    const ref = React.createRef<PromptInputHandle>();
+    const { props, type } = await renderInput({
+      ref,
+      columns: 80,
+      rows: 24,
+      readClipboardImage: vi.fn(async () => PNG_A),
+    } as Partial<PromptInputProps>);
+
+    await type("see ");
+    await type(`\u001b[200~${pasted}\u001b[201~`);
+    await type(" ");
+    await type(CTRL_V);
+    await type("\r");
+    const sent = vi.mocked(props.onSubmit).mock.calls[0]!;
+    expect(sent[0]).toBe(`see ${pasted}`);
+    expect(sent[1]?.displayText).toBe(`see ${pasted} [Image #1] `);
+
+    // Queue recall, history and a failed send all bring back `displayText`.
+    await act(async () => {
+      ref.current!.restore({ text: sent[1]!.displayText!, images: sent[1]!.images! });
+    });
+    await type("\r");
+    expect(vi.mocked(props.onSubmit).mock.calls[1]).toEqual(sent);
+  });
+
   it("caps visible prompt height for many manually entered lines and keeps cursor row in view", async () => {
     const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
 

@@ -30,7 +30,7 @@ import {
   collectAttachments,
   draftToState,
   expandChips,
-  expandSelectionForCopy,
+  expandPastes,
   getSelectionRange,
   handleEditingKey,
   insertAt,
@@ -443,7 +443,7 @@ export const PromptInput = React.memo(function PromptInput({
       return false;
     }
     const current = stateRef.current;
-    const selected = expandSelectionForCopy(current.value.slice(sel.start, sel.end), current);
+    const selected = expandPastes(current.value.slice(sel.start, sel.end), current);
     if (onCopySelection) {
       onCopySelection(selected);
       return true;
