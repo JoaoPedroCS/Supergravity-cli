@@ -97,8 +97,8 @@ function makeEntry(
   };
 }
 
-function systemEntry(id: string, text: string, tone: "notice" | "error"): TranscriptEntry {
-  return { ...makeEntry(id, "system", text), tone };
+function errorEntry(id: string, text: string): TranscriptEntry {
+  return { ...makeEntry(id, "system", text), tone: "error" };
 }
 
 function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
@@ -194,8 +194,8 @@ export function applyCompleteTurn(
       nextEntries = [
         ...nextEntries,
         isCancelled
-          ? systemEntry(nextEntryId(), "Interrupted", "notice")
-          : systemEntry(nextEntryId(), "Turn failed", "error"),
+          ? makeEntry(nextEntryId(), "system", "Interrupted")
+          : errorEntry(nextEntryId(), "Turn failed"),
       ];
     }
   }
@@ -283,7 +283,7 @@ export function applyInterruptTurn(
   return {
     ...session,
     status: "interrupted",
-    entries: [...flushed, systemEntry(noticeId, reason, "notice")],
+    entries: [...flushed, makeEntry(noticeId, "system", reason)],
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,
@@ -308,7 +308,7 @@ export function applySessionError(
   const entries = turn
     ? [
         ...flushActiveTurn(frozen.entries, interruptToolCalls(turn)),
-        ...(turn.hidden ? [] : [systemEntry(nextEntryId(), `Turn failed: ${message}`, "error")]),
+        ...(turn.hidden ? [] : [errorEntry(nextEntryId(), `Turn failed: ${message}`)]),
       ]
     : frozen.entries;
   return {

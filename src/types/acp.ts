@@ -172,8 +172,8 @@ export interface TranscriptEntry {
   timestamp?: number;
   /** When true, omit from the rendered chat transcript (e.g. internal cache keepalive turns). */
   hidden?: boolean;
-  /** System entries only: `error` renders as a failure, anything else as a muted notice. */
-  tone?: "notice" | "error";
+  /** System entries only: render as a failure instead of a muted notice. */
+  tone?: "error";
 }
 
 export interface AvailableModel {
