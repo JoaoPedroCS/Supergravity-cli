@@ -278,6 +278,8 @@ export const PromptInput = React.memo(function PromptInput({
       });
     },
   });
+  const historySearchRef = useRef(historySearch);
+  historySearchRef.current = historySearch;
 
   const dropdown = usePromptDropdown({
     state,
@@ -308,7 +310,7 @@ export const PromptInput = React.memo(function PromptInput({
       clear: () => {
         // Invalidate any in-flight clipboard read even when there is nothing to clear.
         paste.invalidate();
-        const searching = historySearch.active;
+        const searching = historySearch.isActive();
         if (searching) {
           historySearch.close();
         }
@@ -418,6 +420,14 @@ export const PromptInput = React.memo(function PromptInput({
     }
     const onData = (raw: Buffer | string) => {
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+      if (historySearchRef.current.isActive()) {
+        // In Ctrl+R search, Ctrl+Enter accepts the match (as Kitty's CSI-u form does);
+        // Shift+Enter must not edit the hidden draft.
+        if (chunk.includes("\u001b[27;5;13~")) {
+          historySearchRef.current.accept();
+        }
+        return;
+      }
       if (!chunk.includes("\u001b[200~")) {
         if (chunk.includes("\u001b[27;5;13~")) {
           triggerForceSendRef.current();
@@ -445,7 +455,7 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if (historySearch.active) {
+      if (historySearch.isActive()) {
         historySearch.handleKey(input, key);
         return;
       }
@@ -637,6 +647,12 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
+      // Enter presses batched into one chunk (key repeat, `send-keys Enter Enter`).
+      if (/^\r+$/.test(input)) {
+        handleReturn(current);
+        return;
+      }
+
       const printableInput = extractPrintableInput(input);
       if (!printableInput) {
         return;
@@ -659,6 +675,10 @@ export const PromptInput = React.memo(function PromptInput({
 
   usePaste(
     (text) => {
+      if (historySearch.isActive()) {
+        historySearch.appendQuery(text);
+        return;
+      }
       // An empty bracketed paste is how terminals report a non-text (image) clipboard.
       if (text.length === 0) {
         paste.pasteClipboard();

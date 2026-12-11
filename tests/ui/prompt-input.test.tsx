@@ -2852,3 +2852,98 @@ describe("prompt caret without colour", () => {
     }
   });
 });
+
+describe("Ctrl+R search with keys batched in one chunk", () => {
+  it("accepts the match for the query typed just before Enter", async () => {
+    const onSubmit = vi.fn();
+    const { instance, type } = await renderInput({
+      onSubmit,
+      historyEntries: ["beta two", "alpha three"],
+    });
+    await type("\x12");
+    await act(async () => {
+      instance.stdin.write("b");
+      instance.stdin.write("\r");
+    });
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("beta two");
+    expect(instance.lastFrame() ?? "").not.toContain("alpha three");
+  });
+
+  it("sends keys typed right after Ctrl+R to the search", async () => {
+    const { instance } = await renderInput({ historyEntries: ["beta two", "alpha three"] });
+    await act(async () => {
+      instance.stdin.write("\x12");
+      instance.stdin.write("b");
+    });
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("beta two");
+  });
+
+  it("accepts the match when the query text and Enter arrive together", async () => {
+    const { type, instance } = await renderInput({ historyEntries: ["fix bug", "other"] });
+    await type("\x12");
+    await type("fix\r");
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("> fix bug");
+  });
+
+  it("accepts the match on xterm Ctrl+Enter instead of force-sending the hidden draft", async () => {
+    const onForceSend = vi.fn();
+    const { type, instance } = await renderInput({ historyEntries: ["alpha"], onForceSend });
+    await type("dr");
+    await type("\x12");
+    await type("\u001b[27;5;13~");
+    expect(onForceSend).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("> alpha");
+  });
+
+  it("does not put xterm Shift+Enter into the hidden draft", async () => {
+    const { type, submit } = await renderInput({ historyEntries: ["alpha"] });
+    await type("dr");
+    await type("\x12");
+    await type("\u001b[27;2;13~");
+    await type("\u001b");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(await submit()).toBe("dr");
+  });
+
+  it("adds a bracketed paste to the query instead of the hidden draft", async () => {
+    const { type, instance } = await renderInput({ historyEntries: ["beta two", "alpha three"] });
+    await type("draft");
+    await type("\x12");
+    await type("\u001b[200~bet\u001b[201~");
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("reverse-i-search `bet`");
+    await type("\u001b");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(instance.lastFrame() ?? "").toContain("> draft");
+    expect(instance.lastFrame() ?? "").not.toContain("draftbet");
+  });
+});
+
+describe("Enter batched with other input", () => {
+  it("submits once when two Enter presses arrive together", async () => {
+    const { type, props } = await renderInput();
+    await type("abc");
+    await type("\r\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("abc");
+  });
+
+  it("submits text followed by CRLF", async () => {
+    const { type, props } = await renderInput();
+    await type("hello\r\n");
+    expect(props.onSubmit).toHaveBeenCalledWith("hello");
+  });
+
+  it("strips escape and control characters from a bracketed paste", async () => {
+    const { type, submit } = await renderInput();
+    await type("\u001b[200~a\u001b[31mb\u001b[0mc\u0007d\u0008e\u001b[201~");
+    expect(await submit()).toBe("abcde");
+  });
+});
