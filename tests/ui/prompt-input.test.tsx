@@ -2830,3 +2830,25 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("x");
   });
 });
+
+describe("prompt caret without colour", () => {
+  it("still draws the caret in inverse video under NO_COLOR", async () => {
+    const { default: chalk } = await import("chalk");
+    const prevLevel = chalk.level;
+    const prevNoColor = process.env.NO_COLOR;
+    chalk.level = 1;
+    process.env.NO_COLOR = "1";
+    try {
+      const { instance } = await renderPrompt();
+      await act(async () => instance.stdin.write("abcdef"));
+      await act(async () => instance.stdin.write("\u001b[D"));
+      await flushAsync();
+      expect(instance.lastFrame() ?? "").toContain("\u001b[7mf");
+    } finally {
+      chalk.level = prevLevel;
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+      await act(async () => cleanup());
+    }
+  });
+});

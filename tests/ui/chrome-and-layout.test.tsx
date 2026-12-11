@@ -97,7 +97,7 @@ import {
   resolvePickerChromeLayout,
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
-import { createConnectedClient } from "../helpers/fake-agy.js";
+import { createConnectedClient, defaultSessionNewPayload } from "../helpers/fake-agy.js";
 import { flushMicrotasks, renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
 import { useAttention } from "../../src/ui/app/use-attention.js";
 
@@ -3686,4 +3686,51 @@ describe("the slash menu without a session", () => {
       expect(frame).toContain("No active session");
     });
   }
+});
+
+describe("agent-supplied names and errors on screen", () => {
+  const stops: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    await act(async () => cleanup());
+    while (stops.length) await stops.pop()!();
+  });
+
+  it("never prints escape sequences from model names or prompt errors", async () => {
+    const hostile = (t: string) =>
+      `${t}\u001b]8;;http://e\u001b]52;c;cHduZWQ=\u0007X\u0007\u001b[8mHID\u001b[0m`;
+    const { store, client } = createConnectedClient({
+      onSessionNew: (msg, child) => {
+        const payload = defaultSessionNewPayload("s-1") as any;
+        payload.modes.availableModes[0].name = hostile("modename");
+        payload.models.availableModels[0].name = hostile("modelname");
+        payload.models.currentModelId = "gemini-4-neon-medium";
+        payload.configOptions[0].options[0].name = hostile("cfgname");
+        payload.configOptions[2].options[0].name = hostile("cfgmode");
+        child.respond(msg.id!, payload);
+      },
+      onSessionPrompt: (msg, child) => {
+        child.respondError(msg.id!, -32000, hostile("errmsg"));
+      },
+    });
+    stops.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sid = await client.createSession("/workspace/app");
+    store.setActiveSession(sid);
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
+    });
+    await act(async () => inst.stdin.write("go"));
+    await act(async () => inst.stdin.write("\r"));
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 300));
+    await act(async () => inst.stdin.write("/model"));
+    await act(async () => inst.stdin.write("\r"));
+    await new Promise((r) => setTimeout(r, 300));
+    const frames = inst.frames.join("\n");
+    expect(frames).toContain("errmsg");
+    expect(frames).not.toMatch(/\u001b\]52|\u001b\]8;;http|\u001b\[8m/);
+  });
 });
