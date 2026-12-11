@@ -762,7 +762,7 @@ describe("ActivityDock subagent strip", () => {
       activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
     });
     expect(await dockFrame(<ActivityDock session={s} maxRows={2} />)).toBe(
-      "3/8 steps · 2 subagents",
+      "Tasks 3/8 · 2 subagents",
     );
     expect(await dockFrame(<ActivityDock session={s} maxRows={0} />)).toBe("");
   });
@@ -1058,7 +1058,7 @@ describe("dock at 12 rows with a permission request (real render)", () => {
     expect(last).toContain("Allow it?");
     expect(last).toContain("Allow once");
     expect(last).toContain("Reject");
-    expect(last).toContain("3/8 steps · 2 subagents");
+    expect(last).toContain("Tasks 3/8 · 2 subagents");
     expect(last).toContain("/commands to see available commands");
     expect(last).not.toContain("◇ A");
   });
@@ -3084,5 +3084,23 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     });
     const ultraPlain = stripAnsi(ultraNarrowInst.lastFrame() ?? "").trim();
     expect(ultraPlain).toBe("OR");
+  });
+});
+
+describe("W2 checklist summary", () => {
+  it("labels the collapsed dock line as Tasks", async () => {
+    const out = await dockFrame(
+      <ActivityDock
+        session={dockSession({
+          taskSteps: [
+            { title: "one", status: "done" },
+            { title: "two", status: "in_progress" },
+            { title: "three", status: "pending" },
+          ],
+        })}
+        maxRows={1}
+      />,
+    );
+    expect(out).toContain("Tasks 1/3");
   });
 });
