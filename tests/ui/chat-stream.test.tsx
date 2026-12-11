@@ -23,6 +23,7 @@ import {
   renderInlineLine,
   splitMarkdownBlocks,
 } from "../../src/ui/chat-markdown.js";
+import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
 import {
   langFromFilePath,
@@ -3222,7 +3223,7 @@ describe("ChatStream viewport virtualization", () => {
   });
 });
 
-describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => {
+describe("syntax highlighting, inline markdown, and GFM tables", () => {
   it("tokenizes multi-language code blocks, threads block comments, and short-circuits on colorMode=none", () => {
     const tsLines = [
       "/* multi-line",
@@ -3364,7 +3365,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
   });
 });
 
-describe("Inline diffs in transcript (Track 3)", () => {
+describe("inline diffs in transcript", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3431,7 +3432,7 @@ describe("Inline diffs in transcript (Track 3)", () => {
   });
 });
 
-describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
+describe("3-level focus view and Ctrl+O expansion", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3584,7 +3585,7 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
   });
 });
 
-describe("W3 transcript viewport and markdown", () => {
+describe("transcript viewport and markdown", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3812,7 +3813,6 @@ describe("W3 transcript viewport and markdown", () => {
       { kind: "code", lang: "ts", lines: ["const a = 1;", "~~~", "``"] },
     ]);
 
-    const { extractCopyTargets } = await import("../../src/ui/copy-targets.js");
     const targets = extractCopyTargets([assistantEntry({ id: "n", text: `${nested}\n~~~\ntilde\n~~~`, toolCalls: [] })]);
     expect(targets.filter((target) => target.kind === "code").map((target) => target.text)).toEqual([
       "```js\ninner\n```",
@@ -3843,6 +3843,7 @@ describe("W3 transcript viewport and markdown", () => {
       { text: "cfg file", url: "https://x.test" },
       { text: " for a_b_c" },
     ]);
+    expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("- **use `x`**", linkOpts)).toBe("• use x");
     expect(formatInlineLineText("2 * 3 * 4 and 5*6", linkOpts)).toBe("2 * 3 * 4 and 5*6");
@@ -3896,7 +3897,6 @@ describe("W3 transcript viewport and markdown", () => {
     const lines = await renderEntryFrame(entry, 14);
     expect(lines.slice(0, 2).map((line) => line.trimEnd())).toEqual(["◆ aaaa bbbbbb", "  cccc dddd"]);
     expectEstimateMatchesFrame(entry, 14, lines);
-    expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
   });
 
   it("stacks a table as cards rather than splitting words inside a column", async () => {
