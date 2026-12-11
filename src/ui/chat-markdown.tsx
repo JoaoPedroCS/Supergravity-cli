@@ -15,21 +15,28 @@ export { supportsHyperlinks };
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
-const INLINE_TOKEN_RE =
-  /(`[^`]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[([^\]]+)\]\(([^)\s]+)\)|\*[^*\s](?:[^*\n]*[^*\s])?\*|(?<![A-Za-z0-9_])_[^_\s](?:[^_\n]*[^_\s])?_(?![A-Za-z0-9_]))/g;
+const INLINE_SYNTAX_RE = /[`*_~[\\]/;
+const ESCAPABLE_RE = /[!-/:-@[-`{-~]/;
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const LINK_TARGET_RE = /^\]\(([^)\s]+)\)/;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
 const UNORDERED_LIST_RE = /^(\s*)[-*]\s+(.*)$/;
 const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 
-export type TextSegment =
-  | { kind: "plain"; value: string }
-  | { kind: "bold"; value: string }
-  | { kind: "italic"; value: string }
-  | { kind: "strike"; value: string }
-  | { kind: "code"; value: string }
-  | { kind: "link"; label: string; url: string };
+/** A run of inline text with the styles of every markdown span that encloses it. */
+export interface TextSegment {
+  text: string;
+  bold?: true;
+  italic?: true;
+  strike?: true;
+  code?: true;
+  /** Link target; `text` is the link label. */
+  url?: string;
+}
+
+type InlineStyle = Omit<TextSegment, "text">;
 
 export interface LinkRenderOptions {
   workspaceRoot?: string;
@@ -143,24 +150,21 @@ function formatInlineSegmentsText(
   text: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
 ): string {
-  const segments = parseInlineSegments(text);
-  if (segments.length === 0) {
-    return "";
-  }
-  if (segments.length === 1 && segments[0]!.kind === "plain") {
-    return segments[0]!.value;
-  }
   let out = "";
-  for (const seg of segments) {
-    if (seg.kind === "link") {
-      const fileDisplay = formatFileLinkDisplay(seg.url, options.workspaceRoot);
-      const display = fileDisplay ?? seg.label;
-      out += options.hyperlinksEnabled || fileDisplay !== null ? display : `${display} (${seg.url})`;
-    } else {
-      out += seg.value;
-    }
+  for (const seg of parseInlineSegments(text)) {
+    out += seg.url === undefined ? seg.text : formatLinkText(seg.text, seg.url, options);
   }
   return out;
+}
+
+function formatLinkText(
+  label: string,
+  url: string,
+  options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): string {
+  const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
+  if (fileDisplay !== null) return fileDisplay;
+  return options.hyperlinksEnabled ? label : `${label} (${url})`;
 }
 
 /**
@@ -191,55 +195,151 @@ export function formatInlineLineText(
 }
 
 /**
- * Parse a single markdown line into inline plain, bold, italic, strike, code, and link segments.
+ * Parse one markdown line into styled runs. Spans nest (`**use `x`**`), backslash escapes
+ * punctuation, code spans close on a backtick run of the same length, and `_`/`__` only
+ * open and close at word boundaries so snake_case stays plain.
  */
 export function parseInlineSegments(line: string): TextSegment[] {
-  if (line.length === 0) {
-    return [];
-  }
-  if (
-    !line.includes("`") &&
-    !line.includes("*") &&
-    !line.includes("_") &&
-    !line.includes("~") &&
-    !line.includes("[")
-  ) {
-    return [{ kind: "plain", value: line }];
-  }
-
+  if (line.length === 0) return [];
+  if (!INLINE_SYNTAX_RE.test(line)) return [{ text: line }];
   const segments: TextSegment[] = [];
-  let lastIndex = 0;
-
-  for (const match of line.matchAll(INLINE_TOKEN_RE)) {
-    const idx = match.index ?? 0;
-    if (idx > lastIndex) {
-      segments.push({ kind: "plain", value: line.slice(lastIndex, idx) });
-    }
-    const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
-      segments.push({ kind: "code", value: token.slice(1, -1) });
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      segments.push({ kind: "bold", value: token.slice(2, -2) });
-    } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      segments.push({ kind: "strike", value: token.slice(2, -2) });
-    } else if (match[2] !== undefined && match[3] !== undefined) {
-      segments.push({ kind: "link", label: match[2], url: match[3] });
-    } else if (
-      (token.startsWith("*") && token.endsWith("*")) ||
-      (token.startsWith("_") && token.endsWith("_"))
-    ) {
-      segments.push({ kind: "italic", value: token.slice(1, -1) });
-    } else {
-      segments.push({ kind: "plain", value: token });
-    }
-    lastIndex = idx + token.length;
-  }
-
-  if (lastIndex < line.length) {
-    segments.push({ kind: "plain", value: line.slice(lastIndex) });
-  }
-
+  parseInlineInto(line, {}, segments);
   return segments;
+}
+
+function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): void {
+  const push = (value: string, spanStyle: InlineStyle = style) => {
+    if (value.length === 0) return;
+    const last = out.at(-1);
+    if (last && last.url === undefined && sameStyle(last, spanStyle)) {
+      last.text += value;
+    } else {
+      out.push({ text: value, ...spanStyle });
+    }
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\\" && ESCAPABLE_RE.test(text[i + 1] ?? "")) {
+      push(text[i + 1]!);
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const run = backtickRunLength(text, i);
+      const close = findBacktickRun(text, i + run, run);
+      if (close === -1) {
+        push(text.slice(i, i + run));
+        i += run;
+      } else {
+        push(trimCodeSpan(text.slice(i + run, close)), { ...style, code: true });
+        i = close + run;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      const labelEnd = findCloser(text, i + 1, "]");
+      const target = labelEnd === -1 ? null : LINK_TARGET_RE.exec(text.slice(labelEnd));
+      if (target && labelEnd > i + 1) {
+        const label = parseInlineSegments(text.slice(i + 1, labelEnd));
+        push(label.map((seg) => seg.text).join(""), { ...style, url: target[1]! });
+        i = labelEnd + target[0].length;
+        continue;
+      }
+    }
+    const delimiter = emphasisDelimiter(text, i);
+    if (delimiter) {
+      const close = findCloser(text, i + delimiter.length, delimiter);
+      if (close !== -1) {
+        const flag = delimiter === "~~" ? "strike" : delimiter.length === 2 ? "bold" : "italic";
+        parseInlineInto(text.slice(i + delimiter.length, close), { ...style, [flag]: true }, out);
+        i = close + delimiter.length;
+        continue;
+      }
+    }
+    push(ch);
+    i += 1;
+  }
+}
+
+function sameStyle(a: InlineStyle, b: InlineStyle): boolean {
+  return (
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.strike === b.strike &&
+    a.code === b.code &&
+    a.url === b.url
+  );
+}
+
+function backtickRunLength(text: string, from: number): number {
+  let end = from;
+  while (text[end] === "`") end += 1;
+  return end - from;
+}
+
+function findBacktickRun(text: string, from: number, length: number): number {
+  for (let i = from; i < text.length; ) {
+    const run = text[i] === "`" ? backtickRunLength(text, i) : 0;
+    if (run === length) return i;
+    i += Math.max(1, run);
+  }
+  return -1;
+}
+
+function trimCodeSpan(value: string): string {
+  return value.length > 2 && value.startsWith(" ") && value.endsWith(" ") && value.trim() !== ""
+    ? value.slice(1, -1)
+    : value;
+}
+
+/** The emphasis delimiter that can open at `i`: `**`, `__`, `~~`, `*` or `_`. */
+function emphasisDelimiter(text: string, i: number): string | null {
+  const ch = text[i]!;
+  if (ch !== "*" && ch !== "_" && ch !== "~") return null;
+  const delimiter = text[i + 1] === ch ? ch + ch : ch;
+  if (delimiter === "~") return null;
+  const next = text[i + delimiter.length] ?? "";
+  if (next === "" || /\s/.test(next)) return null;
+  if (ch === "_" && WORD_CHAR_RE.test(text[i - 1] ?? "")) return null;
+  return delimiter;
+}
+
+/**
+ * Index of the delimiter that closes a span opened before `from`, skipping escapes and
+ * code spans, or -1. Emphasis closers need a non-space before them; `_` closers also need
+ * a word boundary after.
+ */
+function findCloser(text: string, from: number, delimiter: string): number {
+  const ch = delimiter[0]!;
+  for (let i = from; i < text.length; ) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "`" && delimiter !== "]") {
+      const run = backtickRunLength(text, i);
+      const close = findBacktickRun(text, i + run, run);
+      i = close === -1 ? i + run : close + run;
+      continue;
+    }
+    if (text.startsWith(delimiter, i) && i > from) {
+      if (delimiter === "]") return i;
+      const isolated =
+        delimiter.length === 2 || (text[i - 1] !== ch && text[i + 1] !== ch);
+      const after = text[i + delimiter.length] ?? "";
+      if (
+        isolated &&
+        !/\s/.test(text[i - 1]!) &&
+        !(ch === "_" && WORD_CHAR_RE.test(after))
+      ) {
+        return i;
+      }
+    }
+    i += 1;
+  }
+  return -1;
 }
 
 function renderSegments(
@@ -248,42 +348,22 @@ function renderSegments(
   semantic: SemanticPalette,
 ): React.ReactNode {
   return segments.map((seg, i) => {
-    if (seg.kind === "code") {
-      return (
-        <Text key={i} color={semantic.codeInline}>
-          {seg.value}
-        </Text>
-      );
+    if (!seg.bold && !seg.italic && !seg.strike && !seg.code && seg.url === undefined) {
+      return seg.text;
     }
-    if (seg.kind === "bold") {
-      return (
-        <Text key={i} bold>
-          {seg.value}
-        </Text>
-      );
-    }
-    if (seg.kind === "italic") {
-      return (
-        <Text key={i} italic>
-          {seg.value}
-        </Text>
-      );
-    }
-    if (seg.kind === "strike") {
-      return (
-        <Text key={i} strikethrough>
-          {seg.value}
-        </Text>
-      );
-    }
-    if (seg.kind === "link") {
-      return (
-        <Text key={i} color={semantic.link} underline>
-          {formatMarkdownLink(seg.label, seg.url, linkOptions)}
-        </Text>
-      );
-    }
-    return seg.value;
+    const color = seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
+    return (
+      <Text
+        key={i}
+        bold={seg.bold}
+        italic={seg.italic}
+        strikethrough={seg.strike}
+        underline={seg.url !== undefined}
+        color={color}
+      >
+        {seg.url === undefined ? seg.text : formatMarkdownLink(seg.text, seg.url, linkOptions)}
+      </Text>
+    );
   });
 }
 
@@ -350,9 +430,6 @@ export function renderInlineLine(
   const segments = parseInlineSegments(line);
   if (segments.length === 0) {
     return <Text key={keyPrefix}>{" "}</Text>;
-  }
-  if (segments.length === 1 && segments[0]!.kind === "plain") {
-    return <Text key={keyPrefix}>{segments[0]!.value}</Text>;
   }
 
   return (

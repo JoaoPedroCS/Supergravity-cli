@@ -104,16 +104,14 @@ describe("stripTrailingNumberedChoices", () => {
 
 test("parseInlineSegments fast-paths plain lines without markdown delimiters", () => {
   expect(parseInlineSegments("")).toEqual([]);
-  expect(parseInlineSegments("Plain sentence 12345.")).toEqual([
-    { kind: "plain", value: "Plain sentence 12345." },
-  ]);
+  expect(parseInlineSegments("Plain sentence 12345.")).toEqual([{ text: "Plain sentence 12345." }]);
   expect(parseInlineSegments("Hi **a** `b` [c](https://x.test)")).toEqual([
-    { kind: "plain", value: "Hi " },
-    { kind: "bold", value: "a" },
-    { kind: "plain", value: " " },
-    { kind: "code", value: "b" },
-    { kind: "plain", value: " " },
-    { kind: "link", label: "c", url: "https://x.test" },
+    { text: "Hi " },
+    { text: "a", bold: true },
+    { text: " " },
+    { text: "b", code: true },
+    { text: " " },
+    { text: "c", url: "https://x.test" },
   ]);
 });
 
@@ -3261,13 +3259,13 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
 
   it("parses headings h1-h6, italic, strike, blockquotes, and lists without italicizing snake_case", () => {
     expect(parseInlineSegments("use *italic* and _also_ and ~~gone~~ with foo_bar_baz")).toEqual([
-      { kind: "plain", value: "use " },
-      { kind: "italic", value: "italic" },
-      { kind: "plain", value: " and " },
-      { kind: "italic", value: "also" },
-      { kind: "plain", value: " and " },
-      { kind: "strike", value: "gone" },
-      { kind: "plain", value: " with foo_bar_baz" },
+      { text: "use " },
+      { text: "italic", italic: true },
+      { text: " and " },
+      { text: "also", italic: true },
+      { text: " and " },
+      { text: "gone", strike: true },
+      { text: " with foo_bar_baz" },
     ]);
 
     const linkOpts = { hyperlinksEnabled: false };
@@ -3818,5 +3816,33 @@ describe("W3 transcript viewport and markdown", () => {
       "```js\ninner\n```",
       "tilde",
     ]);
+  });
+
+  it("parses nested inline spans, escapes, __bold__ and matching backtick runs", () => {
+    expect(parseInlineSegments("**use `x`** now")).toEqual([
+      { text: "use ", bold: true },
+      { text: "x", bold: true, code: true },
+      { text: " now" },
+    ]);
+    expect(parseInlineSegments("\\*a\\* and \\_b\\_")).toEqual([{ text: "*a* and _b_" }]);
+    expect(parseInlineSegments("__strong__ and *it **both** here*")).toEqual([
+      { text: "strong", bold: true },
+      { text: " and " },
+      { text: "it ", italic: true },
+      { text: "both", italic: true, bold: true },
+      { text: " here", italic: true },
+    ]);
+    expect(parseInlineSegments("``a `tick` b`` and `unclosed")).toEqual([
+      { text: "a `tick` b", code: true },
+      { text: " and `unclosed" },
+    ]);
+    expect(parseInlineSegments("see [`cfg` file](https://x.test) for a_b_c")).toEqual([
+      { text: "see " },
+      { text: "cfg file", url: "https://x.test" },
+      { text: " for a_b_c" },
+    ]);
+    const linkOpts = { hyperlinksEnabled: false };
+    expect(formatInlineLineText("- **use `x`**", linkOpts)).toBe("• use x");
+    expect(formatInlineLineText("2 * 3 * 4 and 5*6", linkOpts)).toBe("2 * 3 * 4 and 5*6");
   });
 });
