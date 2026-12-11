@@ -23,7 +23,7 @@ import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { COLOR_SGR, flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 
-describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
+describe("TUI <-> AcpClient <-> JSON-RPC E2E", { timeout: 15_000 }, () => {
   const stopClients: Array<() => Promise<void>> = [];
   const tempDirs: string[] = [];
 
@@ -209,7 +209,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/init");
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
-  }, 15_000);
+  });
 
   function savedConfig(setup: (store: ReturnType<typeof createLocalConfigStore>) => void) {
     const store = createLocalConfigStore(path.join(mkTemp("sgy-e2e-config-"), "config.json"));
