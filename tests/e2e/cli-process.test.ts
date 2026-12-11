@@ -22,6 +22,20 @@ import {
 import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 
+type MainStdout = NonNullable<NonNullable<Parameters<typeof main>[2]>["stdout"]>;
+
+/** An 80x24 TTY-like stdout for `main()`; `onWrite` sees every chunk written to it. */
+function fakeTtyStdout(onWrite?: (chunk: string) => void): MainStdout {
+  const stream = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+  if (onWrite) {
+    stream.write = ((chunk: string) => {
+      onWrite(chunk);
+      return true;
+    }) as typeof stream.write;
+  }
+  return stream as unknown as MainStdout;
+}
+
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
 const PYTHON3 =
@@ -756,7 +770,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           {
             resolveWorkspaceRoot: async () => "/workspace/app",
             stdin: { isTTY: true },
-            stdout: Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 }),
+            stdout: fakeTtyStdout(),
             stderr: (message) => errors.push(message),
             render: render as never,
           },
@@ -777,11 +791,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
       const { stateHome } = makeEnv();
       let written = "";
-      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
-      stdout.write = ((chunk: string) => {
+      const stdout = fakeTtyStdout((chunk) => {
         written += chunk;
-        return true;
-      }) as typeof stdout.write;
+      });
       void main(
         [],
         { XDG_STATE_HOME: stateHome },
