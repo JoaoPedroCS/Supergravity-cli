@@ -3874,4 +3874,12 @@ describe("W3 transcript viewport and markdown", () => {
     expect(frame).toMatch(/─{20}/);
     expect(estimateEntryRows(entry, 40, detailedOptions)).toBe(lines.length + 1);
   });
+
+  it("starts wrapped prose rows without a stray leading space", async () => {
+    const entry = assistantEntry({ id: "wrap", text: "aaaa bbbbbb  cccc dddd", toolCalls: [] });
+    const lines = await renderEntryFrame(entry, 14);
+    expect(lines.slice(0, 2).map((line) => line.trimEnd())).toEqual(["◆ aaaa bbbbbb", "  cccc dddd"]);
+    expect(estimateEntryRows(entry, 14, detailedOptions)).toBe(lines.length + 1);
+    expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
+  });
 });

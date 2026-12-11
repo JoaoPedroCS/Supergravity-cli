@@ -16,6 +16,7 @@ export { supportsHyperlinks };
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
 const INLINE_SYNTAX_RE = /[`*_~[\\]/;
+const INNER_SPACE_RUN_RE = /\S[ \t]{2}/;
 const ESCAPABLE_RE = /[!-/:-@[-`{-~]/;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 const LINK_TARGET_RE = /^\]\(([^)\s]+)\)/;
@@ -230,7 +231,7 @@ function parseListItem(line: string): ListItem | null {
  */
 export function parseInlineSegments(line: string): TextSegment[] {
   if (line.length === 0) return [];
-  if (!INLINE_SYNTAX_RE.test(line)) return [{ text: line }];
+  if (!INLINE_SYNTAX_RE.test(line) && !INNER_SPACE_RUN_RE.test(line)) return [{ text: line }];
   const segments: TextSegment[] = [];
   parseInlineInto(line, {}, segments);
   return segments;
@@ -248,8 +249,16 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
   };
 
   let i = 0;
+  let seenContent = false;
   while (i < text.length) {
     const ch = text[i]!;
+    const isSpace = ch === " " || ch === "\t";
+    // Ink keeps the extra spaces of a run as the indent of the next wrapped row.
+    if (isSpace && seenContent && (text[i - 1] === " " || text[i - 1] === "\t")) {
+      i += 1;
+      continue;
+    }
+    seenContent ||= !isSpace;
     if (ch === "\\" && ESCAPABLE_RE.test(text[i + 1] ?? "")) {
       push(text[i + 1]!);
       i += 2;
