@@ -1,3 +1,4 @@
+import { buildConfigRows } from "../../src/ui/settings/ConfigTab.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
 import { Box, render as inkRender, Text } from "ink";
@@ -4082,4 +4083,19 @@ describe("SettingsModal Config tab keys in one chunk", () => {
       expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
     });
   }
+});
+
+describe("reduced motion row", () => {
+  const catalog = { models: [], modes: [] };
+  const motionRow = (env: NodeJS.ProcessEnv, reducedMotion?: boolean) =>
+    buildConfigRows({ reducedMotion } as never, null, catalog, env).find((r) => r.id === "motion");
+
+  it("shows the effective value when the environment forces reduced motion", () => {
+    expect(motionRow({ SUPERGRAVITY_REDUCED_MOTION: "1" })?.value).toBe(
+      "on (SUPERGRAVITY_REDUCED_MOTION)",
+    );
+    expect(motionRow({ NO_COLOR: "1" }, false)?.value).toBe("on (NO_COLOR)");
+    expect(motionRow({ TERM: "xterm-256color" }, false)?.value).toBe("off");
+    expect(motionRow({ TERM: "xterm-256color" }, true)?.value).toBe("on");
+  });
 });

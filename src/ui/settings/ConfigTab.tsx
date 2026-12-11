@@ -100,11 +100,23 @@ export interface ConfigCatalog {
   modes: readonly AvailableMode[];
 }
 
+/** The environment setting that already stops animations, whatever the toggle says. */
+export function motionForcedBy(env: NodeJS.ProcessEnv): string | null {
+  const reduced = env.SUPERGRAVITY_REDUCED_MOTION;
+  if (reduced === "1" || reduced === "true") return "SUPERGRAVITY_REDUCED_MOTION";
+  if (env.NO_COLOR) return "NO_COLOR";
+  if (env.TERM === "dumb") return "TERM=dumb";
+  if (env.FORCE_COLOR === "0") return "FORCE_COLOR=0";
+  return null;
+}
+
 export function buildConfigRows(
   localConfig: LocalConfig,
   launchAutoCompact: ParsedAutoCompactOverride | null,
   catalog: ConfigCatalog,
+  env: NodeJS.ProcessEnv = process.env,
 ): ConfigSettingRow[] {
+  const motionForced = motionForcedBy(env);
   const model = catalog.models.find((m) => m.modelId === localConfig.defaultModel);
   const mode = catalog.modes.find((m) => m.id === localConfig.defaultMode);
   const orchestrator = resolveOrchestratorConfig(localConfig);
@@ -189,8 +201,14 @@ export function buildConfigRows(
     {
       id: "motion",
       label: "Reduced motion",
-      value: localConfig.reducedMotion === true ? "on" : "off",
-      note: "Stop the mascot pulse and effort shimmer",
+      value: motionForced
+        ? `on (${motionForced})`
+        : localConfig.reducedMotion === true
+          ? "on"
+          : "off",
+      note: motionForced
+        ? `Forced on by ${motionForced}; the toggle has no effect`
+        : "Stop the mascot pulse and effort shimmer",
       searchText: "reduced motion animation accessibility",
     },
     {
