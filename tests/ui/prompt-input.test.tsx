@@ -451,7 +451,8 @@ describe("PromptInput paste sources", () => {
     "a pasted path without image support stays text and is explained": {
       props: () => ({ imagesSupported: false }),
       keys: () => [paste(SHOT), { wait: /my shot\.png/ }],
-      frame: /> \/tmp\/.*my shot\.png/,
+      // The path stays as text in the prompt: no image chip.
+      frame: /^(?![\s\S]*\[Image #1\])[\s\S]*my shot\.png/,
       attachError: IMAGES_UNSUPPORTED_MESSAGE,
     } as unknown as Row,
     "an empty bracketed paste reads the clipboard image": {
