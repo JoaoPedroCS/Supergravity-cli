@@ -36,6 +36,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
 }: AgentsDraftBarProps): React.JSX.Element {
   const [localDraft, setLocalDraft] = useState("");
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const dismissHint = () => setDismissedHint(hint ?? null);
   const [escArmed, setEscArmed] = useState(false);
   const draft = controlledDraft ?? localDraft;
   // Ink delivers every key of one stdin chunk before re-rendering, so edits
@@ -85,7 +86,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     if (text.length > 0) {
       onActivity();
       setDraft(draftRef.current + text);
-      setDismissedHint(hint ?? null);
+      dismissHint();
     }
   };
 
@@ -98,7 +99,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       } else if (escArmed) {
         setEscArmed(false);
         setDraft("");
-        setDismissedHint(hint ?? null);
+        dismissHint();
       } else {
         setEscArmed(true);
       }
@@ -127,7 +128,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     if (key.backspace || key.delete) {
       if (current.length > 0) {
         setDraft(Array.from(current).slice(0, -1).join(""));
-        setDismissedHint(hint ?? null);
+        dismissHint();
       }
       return;
     }

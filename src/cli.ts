@@ -140,6 +140,7 @@ export function parseCliFlags(argv: string[]): CliFlags {
 }
 
 const ERASE_LINE = "\r\u001b[2K";
+const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 
 const NOT_A_TTY_ERROR = [
   "sgy: needs an interactive terminal (stdin and stdout must be a TTY).",
@@ -205,7 +206,7 @@ function formatResumeHint(store: SessionStore): string | null {
     chars.length > RESUME_HINT_TITLE_MAX_CHARS
       ? `${chars.slice(0, RESUME_HINT_TITLE_MAX_CHARS - 1).join("")}…`
       : chars.join("");
-  return `\u001b[2mSession "${title}" saved · resume with: sgy, then /resume\u001b[22m\n`;
+  return `${dim(`Session "${title}" saved · resume with: sgy, then /resume`)}\n`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
@@ -265,11 +266,12 @@ export async function main(
     process.exitCode = 2;
     return;
   }
-  // chalk ignores NO_COLOR; FORCE_COLOR=0 must be set before Ink loads it.
-  if (env.NO_COLOR && env.FORCE_COLOR === undefined) {
+  // chalk ignores NO_COLOR; FORCE_COLOR=0 must be set before Ink loads it. An injected env
+  // (tests) must not leak into the global one.
+  if (env === process.env && env.NO_COLOR && env.FORCE_COLOR === undefined) {
     process.env.FORCE_COLOR = "0";
   }
-  outStream.write("\u001b[2mStarting agy acp…\u001b[22m");
+  outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
 
   const [

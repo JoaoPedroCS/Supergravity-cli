@@ -529,7 +529,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
             }),
           quotaManager: quotaStub([]),
           stderr: () => {},
-          stdin: { isTTY: true },
+        stdin: { isTTY: true },
         stdout: quiet as unknown as NodeJS.WriteStream,
           render: () => {
             rendered += 1;
