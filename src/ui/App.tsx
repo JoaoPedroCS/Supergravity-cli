@@ -29,7 +29,7 @@ import {
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import type { AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
-import type { CopyTarget } from "./copy-targets.js";
+import { copyNotice, type ClipboardTextWriter, type CopyTarget } from "./copy-targets.js";
 import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
@@ -39,6 +39,7 @@ import {
   bannerRows,
   ErrorBanner,
   NoSessionBanner,
+  noSessionBannerRows,
   type BannerMessage,
 } from "./ErrorBanner.js";
 import {
@@ -52,14 +53,14 @@ import {
   type PromptInputHandle,
 } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { mapStatusToMascot, resolveModelTheme, ThemeProvider } from "./theme.js";
+import { mapStatusToMascot, resolveColorMode, resolveModelTheme, ThemeProvider } from "./theme.js";
 import { useTerminalSize } from "./text-layout.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
-import { useLayoutBudget } from "./app/use-layout-budget.js";
+import { PROMPT_ROWS, useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { useOpenSessions } from "./app/use-open-sessions.js";
@@ -114,7 +115,7 @@ export interface AppProps {
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
   /** Clipboard text writer for `/copy` (injectable for tests). */
-  writeClipboardText?: (text: string) => Promise<void>;
+  writeClipboardText?: ClipboardTextWriter;
   /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
@@ -269,6 +270,7 @@ export function App({
     [activeSession],
   );
   const pendingPermission = activeSession?.pendingPermission ?? null;
+  const colorMode = useMemo(() => resolveColorMode(), []);
   const permissionDetailLines = useMemo(
     () =>
       pendingPermission === null
@@ -276,8 +278,10 @@ export function App({
         : buildPermissionDetailLines(
             pendingPermission,
             Math.max(10, columns - 6),
+            colorMode,
+            activeSession?.cwd || workspaceRoot,
           ),
-    [pendingPermission, columns],
+    [pendingPermission, columns, colorMode, activeSession?.cwd, workspaceRoot],
   );
   const hasOverlay =
     isBlockingOverlay(overlay) ||
@@ -564,7 +568,7 @@ export function App({
     (text: string, notice: string) => {
       const write = writeClipboardText ?? defaultWriteClipboardText;
       void write(text)
-        .then(() => showStatusNotice(notice))
+        .then((osc52Only) => showStatusNotice(copyNotice(osc52Only, notice)))
         .catch((error) => setBannerError(errorMessage(error)));
     },
     [showStatusNotice, writeClipboardText],
@@ -719,6 +723,10 @@ export function App({
             availableCommands={EMPTY_COMMANDS}
             columns={columns}
             rows={rows}
+            maxRows={Math.max(
+              PROMPT_ROWS,
+              rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
+            )}
             pendingDraft={pendingDraft}
             onPendingDraftConsumed={clearPendingDraft}
             workspaceRoot={workspaceRoot}
@@ -812,6 +820,8 @@ export function App({
                 ref={askQuestionRef}
                 key={`ask-${activeSession.sessionId}`}
                 questions={pendingAskQuestions}
+                maxHeightRows={overlayBudgetRows}
+                columns={columns}
                 onSubmit={actions.submitAskQuestion}
                 onDismiss={actions.dismissAskQuestion}
               />
@@ -841,7 +851,8 @@ export function App({
               accentColor={activeAccentColor}
               {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
               columns={columns}
-              rows={promptMaxRows}
+              rows={rows}
+              maxRows={promptMaxRows}
               pendingDraft={pendingDraft}
               onPendingDraftConsumed={clearPendingDraft}
               workspaceRoot={workspaceRoot}

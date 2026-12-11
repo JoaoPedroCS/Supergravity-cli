@@ -13,6 +13,14 @@ export interface CopyTarget {
 
 const DEFAULT_MAX_RECENT_REPLIES = 5;
 
+/** Clipboard writer: resolves `true` when only OSC 52 was sent, so delivery is unconfirmed. */
+export type ClipboardTextWriter = (text: string) => Promise<boolean | void>;
+
+/** The notice after a copy: OSC 52 alone cannot confirm the terminal took the text. */
+export function copyNotice(osc52Only: boolean | void, copied: string): string {
+  return osc52Only === true ? "Sent to terminal clipboard (OSC 52)" : copied;
+}
+
 function formatPreview(text: string): string {
   return collapseWhitespace(stripTerminalControls(text, { keepLayout: true })).slice(0, 256);
 }

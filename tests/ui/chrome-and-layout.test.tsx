@@ -3520,3 +3520,170 @@ describe("mascot under NO_COLOR and narrow widths", () => {
     expect(plain).not.toContain("█");
   });
 });
+
+describe("the slash menu stays inside short terminals", () => {
+  const commands = Array.from({ length: 30 }, (_, i) => ({
+    name: `cmd${i}`,
+    description: `Command ${i}`,
+  }));
+
+  for (const rows of [7, 9, 12, 14]) {
+    for (const withBanner of [false, true]) {
+      it(`keeps the frame, header${withBanner ? " and banner" : ""} still with / typed at 60x${rows}`, async () => {
+        const tty = await mountLayoutApp(
+          60,
+          rows,
+          { entries: makeLongEntries(6), availableCommands: commands },
+          withBanner ? { startupWarning: "agy 0.1 is older than supported" } : {},
+        );
+        const before = tty.getLastFrame().replace(/\n$/, "").split("\n");
+        const frame = await typeUntil(tty, "/", (f) =>
+          f.split("\n").some((line) => line.includes("> /")),
+        );
+        const lines = frame.replace(/\n$/, "").split("\n");
+        expect(lines.length).toBeLessThanOrEqual(rows);
+        expect(lines.at(-1)).toContain("Ctx");
+        expect(lines.some((line) => line.includes("> /"))).toBe(true);
+        // The header row and the banner row keep their place while the menu is open.
+        expect(lines[0]).toBe(before[0]);
+        const bannerAt = (frameLines: string[]) =>
+          frameLines.findIndex((line) => line.includes("agy 0.1"));
+        expect(bannerAt(lines)).toBe(bannerAt(before));
+        if (withBanner) expect(bannerAt(lines)).toBeGreaterThan(0);
+      });
+    }
+  }
+});
+
+describe("the permission modal in the app", () => {
+  function editPermission(): SessionState["pendingPermission"] {
+    const oldText = Array.from({ length: 12 }, (_, i) => `const value${i} = ${i};`).join("\n");
+    const newText = Array.from({ length: 12 }, (_, i) => `const value${i} = ${i * 2};`).join("\n");
+    return {
+      sessionId: "s-1",
+      toolCallId: "p-edit",
+      title: "Edit src/index.ts",
+      name: "edit_file",
+      rawInput: {
+        TargetFile: "/workspace/app/src/index.ts",
+        Instruction: "double every value",
+        CodeContent: newText,
+      },
+      content: [{ kind: "diff", path: "/workspace/app/src/index.ts", oldText, newText }],
+      options: [
+        { optionId: "allow", name: "Allow once", kind: "allow_once" },
+        { optionId: "always", name: "Allow always", kind: "allow_always" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    } as SessionState["pendingPermission"];
+  }
+
+  for (const withMessages of [false, true]) {
+    it(`shows six detail rows of a typical edit at 80x24 ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+      const tty = await mountLayoutApp(80, 24, {
+        status: "waiting_approval",
+        entries: withMessages ? makeLongEntries(8) : [],
+        pendingPermission: editPermission(),
+      });
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(24);
+      expect(lines.at(-1)).toContain("Ctx");
+      // Six detail rows: the relative diff header and at least five lines of the diff.
+      expect(frame).toContain("Diff: src/index.ts");
+      expect(lines.filter((line) => /const value\d+ = /.test(line)).length).toBeGreaterThanOrEqual(5);
+      expect(frame).not.toContain("/workspace/app/src");
+    });
+  }
+});
+
+describe("the ask_question picker in the app", () => {
+  function askEntries(): TranscriptEntry[] {
+    const questions = [
+      {
+        question:
+          "Which package manager should the project use for the workspace, given that the lockfile and the CI cache both depend on it?",
+        options: Array.from({ length: 10 }, (_, i) => `Option ${i + 1}`),
+      },
+    ];
+    return [
+      ...makeLongEntries(4),
+      assistantEntry({
+        id: "e-ask",
+        text: "",
+        toolCalls: [
+          {
+            toolCallId: "ask-1",
+            name: "ask_question",
+            title: "ask_question",
+            status: "pending",
+            questions,
+            rawInput: { questions },
+            locations: [],
+          },
+        ],
+      }),
+    ];
+  }
+
+  for (const rows of [12, 16]) {
+    it(`fits a ten-option question inside 60x${rows}`, async () => {
+      const tty = await mountLayoutApp(60, rows, {
+        status: "waiting_input",
+        entries: askEntries(),
+      });
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Option 1"));
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.at(-1)).toContain("Ctx");
+      expect(lines.some((line) => line.includes("> "))).toBe(true);
+      expect(lines.some((line) => line.includes("Option 1"))).toBe(true);
+    });
+  }
+});
+
+describe("the copy notice in the app", () => {
+  for (const osc52Only of [false, true]) {
+    it(`${osc52Only ? "names" : "does not name"} OSC 52 after copying from the /copy picker`, async () => {
+      const writeClipboardText = vi.fn(async () => osc52Only);
+      const tty = await mountLayoutApp(
+        80,
+        24,
+        {
+          entries: [
+            ...makeLongEntries(2),
+            assistantEntry({ id: "e-code", text: "Run this:\n```sh\nnpm test\n```" }),
+          ],
+        },
+        { writeClipboardText },
+      );
+      await typeUntil(tty, "/copy", (f) => f.includes("> /copy"));
+      await typeUntil(tty, "\r", (f) => f.includes("Last response"));
+      await typeUntil(tty, "\r", () => writeClipboardText.mock.calls.length > 0);
+      const settled = await waitForFrame(tty.getLastFrame, (f) =>
+        osc52Only ? /OSC 52/.test(f) : /copied/i.test(f),
+      );
+      expect(/OSC 52/.test(settled)).toBe(osc52Only);
+    });
+  }
+});
+
+describe("the slash menu without a session", () => {
+  for (const rows of [8, 10, 14]) {
+    it(`keeps the prompt and the no-session notice inside 60x${rows} with / typed`, async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      const tty = await renderTty(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+        { columns: 60, rows },
+      );
+      mountedApps.push(tty);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("No active session"));
+      const frame = await typeUntil(tty, "/", (f) =>
+        f.split("\n").some((line) => line.includes("> /")),
+      );
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(frame).toContain("No active session");
+    });
+  }
+});
