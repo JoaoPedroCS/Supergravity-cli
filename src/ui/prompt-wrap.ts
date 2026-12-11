@@ -256,3 +256,134 @@ export function computeMouseSelection(
 
   return { cursor: anchor.index, selectionAnchor: null };
 }
+
+export interface PromptViewport {
+  rows: VisualRow[];
+  cursorRow: number;
+  startRow: number;
+  endRow: number;
+  hiddenAbove: number;
+  hiddenBelow: number;
+}
+
+export interface VisualRowSegments {
+  before: string;
+  highlighted: string | null;
+  after: string;
+}
+
+/** Maximum visible text rows inside the prompt box (~1/3 of terminal height minus borders). */
+export function maxPromptTextRows(terminalRows: number): number {
+  const safeRows = Number.isFinite(terminalRows) ? Math.max(1, Math.floor(terminalRows)) : 24;
+  return Math.max(3, Math.floor(safeRows / 3) - 2);
+}
+
+/**
+ * Compute a windowed slice of wrapped visual rows that fits inside `maxVisibleRows`
+ * (including any `▲ N more` / `▼ N more` overflow indicators) and always keeps
+ * the cursor's visual row in view.
+ */
+export function computePromptViewport(
+  value: string,
+  cursor: number,
+  innerWidth: number,
+  maxVisibleRows: number,
+  prevStartRow = 0,
+  charWidth: (ch: string) => number = defaultCharWidth,
+): PromptViewport {
+  const rows = computeVisualRows(value, innerWidth, 0, charWidth);
+  const { rowIdx: cursorRow } = locateCursor(value, cursor, rows, charWidth);
+  const cap = Math.max(3, Math.floor(maxVisibleRows));
+
+  if (rows.length <= cap) {
+    return {
+      rows,
+      cursorRow,
+      startRow: 0,
+      endRow: rows.length,
+      hiddenAbove: 0,
+      hiddenBelow: 0,
+    };
+  }
+
+  const endForStart = (s: number): number => {
+    if (s <= 0) {
+      return Math.min(rows.length, cap - 1);
+    }
+    if (rows.length - s <= cap - 1) {
+      return rows.length;
+    }
+    return s + Math.max(1, cap - 2);
+  };
+
+  let start = Math.max(0, Math.min(Math.floor(prevStartRow), rows.length - 1));
+  if (cursorRow < start) {
+    start = cursorRow;
+  }
+
+  let end = endForStart(start);
+  if (cursorRow >= end) {
+    if (cursorRow >= rows.length - 2) {
+      start = Math.max(0, rows.length - (cap - 1));
+    } else {
+      const middleCap = Math.max(1, cap - 2);
+      start = Math.max(0, cursorRow - middleCap + 1);
+    }
+  }
+
+  if (start > 0 && rows.length - start < cap - 1) {
+    start = Math.max(0, rows.length - (cap - 1));
+  }
+  if (start === 1 && cursorRow < cap - 1) {
+    start = 0;
+  }
+
+  end = endForStart(start);
+  return {
+    rows,
+    cursorRow,
+    startRow: start,
+    endRow: end,
+    hiddenAbove: start,
+    hiddenBelow: rows.length - end,
+  };
+}
+
+/** Split a visual row into before / highlighted (cursor or selection) / after slices. */
+export function sliceVisualRowSegments(
+  value: string,
+  row: VisualRow,
+  rowIdx: number,
+  cursorRow: number,
+  cursor: number,
+  selection: { start: number; end: number } | null,
+): VisualRowSegments {
+  if (selection) {
+    const selStart = Math.max(row.start, selection.start);
+    const selEnd = Math.min(row.end, selection.end);
+    if (selStart < selEnd) {
+      return {
+        before: value.slice(row.start, selStart),
+        highlighted: value.slice(selStart, selEnd),
+        after: value.slice(selEnd, row.end),
+      };
+    }
+    return { before: value.slice(row.start, row.end), highlighted: null, after: "" };
+  }
+
+  if (rowIdx === cursorRow) {
+    const clamped = Math.max(row.start, Math.min(cursor, row.end));
+    const before = value.slice(row.start, clamped);
+    if (clamped < row.end) {
+      const nextIdx = nextCodepointIndex(value, clamped, row.end);
+      return {
+        before,
+        highlighted: value.slice(clamped, nextIdx),
+        after: value.slice(nextIdx, row.end),
+      };
+    }
+    return { before, highlighted: " ", after: "" };
+  }
+
+  return { before: value.slice(row.start, row.end), highlighted: null, after: "" };
+}

@@ -12,6 +12,7 @@ import type {
 import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/sanitize.js";
 import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
@@ -416,7 +417,8 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   },
   session_info_update: (session, u) => {
     if (typeof u.title === "string") {
-      return u.title === session.title ? null : { ...session, title: u.title };
+      const title = stripTerminalControls(u.title);
+      return title === session.title ? null : { ...session, title };
     }
     return u.title === null && session.title !== undefined
       ? { ...session, title: undefined }

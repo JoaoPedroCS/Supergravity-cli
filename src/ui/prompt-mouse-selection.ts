@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
-import { chipId, expandChips, type InputState } from "./prompt-editing.js";
+import { makeChipCharWidth, type InputState } from "./prompt-editing.js";
 import {
   computeMouseSelection,
   visualPointToHit,
@@ -16,6 +16,7 @@ export interface UsePromptMouseSelectionOptions {
   boxRef: RefObject<DOMElement | null>;
   hasTopBorder: boolean;
   stateRef: RefObject<InputState>;
+  viewportOffsetRef?: RefObject<{ startRow: number; topIndicatorRows: number }>;
   commitState: (next: InputState) => void;
   onCopySelection: () => boolean;
 }
@@ -48,6 +49,7 @@ export function usePromptMouseSelection({
   boxRef,
   hasTopBorder,
   stateRef,
+  viewportOffsetRef,
   commitState,
   onCopySelection,
 }: UsePromptMouseSelectionOptions): void {
@@ -89,15 +91,22 @@ export function usePromptMouseSelection({
       const textLeft = rect.left + 4;
       const innerWidth = Math.max(1, rect.width - 6);
 
-      const getHitOptions = (state: InputState) =>
-        state.images.length > 0
-          ? { charWidth: (ch: string) => (chipId(ch) !== null ? expandChips(ch).length : 1) }
-          : undefined;
+      const getHitOptions = (state: InputState) => {
+        const charWidth = makeChipCharWidth(state);
+        return charWidth ? { charWidth } : undefined;
+      };
 
-      const clampCell = (evX: number, evY: number) => ({
-        row: Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
-        col: Math.max(0, Math.min(innerWidth, evX - 1 - textLeft)),
-      });
+      const clampCell = (evX: number, evY: number) => {
+        const offset = viewportOffsetRef?.current;
+        const localRow = Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop));
+        const visualRow = offset
+          ? Math.max(0, localRow - offset.topIndicatorRows) + offset.startRow
+          : localRow;
+        return {
+          row: visualRow,
+          col: Math.max(0, Math.min(innerWidth, evX - 1 - textLeft)),
+        };
+      };
 
       for (const ev of events) {
         const state = stateRef.current;

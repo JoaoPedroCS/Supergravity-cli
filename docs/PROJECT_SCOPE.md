@@ -100,7 +100,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Migration:** the old `anti-friction/` directory is migrated once and never deleted. If both exist, `supergravity/` is left as is.
 - **Files:** each is 0600, written atomically (retrying transient `EPERM`/`EBUSY` renames on Windows).
   - `config.json`: `quotaEnabled`, `notifications`, `defaultModel`, `defaultEffort`, `defaultRole` (optional `"planner"` when Custom Orchestrator is saved as default), `defaultMode` (default `auto`), `stickyHeader`, `headerSize`, `autoCompactOverride`, `fileIcons`, `chatDetail`, `orchestrator` (`enabled: false` by default).
-  - `history.json`: per-workspace prompt history (up to 500 entries, consecutive duplicates deduplicated) powering `↑`/`↓` boundary recall and inline `Ctrl+R` reverse search.
+  - `history.json`: per-workspace prompt history (up to 500 entries per workspace, 5,000 overall ceiling, consecutive duplicates deduplicated) powering `↑`/`↓` boundary recall and inline `Ctrl+R` reverse search.
   - `sessions.json`: local renames, colors, extra directories, optional `role` (`planner`/`builder`) and `parentSessionId`, and each session's `modelId`, `thoughtLevel` and `modeId`, restored on `/resume`. Settings replayed during `session/load` are never persisted. A saved model agy no longer offers is skipped silently on resume. Saves read, merge, then write, so concurrent instances keep each other's changes.
   - `open-sessions.json`: per-workspace list of open (non-closed) Agents-view sessions (up to 50 per workspace, read-merge-write across concurrent workspaces) so a fresh launch restores them immediately under `Idle` on `←` without calling `session/list` or `session/load` until opened.
   - `quota-cache.json`: the last good quota snapshot, so the first `/usage` is instant.
@@ -129,7 +129,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `balanced`: groups consecutive thoughts (`◦ Thought for 18s`), reads/searches (`• Explored …`), and commands (`• Ran …`), collapses `>= 4` consecutive middle action groups into a single expandable summary, and keeps edits (with `+N −M` stats and 4-line diff preview), active calls, and failures visible.
   - `detailed` (default): shows every thought, tool call, raw command, first 3 output lines, and up to 8 inline diff lines per edit (syntax-colored context + intra-line emphasis).
 - **Markdown & code:** Zero-dependency syntax highlighting for JS/TS, Python, Shell, JSON, Go/Rust/C/C++/Java, YAML/TOML/SQL/CSS/HTML, and diffs; headings (`#`–`######`), bold, italic, strikethrough, blockquotes, lists, and responsive GFM tables (falling back to stacked `▎ Header: Value` cards on narrow terminals, with record spacers occupying a transcript row in rendering, scrolling, and copied text).
-- **Background attention & OSC 52:** The footer prioritizes a background attention badge (`◆ N needs approval` / `◈ N need input`) above hints/remote/usage, and emits a throttled terminal bell + OSC 9 alert when a background session transitions into `waiting_approval` or `waiting_input` (toggleable via `notifications` in `/config`). Clipboard writes fall back to OSC 52 (with tmux DCS passthrough, capped at 100 KB) on TTYs when native clipboard tools are unavailable.
+- **Background attention & OSC 52:** The footer prioritizes a background attention badge (`◆ N needs approval` / `◈ N need input`) above hints/remote/usage, and emits a throttled terminal bell + OSC 9 alert when a background session transitions into `waiting_approval` or `waiting_input` (toggleable via `notifications` in `/config`). Session titles are stripped of ANSI/OSC/DCS escape sequences and C0/C1 control characters at ingest and before writing OSC 9 alerts. Clipboard writes fall back to OSC 52 (with tmux DCS passthrough, capped at 100 KB) on TTYs when native clipboard tools are unavailable.
 - **Links:** Markdown links become OSC 8 hyperlinks, with a `text (url)` fallback. Control characters are stripped from URLs, and `file://` paths are shown relative to the workspace.
 - **Theme (`theme.ts`):**
   - The active model and effort set accent, dim and intensity tokens.
@@ -181,7 +181,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt; at the top/bottom visual line boundary, `↑` jumps to the start (`0`) and `↓` jumps to the end (`value.length`), extending selection with `Shift`.
   - Readline & selection shortcuts: `Ctrl+A`/`Ctrl+E` (line start/end), `Ctrl+U`/`Ctrl+K` (kill to line start/end), `Ctrl+W`/`Alt+Backspace`/`Ctrl+Backspace` (delete previous word), `Ctrl+Left`/`Ctrl+Right` and `Alt+B`/`Alt+F` (word jump), `Shift+Arrow` selection (`Ctrl+Shift+Left/Right` by word, replace on typing/Backspace/Delete, `Ctrl+Shift+C` copy, `Esc` clear).
   - Mouse click-to-position cursor and drag-to-select + auto-copy work inside the prompt input bar (disabled with `--no-mouse` or when an overlay is open).
-  - Pastes use bracketed paste, with newlines normalized.
+  - Pastes use bracketed paste, with newlines normalized. Pastes of 10 or more lines fold into an inline `[Pasted N lines]` chip and expand verbatim on send, copy, queue recall, history and failed-send restore; the prompt text area caps at roughly one-third of the terminal height with cursor-following scroll.
   - Forward Delete deletes at the cursor.
   - ← on an empty input (with no selection) opens the Agents view.
 - **`@` mentions:**
@@ -257,7 +257,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **`/permissions-mode` (aliases `/permissions`, `/mode`), `/color`:** `<ConfigPicker />`.
 - **Permission modal:**
   - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
-  - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
+  - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. Overlapping permission requests for a session are queued FIFO (`1 of N`) instead of cancelling earlier requests, and turn/session cancellation cancels all queued requests. The modal sends back the `requestId` it showed, and `PermissionBroker` drops the answer when that request is no longer the head. `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next queued request (and starts unselected when the prompt holds a draft), while `Esc` denies immediately. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
   - Esc, or closing the session, answers `cancelled`.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.

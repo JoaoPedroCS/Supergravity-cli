@@ -29,7 +29,7 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
   - `quota.ts`: `agy usage --json`.
   - `remote-control.ts`: `agy remote-control`.
   - `agy-command.ts`: bounded `runAgyCommand`.
-  - `agy-process.ts`, `startup-errors.ts`, `debug-log.ts`, `workspace.ts`.
+  - `transport.ts`, `permissions.ts`, `startup-errors.ts`, `debug-log.ts`, `workspace.ts`.
 - **`src/store/`:**
   - `session-store.ts`: the external store, turn timeline and badges.
   - `session-updates.ts`: the `SESSION_UPDATE_HANDLERS` table.

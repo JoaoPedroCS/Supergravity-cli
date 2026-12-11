@@ -493,7 +493,7 @@ export class AcpClient {
         !this.intentionallyStopped && conn === this.transport.connection && !conn.signal.aborted,
       store: this.store,
       activeTurns: this.activeTurns,
-      resolvePermission: (sid, outcome) => this.resolvePermission(sid, outcome),
+      cancelPermissions: (sid) => this.permissions.cancelSession(sid),
       sessionId,
       text,
       attachments,
@@ -502,7 +502,7 @@ export class AcpClient {
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
-    this.resolvePermission(sessionId, { outcome: "cancelled" });
+    this.permissions.cancelSession(sessionId);
     const cancelChildren = this.orchestrator.cancelChildrenOf(sessionId);
     const conn = this.transport.connection;
     if (conn && !conn.signal.aborted) {
@@ -519,7 +519,7 @@ export class AcpClient {
       store: this.store,
       activeTurns: this.activeTurns,
       closedSessions: this.closedSessions,
-      resolvePermission: (sid, outcome) => this.resolvePermission(sid, outcome),
+      cancelPermissions: (sid) => this.permissions.cancelSession(sid),
       waitForTransportReady: () => this.waitForTransportReady(),
       requireConnection: () => this.transport.requireConnection(),
     });
@@ -543,8 +543,12 @@ export class AcpClient {
     });
   }
 
-  resolvePermission(sessionId: string, outcome: RequestPermissionOutcome): void {
-    this.permissions.resolve(sessionId, outcome);
+  resolvePermission(
+    sessionId: string,
+    outcome: RequestPermissionOutcome,
+    requestId?: string,
+  ): void {
+    this.permissions.resolve(sessionId, outcome, requestId);
   }
 
   private clearInFlightState(): void {
