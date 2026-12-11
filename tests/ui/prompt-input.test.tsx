@@ -12,12 +12,11 @@ import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
 import {
-  isCtrlEnterSequence,
-  isShiftEnterSequence,
   PromptInput,
   type PromptInputHandle,
   type PromptInputProps,
 } from "../../src/ui/PromptInput.js";
+import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import {
   computeMouseSelection,
   computeVisualRows,
