@@ -294,6 +294,7 @@ export function ConfigTabView({
   ].filter(Boolean);
   const { accent, semantic } = useTheme();
   const indicatorLine = indicatorParts.join(" · ");
+  const labelWidth = Math.max(0, ...rows.map((row) => row.label.length + 1));
 
   return (
     <Box flexDirection="column" overflow="hidden">
@@ -352,7 +353,7 @@ export function ConfigTabView({
               <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">
                 <Box flexShrink={0}>
                   <Text color={isSelected ? accent : undefined} bold={isSelected}>
-                    {`${isSelected ? "❯" : " "} ${item.label}: `}
+                    {`${isSelected ? "❯" : " "} ${`${item.label}:`.padEnd(labelWidth)} `}
                   </Text>
                   <Text color={isSelected ? semantic.statusSuccess : undefined}>{item.value}</Text>
                 </Box>
