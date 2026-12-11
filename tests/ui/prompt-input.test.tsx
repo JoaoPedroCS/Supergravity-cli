@@ -193,12 +193,15 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/" opens menu (/clear at 0, /new at 1); Down + Enter runs "/new" immediately, never "/".
+    // "/" opens menu (/new at 0, /clear at 1); Down, Up + Enter runs "/new" immediately, never "/".
     await act(async () => {
       instance.stdin.write("/");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[A");
     });
     await act(async () => {
       instance.stdin.write("\r");
@@ -234,18 +237,14 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/perm" highlights /permissions-mode; Down moves to /permissions.
     await act(async () => {
       instance.stdin.write("/perm");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
 
-    expect(onSubmit).toHaveBeenCalledWith("/permissions");
+    expect(onSubmit).toHaveBeenCalledWith("/permissions-mode");
     expect(instance.lastFrame() ?? "").not.toContain("> /perm");
 
     // Pressing Enter again does not submit anything since input was cleared.
@@ -368,25 +367,22 @@ describe("PromptInput", () => {
       );
     });
 
-    // Tab on /perm + Down completes "/permissions" into input.
+    // Tab on /perm completes "/permissions-mode" into input.
     await act(async () => {
       instance.stdin.write("/perm");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\t");
     });
 
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("> /permissions ");
+    expect(instance.lastFrame() ?? "").toContain("> /permissions-mode ");
 
     // Next Enter dispatches the local command.
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).toHaveBeenCalledWith("/permissions");
+    expect(onSubmit).toHaveBeenCalledWith("/permissions-mode");
   });
 
   it("Enter selects the arrow-highlighted lower suggestion even when input exactly matches a picker command", async () => {
@@ -1802,8 +1798,8 @@ describe("PromptInput soft-wrapped vertical navigation", () => {
     await dd.type(DOWN);
     await dd.type(DOWN);
     await dd.type(UP);
+    await dd.type(UP);
     await dd.type("\r");
-    // /clear (0), /new (1), /alpha (2) ... wait let's check exact command list or verify dropdown moved
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("/new");
   });
@@ -2500,5 +2496,13 @@ describe("W1 prompt, slash menu and history", () => {
 
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith(lines.join("\n"));
+  });
+
+  it("runs a typed command alias as typed", async () => {
+    const { props, type } = await renderInput();
+
+    await type("/thought");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/thought");
   });
 });

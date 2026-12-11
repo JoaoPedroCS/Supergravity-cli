@@ -431,7 +431,7 @@ describe("classifyAgentCommand & buildSlashSuggestions", () => {
 
     const permMatches = buildSlashSuggestions("perm", []).map((s) => s.name);
     expect(permMatches).toContain("permissions-mode");
-    expect(permMatches).toContain("permissions");
+    expect(permMatches).not.toContain("permissions");
   });
 });
 
@@ -723,5 +723,30 @@ describe("/restart slash command", () => {
     expect(dispatchSlash(ctx, parse("/restart"))).toBe("handled");
     expect(restartBackend).not.toHaveBeenCalled();
     expect(opened).toEqual([{ kind: "restart_confirm", activeTurnCount: 2 }]);
+  });
+});
+
+describe("W1 slash menu ranking", () => {
+  const advertised = [
+    { name: "teamwork", description: "Work as a team" },
+    { name: "compact", description: "Compact context" },
+  ];
+
+  it("ranks by match quality across groups", () => {
+    expect(buildSlashSuggestions("te", advertised)[0]?.name).toBe("teamwork");
+    expect(buildSlashSuggestions("res", advertised)[0]?.name).toBe("resume");
+  });
+
+  it("lists one row per command and matches its aliases", () => {
+    const names = buildSlashSuggestions("", advertised).map((s) => s.name);
+    expect(names.filter((name) => name === "effort")).toHaveLength(1);
+    expect(names).not.toContain("thought");
+    expect(names).not.toContain("permissions");
+    expect(buildSlashSuggestions("thought", advertised)[0]?.name).toBe("effort");
+    expect(buildSlashSuggestions("mode", advertised)[0]?.name).toBe("permissions-mode");
+  });
+
+  it("never puts a destructive command in the first row of the full menu", () => {
+    expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
   });
 });

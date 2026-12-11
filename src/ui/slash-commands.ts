@@ -1,5 +1,5 @@
 import type { AvailableCommand, ContextUsage } from "../types/acp.js";
-import { fuzzyFilter } from "../util/fuzzy.js";
+import { fuzzyScore } from "../util/fuzzy.js";
 import {
   computeAutoCompactPercent,
   resolveAutoCompactWindow,
@@ -36,6 +36,8 @@ export interface SlashSuggestion {
   pickerKind?: PickerKind;
   /** Runs from the menu only when its full name was typed. */
   destructive?: boolean;
+  /** Other names that find this row and still run as typed. */
+  aliases?: readonly string[];
   group: SlashCommandGroup;
 }
 
@@ -57,12 +59,20 @@ function getSlashSuggestionCatalog(
   if (cached) {
     return cached;
   }
-  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter(
-    (cmd) => cmd.hiddenFromAutocomplete !== true,
-  ).map((cmd) => ({
-    ...cmd,
-    group: "supergravity",
-  }));
+  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter((cmd) => !cmd.aliasOf).map(
+    ({ name, description, hint, pickerKind, destructive }) => {
+      const aliases = aliasesOf(name);
+      return {
+        name,
+        description,
+        group: "supergravity",
+        ...(hint ? { hint } : {}),
+        ...(pickerKind ? { pickerKind } : {}),
+        ...(destructive ? { destructive } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
+      };
+    },
+  );
   const seen = new Set<string>(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
   const agy: SlashSuggestion[] = [];
   const skills: SlashSuggestion[] = [];
@@ -108,41 +118,43 @@ interface LocalCommandDef {
   pickerKind?: PickerKind;
   /** Runs from the menu only when its full name was typed. */
   destructive?: boolean;
-  /** Keep command runnable locally and suppress advertised duplicates without listing it in menus. */
-  hiddenFromAutocomplete?: boolean;
+  /** Another name for this command: it runs locally and finds that command's menu row. */
+  aliasOf?: string;
+}
+
+function aliasesOf(name: string): string[] {
+  return LOCAL_SLASH_COMMANDS.filter((cmd) => cmd.aliasOf === name).map((cmd) => cmd.name);
 }
 
 export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
-  { name: "clear", description: "Reset current session context in place", destructive: true },
   { name: "new", description: "Start a new session alongside current ones" },
+  { name: "clear", description: "Reset current session context in place", destructive: true },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
-  {
-    name: "permissions-mode",
-    description: "Switch permission mode (aliases: /permissions, /mode)",
-    pickerKind: "mode",
-  },
+  { name: "permissions-mode", description: "Switch permission mode", pickerKind: "mode" },
   {
     name: "permissions",
     description: "Switch permission mode",
     pickerKind: "mode",
+    aliasOf: "permissions-mode",
   },
   {
     name: "mode",
     description: "Switch permission mode",
     pickerKind: "mode",
-    hiddenFromAutocomplete: true,
+    aliasOf: "permissions-mode",
   },
   { name: "plan", description: "Enter plan mode, or run /plan <task>" },
-  { name: "thought", description: "Switch thinking level", pickerKind: "thought_level" },
   {
-    name: "effort",
-    description: "Switch reasoning effort level (alias for /thought)",
+    name: "thought",
+    description: "Switch thinking level",
     pickerKind: "thought_level",
+    aliasOf: "effort",
   },
+  { name: "effort", description: "Switch reasoning effort level", pickerKind: "thought_level" },
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Open context window occupancy panel" },
   { name: "help", description: "Show available commands and shortcuts" },
-  { name: "commands", description: "Show available commands and shortcuts" },
+  { name: "commands", description: "Show available commands and shortcuts", aliasOf: "help" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
   { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
   {
@@ -178,18 +190,6 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   },
 ];
 
-export function isHiddenLocalSlashCommand(text: string): boolean {
-  const commandName = text.trim().slice(1).toLowerCase();
-  return (
-    text.trim().startsWith("/") &&
-    !/\s/.test(commandName) &&
-    LOCAL_SLASH_COMMANDS.some(
-      (command) =>
-        command.name === commandName && command.hiddenFromAutocomplete === true,
-    )
-  );
-}
-
 /**
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
@@ -220,33 +220,52 @@ export function formatCompactFeedback(
   return "Conversation compacted.";
 }
 
+/** Exact name 3, prefix 2, prefix of a `-`/`_` word 1, any other fuzzy match 0. */
+function matchTier(query: string, name: string): number {
+  if (name === query) {
+    return 3;
+  }
+  if (name.startsWith(query)) {
+    return 2;
+  }
+  return name.split(/[-_]/).some((word) => word.startsWith(query)) ? 1 : 0;
+}
+
 /**
- * Deduplicate local and agent-advertised slash commands (local wins), fuzzy-filter
- * within each group (`supergravity` -> `agy` -> `skills`), and hoist an exact
- * name match to index 0 when `query` is non-empty.
+ * Deduplicate local and agent-advertised slash commands (local wins) and rank them for
+ * `query` by match tier, then fuzzy score, then group (`supergravity` -> `agy` ->
+ * `skills`) and catalog order. A row matches through its name or any alias.
  */
 export function buildSlashSuggestions(
   query: string,
   availableCommands: readonly AvailableCommand[],
 ): SlashSuggestion[] {
   const { local, agy, skills } = getSlashSuggestionCatalog(availableCommands);
-
-  const matches = [
-    ...fuzzyFilter(local, query, (c) => c.name),
-    ...fuzzyFilter(agy, query, (c) => c.name),
-    ...fuzzyFilter(skills, query, (c) => c.name),
-  ];
-
-  const trimmedLower = query.trim().toLowerCase();
-  if (trimmedLower.length > 0) {
-    const exactIdx = matches.findIndex((c) => c.name.toLowerCase() === trimmedLower);
-    if (exactIdx > 0) {
-      const [exact] = matches.splice(exactIdx, 1);
-      matches.unshift(exact!);
-    }
+  const catalog = [...local, ...agy, ...skills];
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return catalog;
   }
-
-  return matches;
+  const ranked: { suggestion: SlashSuggestion; tier: number; score: number; order: number }[] =
+    [];
+  catalog.forEach((suggestion, order) => {
+    let best: { tier: number; score: number } | null = null;
+    for (const name of [suggestion.name, ...(suggestion.aliases ?? [])]) {
+      const score = fuzzyScore(needle, name);
+      if (score === null) {
+        continue;
+      }
+      const tier = matchTier(needle, name.toLowerCase());
+      if (!best || tier > best.tier || (tier === best.tier && score > best.score)) {
+        best = { tier, score };
+      }
+    }
+    if (best) {
+      ranked.push({ suggestion, ...best, order });
+    }
+  });
+  ranked.sort((a, b) => b.tier - a.tier || b.score - a.score || a.order - b.order);
+  return ranked.map((entry) => entry.suggestion);
 }
 
 /**
@@ -258,10 +277,11 @@ export function formatHelpText(
 ): string {
   const lines: string[] = [`${SLASH_GROUP_LABELS.supergravity}:`];
   for (const cmd of LOCAL_SLASH_COMMANDS) {
-    if (cmd.hiddenFromAutocomplete) {
+    if (cmd.aliasOf) {
       continue;
     }
-    const sig = cmd.hint ? `/${cmd.name} <${cmd.hint}>` : `/${cmd.name}`;
+    const names = [cmd.name, ...aliasesOf(cmd.name)].map((name) => `/${name}`).join(", ");
+    const sig = cmd.hint ? `${names} <${cmd.hint}>` : names;
     lines.push(`  ${sig} — ${cmd.description}`);
   }
 
