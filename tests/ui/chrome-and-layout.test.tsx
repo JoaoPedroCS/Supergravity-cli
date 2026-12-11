@@ -3579,7 +3579,7 @@ describe("the permission modal in the app", () => {
   }
 
   for (const withMessages of [false, true]) {
-    it(`shows a relative diff header for a typical edit at 80x24 ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+    it(`shows six detail rows of a typical edit at 80x24 ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
       const tty = await mountLayoutApp(80, 24, {
         status: "waiting_approval",
         entries: withMessages ? makeLongEntries(8) : [],
@@ -3589,7 +3589,9 @@ describe("the permission modal in the app", () => {
       const lines = frame.replace(/\n$/, "").split("\n");
       expect(lines.length).toBeLessThanOrEqual(24);
       expect(lines.at(-1)).toContain("Ctx");
+      // Six detail rows: the relative diff header and at least five lines of the diff.
       expect(frame).toContain("Diff: src/index.ts");
+      expect(lines.filter((line) => /const value\d+ = /.test(line)).length).toBeGreaterThanOrEqual(5);
       expect(frame).not.toContain("/workspace/app/src");
     });
   }

@@ -100,11 +100,14 @@ export function PermissionModal({
   const overflows = detailLines.length > viewportRows;
   // Reserve two rows for the "above"/"below" indicators when scrolling.
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
-  const { top: clampedScroll, maxScroll, handleKey: scrollDetails } = useScrollOffset(
+  const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(
     detailLines.length,
     visibleRows,
     { resetKey: permission },
   );
+  // At the top there is nothing above, so its indicator row shows one more detail line.
+  const shownRows = overflows && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
+  const linesBelow = detailLines.length - clampedScroll - shownRows;
   const shownAtRef = useRef(performance.now());
   useEffect(() => {
     shownAtRef.current = performance.now();
@@ -152,13 +155,11 @@ export function PermissionModal({
           borderLeftColor={semantic.statusWarning}
           paddingLeft={1}
         >
-          {overflows ? (
-            <Text color={semantic.statusWarning}>
-              {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
-            </Text>
+          {overflows && clampedScroll > 0 ? (
+            <Text color={semantic.statusWarning}>{`▲ ${clampedScroll} lines above (PgUp)`}</Text>
           ) : null}
           {detailLines
-            .slice(clampedScroll, clampedScroll + visibleRows)
+            .slice(clampedScroll, clampedScroll + shownRows)
             .map((line, index) => (
               <Text
                 key={clampedScroll + index}
@@ -186,9 +187,7 @@ export function PermissionModal({
             ))}
           {overflows ? (
             <Text color={semantic.statusWarning}>
-              {clampedScroll < maxScroll
-                ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
-                : "— end —"}
+              {linesBelow > 0 ? `▼ ${linesBelow} more lines (PgDn)` : "— end —"}
             </Text>
           ) : null}
         </Box>
