@@ -107,7 +107,10 @@ export interface ToolCallRecord {
   subagent?: { role: string };
   /** Text content blocks of the call (errors, results), control codes stripped, capped at 4 KB. */
   resultText?: string;
-  /** Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished. */
+  /**
+   * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
+   * Kept when a later update settles the call; the settled status then wins.
+   */
   interrupted?: boolean;
 }
 
