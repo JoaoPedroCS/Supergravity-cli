@@ -22,16 +22,27 @@ export interface LocalHistoryStore {
 
 export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
 export const MAX_HISTORY_ENTRIES = 5_000;
+/** Longest recorded prompt, in UTF-16 code units. */
 export const MAX_HISTORY_ENTRY_LENGTH = 16 * 1024;
+/** Most prompt text bytes kept in all, since every submit rewrites the file. */
+export const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 
-/** Keep the newest entries: MAX_HISTORY_ENTRIES_PER_CWD per workspace, MAX_HISTORY_ENTRIES in all. */
+/**
+ * Keep the newest entries: MAX_HISTORY_ENTRIES_PER_CWD per workspace, and MAX_HISTORY_ENTRIES
+ * and MAX_HISTORY_BYTES of text in all.
+ */
 function capHistory(entries: readonly PromptHistoryEntry[]): PromptHistoryEntry[] {
   const perCwd = new Map<string, number>();
   const kept: PromptHistoryEntry[] = [];
+  let bytes = 0;
   for (let i = entries.length - 1; i >= 0 && kept.length < MAX_HISTORY_ENTRIES; i -= 1) {
     const entry = entries[i]!;
     const count = perCwd.get(entry.cwd) ?? 0;
     if (count < MAX_HISTORY_ENTRIES_PER_CWD) {
+      bytes += Buffer.byteLength(entry.text);
+      if (bytes > MAX_HISTORY_BYTES) {
+        break;
+      }
       perCwd.set(entry.cwd, count + 1);
       kept.push(entry);
     }
