@@ -2669,4 +2669,13 @@ describe("W1 prompt, slash menu and history", () => {
     await type("x");
     expect(await submitted()).toBe("x");
   });
+
+  it("clears a whitespace-only draft on Enter without sending it", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("   ");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("/commands to see available commands");
+  });
 });

@@ -360,6 +360,8 @@ export const PromptInput = React.memo(function PromptInput({
       onSubmitEmpty?.();
     } else if (current.value.trim().length > 0) {
       dispatchWithAttachments(current, onSubmit);
+    } else {
+      resetInput(EMPTY_STATE);
     }
   };
 
