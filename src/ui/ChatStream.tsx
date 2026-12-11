@@ -27,15 +27,14 @@ import {
 import { cellWidth } from "./text-layout.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
+export { computeUserBubbleMaxWidth, formatToolActivitySummary } from "./ChatEntryView.js";
 export {
   classifyToolCallCategory,
-  computeUserBubbleMaxWidth,
-  formatToolActivitySummary,
   outputPreviewLines,
   resolveToolCallPillStyle,
   type ToolCallCategory,
   type ToolCallPillStyle,
-} from "./ChatEntryView.js";
+} from "./ToolCallRow.js";
 
 /** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;

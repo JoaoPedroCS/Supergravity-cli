@@ -25,14 +25,6 @@ import {
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
-export {
-  classifyToolCallCategory,
-  outputPreviewLines,
-  resolveToolCallPillStyle,
-  type ToolCallCategory,
-  type ToolCallPillStyle,
-} from "./ToolCallRow.js";
-
 /** The mark beside a system line: a failure mark for errors, a dot for notices. */
 export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
   return entry.tone === "error" ? "✗" : "·";
