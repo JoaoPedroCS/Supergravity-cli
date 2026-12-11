@@ -3270,7 +3270,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
 
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("#### Heading 4", linkOpts)).toBe("Heading 4");
-    expect(formatInlineLineText("> quoted *prose*", linkOpts)).toBe("▎ quoted prose");
+    expect(formatInlineLineText("> quoted *prose*", linkOpts)).toBe("│ quoted prose");
     expect(formatInlineLineText("  - bullet item", linkOpts)).toBe("  • bullet item");
     expect(formatInlineLineText("1. ordered item", linkOpts)).toBe("1. ordered item");
   });
@@ -3337,7 +3337,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
     );
     const wideFrame = wideInst.lastFrame() ?? "";
     expect(wideFrame).toContain("Summary");
-    expect(wideFrame).toContain("▎ Important note");
+    expect(wideFrame).toContain("│ Important note");
     expect(wideFrame).toContain("┌");
     expect(wideFrame).toContain("App.tsx");
     expect(wideFrame).toContain("const ok = true;");
@@ -3844,5 +3844,14 @@ describe("W3 transcript viewport and markdown", () => {
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("- **use `x`**", linkOpts)).toBe("• use x");
     expect(formatInlineLineText("2 * 3 * 4 and 5*6", linkOpts)).toBe("2 * 3 * 4 and 5*6");
+  });
+
+  it("draws block quotes with a light rail distinct from code blocks", async () => {
+    const lines = await renderEntryFrame(
+      assistantEntry({ id: "q", text: "> quoted line\n\n```\ncode line\n```", toolCalls: [] }),
+      40,
+    );
+    expect(lines.find((line) => line.includes("quoted line"))).toContain("│ quoted line");
+    expect(lines.find((line) => line.includes("code line"))).not.toContain("│");
   });
 });
