@@ -1193,7 +1193,7 @@ describe("<ContextPanel />", () => {
     expect(frame).toContain("┆");
     expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
     expect(frame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(frame).toContain("75% of auto-compact (400K) · model window 1M");
+    expect(frame).toContain("75% of auto-compact (400K) · model window 1.0M");
     expect(frame).toContain("No completed turns yet");
 
     // Must never invent unexposed category breakdowns
@@ -1478,7 +1478,7 @@ describe("Footer narrow width", () => {
       narrow.rerender(make());
     });
     const frame = narrow.lastFrame() ?? "";
-    expect(frame).toContain("Ctx: 1k / 2K");
+    expect(frame).toContain("Ctx: 1k / 2k");
     expect(frame).not.toContain("shortcuts");
     expect(frame).not.toContain("Gem");
   });
@@ -1501,7 +1501,7 @@ describe("Footer narrow width", () => {
       wide.rerender(make());
     });
     const wideFrame = wide.lastFrame() ?? "";
-    expect(wideFrame).toContain("Ctx: 42k / 1M");
+    expect(wideFrame).toContain("Ctx: 42k / 1.0M");
     expect(wideFrame).toContain("? for shortcuts");
     expect(wideFrame).toContain("⇄ remote");
     expect(wideFrame).toContain("Gem");
@@ -1511,7 +1511,7 @@ describe("Footer narrow width", () => {
       wide.rerender(make());
     });
     const tightFrame = wide.lastFrame() ?? "";
-    expect(tightFrame).toContain("Ctx: 42k / 1M");
+    expect(tightFrame).toContain("Ctx: 42k / 1.0M");
     expect(tightFrame).toContain("? for shortcuts");
     expect(tightFrame).not.toContain("⇄ remote");
     expect(tightFrame).toContain("Gem");
@@ -1557,7 +1557,7 @@ describe("Footer narrow width", () => {
       );
     });
     const customFrame = custom.lastFrame() ?? "";
-    expect(customFrame).toContain("Ctx: 300k / 600K");
+    expect(customFrame).toContain("Ctx: 300k / 600k");
     expect(customFrame).not.toContain("%");
 
     let pct!: ReturnType<typeof render>;
@@ -1572,7 +1572,7 @@ describe("Footer narrow width", () => {
       );
     });
     const pctFrame = pct.lastFrame() ?? "";
-    expect(pctFrame).toContain("Ctx: 419k / 839K");
+    expect(pctFrame).toContain("Ctx: 419k / 839k");
     expect(pctFrame).not.toContain("%");
 
     let noWindow!: ReturnType<typeof render>;
@@ -1587,18 +1587,18 @@ describe("Footer narrow width", () => {
       );
     });
     expect(noWindow.lastFrame() ?? "").toContain("Ctx: 42k");
-    expect(noWindow.lastFrame() ?? "").not.toContain("0K");
+    expect(noWindow.lastFrame() ?? "").not.toContain("0k");
 
     expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", level: 0 });
     expect(
       formatStatusLineContext({ used: 42_000, size: 1_048_576 }, parseAutoCompactOverride("1M")),
-    ).toEqual({ text: "Ctx: 42k / 1M", level: 0 });
+    ).toEqual({ text: "Ctx: 42k / 1.0M", level: 0 });
     expect(
       formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 320k / 400K", level: 2 });
+    ).toEqual({ text: "Ctx: 320k / 400k", level: 2 });
     expect(
       formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 380k / 400K", level: 3 });
+    ).toEqual({ text: "Ctx: 380k / 400k", level: 3 });
   });
 
   it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
@@ -3346,5 +3346,15 @@ describe("W5 transcript scrolling under an overlay", () => {
     await press(tty, "\u001b[5~");
     await press(tty, "\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
     expect(tty.getLastFrame()).toContain("Message line 40");
+  });
+});
+
+describe("W5 token units", () => {
+  it("uses lowercase k and one-decimal M for every count", async () => {
+    const { formatTokenCount, formatModelWindow } = await import("../../src/ui/token-format.js");
+    expect(formatTokenCount(1_048_576)).toBe("1.0M");
+    expect(formatTokenCount(262_400)).toBe("262k");
+    expect(formatModelWindow(200_000)).toBe("200k");
+    expect(formatModelWindow(1_048_576)).toBe("1.0M");
   });
 });
