@@ -293,3 +293,15 @@ Fixes to the prompt, transcript, overlays, layout and terminal handling of the f
 | T8 | Backspace, Delete and ←/→ split emoji into lone surrogates, which could be sent to agy. | `84de407` |
 | T9 | Agents view optional rows appeared and vanished as the terminal grew, and the Ctrl+X confirmation line could be off screen. | `b6d2076`, `05c69d0` |
 | T10 | The Agents view kept a blank row for a draft hint that typing had already hidden. | `62acf24` |
+
+## Batch: merging the TUI UX overhaul (PR #5)
+| # | Fix | Commit |
+|---|---|---|
+| M1 | With a tall draft, a permission request at 80×24 showed `Terminal too small` and the app locked up, because hiding the prompt made the modal fit again and the two kept swapping. The draft now gives up its rows to the modal. | `52b4fe5` |
+| M2 | A failed write of `history.json`, `sessions.json` or `open-sessions.json` (full disk, read-only folder) crashed the app on Enter, and settings were saved before the session changed. Changes now stay in memory with a banner, and the next write retries them. | `19f9a78` |
+| M3 | A prompt sent during `/reload` raced the `session/load` replay. It now waits for the replay to end. | `7e5260e` |
+| M4 | agy's `CommandLine` was shown as raw JSON in the permission modal instead of as the command, and a second command key was dropped from the details. | `2bf8a70` |
+| M5 | The welcome screen lost its `Supergravity` title at about half of the terminal heights. | `21b1907` |
+| M6 | A background alert for a session whose local title held only control characters used a generic label instead of agy's title. | `c9fb0a8` |
+
+The merge also settled two behaviors from the batches above: permission requests queue (A2, A7) instead of the newest one cancelling the others, and the Enter guard (A3) is 250 ms and starts again on every early Enter.
