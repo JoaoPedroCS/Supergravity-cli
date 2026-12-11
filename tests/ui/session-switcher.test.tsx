@@ -2124,7 +2124,7 @@ describe("W6 Agents view", () => {
     expect(bottom.split("\n").length).toBeLessThanOrEqual(20);
   });
 
-  it('keeps the Agents view open with a Loading "<title>" notice until a saved session loads', async () => {
+  async function renderLoadingOverlay() {
     let releaseLoad!: () => void;
     const { server, store, client } = createConnectedClient({
       onSessionLoad: (msg, child) => {
@@ -2132,59 +2132,87 @@ describe("W6 Agents view", () => {
       },
     });
     await client.start();
+    const liveId = await client.createSession("/work/repo");
+    store.setActiveSession(liveId);
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionsOverlay, {
+          store,
+          client,
+          workspaceRoot: "/work/repo",
+          activeSessionId: liveId,
+          mascotState: "idle",
+          columns: 110,
+          rows: 24,
+          localMeta: {},
+          persistedSessions: [{ sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" }],
+          onClose,
+          onError: vi.fn(),
+        }),
+      );
+    });
+    const loadRequests = () => server.requests.filter((r) => r.method === "session/load").length;
+    return { server, store, client, liveId, onClose, instance, loadRequests, release: () => releaseLoad() };
+  }
+
+  it('keeps the Agents view open with a Loading "<title>" notice until a saved session loads', async () => {
+    const view = await renderLoadingOverlay();
     try {
-      const liveId = await client.createSession("/work/repo");
-      store.setActiveSession(liveId);
-      const onClose = vi.fn();
-      let instance!: ReturnType<typeof render>;
       await act(async () => {
-        instance = render(
-          React.createElement(SessionsOverlay, {
-            store,
-            client,
-            workspaceRoot: "/work/repo",
-            activeSessionId: liveId,
-            mascotState: "idle",
-            columns: 110,
-            rows: 24,
-            localMeta: {},
-            persistedSessions: [
-              { sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" },
-            ],
-            onClose,
-            onError: vi.fn(),
-          }),
-        );
+        view.instance.stdin.write("\u001b[B");
       });
       await act(async () => {
-        instance.stdin.write("\u001b[B");
+        view.instance.stdin.write("\r");
+        view.instance.stdin.write("\r");
       });
-      // A dismissed earlier hint must not hide the loading notice.
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      // Typing does not dismiss the notice.
       await act(async () => {
-        instance.stdin.write("a");
+        view.instance.stdin.write("a");
       });
-      await act(async () => {
-        instance.stdin.write("\u007f");
-      });
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
-      await vi.waitFor(() => {
-        expect(server.requests.some((r) => r.method === "session/load")).toBe(true);
-      });
-      expect(instance.lastFrame() ?? "").toContain('Loading "Saved API work"');
-      expect(onClose).not.toHaveBeenCalled();
+      expect(view.instance.lastFrame() ?? "").toContain('Loading "Saved API work"');
+      expect(view.onClose).not.toHaveBeenCalled();
 
       await act(async () => {
-        releaseLoad();
+        view.release();
       });
       await vi.waitFor(() => {
-        expect(onClose).toHaveBeenCalled();
+        expect(view.onClose).toHaveBeenCalled();
       });
-      expect(store.getActiveSession()?.sessionId).toBe("persisted-1");
-      expect(server.invariantErrors).toEqual([]);
+      expect(view.loadRequests()).toBe(1);
+      expect(view.store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(view.server.invariantErrors).toEqual([]);
     } finally {
-      await client.stop();
+      await view.client.stop();
+    }
+  });
+
+  it("stays on the session chosen while another one was still loading", async () => {
+    const view = await renderLoadingOverlay();
+    try {
+      await act(async () => {
+        view.instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      await act(async () => {
+        view.instance.stdin.write("\u001b[A");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await act(async () => {
+        view.release();
+      });
+      // Let the late load and its settings restore finish.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+    } finally {
+      await view.client.stop();
     }
   });
 

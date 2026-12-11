@@ -200,8 +200,16 @@ export function SessionsOverlay({
   }, [badges, unloadedSessions, localMeta]);
 
   const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
+  // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
+  // stdin chunk see it; any other choice clears it so a late load cannot switch sessions.
+  const loadingSessionIdRef = useRef<string | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: string) => {
+      if (loadingSessionIdRef.current === sessionId) {
+        return;
+      }
+      loadingSessionIdRef.current = null;
+      setLoadingTitle(null);
       if (store.getSession(sessionId)) {
         store.setActiveSession(sessionId);
         onClose();
@@ -211,9 +219,6 @@ export function SessionsOverlay({
       if (!unloaded) {
         store.setActiveSession(sessionId);
         onClose();
-        return;
-      }
-      if (loadingTitle !== null) {
         return;
       }
       const localSaved = store.getSessionLocalMeta(sessionId);
@@ -227,15 +232,22 @@ export function SessionsOverlay({
         resolveSessionDisplayTitle({
           sessionId,
           title: unloaded.title,
-          overrideTitle: localMeta?.[sessionId]?.title,
+          overrideTitle: localSaved?.title,
         }).text,
       );
+      loadingSessionIdRef.current = sessionId;
+      const activeAtStart = store.getActiveSessionId();
+      const stillWanted = () =>
+        mountedRef.current &&
+        loadingSessionIdRef.current === sessionId &&
+        store.getActiveSessionId() === activeAtStart;
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
           const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          store.setActiveSession(sessionId);
-          if (mountedRef.current) {
+          if (stillWanted()) {
+            loadingSessionIdRef.current = null;
+            store.setActiveSession(sessionId);
             onClose();
           }
           if (warnings.length > 0) {
@@ -243,14 +255,14 @@ export function SessionsOverlay({
           }
         })
         .catch((error) => {
-          if (mountedRef.current) {
-            setLoadingTitle(null);
+          if (stillWanted()) {
+            loadingSessionIdRef.current = null;
             onClose();
           }
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
-    [store, unloadedById, client, localMeta, loadingTitle, onClose, onError],
+    [store, unloadedById, client, onClose, onError],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -579,7 +591,8 @@ export function SessionsOverlay({
       modelId={defaultModelId}
       effort={defaultEffort}
       quotaState={quotaState ?? null}
-      draftHint={loadingTitle !== null ? `Loading "${loadingTitle}"…` : agentsDraft.hint}
+      draftHint={agentsDraft.hint}
+      draftNotice={loadingTitle !== null ? `Loading "${loadingTitle}"…` : null}
       onSubmitPrompt={(text) => agentsDraft.submit(text)}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}

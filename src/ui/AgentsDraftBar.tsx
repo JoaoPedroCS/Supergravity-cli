@@ -11,6 +11,8 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
   hint?: string | null;
+  /** Shown in place of the hint until cleared; typing does not dismiss it. */
+  notice?: string | null;
   draft?: string;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
@@ -23,6 +25,7 @@ export interface AgentsDraftBarProps {
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   defaultPreview,
   hint,
+  notice,
   draft: controlledDraft,
   onDraftChange,
   onSubmitPrompt,
@@ -163,9 +166,9 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           </Text>
         )}
       </Box>
-      {hint && hint !== dismissedHint ? (
+      {notice || (hint && hint !== dismissedHint) ? (
         <Text color={theme.semantic.statusWarning} wrap="truncate">
-          {hint}
+          {notice || hint}
         </Text>
       ) : null}
       <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
