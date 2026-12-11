@@ -20,7 +20,7 @@ import {
   END_SYNC_OUTPUT,
 } from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
-import { makeSession } from "../helpers/ui.js";
+import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
@@ -800,7 +800,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         proc.child.kill("SIGTERM");
         expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
         expect(proc.getStdout()).toContain("\x1b[?1049h");
-        expect(proc.getStdout()).not.toMatch(/\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])[;m]/);
+        expect(proc.getStdout()).not.toMatch(COLOR_SGR);
       },
       15_000,
     );
