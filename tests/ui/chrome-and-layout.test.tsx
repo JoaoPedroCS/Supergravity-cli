@@ -892,8 +892,8 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
       pendingPermission: perm(2),
       permissionDetailLineCount: 0,
     });
-    // 12 - 4 chrome - modal(2 border + 1 title + 3 options) = 2 left
-    expect(b.dockMaxRows).toBe(2);
+    // 12 - 4 chrome - modal(2 border + 1 title + 3 options + 1 key hint) = 1 left
+    expect(b.dockMaxRows).toBe(1);
     const long = useLayoutBudget({
       ...base,
       pendingPermission: perm(2),

@@ -256,6 +256,43 @@ describe("ACP protocol & AcpClient", () => {
     expect(first).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
+  it("answers only the permission request that was shown, never a newer one", async () => {
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sid = msg.params?.sessionId as string;
+        for (const id of ["A", "B"]) {
+          child.requestClient(`perm-${id}`, "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-same", title: `Run ${id}`, name: "bash" },
+            options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+          });
+        }
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/proj");
+    void client.sendPrompt(sid, "two requests").catch(() => {});
+    await vi.waitFor(() =>
+      expect(store.getSession(sid)?.pendingPermission?.title).toBe("Run B"),
+    );
+    const shownB = store.getSession(sid)!.pendingPermission!;
+    const staleA = { ...shownB, title: "Run A" };
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "allow_once" }, staleA);
+    expect(store.getSession(sid)?.pendingPermission).toBe(shownB);
+    expect(server.clientResponses.map((r) => r.id)).not.toContain("perm-B");
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "allow_once" }, shownB);
+    await vi.waitFor(() =>
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-B",
+        result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+      }),
+    );
+  });
+
   it("retains the latest override supplied during a restart", async () => {
     const { client, server } = createConnectedClient();
     track(client, server);

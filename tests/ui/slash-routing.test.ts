@@ -384,15 +384,12 @@ describe("formatCompactFeedback and /compact help hint", () => {
     }
   });
 
-  it("dispatchSlash handles /commands identically to /help", () => {
-    const helpCtx = makeCtx(["compact"]);
-    const cmdCtx = makeCtx(["compact"]);
-    expect(dispatchSlash(helpCtx.ctx, parse("/help"))).toBe("handled");
-    expect(dispatchSlash(cmdCtx.ctx, parse("/commands"))).toBe("handled");
-    expect(cmdCtx.ctx.store.appendSystemMessage).toHaveBeenCalledWith(
-      "s-1",
-      (helpCtx.ctx.store.appendSystemMessage as ReturnType<typeof vi.fn>).mock.calls[0]?.[1],
-    );
+  it("dispatchSlash opens the help overlay for /help and /commands without writing to the transcript", () => {
+    const { ctx, opened } = makeCtx(["compact"]);
+    expect(dispatchSlash(ctx, parse("/help"))).toBe("handled");
+    expect(dispatchSlash(ctx, parse("/commands"))).toBe("handled");
+    expect(opened).toEqual([{ kind: "help" }, { kind: "help" }]);
+    expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -490,9 +487,7 @@ describe("dispatchSlash without an active session", () => {
     expect(dispatchSlash(ctx, parse("/config"))).toBe("handled");
     expect(dispatchSlash(ctx, parse("/resume"))).toBe("handled");
     expect(dispatchSlash(ctx, parse("/help"))).toBe("handled");
-    expect(ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([]));
     expect(dispatchSlash(ctx, parse("/commands"))).toBe("handled");
-    expect(ctx.showStatusNotice).toHaveBeenLastCalledWith(formatHelpText([]));
 
     expect(opened).toEqual([
       { kind: "settings", tab: "usage" },
@@ -500,6 +495,8 @@ describe("dispatchSlash without an active session", () => {
       { kind: "settings", tab: "usage" },
       { kind: "settings", tab: "config" },
       { kind: "sessions", focus: "resume" },
+      { kind: "help" },
+      { kind: "help" },
     ]);
   });
 
@@ -764,5 +761,20 @@ describe("slash menu ranking and aliases", () => {
 
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
+  });
+});
+
+describe("UI-only commands report through the status notice", () => {
+  it("/focus, /rename and /color confirm without writing to the transcript", () => {
+    const { ctx } = makeCtx();
+    ctx.showStatusNotice = vi.fn();
+    ctx.toggleChatDetail = vi.fn(() => "minimal" as const);
+
+    for (const command of ["/focus minimal", "/rename Payments", "/color coral", "/color default"]) {
+      expect(dispatchSlash(ctx, parse(command))).toBe("handled");
+    }
+
+    expect(ctx.showStatusNotice).toHaveBeenCalledTimes(4);
+    expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
   });
 });

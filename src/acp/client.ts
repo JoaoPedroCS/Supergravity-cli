@@ -40,7 +40,7 @@ import { AgyTransport } from "./transport.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import { createSessionState, type SessionStore } from "../store/session-store.js";
-import type { PromptAttachments } from "../types/acp.js";
+import type { PendingPermission, PromptAttachments } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
 
 export { checkAgyAvailability, normalizePermissionContent };
@@ -543,8 +543,12 @@ export class AcpClient {
     });
   }
 
-  resolvePermission(sessionId: string, outcome: RequestPermissionOutcome): void {
-    this.permissions.resolve(sessionId, outcome);
+  resolvePermission(
+    sessionId: string,
+    outcome: RequestPermissionOutcome,
+    shown?: PendingPermission,
+  ): void {
+    this.permissions.resolve(sessionId, outcome, shown);
   }
 
   private clearInFlightState(): void {

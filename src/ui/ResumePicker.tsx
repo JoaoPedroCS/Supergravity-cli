@@ -1,14 +1,18 @@
 import React, { useMemo } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
+import { fuzzyFilter } from "../util/fuzzy.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { truncateText } from "./slash-menu-layout.js";
+import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -22,7 +26,7 @@ export interface ResumePickerProps {
   pastSessions: PastSessionSummary[];
   /** Optional local per-session metadata overrides (`sessions.json`). */
   localMeta?: SessionLocalMetaMap;
-  /** Optional case-insensitive title filter (`/resume <text>`). */
+  /** Initial title filter (`/resume <text>`); typing refines it. */
   filter?: string;
   /** Whether `session/list` is still in flight. */
   loading: boolean;
@@ -53,37 +57,62 @@ export function ResumePicker({
   );
   // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
   const rowWidth = Math.max(10, effectiveColumns - 6);
-  const normalizedFilter = filter?.trim() ?? "";
-  const needle = normalizedFilter.toLowerCase();
+  const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
 
-  const items = useMemo(() => {
-    return pastSessions
-      .filter((session) => localMeta?.[session.sessionId]?.role !== "builder")
-      .map((session) => ({
-        session,
-        color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
-        display: resolveSessionDisplayTitle({
-          sessionId: session.sessionId,
-          title: session.title,
-          overrideTitle:
-            localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
+  const candidates = useMemo(
+    () =>
+      pastSessions
+        .filter((session) => localMeta?.[session.sessionId]?.role !== "builder")
+        .map((session) => {
+          const display = resolveSessionDisplayTitle({
+            sessionId: session.sessionId,
+            title: session.title,
+            overrideTitle: localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
+          });
+          return {
+            session,
+            color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
+            display: { ...display, text: stripTerminalControls(display.text) },
+          };
         }),
-      }))
-      .filter(
-        ({ display }) => !needle || display.text.toLowerCase().includes(needle),
-      );
-  }, [pastSessions, localMeta, needle]);
+    [pastSessions, localMeta],
+  );
+  const items = useMemo(
+    () => fuzzyFilter(candidates, query.trim(), ({ display }) => display.text),
+    [candidates, query],
+  );
 
   const maxVisible = Math.max(1, effectiveRows - CHROME_ROWS);
   const nav = useWindowedList({
     itemCount: items.length,
     maxVisible,
     initialIndex: 0,
+    resetKey: query,
     onSelect: (index) => {
       const current = items[index];
       if (current) onResume(current.session.sessionId, current.session.cwd);
     },
-    onCancel: onClose,
+    onCancel: () => {
+      if (readQuery().length > 0) {
+        setQuery("");
+      } else {
+        onClose();
+      }
+    },
+  });
+
+  useInput((input, key) => {
+    if (key.backspace || key.delete) {
+      setQuery(readQuery().slice(0, -1));
+      return;
+    }
+    if (key.ctrl || key.meta) {
+      return;
+    }
+    const typed = extractPrintableInput(input);
+    if (typed && (readQuery() || typed.trim())) {
+      setQuery(readQuery() + typed);
+    }
   });
   const visible = items.slice(nav.windowStart, nav.windowStart + maxVisible);
 
@@ -98,8 +127,8 @@ export function ResumePicker({
       paddingX={1}
     >
       <Text bold color={accent} wrap="truncate">
-        {normalizedFilter
-          ? `Resume Past Session (filter: "${normalizedFilter}")`
+        {query
+          ? `Resume Past Session · filter: ${query}▌ · ${items.length}/${candidates.length}`
           : "Resume Past Session"}
       </Text>
       <Box
@@ -114,8 +143,8 @@ export function ResumePicker({
           <Text dimColor>
             {loading
               ? "Loading past sessions…"
-              : normalizedFilter
-                ? `No past sessions matching "${normalizedFilter}"`
+              : query
+                ? `No past sessions matching "${query}"`
                 : "No past sessions"}
           </Text>
         ) : (
@@ -135,7 +164,7 @@ export function ResumePicker({
               titleBudget - pillPadding,
             );
             const cwdBudget = rowWidth - titleBudget - 3;
-            const cwdText = truncateText(session.cwd, cwdBudget);
+            const cwdText = truncateText(stripTerminalControls(session.cwd), cwdBudget);
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? accent : undefined}>
@@ -165,7 +194,7 @@ export function ResumePicker({
           {EXTERNAL_TURNS_NOTE}
         </Text>
         <Text dimColor wrap="truncate">
-          ↑/↓ navigate · Enter resume · Esc back
+          Type to filter · ↑/↓ navigate · Enter resume · Esc {query ? "clear filter" : "back"}
         </Text>
       </Box>
     </Box>

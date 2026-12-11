@@ -18,6 +18,7 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
+import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 
@@ -200,7 +201,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/init");
     await waitForFrame(
       () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("AGENTS.md already exists. Update it with /init? y/N"),
+      (frame) => frame.includes("AGENTS.md already exists. Update it with /init?"),
     );
     await writeKeys(instance, ["n"]);
     expect(server.prompts).toHaveLength(5);
@@ -283,8 +284,15 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("lavender");
     await typeAndSubmit(instance, "/color coral");
     expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral");
+    const entriesBeforeHelp = store.getSession(sessionId!)?.entries.length;
     await typeAndSubmit(instance, "/help");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    for (let page = 0; page < 6 && !(instance.lastFrame() ?? "").includes("/compact"); page += 1) {
+      await writeKeys(instance, ["\u001b[6~"]);
+    }
     expect(instance.lastFrame() ?? "").toContain("/compact");
+    await pressEsc(instance.stdin);
+    expect(store.getSession(sessionId!)?.entries.length).toBe(entriesBeforeHelp);
     for (const overlay of ["/usage", "/context"]) {
       await typeAndSubmit(instance, overlay);
       await pressEsc(instance.stdin);
@@ -640,6 +648,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
     expect(instance.lastFrame() ?? "").toContain("Allow once");
+    const realNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => realNow() + PERMISSION_ENTER_GUARD_MS);
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
@@ -930,7 +940,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/logout");
     await waitForFrame(
       () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Log out of agy? y/N"),
+      (frame) => frame.includes("Log out of agy?"),
     );
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Logged out of agy"));
@@ -996,25 +1006,26 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("renders statusNotice from sessionless /help on both no-session and Agents screens", async () => {
+  it("opens the help overlay without a session from /help, ? and the Agents view", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
     await vi.waitFor(() =>
       expect(instance.lastFrame() ?? "").toContain("No active session"),
     );
 
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity:");
-    });
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
 
-    // Opening the Agents view should keep the statusNotice visible in the footer.
-    await writeKeys(instance, ["\x1b[D"]);
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity · Agents");
-      expect(frame).toContain("Supergravity:");
-    });
+    await writeKeys(instance, ["?"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await writeKeys(instance, ["q"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
+    await typeAndSubmit(instance, "/help");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -1482,17 +1493,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"),
     );
     await writeKeys(instance, ["n"]);
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp?"),
     );
     expect(server.spawnCalls).toHaveLength(2);
 
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"),
     );
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(3));
