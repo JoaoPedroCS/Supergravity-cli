@@ -3882,4 +3882,14 @@ describe("W3 transcript viewport and markdown", () => {
     expect(estimateEntryRows(entry, 14, detailedOptions)).toBe(lines.length + 1);
     expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
   });
+
+  it("stacks a table as cards rather than splitting words inside a column", async () => {
+    const text = "| Status | Description |\n|---|---|\n| ✅ done | emoji rendering works |";
+    expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 24).mode).toBe("cards");
+    expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 40).mode).toBe("grid");
+    const entry = assistantEntry({ id: "cards", text, toolCalls: [] });
+    const lines = await renderEntryFrame(entry, 24);
+    expect(lines.join("\n")).toContain("Status: ✅ done");
+    expect(estimateEntryRows(entry, 24, detailedOptions)).toBe(lines.length + 1);
+  });
 });
