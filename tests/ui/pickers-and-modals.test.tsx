@@ -3671,3 +3671,38 @@ describe("W4 resume picker filter", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("W4 ask_question Other editing and list keys", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("stops editing Other when Home moves focus away", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question: "Pick", options: ["Red", "Blue"] }],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[F");
+    });
+    await act(async () => {
+      instance.stdin.write("teal");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[H");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("Red");
+  });
+});
