@@ -17,6 +17,8 @@ const RANGE_LABELS: Record<StatsRange, string> = {
   "30d": "30d",
 };
 
+const HEAT_COLORS: Readonly<Record<string, string>> = { "█": "greenBright", "▓": "green", "░": "blue" };
+
 function HeatmapLine({
   prefix,
   cells,
@@ -24,7 +26,7 @@ function HeatmapLine({
   prefix?: string;
   cells: string;
 }): React.JSX.Element {
-  const { accent, semantic } = useTheme();
+  const { accent, colorMode } = useTheme();
   const segments = groupRuns([...cells], (ch) => ch).map(({ key, items }) => ({
     ch: key,
     text: key.repeat(items.length),
@@ -36,17 +38,7 @@ function HeatmapLine({
         {segments.map((seg, idx) => (
           <Text
             key={idx}
-            color={
-              seg.ch === "█"
-                ? semantic.heatMax
-                : seg.ch === "▓"
-                  ? semantic.heatHigh
-                  : seg.ch === "▒"
-                    ? accent
-                    : seg.ch === "░"
-                      ? semantic.heatLow
-                      : undefined
-            }
+            color={colorMode === "none" ? undefined : seg.ch === "▒" ? accent : HEAT_COLORS[seg.ch]}
             dimColor={seg.ch === "·"}
           >
             {seg.text}

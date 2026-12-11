@@ -3165,7 +3165,10 @@ describe("SettingsModal tabs, colors and motion", () => {
     });
   });
 
-  it("emits no color codes when colors are off", async () => {
+  it.each([
+    ["usage", makeQuotaState({ error: "too_old", snapshot: null })],
+    ["stats", makeQuotaState()],
+  ] as const)("emits no color codes on the %s tab when colors are off", async (tab, quotaState) => {
     const prevLevel = chalk.level;
     chalk.level = 3;
     try {
@@ -3173,9 +3176,7 @@ describe("SettingsModal tabs, colors and motion", () => {
       await act(async () => {
         instance = render(
           <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-            <SettingsModal
-              {...makeProps({ initialTab: "usage", quotaState: makeQuotaState({ error: "too_old", snapshot: null }) })}
-            />
+            <SettingsModal {...makeProps({ initialTab: tab, quotaState })} />
           </ThemeProvider>,
         );
       });
