@@ -80,7 +80,7 @@ export function prepareActiveTurn(
     return { entries: session.entries, turn: session.activeTurn };
   }
   return {
-    entries: flushActiveTurn(session.entries, session.activeTurn),
+    entries: flushActiveTurn(session.entries, releaseHeldEscape(session).activeTurn),
     turn: {
       id: ctx.nextEntryId(),
       role,
@@ -225,18 +225,56 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
 };
 
 /**
- * An escape sequence can arrive split across two chunks. The unfinished tail of
- * a chunk is held back (per turn and block kind) and joined to the next chunk
- * before stripping, so no fragment of a sequence leaks into the transcript.
+ * An escape sequence can arrive split across two chunks. Only a genuinely
+ * unfinished trailing sequence is held back (per session and turn id, so other
+ * updates in between keep it) and joined to the next chunk before stripping, so
+ * no fragment of a sequence leaks into the transcript. The turn's end releases it.
  */
-const heldEscapes = new WeakMap<TranscriptEntry, { kind: "text" | "thought"; tail: string }>();
-const MAX_HELD_ESCAPE_CHARS = 4096;
-const UNFINISHED_ESCAPE_RE = /\u001b(?:\[[0-?]*[ -/]*|\][^\u0007\u001b]*|[\x20-\x2f]*)$/;
+const heldEscapes = new Map<string, { kind: "text" | "thought"; tail: string }>();
+const MAX_HELD_ESCAPE_CHARS = 512;
+const UNFINISHED_ESCAPE_RE =
+  /\u001b(?:\[[0-?]*[ -/]*|\][0-9]*(?:;[^\u0007\u001b\n]*)?|[\x20-\x2f]*)$/;
+
+function heldEscapeKey(sessionId: string, turnId: string): string {
+  return `${sessionId}\u0000${turnId}`;
+}
 
 function splitUnfinishedEscape(text: string): [complete: string, tail: string] {
   const match = UNFINISHED_ESCAPE_RE.exec(text);
   if (!match || match[0].length > MAX_HELD_ESCAPE_CHARS) return [text, ""];
   return [text.slice(0, match.index), match[0]];
+}
+
+function appendChunk(
+  turn: TranscriptEntry,
+  kind: "text" | "thought",
+  chunk: string,
+  ts?: number,
+): TranscriptEntry {
+  return kind === "thought"
+    ? { ...turn, blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }, ts) }
+    : {
+        ...turn,
+        text: `${turn.text}${chunk}`,
+        blocks: appendTurnBlock(turn.blocks, { kind: "text", text: chunk }, ts),
+      };
+}
+
+function takeHeldTail(turn: TranscriptEntry, kind: "text" | "thought", tail: string): TranscriptEntry {
+  const chunk = stripTerminalControls(tail, { keepLayout: true });
+  return chunk.length > 0 ? appendChunk(turn, kind, chunk) : turn;
+}
+
+/** Ends the active turn's held escape tail, stripping it into the turn's text. */
+export function releaseHeldEscape(session: SessionState): SessionState {
+  const turn = session.activeTurn;
+  if (!turn) return session;
+  const key = heldEscapeKey(session.sessionId, turn.id);
+  const held = heldEscapes.get(key);
+  if (!held) return session;
+  heldEscapes.delete(key);
+  const released = takeHeldTail(turn, held.kind, held.tail);
+  return released === turn ? session : { ...session, activeTurn: released };
 }
 
 function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
@@ -284,36 +322,29 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
     if (u.content.text.length === 0) {
       return null;
     }
-    const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
-    const held = heldEscapes.get(turn);
+    const prepared = prepareActiveTurn(session, "assistant", ctx);
+    const { entries } = prepared;
+    const key = heldEscapeKey(session.sessionId, prepared.turn.id);
+    const held = heldEscapes.get(key);
+    heldEscapes.delete(key);
+    // A tail held for the other block kind ends with that block.
+    const turn =
+      held && held.kind !== kind ? takeHeldTail(prepared.turn, held.kind, held.tail) : prepared.turn;
     const [complete, tail] = splitUnfinishedEscape(
       held?.kind === kind ? held.tail + u.content.text : u.content.text,
     );
+    if (tail.length > 0) heldEscapes.set(key, { kind, tail });
     const chunk = stripTerminalControls(complete, { keepLayout: true });
-    if (chunk.length === 0) {
-      if (tail.length > 0) heldEscapes.set(turn, { kind, tail });
-      else heldEscapes.delete(turn);
+    if (chunk.length === 0 && turn === prepared.turn) {
       return null;
     }
-    const ts = ctx.now?.();
-    const nextTurn: TranscriptEntry =
-      kind === "thought"
-        ? {
-            ...turn,
-            blocks: appendTurnBlock(turn.blocks, { kind: "thought", text: chunk }, ts),
-          }
-        : {
-            ...turn,
-            text: `${turn.text}${chunk}`,
-            blocks: appendTurnBlock(turn.blocks, { kind: "text", text: chunk }, ts),
-          };
+    const nextTurn = chunk.length > 0 ? appendChunk(turn, kind, chunk, ctx.now?.()) : turn;
     const status: SessionStatus =
       session.status === "waiting_approval"
         ? "waiting_approval"
-        : session.activeTurn === turn && session.status === "working"
+        : session.activeTurn === prepared.turn && session.status === "working"
           ? "working"
           : "thinking";
-    if (tail.length > 0) heldEscapes.set(nextTurn, { kind, tail });
     return { ...session, status, entries, activeTurn: nextTurn };
   };
 }
