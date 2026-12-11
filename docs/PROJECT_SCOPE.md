@@ -8,6 +8,7 @@ A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1
 - **It leaves alone:** agy's agent loop, prompts, auth, tools and token usage.
 - **Stack:**
   - Node 22.15+ (CI: 22.15.0 floor, latest 22 and 24), TypeScript 7 (ESM), React 19 and Ink 8.
+  - Review Node 22 support before its end of life on 30 April 2027. If the minimum changes, update `engines.node`, the exact `@types/node` pin and the CI floor job together.
   - `@agentclientprotocol/sdk` 2.12+, using the `unstable` `client()` and `ndJsonStream`.
   - `pngjs`, used only at build time for the sprites.
   - vitest for tests.
