@@ -527,6 +527,28 @@ describe("useAnimationTick", () => {
     expect(clock.getSubscriberCount()).toBe(0);
     expect(clock.isRunning()).toBe(false);
   });
+
+  it("resumes a component that rendered while animations were off", async () => {
+    let reduced = true;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(TickProbe, { active: true, clock }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:0");
+
+    await act(async () => {
+      reduced = false;
+      clock.sync();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:2");
+  });
 });
 
 // ---- use-ctrl-c-exit ----
@@ -757,8 +779,8 @@ describe("reduced motion", () => {
     vi.useRealTimers();
   });
 
-  it("disables animations when SUPERGRAVITY_REDUCED_MOTION=1, keeping colors", () => {
-    const env = { TERM: "xterm-256color", SUPERGRAVITY_REDUCED_MOTION: "1" };
+  it.each(["1", "true"])("disables animations when SUPERGRAVITY_REDUCED_MOTION=%s, keeping colors", (value) => {
+    const env = { TERM: "xterm-256color", SUPERGRAVITY_REDUCED_MOTION: value };
     expect(animationsEnabled(env, true)).toBe(false);
     expect(resolveColorMode(env)).not.toBe("none");
   });

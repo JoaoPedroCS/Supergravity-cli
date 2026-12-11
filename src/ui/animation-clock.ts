@@ -39,7 +39,7 @@ export function animationsEnabled(
     return cachedAnimationsCheck.result;
   }
   const result =
-    isTTY && reducedMotion !== "1" && resolveColorMode(env) !== "none";
+    isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none";
   cachedAnimationsCheck = {
     reducedMotion,
     forceColor,
@@ -90,12 +90,18 @@ export class AnimationClock {
     return this.timer !== null;
   }
 
-  /** Start or stop the timer after `enabled` changed. */
+  /** Start or stop the timer after `enabled` changed, and let subscribers re-read the tick. */
   sync(): void {
+    const wasRunning = this.timer !== null;
     if (this.listeners.size > 0 && this.isEnabled()) {
       this.start();
     } else {
       this.stop();
+    }
+    if (wasRunning !== (this.timer !== null)) {
+      for (const listener of this.listeners) {
+        listener();
+      }
     }
   }
 
@@ -155,28 +161,27 @@ export function setReducedMotion(reduced: boolean): void {
 }
 
 /**
- * Subscribe to the animation clock only while `active` and `clock.isEnabled()`.
+ * Subscribe to the animation clock while `active`. The clock's timer runs only while it is
+ * enabled, so a disabled clock costs nothing, and turning it back on resumes every subscriber.
  * Returns `0` when inactive or disabled.
  */
 export function useAnimationTick(
   active: boolean,
   clock: AnimationClock = sharedAnimationClock,
 ): number {
-  const shouldSubscribe = active && clock.isEnabled();
-
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (!shouldSubscribe) {
+      if (!active) {
         return () => {};
       }
       return clock.subscribe(onStoreChange);
     },
-    [clock, shouldSubscribe],
+    [clock, active],
   );
 
   const getSnapshot = useCallback(
-    () => (shouldSubscribe ? clock.getTick() : 0),
-    [clock, shouldSubscribe],
+    () => (active && clock.isEnabled() ? clock.getTick() : 0),
+    [clock, active],
   );
 
   return useSyncExternalStore(subscribe, getSnapshot, () => 0);
