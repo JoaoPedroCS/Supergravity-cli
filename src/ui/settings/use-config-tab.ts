@@ -309,7 +309,14 @@ export function useConfigTab({
       return;
     }
 
-    // 2. Config tab interaction & search precedence
+    // 2. Config tab interaction & search precedence. Tab leaves the tab only when no
+    // search text would be lost.
+    if (key.tab) {
+      if (searchQueryRef.current.length === 0 && !searchFocusedRef.current) {
+        switchTab(key.shift ? -1 : 1);
+      }
+      return;
+    }
     if (key.escape || key.upArrow || key.downArrow || key.return) {
       windowed.handleKey(input, key);
       return;
@@ -342,7 +349,6 @@ export function useConfigTab({
     if (
       key.ctrl ||
       key.meta ||
-      key.tab ||
       key.delete ||
       key.leftArrow ||
       key.rightArrow ||

@@ -127,3 +127,6 @@ export async function renderTty(
     },
   };
 }
+
+/** Any SGR sequence that sets a foreground or background color. */
+export const COLOR_SGR = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;

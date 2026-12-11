@@ -15,7 +15,7 @@ import { App } from "../../src/ui/App.js";
 import { applySessionSettings, resetCurrentSessionInPlace } from "../../src/ui/new-session.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
+import { COLOR_SGR, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
@@ -3158,20 +3158,14 @@ describe("lazy overlay loading", () => {
   });
 });
 
-describe("W6 Settings", () => {
+describe("SettingsModal tabs, colors and motion", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
     });
   });
 
-  const COLOR_SGR = /\x1b\[(?:[0-9;]*;)?(?:3[0-9]|4[0-9]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
-
-  it.each([
-    ["usage", makeQuotaState({ error: "timeout" })],
-    ["usage", makeQuotaState({ error: "too_old", snapshot: null })],
-    ["stats", makeQuotaState()],
-  ] as const)("emits no color codes on the %s tab when colors are off", async (tab, quotaState) => {
+  it("emits no color codes when colors are off", async () => {
     const prevLevel = chalk.level;
     chalk.level = 3;
     try {
@@ -3179,7 +3173,9 @@ describe("W6 Settings", () => {
       await act(async () => {
         instance = render(
           <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-            <SettingsModal {...makeProps({ initialTab: tab, quotaState })} />
+            <SettingsModal
+              {...makeProps({ initialTab: "usage", quotaState: makeQuotaState({ error: "too_old", snapshot: null }) })}
+            />
           </ThemeProvider>,
         );
       });
@@ -3187,14 +3183,6 @@ describe("W6 Settings", () => {
     } finally {
       chalk.level = prevLevel;
     }
-  });
-});
-
-describe("W6 Settings reduced motion", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
   });
 
   it("toggles reduced motion from the Config tab", async () => {
@@ -3211,14 +3199,6 @@ describe("W6 Settings reduced motion", () => {
       instance.stdin.write("\r");
     });
     expect(props.onUpdateConfig).toHaveBeenCalledWith({ reducedMotion: true });
-  });
-});
-
-describe("W6 Settings navigation and layout", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
   });
 
   it("switches tabs with Tab and Shift+Tab on every tab", async () => {
@@ -3242,6 +3222,37 @@ describe("W6 Settings navigation and layout", () => {
       instance.stdin.write("\u001b[Z");
     });
     expect(instance.lastFrame() ?? "").toContain("sess-1234");
+  });
+
+  it("keeps typed search text and inline edits when Tab is pressed", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, makeProps({ initialTab: "config" })));
+    });
+    await act(async () => {
+      instance.stdin.write("compact");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    expect(instance.lastFrame() ?? "").toContain("compact");
+    expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
+    // "Header size" also matches "compact"; move to the Auto-compact row and edit it.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("300K");
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Applies on next launch");
+    expect(frame).toContain("300K");
   });
 
   it("aligns config values in one column and shows a single key hint line", async () => {

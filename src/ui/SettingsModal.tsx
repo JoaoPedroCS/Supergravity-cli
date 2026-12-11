@@ -195,13 +195,13 @@ export function SettingsModal({
   };
 
   useInput((input, key) => {
-    if (key.tab) {
-      switchTab(key.shift ? -1 : 1);
-      return;
-    }
-    // Config tab: inline editor, search and row navigation own the keyboard.
+    // Config tab: inline editor, search and row navigation own the keyboard, Tab included.
     if (activeTab === "config") {
       config.handleInput(input, key, { switchTab, onClose });
+      return;
+    }
+    if (key.tab) {
+      switchTab(key.shift ? -1 : 1);
       return;
     }
 
