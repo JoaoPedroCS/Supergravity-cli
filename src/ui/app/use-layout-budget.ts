@@ -101,7 +101,7 @@ export interface LayoutBudget {
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
-  /** The permission modal keeps its "Tool:" row; a short terminal drops it before the options. */
+  /** The permission modal keeps its "Tool:" row; a short terminal drops it before the details. */
   permissionShowToolName: boolean;
   /** Rows the activity dock may use; 0 while a picker/overlay is open, leftover rows under the permission modal. */
   dockMaxRows: number;
