@@ -1797,6 +1797,22 @@ describe("tool result text", () => {
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
   });
+
+  it("fills the cap with text when most of the output is colour codes", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-col"));
+    store.beginTurn("s-col", "read");
+    const token = "\u001b[38;2;255;100;50mab\u001b[0m";
+    store.applySessionUpdate("s-col", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-cat",
+      title: "cat",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: token.repeat(5_000) } }],
+    });
+    const tc = store.getSession("s-col")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText).toBe("ab".repeat(2048));
+  });
 });
 
 describe("turn end state edge cases", () => {

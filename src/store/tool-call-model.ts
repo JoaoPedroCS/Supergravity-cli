@@ -115,9 +115,24 @@ function parseResultText(content: unknown): string | undefined {
       : [],
   );
   if (texts.length === 0) return undefined;
-  // Stripping only shortens text, so a cut well past the cap keeps the result the same.
-  const raw = texts.join("\n").slice(0, MAX_RESULT_TEXT_CHARS * 4);
-  return stripTerminalControls(raw, { keepLayout: true }).slice(0, MAX_RESULT_TEXT_CHARS);
+  return stripCapped(texts.join("\n"));
+}
+
+/**
+ * Strip escapes from the start of `raw` until the cap is filled. Escapes can be
+ * most of a coloured output, so the window doubles until the stripped text runs
+ * past the cap (with room for a sequence cut at the window's edge) or covers it all.
+ */
+function stripCapped(raw: string): string {
+  const margin = 64;
+  let end = MAX_RESULT_TEXT_CHARS * 2;
+  for (;;) {
+    const stripped = stripTerminalControls(raw.slice(0, end), { keepLayout: true });
+    if (end >= raw.length || stripped.length >= MAX_RESULT_TEXT_CHARS + margin) {
+      return stripped.slice(0, MAX_RESULT_TEXT_CHARS);
+    }
+    end *= 2;
+  }
 }
 
 function parseToolDiffs(content: unknown): {
