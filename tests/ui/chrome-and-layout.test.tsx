@@ -3250,3 +3250,33 @@ describe("W5 header modes keep the prompt and footer on screen", () => {
     expect(lines.join("\n")).toContain("Allow once");
   });
 });
+
+describe("W5 budget follows the measured prompt height", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  for (const rows of [24, 14, 12])
+    for (const withMessages of [false, true])
+    it(`keeps a 6-line draft and the footer inside 80x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      store.upsertSession(layoutSession({ entries: withMessages ? makeLongEntries(8) : [] }));
+      store.setActiveSession("s-1");
+      const tty = await renderTty(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+        { columns: 80, rows },
+      );
+      cleanups.push(() => tty.unmount());
+      await act(async () => {
+        tty.stdin.write("\u001b[200~one\ntwo\nthree\nfour\nfive\nsix\u001b[201~");
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+      const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.at(-1)).toContain("Ctx");
+      expect(lines.some((line) => line.includes("six"))).toBe(true);
+    });
+});

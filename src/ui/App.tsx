@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Box, Text, useInput, useStdin } from "ink";
+import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -182,6 +182,8 @@ export function App({
 
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
+  const promptBoxRef = useRef<DOMElement>(null);
+  const promptMetrics = useBoxMetrics(promptBoxRef);
   const { columns, rows } = useTerminalSize();
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
@@ -493,6 +495,7 @@ export function App({
     bannerRows,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
+    ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
     dockWantedRows: activeSession
       ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
       : 0,
@@ -801,35 +804,37 @@ export function App({
             maxRows={queueRows}
           />
 
-          <PromptInput
-            ref={promptInputRef}
-            disabled={hasOverlay}
-            mouseEnabled={mouseEnabled}
-            isTurnRunning={isTurnRunning}
-            availableCommands={activeSession.availableCommands}
-            accentColor={activeAccentColor}
-            {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
-            columns={columns}
-            rows={promptMaxRows}
-            pendingDraft={pendingDraft}
-            onPendingDraftConsumed={clearPendingDraft}
-            workspaceRoot={workspaceRoot}
-            fileIcons={localConfig.fileIcons}
-            onSubmit={submission.handleSubmitPrompt}
-            onForceSend={submission.handleForceSend}
-            onSubmitEmpty={submission.handleSubmitEmpty}
-            onRecallQueued={submission.handleRecallQueued}
-            onCancel={submission.handleCancelTurn}
-            onOpenSwitcher={handleOpenSwitcher}
-            onOpenHelp={submission.handleOpenHelp}
-            onCycleMode={actions.cycleMode}
-            historyEntries={historyEntries}
-            imagesSupported={imagesSupported}
-            onAttachError={setBannerError}
-            onCopySelection={handleCopySelection}
-            {...(readClipboardContent ? { readClipboardContent } : {})}
-            {...(readClipboardImage ? { readClipboardImage } : {})}
-          />
+          <Box ref={promptBoxRef} flexDirection="column" flexShrink={0}>
+            <PromptInput
+              ref={promptInputRef}
+              disabled={hasOverlay}
+              mouseEnabled={mouseEnabled}
+              isTurnRunning={isTurnRunning}
+              availableCommands={activeSession.availableCommands}
+              accentColor={activeAccentColor}
+              {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
+              columns={columns}
+              rows={promptMaxRows}
+              pendingDraft={pendingDraft}
+              onPendingDraftConsumed={clearPendingDraft}
+              workspaceRoot={workspaceRoot}
+              fileIcons={localConfig.fileIcons}
+              onSubmit={submission.handleSubmitPrompt}
+              onForceSend={submission.handleForceSend}
+              onSubmitEmpty={submission.handleSubmitEmpty}
+              onRecallQueued={submission.handleRecallQueued}
+              onCancel={submission.handleCancelTurn}
+              onOpenSwitcher={handleOpenSwitcher}
+              onOpenHelp={submission.handleOpenHelp}
+              onCycleMode={actions.cycleMode}
+              historyEntries={historyEntries}
+              imagesSupported={imagesSupported}
+              onAttachError={setBannerError}
+              onCopySelection={handleCopySelection}
+              {...(readClipboardContent ? { readClipboardContent } : {})}
+              {...(readClipboardImage ? { readClipboardImage } : {})}
+            />
+          </Box>
         </Box>
 
         <Footer
