@@ -1,3 +1,4 @@
+import type { ChatDetail } from "../../src/store/local-config.js";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { act } from "react";
@@ -3961,20 +3962,35 @@ describe("W3 transcript viewport and markdown", () => {
     expect(formatInlineLineText("go https://x.test now", { hyperlinksEnabled: false })).toBe("go https://x.test now");
   });
 
-  it("keeps the entry at the top of a scrolled-up view in place when the width changes", async () => {
+  it.each([
+    ["the width", { width: 50 }],
+    ["the detail level", { chatDetail: "detailed" as const }],
+    ["Ctrl+O expansion", { transcriptExpanded: true }],
+  ])("keeps the entry at the top of a scrolled-up view in place when %s changes", async (_, change) => {
     const entries = Array.from({ length: 8 }, (_, i) => [
       userEntry(`u${i}`, `marker ${i}`),
       assistantEntry({ id: `a${i}`, text: "word ".repeat(30).trim(), toolCalls: [] }),
     ]).flat();
-    const view = (width: number) => (
+    const view = ({
+      width = 80,
+      chatDetail = "balanced",
+      transcriptExpanded = false,
+    }: { width?: number; chatDetail?: ChatDetail; transcriptExpanded?: boolean }) => (
       <Box width={width} height={10} flexDirection="column">
-        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        <ChatStream
+          entries={entries}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          columns={width}
+          chatDetail={chatDetail}
+          transcriptExpanded={transcriptExpanded}
+        />
       </Box>
     );
     const topRow = () => (instance.lastFrame() ?? "").split("\n")[0];
     let instance!: ReturnType<typeof render>;
     await act(async () => {
-      instance = render(view(80));
+      instance = render(view({}));
       await tick();
     });
     for (let i = 0; i < 3; i += 1) {
@@ -3985,7 +4001,7 @@ describe("W3 transcript viewport and markdown", () => {
     }
     expect(topRow()).toContain("marker 3");
     await act(async () => {
-      instance.rerender(view(50));
+      instance.rerender(view(change));
       await tick();
     });
     expect(topRow()).toContain("marker 3");
