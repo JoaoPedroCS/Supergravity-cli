@@ -1551,4 +1551,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.invariantErrors).toEqual([]);
   });
+
+  it("W5: flags the active session's approval in the footer while an overlay hides it", async () => {
+    const { server, store, sessionId, instance } = await mountRealApp();
+    await typeAndSubmit(instance, "/context");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Context"));
+    server.children[0]!.requestClient("perm-w5", "session/request_permission", {
+      sessionId: sessionId!,
+      toolCall: { toolCallId: "tc-w5", title: "Run shell", name: "bash" },
+      options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+    });
+    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("needs approval"));
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Allow once"));
+    expect(instance.lastFrame() ?? "").not.toContain("needs approval");
+    expect(server.invariantErrors).toEqual([]);
+  });
 });
