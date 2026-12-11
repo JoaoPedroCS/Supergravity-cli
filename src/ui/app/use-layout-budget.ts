@@ -24,14 +24,12 @@ const MIN_WELCOME_ROWS = 3;
 const MIN_COMPACT_CONTENT_ROWS = 2;
 /** Detail rows the permission modal gets before the header drops to one line. */
 export const MIN_MODAL_DETAIL_ROWS = 6;
-/** Permission modal rows besides its options and scrollable details. */
-const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Rows a full header leaves for an open overlay. */
 const MIN_OVERLAY_ROWS = 9;
 /** Chat rows the activity dock never takes. */
 const DOCK_MIN_CHAT_ROWS = 3;
-/** Smallest scrollable details area the permission modal keeps. */
-const MIN_PERMISSION_DETAIL_ROWS = 3;
+/** Smallest details viewport that scrolls; a smaller one shows a single "more lines" row. */
+export const MIN_PERMISSION_DETAIL_ROWS = 3;
 
 function permissionTitleRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
@@ -48,12 +46,21 @@ export function permissionModalRows(
   detailLineCount: number,
   detailViewportRows: number,
   columns?: number,
+  showToolName = true,
 ): number {
   const titleRows = permissionTitleRows(permission, columns);
-  const details = detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
+  const details =
+    detailLineCount === 0 || detailViewportRows <= 0
+      ? 0
+      : 1 +
+        (detailLineCount <= detailViewportRows
+          ? detailLineCount
+          : detailViewportRows < MIN_PERMISSION_DETAIL_ROWS
+            ? 1
+            : detailViewportRows);
   const optionRows = 1 + Math.max(1, permission.options.length);
   const hintRows = 1;
-  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows + hintRows;
+  return 2 + titleRows + (permission.name && showToolName ? 2 : 0) + details + optionRows + hintRows;
 }
 
 export interface LayoutBudgetInput {
@@ -94,6 +101,8 @@ export interface LayoutBudget {
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
+  /** The permission modal keeps its "Tool:" row; a short terminal drops it before the options. */
+  permissionShowToolName: boolean;
   /** Rows the activity dock may use; 0 while a picker/overlay is open, leftover rows under the permission modal. */
   dockMaxRows: number;
 }
@@ -121,16 +130,16 @@ export function useLayoutBudget({
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
-  const tooSmall = rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
-  const titleExtraRows =
-    pendingPermission !== null ? permissionTitleRows(pendingPermission, columns) - 1 : 0;
-  const detailRowsIn = (contentRows: number) =>
-    contentRows -
-    PERMISSION_MODAL_CHROME_ROWS -
-    titleExtraRows -
-    (pendingPermission?.options.length ?? 0) -
-    1;
+  // The modal with its details hidden: title, tool row, options and hint inside the border.
+  const modalFixedRows =
+    pendingPermission !== null ? permissionModalRows(pendingPermission, 0, 0, columns) : 0;
+  // The least the modal shows: title, options and hint, without the "Tool:" row.
+  const modalMinRows =
+    pendingPermission !== null ? permissionModalRows(pendingPermission, 0, 0, columns, false) : 0;
+  // The details area also takes the blank row above it.
+  const detailRowsIn = (contentRows: number) => contentRows - modalFixedRows - 1;
+  const modalShown = pendingPermission !== null && permissionDetailLineCount !== undefined;
   const rowsForHeaderMode = (headerMode: LayoutHeaderMode): number =>
     headerScrollsWithChat
       ? 0
@@ -159,7 +168,8 @@ export function useLayoutBudget({
     if (headerSize !== "small" && fullFits) return "full";
     if (headerScrollsWithChat) return "compact";
     if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS)) return "compact";
-    return contentRows(HEADER_LINE_ROWS) >= MIN_CONTENT_ROWS && promptFits(HEADER_LINE_ROWS)
+    return contentRows(HEADER_LINE_ROWS) >= Math.max(MIN_CONTENT_ROWS, modalShown ? modalMinRows : 0) &&
+      promptFits(HEADER_LINE_ROWS)
       ? "line"
       : "hidden";
   };
@@ -185,12 +195,22 @@ export function useLayoutBudget({
   const contentRows =
     rows - headerRows - visibleBannerRows - Math.max(promptRows, PROMPT_ROWS) - FOOTER_ROWS;
   const overlayBudgetRows = Math.max(1, contentRows);
-  const permissionDetailRows = Math.max(MIN_PERMISSION_DETAIL_ROWS, detailRowsIn(contentRows));
+  const permissionShowToolName = contentRows >= modalFixedRows;
+  const permissionDetailRows = Math.max(
+    0,
+    permissionShowToolName ? detailRowsIn(contentRows) : contentRows - modalMinRows - 1,
+  );
+  // Every option of a request on screen stays visible, or nothing is: an option
+  // cut off by the terminal edge could be selected and approved unseen.
+  const tooSmall =
+    rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS || (modalShown && contentRows < modalMinRows);
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
   const dockMaxRows =
     pendingPermission !== null && permissionDetailLineCount !== undefined
-      ? Math.max(
+      ? permissionDetailLineCount > permissionDetailRows
+        ? 0
+        : Math.max(
           0,
           Math.min(
             dockWantedRows,
@@ -200,6 +220,7 @@ export function useLayoutBudget({
                 permissionDetailLineCount,
                 permissionDetailRows,
                 columns,
+                permissionShowToolName,
               ),
           ),
         )
@@ -216,5 +237,6 @@ export function useLayoutBudget({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    permissionShowToolName,
   };
 }

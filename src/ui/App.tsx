@@ -313,15 +313,6 @@ export function App({
     });
   }, [showStatusNotice]);
 
-  useInput(
-    (input, key) => {
-      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
-        toggleTranscriptExpanded();
-      }
-    },
-    { isActive: overlay === null && activeSessionId !== null },
-  );
-
   const { stdin } = useStdin();
   useEffect(() => {
     if (!stdin || overlay !== null || !activeSessionId) {
@@ -436,23 +427,6 @@ export function App({
     onHistoryRecorded: bumpHistoryRevision,
   });
 
-  let queuedPromptCount = 0;
-  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
-  const { exitNotice } = useCtrlCExit({
-    exitWindowMs: ctrlCExitWindowMs,
-    overlayOpen: hasOverlay,
-    askOpen: pendingAskQuestions !== null,
-    queuedPromptCount,
-    promptRef: promptInputRef,
-    askRef: askQuestionRef,
-  });
-  const footerNotice = exitNotice ?? statusNotice;
-  const exitNoticeLine = footerNotice ? (
-    <Box flexShrink={0} paddingX={1}>
-      <Text dimColor>{footerNotice}</Text>
-    </Box>
-  ) : null;
-
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
     const cwd = activeSession?.cwd || workspaceRoot;
@@ -514,6 +488,7 @@ export function App({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    permissionShowToolName,
     dockMaxRows,
   } = useLayoutBudget({
     rows,
@@ -538,6 +513,33 @@ export function App({
   });
   // Queued prompts keep their rows first; the activity dock gives up rows before them.
   const queueRows = Math.min(queuedPromptRows(activeQueue.length), dockMaxRows);
+
+  useInput(
+    (input, key) => {
+      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
+        toggleTranscriptExpanded();
+      }
+    },
+    { isActive: !tooSmall && overlay === null && activeSessionId !== null },
+  );
+
+  let queuedPromptCount = 0;
+  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  const { exitNotice } = useCtrlCExit({
+    exitWindowMs: ctrlCExitWindowMs,
+    // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
+    overlayOpen: hasOverlay || tooSmall,
+    askOpen: !tooSmall && pendingAskQuestions !== null,
+    queuedPromptCount,
+    promptRef: promptInputRef,
+    askRef: askQuestionRef,
+  });
+  const footerNotice = exitNotice ?? statusNotice;
+  const exitNoticeLine = footerNotice ? (
+    <Box flexShrink={0} paddingX={1}>
+      <Text dimColor>{footerNotice}</Text>
+    </Box>
+  ) : null;
 
   const activeMascotState = activeSession
     ? mapStatusToMascot(activeSession.status)
@@ -759,10 +761,19 @@ export function App({
       <Box flexDirection="column" width={columns} height={rows}>
         {tooSmall ? (
           <Box flexGrow={1} paddingX={1}>
-            <Text wrap="truncate">Terminal too small</Text>
+            <Text wrap="truncate">
+              {pendingPermission !== null
+                ? "Terminal too small · an approval is pending"
+                : "Terminal too small"}
+            </Text>
           </Box>
         ) : null}
-        <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
+        <Box
+          display={tooSmall ? "none" : "flex"}
+          flexDirection="column"
+          flexGrow={1}
+          overflow="hidden"
+        >
           {headerScrollsWithChat ? null : headerElement}
 
           {banner ? (
@@ -776,7 +787,7 @@ export function App({
               activeTurn={activeSession.activeTurn}
               hideTrailingChoices={pendingAskQuestions !== null}
               headerNode={headerScrollsWithChat ? headerElement : undefined}
-              scrollKeysActive={overlay === null && pendingPermission === null}
+              scrollKeysActive={!tooSmall && overlay === null && pendingPermission === null}
               mouseScrollActive={mouseEnabled && overlay === null}
               workspaceRoot={workspaceRoot}
               fileIcons={localConfig.fileIcons}
@@ -811,6 +822,7 @@ export function App({
                 permission={pendingPermission}
                 detailLines={permissionDetailLines}
                 maxDetailRows={permissionDetailRows}
+                showToolName={permissionShowToolName}
                 columns={columns}
                 rows={rows}
                 onSelect={actions.selectPermission}

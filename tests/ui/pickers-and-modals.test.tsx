@@ -37,7 +37,12 @@ import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
-import { permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import {
+  FOOTER_ROWS,
+  PROMPT_ROWS,
+  permissionModalRows,
+  useLayoutBudget,
+} from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
 import { PERMISSION_ENTER_GUARD_MS, PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
@@ -4165,5 +4170,107 @@ describe("CopyPicker labels", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("Previous reply 1");
     expect(frame).toContain("Previous reply 2");
+  });
+});
+
+describe("permission modal in short terminals", () => {
+  const editPermission: PendingPermission = {
+    sessionId: "s",
+    toolCallId: "t",
+    title: "Edit index.ts",
+    name: "replace_file_content",
+    options: [
+      { optionId: "a", name: "Allow once", kind: "allow_once" },
+      { optionId: "b", name: "Always allow edits", kind: "allow_always" },
+      { optionId: "c", name: "Reject", kind: "reject_once" },
+    ],
+  };
+  const budgetFor = (rows: number, permission: PendingPermission, detailLineCount: number) =>
+    useLayoutBudget({
+      rows,
+      columns: 80,
+      hasMessages: true,
+      hasOverlay: true,
+      hasError: false,
+      mascotFitsWidth: false,
+      pendingPermission: permission,
+      bannerRows: 0,
+      headerScrollsWithChat: false,
+      permissionDetailLineCount: detailLineCount,
+    });
+
+  it("fits the whole modal with the chrome, or reports the terminal too small", () => {
+    for (let rows = 5; rows <= 24; rows += 1) {
+      const budget = budgetFor(rows, editPermission, 25);
+      if (budget.tooSmall) continue;
+      const modal = permissionModalRows(
+        editPermission,
+        25,
+        budget.permissionDetailRows,
+        80,
+        budget.permissionShowToolName,
+      );
+      expect(budget.headerRows + modal + PROMPT_ROWS + FOOTER_ROWS, `rows ${rows}`).toBeLessThanOrEqual(rows);
+    }
+    expect(budgetFor(10, editPermission, 25).tooSmall).toBe(true);
+    expect(budgetFor(16, editPermission, 25).tooSmall).toBe(false);
+  });
+
+  for (const name of ["Bash", undefined]) {
+    it(`gives the details every row the modal leaves (tool row ${name ? "shown" : "absent"})`, () => {
+      const permission = { ...editPermission, name } as PendingPermission;
+      const budget = budgetFor(30, permission, 100);
+      const content = 30 - budget.headerRows - PROMPT_ROWS - FOOTER_ROWS;
+      expect(permissionModalRows(permission, 100, budget.permissionDetailRows, 80)).toBe(content);
+    });
+  }
+});
+
+describe("HelpOverlay height", () => {
+  for (const budget of [5, 6, 8]) {
+    it(`renders at most ${budget} rows when given ${budget}`, () => {
+      const { lastFrame } = render(
+        <HelpOverlay availableCommands={[]} columns={80} maxHeightRows={budget} onClose={() => {}} />,
+      );
+      expect((lastFrame() ?? "").split("\n").length).toBeLessThanOrEqual(budget);
+    });
+  }
+});
+
+describe("permission Enter guard", () => {
+  it("ignores Enter held across into the next request", async () => {
+    let now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const onSelect = vi.fn();
+    const request = (toolCallId: string): PendingPermission => ({
+      sessionId: "s",
+      toolCallId,
+      title: "Run",
+      name: "run_command",
+      rawInput: { command: "npm test" },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+      ],
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<PermissionModal permission={request("a")} onSelect={onSelect} onCancel={vi.fn()} />);
+    });
+    now += PERMISSION_ENTER_GUARD_MS + 1;
+    await act(async () => { inst.stdin.write("\r"); });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      inst.rerender(<PermissionModal permission={request("b")} onSelect={onSelect} onCancel={vi.fn()} />);
+    });
+    for (let i = 0; i < 10; i += 1) {
+      now += 33;
+      await act(async () => { inst.stdin.write("\r"); });
+    }
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    now += PERMISSION_ENTER_GUARD_MS + 1;
+    await act(async () => { inst.stdin.write("\r"); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
   });
 });
