@@ -45,7 +45,10 @@ import {
 export interface SessionsOverlayProps {
   store: SessionStore;
   client: AcpClientLike;
+  /** The project root: groups `/resume` and the open-session rows. */
   workspaceRoot: string;
+  /** Where new sessions open: the launch folder, or `--cwd`. */
+  launchFolder: string;
   activeSessionId: string | null;
   mascotState: MascotState;
   mouseEnabled?: boolean;
@@ -81,6 +84,7 @@ export function SessionsOverlay({
   store,
   client,
   workspaceRoot,
+  launchFolder,
   activeSessionId,
   mascotState,
   mouseEnabled,
@@ -298,18 +302,18 @@ export function SessionsOverlay({
     void createAndActivateSession(
       client,
       store,
-      workspaceRoot,
+      launchFolder,
       newSessionDefaults,
       onError,
     ).catch((error) => {
       onError(`Failed to create session: ${errorMessage(error)}`);
     });
-  }, [effectiveTemplate, client, store, workspaceRoot, newSessionDefaults, onClose, onError]);
+  }, [effectiveTemplate, client, store, launchFolder, newSessionDefaults, onClose, onError]);
 
   const agentsDraft = useAgentsDraft({
     client,
     store,
-    workspaceRoot,
+    launchFolder,
     defaults: newSessionDefaults,
     closeOverlay: onClose,
     onError,
@@ -444,7 +448,7 @@ export function SessionsOverlay({
       ...(defaultEffort ? { effort: defaultEffort } : {}),
       modeId: defaultModeId,
       ...(defaultModeName ? { modeName: defaultModeName } : {}),
-      cwd: workspaceRoot,
+      cwd: launchFolder,
       ...(isDefaultOrchestrator ? { isCustomOrchestrator: true } : {}),
       ...(orchestratorPair ? { orchestratorPair } : {}),
     };
@@ -455,7 +459,7 @@ export function SessionsOverlay({
     defaultEffort,
     defaultModeId,
     defaultModeName,
-    workspaceRoot,
+    launchFolder,
     newSessionDefaults?.role,
     orchestratorConfig,
   ]);
@@ -538,7 +542,7 @@ export function SessionsOverlay({
       void createAndActivateSession(
         client,
         store,
-        workspaceRoot,
+        launchFolder,
         {
           ...(newSessionDefaults?.modeId ? { modeId: newSessionDefaults.modeId } : {}),
           modelId,
@@ -585,7 +589,7 @@ export function SessionsOverlay({
       mouseEnabled={mouseEnabled}
       columns={columns}
       rows={rows}
-      workspaceRoot={workspaceRoot}
+      workspaceRoot={launchFolder}
       agyVersion={agyVersion}
       accountTier={accountTier ?? null}
       modelId={defaultModelId}

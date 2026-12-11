@@ -23,7 +23,7 @@ const STATUS_LABELS: Record<SessionStatus, string> = {
 export function StatusTabView({
   session,
   overrideTitle,
-  workspaceRoot,
+  launchFolder,
   appVersion,
   agyVersion,
   agentInfo,
@@ -33,7 +33,7 @@ export function StatusTabView({
 }: {
   session: SessionState | null;
   overrideTitle?: string;
-  workspaceRoot: string;
+  launchFolder: string;
   appVersion?: string;
   agyVersion?: string;
   agentInfo?: AgentInfo | null;
@@ -84,7 +84,7 @@ export function StatusTabView({
         ? `error (${collapseWhitespace(session.errorMessage)})`
         : "error"
       : `connected · ${STATUS_LABELS[session.status]}`;
-  const cwdText = session?.cwd || workspaceRoot;
+  const cwdText = session?.cwd || launchFolder;
   const extraDirs = session?.additionalDirectories ?? [];
 
   if (contentBudget !== null && contentBudget <= 0) {

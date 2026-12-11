@@ -27,6 +27,7 @@ import {
 } from "../../src/store/local-session-meta.js";
 import {
   createLocalHistoryStore,
+  historyReadKeys,
   loadPromptHistory,
   MAX_HISTORY_BYTES,
   MAX_HISTORY_ENTRIES_PER_CWD,
@@ -839,6 +840,33 @@ describe("local-history (history.json)", () => {
     ]);
     expect(capped[3]).toMatchObject({ cwd: "/ws/cap", text: "entry-25" });
     expect(capped[capped.length - 1]).toMatchObject({ cwd: "/ws/a", text: "third prompt" });
+  });
+
+  it.each([
+    { row: "a subfolder recalls its own prompts and the project root's, in file order", sessionCwd: "/repo/pkg", root: "/repo", expected: ["root-old", "pkg-old", "root-new"] },
+    { row: "the project root never shows a subfolder's prompts", sessionCwd: "/repo", root: "/repo", expected: ["root-old", "root-new"] },
+    { row: "a sibling folder with the same prefix is not under the root", sessionCwd: "/repo-other/pkg", root: "/repo", expected: [] },
+    { row: "a session outside the root reads only its own", sessionCwd: "/elsewhere", root: "/repo", expected: ["x"] },
+  ])("list(historyReadKeys(...)): $row", ({ sessionCwd, root, expected }) => {
+    const file = path.join(mk(), "history.json");
+    const store = createLocalHistoryStore(file);
+    for (const [text, cwd] of [
+      ["root-old", "/repo"],
+      ["pkg-old", "/repo/pkg"],
+      ["other-old", "/repo/other"],
+      ["root-new", "/repo"],
+      ["x", "/elsewhere"],
+    ] as const) {
+      store.record(text, cwd);
+    }
+    expect(store.list(historyReadKeys(sessionCwd, root)).map((e) => e.text)).toEqual(expected);
+  });
+
+  it("historyReadKeys compares Windows paths case-insensitively", () => {
+    withPlatform("win32", () => {
+      expect(historyReadKeys("C:\\repo\\pkg", "c:\\repo")).toEqual(["C:\\repo\\pkg", "c:\\repo"]);
+      expect(historyReadKeys("C:\\repo", "c:\\repo")).toEqual(["C:\\repo"]);
+    });
   });
 
   it.each([

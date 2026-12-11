@@ -92,10 +92,27 @@ const SHOT_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 
 const SHOT_IMAGE: PromptImage = { data: SHOT_BYTES.toString("base64"), mimeType: "image/png" };
 let SHOT_DIR = "";
 let SHOT = "";
+/** A launch folder and a session folder, each holding a different `shot.png` (plus `session/sub`). */
+const FOLDER_BYTES = {
+  launch: Buffer.concat([SHOT_BYTES, Buffer.from([0x0a])]),
+  session: Buffer.concat([SHOT_BYTES, Buffer.from([0x0b])]),
+};
+const folderImage = (which: keyof typeof FOLDER_BYTES): PromptImage => ({
+  data: FOLDER_BYTES[which].toString("base64"),
+  mimeType: "image/png",
+});
+let LAUNCH_DIR = "";
+let SESSION_DIR = "";
 beforeAll(() => {
   SHOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sg-prompt-"));
   SHOT = path.join(SHOT_DIR, "my shot.png");
   fs.writeFileSync(SHOT, SHOT_BYTES);
+  LAUNCH_DIR = path.join(SHOT_DIR, "launch");
+  SESSION_DIR = path.join(SHOT_DIR, "session");
+  fs.mkdirSync(path.join(SESSION_DIR, "sub"), { recursive: true });
+  fs.mkdirSync(LAUNCH_DIR);
+  fs.writeFileSync(path.join(LAUNCH_DIR, "shot.png"), FOLDER_BYTES.launch);
+  fs.writeFileSync(path.join(SESSION_DIR, "shot.png"), FOLDER_BYTES.session);
 });
 afterAll(() => fs.rmSync(SHOT_DIR, { recursive: true, force: true }));
 
@@ -445,8 +462,28 @@ describe("PromptInput paste sources", () => {
     submit?: unknown[];
     frame?: RegExp;
     imageReads?: number;
+    /** The process cwd for this row (a launch folder that differs from the session's). */
+    processCwd?: () => string;
   };
   const ROWS: Record<string, Row> = {
+    "a pasted ./ path resolves from the session folder, not the shell's cwd": {
+      props: () => ({ workspaceRoot: SESSION_DIR }),
+      keys: [paste("./shot.png"), { wait: /\[Image #1\]/ }, "\r"],
+      submit: ["", chipOf("[Image #1] ", [folderImage("session")])],
+      processCwd: () => LAUNCH_DIR,
+    },
+    "a pasted ../ path resolves from the session folder": {
+      props: () => ({ workspaceRoot: path.join(SESSION_DIR, "sub") }),
+      keys: [paste("../shot.png"), { wait: /\[Image #1\]/ }, "\r"],
+      submit: ["", chipOf("[Image #1] ", [folderImage("session")])],
+      processCwd: () => LAUNCH_DIR,
+    },
+    "a pasted ./ path with no folder falls back to the shell's cwd": {
+      props: () => ({}),
+      keys: [paste("./shot.png"), { wait: /\[Image #1\]/ }, "\r"],
+      submit: ["", chipOf("[Image #1] ", [folderImage("launch")])],
+      processCwd: () => LAUNCH_DIR,
+    },
     "Ctrl+V without image support reports it and never reads the image clipboard": {
       props: () => ({ imagesSupported: false }),
       keys: [CTRL_V],
@@ -509,6 +546,15 @@ describe("PromptInput paste sources", () => {
   };
 
   it.each(Object.entries(ROWS))("%s", async (_name, row) => {
+    const cwdSpy = row.processCwd ? vi.spyOn(process, "cwd").mockReturnValue(row.processCwd()) : null;
+    try {
+      await runRow(row);
+    } finally {
+      cwdSpy?.mockRestore();
+    }
+  });
+
+  async function runRow(row: Row) {
     const h = await renderInput(row.props());
     const keys = typeof row.keys === "function" ? (row.keys as () => Step[])() : row.keys;
     await h.press(...keys);
@@ -522,7 +568,7 @@ describe("PromptInput paste sources", () => {
     if (row.frame) expect(h.frame()).toMatch(row.frame);
     if (row.imageReads !== undefined) expect(h.props.readClipboardImage).toHaveBeenCalledTimes(row.imageReads);
     if (!row.attachError) expect(h.frame()).not.toContain(SHOT_DIR);
-  });
+  }
 });
 
 describe("PromptInput late clipboard results", () => {
@@ -569,6 +615,33 @@ describe("PromptInput late clipboard results", () => {
     });
     expect(h.submits()).toHaveLength(submits);
     for (const call of h.submits()) expect(call).toHaveLength(1); // sent without the late image
+    expect(h.frame()).not.toContain("[Image #1]");
+  });
+});
+
+describe("PromptInput reads in flight when the session changes", () => {
+  it.each([
+    { row: "a pasted relative image path", keys: [paste("./shot.png")] },
+    { row: "a Ctrl+V clipboard read", keys: [CTRL_V] },
+  ])("drops $row that lands in the next session's draft", async ({ keys }) => {
+    let resolve!: (image: PromptImage) => void;
+    const held = new Promise<PromptImage>((r) => {
+      resolve = r;
+    });
+    const h = await renderInput({
+      workspaceRoot: "/a",
+      sessionKey: "s-1\u0000/a",
+      readClipboardImage: vi.fn(() => held),
+      loadPastedImage: vi.fn(() => held),
+    });
+    await h.press("draft ", ...keys);
+    await act(async () => {
+      h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/b" sessionKey="s-2\u0000/b" />);
+    });
+    await act(async () => {
+      resolve(PNG_A);
+      await new Promise((r) => setTimeout(r, 50));
+    });
     expect(h.frame()).not.toContain("[Image #1]");
   });
 });
@@ -864,6 +937,77 @@ describe("PromptInput Ctrl+R reverse search", () => {
     expect(h.submits()).toEqual(submitted ? [submitted] : []);
     expect(h.props.onForceSend).not.toHaveBeenCalled();
     expect(h.props.onCancel).not.toHaveBeenCalled();
+  });
+});
+
+describe("PromptInput @ mentions across a root change", () => {
+  /** One lister per root, each held until the test releases it. */
+  function heldListers() {
+    const calls: string[] = [];
+    const pending = new Map<string, { resolve: (e: WorkspaceEntry[]) => void; reject: (e: Error) => void }>();
+    const listWorkspaceEntries = vi.fn(
+      (root: string) =>
+        new Promise<WorkspaceEntry[]>((resolve, reject) => {
+          calls.push(root);
+          pending.set(root, { resolve, reject });
+        }),
+    );
+    const release = async (root: string, paths: string[]) =>
+      act(async () => pending.get(root)!.resolve(paths.map((p) => ({ path: p, isDir: false }))));
+    return { calls, listWorkspaceEntries, release, reject: (root: string) => act(async () => pending.get(root)!.reject(new Error("boom"))) };
+  }
+  const sinceSwitch = (h: Rendered, from: number) => h.instance.frames.slice(from).map(plain).join("\n");
+  const withRoot = (h: Rendered, root: string) =>
+    act(async () => h.instance.rerender(<PromptInput {...h.props} workspaceRoot={root} />));
+
+  it.each([
+    { row: "finished" as const },
+    { row: "held" as const },
+  ])("a switch never shows the previous folder's files ($row), and each folder is listed once", async ({ row }) => {
+    const lister = heldListers();
+    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
+    await h.press("@");
+    if (row === "finished") {
+      await lister.release("/a", ["only-in-a.txt"]);
+      await h.press({ wait: /only-in-a\.txt/ });
+    }
+    const from = h.instance.frames.length;
+    await withRoot(h, "/b");
+    if (row === "held") await lister.release("/a", ["only-in-a.txt"]);
+    await h.press({ wait: /Indexing files/ });
+    await lister.release("/b", ["only-in-b.txt"]);
+    await h.press({ wait: /only-in-b\.txt/ }, "\t");
+    expect(h.frame()).toContain("> @only-in-b.txt ");
+    expect(sinceSwitch(h, from)).not.toContain("only-in-a");
+    expect(lister.calls.filter((r) => r === "/b")).toHaveLength(1);
+    // While indexing, typing more does not list the folder again.
+    expect(lister.calls.filter((r) => r === "/a")).toHaveLength(1);
+  });
+
+  it("returning to a folder whose listing is still in flight publishes it, once per folder", async () => {
+    const lister = heldListers();
+    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
+    await h.press("@");
+    await withRoot(h, "/b");
+    await withRoot(h, "/a");
+    await lister.release("/b", ["only-in-b.txt"]);
+    await lister.release("/a", ["only-in-a.txt"]);
+    await h.press({ wait: /only-in-a\.txt/ });
+    expect(h.frame()).not.toContain("only-in-b");
+    expect(lister.calls.sort()).toEqual(["/a", "/b"]);
+  });
+
+  it("a failed listing says so, and retries only when the @ query changes", async () => {
+    const lister = heldListers();
+    const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
+    await h.press("@");
+    await lister.reject("/a");
+    await h.press({ wait: /No files match/ });
+    await withRoot(h, "/a");
+    await withRoot(h, "/a");
+    expect(lister.calls).toEqual(["/a"]);
+    await h.press("x");
+    await vi.waitFor(() => expect(lister.calls).toEqual(["/a", "/a"]));
   });
 });
 

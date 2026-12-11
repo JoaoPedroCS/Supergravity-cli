@@ -20,11 +20,11 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - `npm run typecheck`: typechecks `src/` and `tests/`. Keep it at 0 errors. `npx tsc --noEmit` checks `src/` only.
 - `npm run build`: compiles `src/` to `dist/`.
 - `npm run dev`: runs from source. `npm start` runs `dist/cli.js`. Both run React's production build unless `NODE_ENV` is set (`src/react-runtime.ts`).
-  - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`.
+  - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`, `--cwd <dir>` (open sessions in `<dir>` instead of the launch folder).
 - `npm run generate:mascot`: regenerates `src/mascot/model-art.generated.ts`.
 
 ## Map
-- **`src/cli.ts`:** flags, the agy version/auth gate, signals, exit codes and terminal restore.
+- **`src/cli.ts`:** the agy version/auth gate, signals, exit codes and terminal restore. `src/cli-args.ts`: flag parsing and `--cwd` resolution (no UI imports, so `--help` stays fast). `src/react-runtime.ts`: loads React's production build.
 - **`src/acp/`:**
   - `client.ts`: `AcpClient` (parallel turns, crash recovery, shutdown). It is close to the 1000-line cap, so put new client logic in `session-lifecycle.ts` (reload, fork, resume).
   - `agent-info.ts`: `initialize` parsing and plan tier.

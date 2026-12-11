@@ -54,6 +54,7 @@ record({
   args,
   autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null,
   env: seenEnv(),
+  cwd: process.cwd(),
 });
 
 if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {

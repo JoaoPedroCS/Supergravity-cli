@@ -22,7 +22,7 @@ import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type Fa
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 import { isPosix } from "../helpers/env.js";
 import { default as chalk } from "chalk";
-import { createLocalHistoryStore } from "../../src/store/local-history.js";
+import { createLocalHistoryStore, loadPromptHistory } from "../../src/store/local-history.js";
 import { COLOR_SGR, renderTty } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
@@ -61,7 +61,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await client.start();
     let sessionId: string | null = null;
     if (opts.createInitial !== false) {
-      sessionId = await client.createSession(appOverrides.workspaceRoot ?? "/workspace/app");
+      sessionId = await client.createSession(
+        appOverrides.launchFolder ?? appOverrides.workspaceRoot ?? "/workspace/app",
+      );
       store.setActiveSession(sessionId);
     }
 
@@ -2412,6 +2414,140 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       else process.env.NO_COLOR = prevNoColor;
     }
   });
+
+  describe("launch folder vs project root", () => {
+    /** The prompt line of the last frame, without the `> ` marker. */
+    const promptLine = (instance: ReturnType<typeof render>) =>
+      (instance.lastFrame() ?? "").split("\n").findLast((line) => line.includes("> "))?.replace(/^.*> /, "").replace(/[\s│]+$/, "");
+
+    function seededHistory() {
+      const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
+      const seed = createLocalHistoryStore(file);
+      for (const [text, cwd] of [
+        ["root-old", "/repo"],
+        ["pkg-old", "/repo/pkg"],
+        ["other-old", "/repo/other"],
+        ["root-new", "/repo"],
+      ] as const) {
+        seed.record(text, cwd);
+      }
+      return { file, localHistoryStore: createLocalHistoryStore(file) };
+    }
+
+    it.each([
+      { launch: "/repo/pkg", expected: ["root-new", "pkg-old", "root-old", "root-old"] },
+      { launch: "/repo", expected: ["root-new", "root-old", "root-old", "root-old"] },
+    ])("↑ in a session at $launch recalls $expected, never a sibling or a subfolder's prompts", async ({ launch, expected }) => {
+      const { localHistoryStore } = seededHistory();
+      const { server, instance } = await mountRealApp({}, { workspaceRoot: "/repo", launchFolder: launch, localHistoryStore });
+      for (const text of expected) {
+        await writeKeys(instance, ["\u001b[A"]);
+        await vi.waitFor(() => expect(promptLine(instance)).toBe(text));
+      }
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("records a prompt typed in a subfolder session under that subfolder", async () => {
+      const { file, localHistoryStore } = seededHistory();
+      const { server, store, sessionId, instance } = await mountRealApp(
+        {},
+        { workspaceRoot: "/repo", launchFolder: "/repo/pkg", localHistoryStore },
+      );
+      await typeAndSubmit(instance, "typed in pkg");
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+      expect(loadPromptHistory(file).at(-1)).toMatchObject({ text: "typed in pkg", cwd: "/repo/pkg" });
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("opens new sessions in the launch folder and groups /resume and open sessions by the project root", async () => {
+      const openSessionsStore = createInMemoryOpenSessionsStore();
+      openSessionsStore.upsert("/repo", { sessionId: "saved-1", cwd: "/repo", title: "Saved at the root" });
+      const { server, store, instance } = await mountRealApp(
+        {
+          onSessionList: (msg, child) => {
+            child.respond(msg.id!, {
+              sessions: [
+                { sessionId: "past-root", cwd: "/repo", title: "At the root" },
+                { sessionId: "past-other", cwd: "/repo/other", title: "In a sibling package" },
+                { sessionId: "past-out", cwd: "/elsewhere", title: "Outside the project" },
+              ],
+            });
+          },
+        },
+        { workspaceRoot: "/repo", launchFolder: "/repo/pkg", openSessionsStore },
+        { createInitial: false },
+      );
+      const newCwds = () => server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd);
+
+      // The Agents view shows the row saved under the project root, and `+ New session` uses the launch folder.
+      await writeKeys(instance, ["\u001b[D"]);
+      await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Saved at the root"));
+      await writeKeys(instance, ["\u001b[B", "\r"]);
+      await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg"]));
+      await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-1"));
+
+      // `/new` starts beside the active session, in its folder.
+      await typeAndSubmit(instance, "/new");
+      await vi.waitFor(() => expect(newCwds()).toEqual(["/repo/pkg", "/repo/pkg"]));
+
+      await typeAndSubmit(instance, "/resume");
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("At the root") && f.includes("In a sibling package"));
+      expect(instance.lastFrame() ?? "").not.toContain("Outside the project");
+      expect(server.invariantErrors).toEqual([]);
+    });
+
+    it("/new with no session opens in the launch folder", async () => {
+      const { server, instance } = await mountRealApp({}, { workspaceRoot: "/repo", launchFolder: "/repo/pkg" }, { createInitial: false });
+      await typeAndSubmit(instance, "/new");
+      await vi.waitFor(() =>
+        expect(server.requests.filter((r) => r.method === "session/new").map((r) => r.params.cwd)).toEqual(["/repo/pkg"]),
+      );
+    });
+
+    it("@ suggestions follow the active session's folder: a subfolder shows x.txt, not a/x.txt, and a switch re-indexes", async () => {
+      const tmp = fs.realpathSync(mkTemp("sgy-e2e-mention-"));
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", path.dirname(tmp));
+      const repo = path.join(tmp, "repo");
+      for (const [dir, file] of [["a", "x.txt"], ["b", "y-only-in-b.txt"]] as const) {
+        fs.mkdirSync(path.join(repo, dir), { recursive: true });
+        fs.writeFileSync(path.join(repo, dir, file), "");
+      }
+      const { store, client, instance } = await mountRealApp({}, { workspaceRoot: repo, launchFolder: path.join(repo, "a") });
+
+      await act(async () => instance.stdin.write("@x"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("x.txt"));
+      expect(instance.lastFrame() ?? "").not.toContain("a/x.txt");
+
+      // Switch to a session in b: its files are listed, and a's are not, in any frame after the switch.
+      await writeKeys(instance, ["\u007f", "\u007f"]);
+      const second = await client.createSession(path.join(repo, "b"));
+      const framesBefore = (instance as { frames: string[] }).frames.length;
+      store.setActiveSession(second);
+      await flushMicrotasks();
+      await act(async () => instance.stdin.write("@y"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("y-only-in-b.txt"));
+      expect((instance as { frames: string[] }).frames.slice(framesBefore).join("\n")).not.toContain("x.txt");
+    });
+
+    it.each([
+      { row: "AGENTS.md only at the project root", at: ["repo"], confirm: true },
+      { row: "AGENTS.md only in the session folder", at: ["repo/pkg"], confirm: true },
+      { row: "AGENTS.md in both", at: ["repo", "repo/pkg"], confirm: true },
+      { row: "no AGENTS.md anywhere", at: [], confirm: false },
+    ])("/init: $row", async ({ at, confirm }) => {
+      const repo = path.join(fs.realpathSync(mkTemp("sgy-e2e-init-")), "repo");
+      fs.mkdirSync(path.join(repo, "pkg"), { recursive: true });
+      for (const dir of at) fs.writeFileSync(path.join(path.dirname(repo), dir, "AGENTS.md"), "# Existing\n");
+      const { server, instance } = await mountRealApp({}, { workspaceRoot: repo, launchFolder: path.join(repo, "pkg") });
+      await typeAndSubmit(instance, "/init");
+      if (confirm) {
+        await waitForFrame(() => instance.lastFrame() ?? "", (f) => /AGENTS\.md already exists[\s\S]*y\/n/.test(f));
+        expect(server.prompts).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+        expect(instance.lastFrame() ?? "").not.toContain("already exists");
+      }
+      expect(server.invariantErrors).toEqual([]);
+    });
+  });
 });
-
-

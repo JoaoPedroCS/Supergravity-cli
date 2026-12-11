@@ -24,8 +24,10 @@ interface PromptPasteOptions {
   readClipboardImage?: () => Promise<PromptImage>;
   loadPastedImage: (
     text: string,
-    options: { imagesSupported: boolean },
+    options: { imagesSupported: boolean; cwd?: string },
   ) => Promise<PromptImage | null>;
+  /** The folder a pasted `./` or `../` path resolves against (default: the process cwd). */
+  cwd?: string;
 }
 
 export interface PromptPaste {
@@ -48,6 +50,7 @@ export function usePromptPaste({
   readClipboardContent,
   readClipboardImage,
   loadPastedImage,
+  cwd,
 }: PromptPasteOptions): PromptPaste {
   // A read that finishes after the input was cleared, submitted or unmounted must not
   // revive a chip: reads are tagged with a generation and dropped when stale.
@@ -80,7 +83,7 @@ export function usePromptPaste({
       return;
     }
     const isStale = staleCheck();
-    void loadPastedImage(text, { imagesSupported }).then(
+    void loadPastedImage(text, { imagesSupported, ...(cwd ? { cwd } : {}) }).then(
       (image) => {
         if (isStale()) {
           return;

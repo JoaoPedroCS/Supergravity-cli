@@ -24,7 +24,7 @@ import {
 } from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { COLOR_SGR, makeSession } from "../helpers/ui.js";
-import { hasCommand, isPosix } from "../helpers/env.js";
+import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
@@ -228,6 +228,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     env: NodeJS.ProcessEnv,
     nodeArgs: string[] = [],
     entry = CLI_ENTRY,
+    cwd?: string,
   ) {
     const child = spawn(
       PYTHON3,
@@ -235,12 +236,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         "-c",
         PTY_WRAPPER,
         process.execPath,
-        ...(entry.endsWith(".ts") ? ["--import", "tsx"] : []),
+        // A file URL: a bare `--import tsx` cannot be found from a folder outside the repo.
+        ...(entry.endsWith(".ts") ? ["--import", TSX_LOADER] : []),
         ...nodeArgs,
         entry,
         ...argv,
       ],
-      { env, stdio: ["pipe", "pipe", "pipe"] },
+      { env, stdio: ["pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
     );
     children.push(child);
     let stdout = "";
@@ -309,27 +311,103 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     },
   );
 
-  it.each([[[]], [["--help"]], [["--version"]], [["-v", "stray"]]])(
-    "rejects unknown flags with a short error and exit code 2 even alongside %j, without touching agy",
-    async (prefix) => {
+  describe("argument errors exit 2 before anything is written or started", () => {
+    const argErrorRows = (): Array<{ row: string; argv: (tmp: string) => string[]; message: RegExp }> => [
+      { row: "an unknown option", argv: () => ["--isloated"], message: /unknown options? .*--isloated/ },
+      { row: "--cwd without a value", argv: () => ["--cwd"], message: /option '--cwd' needs a folder/ },
+      { row: "--cwd with an empty value", argv: () => ["--cwd", ""], message: /option '--cwd' needs a folder/ },
+      { row: "--cwd followed by an option", argv: () => ["--cwd", "--debug"], message: /option '--cwd' needs a folder/ },
+      { row: "--cwd given twice", argv: () => ["--cwd", "a", "--cwd=b"], message: /option '--cwd' was given more than once/ },
+      { row: "a missing folder", argv: () => ["--cwd", "/no/such/folder"], message: /--cwd: not a folder: \/no\/such\/folder/ },
+      {
+        row: "a missing folder with spaces",
+        argv: () => ["--cwd", "/no/such dir/with spaces"],
+        message: /--cwd: not a folder: \/no\/such dir\/with spaces/,
+      },
+      {
+        row: "a regular file",
+        argv: (tmp) => ["--cwd", path.join(tmp, "file.txt")],
+        message: /--cwd: not a folder: .*file\.txt/,
+      },
+      ...(isPosix
+        ? [
+            {
+              row: "a broken symlink",
+              argv: (tmp: string) => ["--cwd", path.join(tmp, "broken")],
+              message: /--cwd: not a folder: .*broken/,
+            },
+          ]
+        : []),
+      {
+        row: "a value with a terminal escape",
+        argv: () => ["--cwd=\u001b[31m/no/such"],
+        message: /--cwd: not a folder: \/no\/such/,
+      },
+      { row: "a typo next to a bare --cwd", argv: () => ["--isloated", "--cwd"], message: /--isloated[\s\S]*needs a folder/ },
+    ];
+
+    it.each(
+      argErrorRows().flatMap((r) =>
+        [[], ["--help"], ["--version"], ["-v", "stray"]].map((prefix) => ({ ...r, prefix })),
+      ),
+    )("$row, even alongside $prefix", async ({ argv, message, prefix }) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-args-"));
+      tempDirs.push(tmp);
+      fs.writeFileSync(path.join(tmp, "file.txt"), "x");
+      if (isPosix) fs.symlinkSync(path.join(tmp, "gone"), path.join(tmp, "broken"));
       const errs: string[] = [];
       const checkAgyAvailability = vi.fn();
       const render = vi.fn();
       const out = { write: vi.fn(), columns: 80, rows: 24 };
-      await main([...prefix, "--isloated"], {}, {
+      await main([...prefix, ...argv(tmp)], {}, {
         checkAgyAvailability,
         render,
         stderr: (m) => errs.push(m),
         stdout: out as never,
       });
+      const text = errs.join("\n");
       expect(process.exitCode).toBe(2);
-      expect(errs.join("\n")).toMatch(/unknown options? .*--isloated/);
-      expect(errs.join("\n")).toContain("sgy --help");
+      expect(text).toMatch(message);
+      expect(text).toContain("sgy --help");
+      expect(text).not.toContain("\u001b");
       expect(out.write).not.toHaveBeenCalled();
       expect(checkAgyAvailability).not.toHaveBeenCalled();
       expect(render).not.toHaveBeenCalled();
-    },
-  );
+    });
+
+    it.runIf(isPosix && process.getuid?.() !== 0)("a folder that cannot be opened", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-"));
+      tempDirs.push(dir);
+      fs.chmodSync(dir, 0o000);
+      try {
+        const errs: string[] = [];
+        const checkAgyAvailability = vi.fn();
+        await main(["--cwd", dir], {}, { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never });
+        expect(process.exitCode).toBe(2);
+        expect(errs.join("\n")).toContain("--cwd: can't open folder");
+        expect(checkAgyAvailability).not.toHaveBeenCalled();
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    });
+
+    // GitHub's Windows runner user is an administrator; a deny ACE still applies to it.
+    it.runIf(!isPosix)("a folder whose ACL denies listing it", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-denied-"));
+      tempDirs.push(dir);
+      execFileSync("icacls", [dir, "/deny", "*S-1-1-0:(RD)"]);
+      try {
+        const errs: string[] = [];
+        const checkAgyAvailability = vi.fn();
+        await main(["--cwd", dir], {}, { checkAgyAvailability, stderr: (m) => errs.push(m), stdout: { write: vi.fn() } as never });
+        expect(process.exitCode).toBe(2);
+        expect(errs.join("\n")).toContain("--cwd: can't open folder");
+        expect(checkAgyAvailability).not.toHaveBeenCalled();
+      } finally {
+        execFileSync("icacls", [dir, "/remove:d", "*S-1-1-0"]);
+      }
+    });
+  });
 
   it.each([
     [[], {}],
@@ -341,6 +419,22 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     [["-v"], { version: true }],
     [["--version"], { version: true }],
     [["--isloated", "x", "--debug"], { debug: true, unknown: ["--isloated", "x"] }],
+    [["--cwd", "x"], { cwd: "x" }],
+    [["--cwd=x"], { cwd: "x" }],
+    [["--cwd=-x"], { cwd: "-x" }],
+    [["--cwd", "./-x"], { cwd: "./-x" }],
+    [["--cwd=a b"], { cwd: "a b" }],
+    [["--cwd"], { problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd", ""], { problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd="], { problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd", "--debug"], { debug: true, problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd", "--bogus"], { unknown: ["--bogus"], problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd", "-x"], { unknown: ["-x"], problems: ["option '--cwd' needs a folder"] }],
+    [["--cwd", "a", "--cwd", "b"], { cwd: "a", problems: ["option '--cwd' was given more than once"] }],
+    [["--cwd", "a", "--cwd=b", "--cwd=c"], { cwd: "a", problems: ["option '--cwd' was given more than once"] }],
+    [["--"], { unknown: ["--"] }],
+    [["--debug=1"], { unknown: ["--debug=1"] }],
+    [["-hv"], { unknown: ["-hv"] }],
   ])("parseCliFlags(%j)", (argv, expected) => {
     expect(parseCliFlags(argv)).toEqual({
       isolated: false,
@@ -348,6 +442,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       noMouse: false,
       help: false,
       version: false,
+      cwd: undefined,
+      problems: [],
       unknown: [],
       ...expected,
     });
@@ -358,6 +454,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     { flag: "-v", code: 0, stdout: /^sgy \d+\.\d+\.\d+/ },
     { flag: "--help", code: 0, stdout: /Usage: sgy/ },
     { flag: "--isloated", code: 2, stdout: /^$/ },
+    { flag: "--cwd=/no/such", code: 2, stdout: /^$/ },
   ])("$flag never loads Ink, React or the ACP SDK", async ({ flag, code, stdout }) => {
     const { env } = makeEnv();
     const run = spawnCli([flag], env, CLI_ENTRY, ["--import", IMPORT_TRACE]);
@@ -383,6 +480,106 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it.each([
+      {
+        row: "launched in a git subfolder",
+        setup: (tmp: string) => {
+          const pkg = path.join(tmp, "repo", "pkg");
+          fs.mkdirSync(pkg, { recursive: true });
+          execFileSync("git", ["init", "-q", path.join(tmp, "repo")], { env: gitEnvFor(tmp), stdio: "ignore" });
+          return { argv: [], cwd: pkg, expected: pkg };
+        },
+      },
+      {
+        row: "launched in a folder outside any repository",
+        setup: (tmp: string) => {
+          const plain = path.join(tmp, "plain");
+          fs.mkdirSync(plain);
+          return { argv: [], cwd: plain, expected: plain };
+        },
+      },
+      {
+        row: "--cwd from another folder",
+        setup: (tmp: string) => {
+          const pkg = path.join(tmp, "repo", "pkg");
+          fs.mkdirSync(pkg, { recursive: true });
+          execFileSync("git", ["init", "-q", path.join(tmp, "repo")], { env: gitEnvFor(tmp), stdio: "ignore" });
+          return { argv: ["--cwd", pkg], cwd: tmp, expected: pkg };
+        },
+      },
+      {
+        row: "a relative --cwd",
+        setup: (tmp: string) => {
+          fs.mkdirSync(path.join(tmp, "repo", "pkg"), { recursive: true });
+          execFileSync("git", ["init", "-q", path.join(tmp, "repo")], { env: gitEnvFor(tmp), stdio: "ignore" });
+          return { argv: ["--cwd", "pkg"], cwd: path.join(tmp, "repo"), expected: path.join(tmp, "repo", "pkg") };
+        },
+      },
+      {
+        row: "a --cwd with a space in the folder name",
+        setup: (tmp: string) => {
+          const dir = path.join(tmp, "my project");
+          fs.mkdirSync(dir);
+          return { argv: ["--cwd", dir], cwd: tmp, expected: dir };
+        },
+      },
+      ...(isPosix
+        ? [
+            {
+              row: "a --cwd through a link in repo A to a folder in repo B",
+              setup: (tmp: string) => {
+                for (const name of ["A", "B"]) {
+                  fs.mkdirSync(path.join(tmp, name), { recursive: true });
+                  execFileSync("git", ["init", "-q", path.join(tmp, name)], { env: gitEnvFor(tmp), stdio: "ignore" });
+                }
+                fs.mkdirSync(path.join(tmp, "B", "pkg"));
+                fs.symlinkSync(path.join(tmp, "B", "pkg"), path.join(tmp, "A", "linkpkg"), "dir");
+                return { argv: ["--cwd", path.join(tmp, "A", "linkpkg")], cwd: tmp, expected: path.join(tmp, "B", "pkg") };
+              },
+            },
+          ]
+        : []),
+    ])(
+      "session/new uses the launch folder: $row",
+      { timeout: 20_000 },
+      async ({ setup }) => {
+        const { tmp: rawTmp, env, recordFile } = makeEnv();
+        const tmp = fs.realpathSync(rawTmp);
+        const { argv, cwd, expected } = setup(tmp);
+        const proc = spawnCliTty(
+          argv,
+          { ...gitEnvFor(tmp, env), FAKE_AGY_RECORD_FILE: recordFile },
+          [],
+          CLI_ENTRY,
+          cwd,
+        );
+        const records = () =>
+          (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as { event: string; method?: string; params?: { cwd?: string }; cwd?: string });
+        await vi.waitFor(
+          () => expect(records().find((r) => r.method === "session/new")?.params?.cwd).toBe(fs.realpathSync(expected)),
+          { timeout: 10_000 },
+        );
+        // The agy process itself still runs in the shell's folder.
+        expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
+        const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+        // Keys typed before the prompt is drawn could be lost: wait for its own text first.
+        await vi.waitFor(
+          () => {
+            const out = proc.getStdout();
+            expect(out.slice(out.indexOf("\u001b[?1049h"))).toMatch(/for help|commands/);
+          },
+          { timeout: 10_000 },
+        );
+        typeKeys("\u0003");
+        await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
+        typeKeys("\u0003");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      },
+    );
+
     it.each([
       { nodeEnv: undefined, build: "production" },
       { nodeEnv: "", build: "development" },
@@ -846,6 +1043,48 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
     });
     expect(slowServer.invariantErrors).toEqual([]);
     expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("gives the App the project root and the launch folder separately, and opens the first session in the launch folder", async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-folders-"));
+    tempDirs.push(stateDir);
+    const server = new FakeAgyServer();
+    const props: Array<{ workspaceRoot?: string; launchFolder?: string }> = [];
+    const fakeRender = () =>
+      ({
+        unmount: () => {},
+        waitUntilExit: async () => 0,
+        rerender: () => {},
+        cleanup: () => {},
+        clear: () => {},
+        waitUntilRenderFlush: async () => {},
+      }) as never;
+    const quota = {
+      start: () => {},
+      dispose: () => {},
+      getState: () => ({ enabled: true, loading: false, snapshot: null, error: null }),
+      subscribe: () => () => {},
+    } as unknown as QuotaManager;
+    await main(
+      [],
+      { XDG_STATE_HOME: stateDir },
+      {
+        checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+        resolveLaunchFolders: async (dir) => ({ sessionFolder: `${dir}/pkg`, projectRoot: "/workspace/app" }),
+        createClient: (options) => new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 }),
+        quotaManager: quota,
+        stderr: () => {},
+        stdin: { isTTY: true },
+        stdout: fakeTtyStdout(),
+        render: (node) => {
+          props.push(node.props as { workspaceRoot?: string; launchFolder?: string });
+          return fakeRender();
+        },
+      },
+    );
+    expect(props).toEqual([expect.objectContaining({ workspaceRoot: "/workspace/app", launchFolder: `${process.cwd()}/pkg` })]);
+    expect(server.requests.find((r) => r.method === "session/new")?.params.cwd).toBe(`${process.cwd()}/pkg`);
+    expect(server.invariantErrors).toEqual([]);
   });
 
   it("wires TTY alternate-screen, double Ctrl+C exit 130, quota disposal before client.stop(), and stats.jsonl durability", async () => {

@@ -13,6 +13,7 @@ import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import { findPendingAskQuestions } from "../store/ask-question.js";
 import type { LocalConfigStore, OrchestratorConfig } from "../store/local-config.js";
 import {
+  historyReadKeys,
   mergePromptHistory,
   type LocalHistoryStore,
 } from "../store/local-history.js";
@@ -109,7 +110,13 @@ export type AcpClientLike = Pick<
 export interface AppProps {
   store: SessionStore;
   client: AcpClientLike;
+  /** The project root (the git toplevel): groups `/resume` and the open-session rows. */
   workspaceRoot: string;
+  /**
+   * Where new sessions open: the launch folder, or `--cwd`. Defaults to `workspaceRoot`. Also the
+   * folder `@` mentions, pasted relative paths and transcript labels use when no session has a cwd.
+   */
+  launchFolder?: string;
   /** Whether mouse-wheel scrolling is active (disabled via `--no-mouse`). */
   mouseEnabled?: boolean;
   /** Unified clipboard reader for Ctrl+V (injectable for tests). */
@@ -164,6 +171,7 @@ export function App({
   store,
   client,
   workspaceRoot,
+  launchFolder: launchFolderProp,
   mouseEnabled = true,
   readClipboardContent,
   readClipboardImage,
@@ -181,6 +189,12 @@ export function App({
   startupWarning,
 }: AppProps): React.JSX.Element {
   const activeSession = useActiveSession(store);
+  const launchFolder = launchFolderProp ?? workspaceRoot;
+  // The folder the active session works in: `@` mentions, pasted relative paths and transcript
+  // path labels resolve from here. The prompt is not keyed by session, so its key says when
+  // the session or folder changed and reads still in flight must be dropped.
+  const sessionFolder = activeSession?.cwd || launchFolder;
+  const promptSessionKey = `${activeSession?.sessionId ?? ""}\u0000${sessionFolder}`;
   const localMeta = useLocalMeta(store);
   const badges = useBadges(store);
 
@@ -293,9 +307,9 @@ export function App({
             pendingPermission,
             Math.max(10, columns - 6),
             colorMode,
-            activeSession?.cwd || workspaceRoot,
+            activeSession?.cwd || launchFolder,
           ),
-    [pendingPermission, columns, colorMode, activeSession?.cwd, workspaceRoot],
+    [pendingPermission, columns, colorMode, activeSession?.cwd, launchFolder],
   );
   const hasOverlay =
     isBlockingOverlay(overlay) ||
@@ -403,6 +417,7 @@ export function App({
     localConfigRef,
     newSessionDefaultsRef,
     workspaceRoot,
+    launchFolder,
     quotaManager,
     remoteControl,
     launchAutoCompact: activeAutoCompact,
@@ -423,8 +438,8 @@ export function App({
 
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
-    const cwd = activeSession?.cwd || workspaceRoot;
-    const persisted = localHistoryStore?.list(cwd) ?? [];
+    const persisted =
+      localHistoryStore?.list(historyReadKeys(activeSession?.cwd || launchFolder, workspaceRoot)) ?? [];
     const sessionPrompts: string[] = [];
     if (activeSession) {
       for (const entry of activeSession.entries) {
@@ -440,7 +455,7 @@ export function App({
       historyEntriesRef.current = next;
     }
     return historyEntriesRef.current;
-  }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, historyRevision]);
+  }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, launchFolder, historyRevision]);
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
@@ -672,6 +687,7 @@ export function App({
       store={store}
       client={client}
       workspaceRoot={workspaceRoot}
+      launchFolder={launchFolder}
       columns={columns}
       sessionsRows={sessionsRows}
       mascotState={activeMascotState}
@@ -728,7 +744,8 @@ export function App({
             )}
             pendingDraft={pendingDraft}
             onPendingDraftConsumed={clearPendingDraft}
-            workspaceRoot={workspaceRoot}
+            workspaceRoot={sessionFolder}
+            sessionKey={promptSessionKey}
             fileIcons={localConfig.fileIcons}
             onSubmit={submission.handleSubmitPrompt}
             onCancel={submission.handleCancelTurn}
@@ -783,7 +800,7 @@ export function App({
               headerNode={headerScrollsWithChat ? headerElement : undefined}
               scrollKeysActive={!tooSmall && overlay === null && pendingPermission === null}
               mouseScrollActive={mouseEnabled && overlay === null}
-              workspaceRoot={workspaceRoot}
+              workspaceRoot={sessionFolder}
               fileIcons={localConfig.fileIcons}
               chatDetail={localConfig.chatDetail}
               transcriptExpanded={activeTranscriptExpanded}
@@ -865,7 +882,8 @@ export function App({
               maxRows={promptMaxRows}
               pendingDraft={pendingDraft}
               onPendingDraftConsumed={clearPendingDraft}
-              workspaceRoot={workspaceRoot}
+              workspaceRoot={sessionFolder}
+              sessionKey={promptSessionKey}
               fileIcons={localConfig.fileIcons}
               onSubmit={submission.handleSubmitPrompt}
               onForceSend={submission.handleForceSend}
