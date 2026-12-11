@@ -1,6 +1,6 @@
 import path from "node:path";
 import { extractSteps } from "../store/task-steps.js";
-import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import type { TaskStep, ToolCallRecord, TranscriptEntry, TurnBlock } from "../types/acp.js";
 import { stripTrailingNumberedChoices } from "./chat-markdown.js";
 import { truncateCells } from "./text-layout.js";
 
@@ -78,6 +78,15 @@ function formatThoughtDuration(ms: number | null, isLive: boolean): string {
   const mins = Math.floor(seconds / 60);
   const rem = seconds % 60;
   return rem > 0 ? `◦ Thought for ${mins}m ${rem}s` : `◦ Thought for ${mins}m`;
+}
+
+/** The settled label of one thought block, e.g. `◦ Thought for 12s`. */
+export function finishedThoughtLabel(block: Extract<TurnBlock, { kind: "thought" }>): string {
+  const ms =
+    block.startedAt !== undefined && block.endedAt !== undefined
+      ? block.endedAt - block.startedAt
+      : null;
+  return formatThoughtDuration(ms, false);
 }
 
 function formatExploreGroup(calls: readonly ToolCallRecord[]): {

@@ -17,7 +17,7 @@ import { TaskChecklist } from "./TaskChecklist.js";
 import { useTheme } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import { CODE_RAIL_BORDER, ToolCallPill } from "./ToolCallRow.js";
-import { buildBalancedRenderItems } from "./transcript-groups.js";
+import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 export {
   classifyToolCallCategory,
@@ -175,21 +175,29 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
 });
 
 /**
- * Render model reasoning as a separate dimmed "Thinking…" block, never mixed into the answer.
+ * Render model reasoning as a separate dimmed block, never mixed into the answer: a live
+ * "Thinking…" indicator while it streams, else its settled `label`.
  */
 export const ThoughtBlock = memo(function ThoughtBlock({
   thought,
-  isStreaming = false,
+  label,
   clock,
 }: {
   thought: string;
-  isStreaming?: boolean;
+  label?: string;
   clock?: AnimationClock;
 }): React.JSX.Element {
+  const { semantic } = useTheme();
   const lines = thought.trim().split(/\r?\n/);
   return (
     <Box flexDirection="column">
-      <ThinkingIndicator active={isStreaming} clock={clock} />
+      {label === undefined ? (
+        <ThinkingIndicator active={true} clock={clock} />
+      ) : (
+        <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
+          {label}
+        </Text>
+      )}
       <Box flexDirection="column" paddingLeft={2}>
         {lines.map((line, i) => (
           <Text key={i} dimColor italic>
@@ -274,7 +282,7 @@ export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]):
 }
 
 type RenderedBlock =
-  | { key: string; kind: "thought"; thought: string }
+  | { key: string; kind: "thought"; thought: string; label: string }
   | {
       key: string;
       kind: "focused-thought" | "tool-summary" | "text" | "steps" | "tool_call";
@@ -449,16 +457,26 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     );
 
     if (isStreaming) {
-      if (hasThoughts || visibleToolCalls.length > 0 || entry.blocks.length === 0) {
-        renderedBlocks.push({
-          key: "blk-focused-thinking",
-          kind: "focused-thought",
-          node: <ThinkingIndicator active={true} clock={clock} />,
-        });
-      }
       const activeTool = [...visibleToolCalls]
         .reverse()
         .find((tc) => tc.status === "in_progress" || tc.status === "pending");
+      const textStreaming = entry.blocks.at(-1)?.kind === "text";
+      if (
+        !textStreaming &&
+        (hasThoughts || visibleToolCalls.length > 0 || entry.blocks.length === 0)
+      ) {
+        renderedBlocks.push({
+          key: "blk-focused-thinking",
+          kind: "focused-thought",
+          node: (
+            <ThinkingIndicator
+              active={true}
+              label={activeTool ? "Working…" : undefined}
+              clock={clock}
+            />
+          ),
+        });
+      }
       if (activeTool) {
         renderedBlocks.push({
           key: `blk-tool-${activeTool.toolCallId}`,
@@ -509,6 +527,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
             key: `blk-thought-${i}`,
             kind: "thought",
             thought: trimmedThought,
+            label: finishedThoughtLabel(block),
           });
         }
       } else if (block.kind === "text") {
@@ -612,7 +631,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               {item.kind === "thought" ? (
                 <ThoughtBlock
                   thought={item.thought}
-                  isStreaming={isStreaming && idx === renderedBlocks.length - 1}
+                  label={isStreaming && idx === renderedBlocks.length - 1 ? undefined : item.label}
                   clock={clock}
                 />
               ) : (
