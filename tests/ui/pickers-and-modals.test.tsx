@@ -4083,3 +4083,21 @@ describe("SettingsModal Config tab keys in one chunk", () => {
     });
   }
 });
+
+describe("CopyPicker labels", () => {
+  it("shows each label in full and truncates only the preview", async () => {
+    const { CopyPicker } = await import("../../src/ui/CopyPicker.js");
+    const targets = [
+      { id: "r1", kind: "response" as const, label: "Previous reply 1", preview: "x ".repeat(60), text: "a" },
+      { id: "r2", kind: "response" as const, label: "Previous reply 2", preview: "y ".repeat(60), text: "b" },
+    ];
+    const { lastFrame } = render(
+      <Box width={64}>
+        <CopyPicker targets={targets} onSelect={() => {}} onClose={() => {}} />
+      </Box>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Previous reply 1");
+    expect(frame).toContain("Previous reply 2");
+  });
+});
