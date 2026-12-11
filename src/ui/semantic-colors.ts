@@ -23,9 +23,6 @@ export interface SemanticPalette {
   readonly textMuted: string | undefined;
   readonly textFaint: string | undefined;
   readonly surfaceCode: string | undefined;
-  readonly heatMax: string | undefined;
-  readonly heatHigh: string | undefined;
-  readonly heatLow: string | undefined;
   readonly syntaxKeyword: string | undefined;
   readonly syntaxString: string | undefined;
   readonly syntaxNumber: string | undefined;
@@ -57,9 +54,6 @@ const TRUECOLOR_PALETTE: SemanticPalette = {
   textMuted: "#94A3B8",
   textFaint: "#64748B",
   surfaceCode: "#111622",
-  heatMax: "greenBright",
-  heatHigh: "green",
-  heatLow: "blue",
   syntaxKeyword: "#C084FC",
   syntaxString: "#86EFAC",
   syntaxNumber: "#FDBA74",
@@ -91,9 +85,6 @@ const ANSI16_PALETTE: SemanticPalette = {
   textMuted: "gray",
   textFaint: "gray",
   surfaceCode: undefined,
-  heatMax: "greenBright",
-  heatHigh: "green",
-  heatLow: "blue",
   syntaxKeyword: "magenta",
   syntaxString: "green",
   syntaxNumber: "yellow",
@@ -125,9 +116,6 @@ const NONE_PALETTE: SemanticPalette = {
   textMuted: undefined,
   textFaint: undefined,
   surfaceCode: undefined,
-  heatMax: undefined,
-  heatHigh: undefined,
-  heatLow: undefined,
   syntaxKeyword: undefined,
   syntaxString: undefined,
   syntaxNumber: undefined,
