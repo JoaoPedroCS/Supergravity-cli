@@ -227,7 +227,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: "Ctrl+B / Ctrl+F", action: "Back / forward one character" },
       { keys: "Alt+B / Alt+F, Ctrl+← / Ctrl+→, Alt+← / Alt+→", action: "Back / forward one word" },
       { keys: "↑ / ↓", action: "Move between lines, then through prompt history" },
-      { keys: "Ctrl+R", action: "Search prompt history" },
+      { keys: "Ctrl+R", action: "Search prompt history (Ctrl+R / ↑ older, Ctrl+S / ↓ newer)" },
       { keys: "← / →", action: "Open the Agents view (← on an empty prompt) / open a session" },
       { keys: "PgUp/PgDn", action: "Scroll the chat" },
       { keys: "Ctrl+O", action: "Expand or collapse thoughts, tool groups and diffs" },

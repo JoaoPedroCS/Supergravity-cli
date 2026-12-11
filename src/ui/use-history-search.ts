@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import type { Key } from "ink";
-import type { InputState } from "./prompt-editing.js";
+import { prevGraphemeBoundary, type InputState } from "./prompt-editing.js";
 import { extractPrintableInput } from "./terminal.js";
 import { truncateCells } from "./text-layout.js";
 
@@ -23,7 +23,8 @@ export interface HistorySearchController {
 
 export interface UseHistorySearchOptions {
   entries: readonly string[];
-  onAccept: (text: string) => void;
+  /** Accepts the match with the caret at `cursor`. */
+  onAccept: (text: string, cursor: number) => void;
   onCancel: (draft: SavedHistoryDraft) => void;
 }
 
@@ -57,7 +58,7 @@ export function formatHistorySearchLine(
   matchPosition: number,
   matchCount: number,
   columns: number,
-): { head: string; rest: string } {
+): { head: string; before: string; matched: string; after: string } {
   const suffix =
     matchCount > 0 ? ` (${matchPosition}/${matchCount})` : " (no match)";
   const prefix = `reverse-i-search \`${query}\`: `;
@@ -65,9 +66,17 @@ export function formatHistorySearchLine(
   const innerWidth = Math.max(8, columns - 2);
   const full = truncateCells(`${prefix}${preview}${suffix}`, innerWidth);
   const prefixLen = Math.min(prefix.length, full.length);
+  const rest = full.slice(prefixLen);
+  const start =
+    query.length > 0
+      ? rest.slice(0, preview.length).toLowerCase().indexOf(query.toLowerCase())
+      : -1;
+  const end = start === -1 ? 0 : start + query.length;
   return {
     head: full.slice(0, prefixLen),
-    rest: full.slice(prefixLen),
+    before: start === -1 ? rest : rest.slice(0, start),
+    matched: start === -1 ? "" : rest.slice(start, end),
+    after: start === -1 ? "" : rest.slice(end),
   };
 }
 
@@ -115,21 +124,31 @@ export function useHistorySearch({
       }
       return true;
     }
-    if (key.return) {
+    if (key.return || key.leftArrow || key.rightArrow || key.home || key.end) {
       const accepted = match;
       const draft = savedDraftRef.current;
       close();
       if (accepted !== null) {
-        onAccept(accepted);
+        const cursor = key.home
+          ? 0
+          : key.leftArrow
+            ? prevGraphemeBoundary(accepted, accepted.length)
+            : accepted.length;
+        onAccept(accepted, cursor);
       } else if (draft) {
         onCancel(draft);
       }
       return true;
     }
-    if (key.ctrl && !key.meta && !key.shift && input === "r") {
+    const plainCtrl = key.ctrl && !key.meta && !key.shift;
+    if ((plainCtrl && input === "r") || key.upArrow) {
       if (matches.length > 0) {
-        setMatchIndex((prev) => (prev + 1) % matches.length);
+        setMatchIndex((clampedIndex + 1) % matches.length);
       }
+      return true;
+    }
+    if ((plainCtrl && input === "s") || key.downArrow) {
+      setMatchIndex(Math.max(0, clampedIndex - 1));
       return true;
     }
     if (key.backspace || key.delete) {

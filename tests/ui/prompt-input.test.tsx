@@ -2678,4 +2678,37 @@ describe("W1 prompt, slash menu and history", () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
     expect(instance.lastFrame() ?? "").toContain("/commands to see available commands");
   });
+
+  it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
+    const onSubmit = vi.fn();
+    const { instance, type } = await renderInput({
+      onSubmit,
+      historyEntries: ["alpha one", "beta two", "alpha three"],
+    });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    await type("alpha");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    expect(frame()).toContain("alpha one");
+    await type("\u001b[B");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    await type("\x13");
+    expect(frame()).toContain("alpha three");
+
+    await type("\u001b[H");
+    expect(frame()).not.toContain("reverse-i-search");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("Xalpha three");
+
+    await type("\x12");
+    await type("beta");
+    await type("\u001b[D");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("beta twXo");
+  });
 });
