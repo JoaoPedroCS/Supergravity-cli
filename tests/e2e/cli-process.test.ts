@@ -267,13 +267,14 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     env: NodeJS.ProcessEnv,
     entry = CLI_ENTRY,
     nodeArgs: string[] = [],
+    cwd?: string,
   ) {
     const child = spawn(
       process.execPath,
       entry.endsWith(".ts")
-        ? [...nodeArgs, "--import", "tsx", entry, ...argv]
+        ? [...nodeArgs, "--import", TSX_LOADER, entry, ...argv]
         : [...nodeArgs, entry, ...argv],
-      { env, stdio: ["pipe", "pipe", "pipe"] },
+      { env, ...(cwd ? { cwd } : {}), stdio: ["pipe", "pipe", "pipe"] },
     );
     children.push(child);
     let stdout = "";
@@ -454,10 +455,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     { flag: "-v", code: 0, stdout: /^sgy \d+\.\d+\.\d+/ },
     { flag: "--help", code: 0, stdout: /Usage: sgy/ },
     { flag: "--isloated", code: 2, stdout: /^$/ },
+    { flag: "--cwd=state", extra: ["--help"], code: 0, stdout: /Usage: sgy/ },
     { flag: "--cwd=/no/such", code: 2, stdout: /^$/ },
-  ])("$flag never loads Ink, React or the ACP SDK", async ({ flag, code, stdout }) => {
-    const { env } = makeEnv();
-    const run = spawnCli([flag], env, CLI_ENTRY, ["--import", IMPORT_TRACE]);
+  ])("$flag never loads Ink, React or the ACP SDK", async ({ flag, extra = [], code, stdout }) => {
+    const { tmp, env } = makeEnv();
+    const run = spawnCli([flag, ...extra], env, CLI_ENTRY, ["--import", IMPORT_TRACE], tmp);
     // The exit code and output prove the CLI really ran with the trace loaded.
     expect((await run.exited).code).toBe(code);
     expect(run.getStdout()).toMatch(stdout);
