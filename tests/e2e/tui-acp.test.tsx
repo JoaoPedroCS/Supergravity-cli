@@ -1553,7 +1553,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  describe("W1 prompt history", () => {
+  describe("prompt history recall", () => {
     it("recalls an image prompt with ↑ without its [Image #1] chip", async () => {
       const dir = mkTemp("sgy-e2e-history-");
       const { server, store, sessionId, instance } = await mountRealApp(

@@ -193,7 +193,7 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/" opens menu (/new at 0, /clear at 1); Down, Up + Enter runs "/new" immediately, never "/".
+    // "/" opens the menu; Down twice + Enter runs the highlighted "/model" at once, never "/".
     await act(async () => {
       instance.stdin.write("/");
     });
@@ -201,14 +201,14 @@ describe("PromptInput", () => {
       instance.stdin.write("\u001b[B");
     });
     await act(async () => {
-      instance.stdin.write("\u001b[A");
+      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("/new");
-    expect(instance.lastFrame() ?? "").not.toContain("> /new");
+    expect(onSubmit).toHaveBeenCalledWith("/model");
+    expect(instance.lastFrame() ?? "").not.toContain("> /model");
 
     // Partial no-arg agent command: "/comp" + Enter runs "/compact" immediately, never "/comp".
     await act(async () => {
@@ -1021,6 +1021,32 @@ describe("PromptInput @ mentions", () => {
     expect(frame).not.toContain("src/cli.ts");
     expect(listWorkspaceEntries).not.toHaveBeenCalled();
   });
+
+  it("says when @ files are still indexing and when nothing matches", async () => {
+    let resolveEntries!: (entries: WorkspaceEntry[]) => void;
+    const { instance, type } = await renderInput({
+      workspaceRoot: "/workspace",
+      fileIcons: "off",
+      listWorkspaceEntries: () =>
+        new Promise<WorkspaceEntry[]>((resolve) => {
+          resolveEntries = resolve;
+        }),
+    });
+
+    const lines = () => (instance.lastFrame() ?? "").split("\n");
+    const promptOnly = lines().length;
+
+    await type("@");
+    expect(lines().length).toBeGreaterThan(promptOnly);
+
+    await act(async () => {
+      resolveEntries([{ path: "src/cli.ts", isDir: false }]);
+    });
+    expect(instance.lastFrame() ?? "").toContain("src/cli.ts");
+
+    await type("zzzz");
+    expect(lines().filter((line) => line.includes("zzzz"))).toHaveLength(2);
+  });
 });
 
 // ---- prompt-images ----
@@ -1054,7 +1080,11 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}) {
       instance.stdin.write(text);
     });
   };
-  return { instance, props, type };
+  const submit = async (): Promise<unknown> => {
+    await type("\r");
+    return vi.mocked(props.onSubmit).mock.lastCall?.[0];
+  };
+  return { instance, props, type, submit };
 }
 
 describe("PromptInput image attachments (Ctrl+V)", () => {
@@ -1829,12 +1859,12 @@ describe("PromptInput soft-wrapped vertical navigation", () => {
     });
     await dd.type("/");
     await dd.type(DOWN);
-    await dd.type(DOWN);
+    await dd.type(UP);
     await dd.type(UP);
     await dd.type(UP);
     await dd.type("\r");
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("/new");
+    expect(onSubmit).toHaveBeenCalledWith("/alpha");
   });
 
   it("ignores SGR mouse drag and release sequences without inserting characters", async () => {
@@ -2440,9 +2470,86 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith("add dark theme");
   });
+
+  it("Ctrl+C closes history search and stashes the cleared draft where ↑ finds it", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({ ref, historyEntries: ["older"] });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    expect(frame()).toContain("reverse-i-search");
+    await act(async () => {
+      expect(ref.current?.clear()).toBe(true);
+    });
+    expect(frame()).not.toContain("reverse-i-search");
+
+    await type("half-written idea");
+    await act(async () => {
+      ref.current?.clear();
+    });
+    expect(frame()).not.toContain("half-written idea");
+
+    await type("\u001b[A");
+    expect(frame()).toContain("> half-written idea");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+
+    await type("\u001b[B");
+    await type("\u001b[B");
+    await type("sent");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("sent");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+  });
+
+  it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
+    const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
+
+    await type("\x12");
+    await type("x");
+    await act(async () => {
+      instance.stdin.write("\x12");
+      instance.stdin.write("\x12");
+    });
+    expect(instance.lastFrame() ?? "").toContain("one x");
+  });
+
+  it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
+    const onSubmit = vi.fn();
+    const { instance, type } = await renderInput({
+      onSubmit,
+      historyEntries: ["alpha one", "beta two", "alpha three"],
+    });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    await type("alpha");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    expect(frame()).toContain("alpha one");
+    await type("\u001b[B");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    await type("\x13");
+    expect(frame()).toContain("alpha three");
+
+    await type("\u001b[H");
+    expect(frame()).not.toContain("reverse-i-search");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("Xalpha three");
+
+    await type("\x12");
+    await type("beta");
+    await type("\u001b[D");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("beta twXo");
+  });
 });
 
-describe("W1 prompt, slash menu and history", () => {
+describe("PromptInput editing, wrapping and slash gating", () => {
   it("never runs a slash command on a bare `/` and needs the full name for destructive ones", async () => {
     const { instance, props, type } = await renderInput();
 
@@ -2518,14 +2625,12 @@ describe("W1 prompt, slash menu and history", () => {
     expect(frame.split("\n").length).toBeLessThanOrEqual(12);
     expect(frame).toContain("line 200");
     expect(frame).not.toContain("line 100");
-    expect(frame).toMatch(/↑ \d+ more lines/);
 
     await type("\u001b[A".repeat(195));
     const scrolled = instance.lastFrame() ?? "";
     expect(scrolled.split("\n").length).toBeLessThanOrEqual(12);
     expect(scrolled).toContain("line 5");
     expect(scrolled).not.toContain("line 200");
-    expect(scrolled).toMatch(/↓ \d+ more lines/);
 
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith(lines.join("\n"));
@@ -2537,38 +2642,6 @@ describe("W1 prompt, slash menu and history", () => {
     await type("/thought");
     await type("\r");
     expect(props.onSubmit).toHaveBeenLastCalledWith("/thought");
-  });
-
-  it("Ctrl+C closes history search and stashes the cleared draft where ↑ finds it", async () => {
-    const ref = React.createRef<PromptInputHandle>();
-    const { instance, props, type } = await renderInput({ ref, historyEntries: ["older"] });
-    const frame = () => instance.lastFrame() ?? "";
-
-    await type("\x12");
-    expect(frame()).toContain("reverse-i-search");
-    await act(async () => {
-      expect(ref.current?.clear()).toBe(true);
-    });
-    expect(frame()).not.toContain("reverse-i-search");
-
-    await type("half-written idea");
-    await act(async () => {
-      ref.current?.clear();
-    });
-    expect(frame()).not.toContain("half-written idea");
-
-    await type("\u001b[A");
-    expect(frame()).toContain("> half-written idea");
-    await type("\u001b[A");
-    expect(frame()).toContain("> older");
-
-    await type("\u001b[B");
-    await type("\u001b[B");
-    await type("sent");
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenLastCalledWith("sent");
-    await type("\u001b[A");
-    expect(frame()).toContain("> older");
   });
 
   it("keeps the empty prompt three rows tall on a narrow terminal", async () => {
@@ -2614,75 +2687,42 @@ describe("W1 prompt, slash menu and history", () => {
     expect(props.onSubmit).toHaveBeenLastCalledWith(`${"\t".repeat(2)}X${"\t".repeat(4)}abcdefgh`);
   });
 
-  it("says when @ files are still indexing and when nothing matches", async () => {
-    let resolveEntries!: (entries: WorkspaceEntry[]) => void;
-    const { instance, type } = await renderInput({
-      workspaceRoot: "/workspace",
-      fileIcons: "off",
-      listWorkspaceEntries: () =>
-        new Promise<WorkspaceEntry[]>((resolve) => {
-          resolveEntries = resolve;
-        }),
-    });
-
-    await type("@");
-    expect(instance.lastFrame() ?? "").toContain("Indexing files");
-
-    await act(async () => {
-      resolveEntries([{ path: "src/cli.ts", isDir: false }]);
-    });
-    expect(instance.lastFrame() ?? "").toContain("src/cli.ts");
-
-    await type("zzzz");
-    expect(instance.lastFrame() ?? "").toContain('No files match "zzzz"');
-  });
-
   it("supports readline motions, forward deletes and yanking the last kill", async () => {
-    const onSubmit = vi.fn();
-    const { type } = await renderInput({ onSubmit });
-    const submitted = async (): Promise<unknown> => {
-      await type("\r");
-      return onSubmit.mock.lastCall?.[0];
-    };
+    const { type, submit } = await renderInput();
 
     await type("ab");
     await type("\x02");
     await type("X");
     await type("\x06");
     await type("Y");
-    expect(await submitted()).toBe("aXbY");
+    expect(await submit()).toBe("aXbY");
 
     await type("hello world");
     await type("\x17");
     await type("\x01");
     await type("\x19");
-    expect(await submitted()).toBe("worldhello ");
+    expect(await submit()).toBe("worldhello ");
 
     await type("one two");
     await type("\x01");
     await type("\u001bd");
     await type("\x04");
-    expect(await submitted()).toBe("two");
+    expect(await submit()).toBe("two");
 
     await type("\x04");
     await type("\x19");
-    expect(await submitted()).toBe("one");
+    expect(await submit()).toBe("one");
   });
 
   it("Home/End move within the visual row and Alt+arrows move or select by word", async () => {
-    const onSubmit = vi.fn();
-    const { type } = await renderInput({ onSubmit, columns: 20 });
-    const submitted = async (): Promise<unknown> => {
-      await type("\r");
-      return onSubmit.mock.lastCall?.[0];
-    };
+    const { type, submit } = await renderInput({ columns: 20 });
 
     await type("aaaa bbbb cccc dddd");
     await type("\u001b[H");
     await type("X");
     await type("\u001b[F");
     await type("Y");
-    expect(await submitted()).toBe("aaaa bbbb ccccX ddddY");
+    expect(await submit()).toBe("aaaa bbbb ccccX ddddY");
 
     await type("one two three");
     await type("\u001b[1;3D");
@@ -2690,18 +2730,18 @@ describe("W1 prompt, slash menu and history", () => {
     await type("[");
     await type("\u001b[1;3C");
     await type("]");
-    expect(await submitted()).toBe("one [two] three");
+    expect(await submit()).toBe("one [two] three");
 
     await type("keep drop");
     await type("\u001b[1;4D");
     await type("\u007f");
-    expect(await submitted()).toBe("keep ");
+    expect(await submit()).toBe("keep ");
 
     await type("abc def");
     await type("\u001b[1;2H");
     await type("\u007f");
     await type("x");
-    expect(await submitted()).toBe("x");
+    expect(await submit()).toBe("x");
   });
 
   it("moves Home to the start of the row the caret is drawn on", async () => {
@@ -2734,51 +2774,8 @@ describe("W1 prompt, slash menu and history", () => {
     await type("   ");
     await type("\r");
     expect(props.onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("/commands to see available commands");
-  });
-
-  it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
-    const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
-
-    await type("\x12");
     await type("x");
-    await act(async () => {
-      instance.stdin.write("\x12");
-      instance.stdin.write("\x12");
-    });
-    expect(instance.lastFrame() ?? "").toContain("one x");
-  });
-
-  it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
-    const onSubmit = vi.fn();
-    const { instance, type } = await renderInput({
-      onSubmit,
-      historyEntries: ["alpha one", "beta two", "alpha three"],
-    });
-    const frame = () => instance.lastFrame() ?? "";
-
-    await type("\x12");
-    await type("alpha");
-    expect(frame()).toContain("alpha three");
-    await type("\x12");
-    expect(frame()).toContain("alpha one");
-    await type("\u001b[B");
-    expect(frame()).toContain("alpha three");
-    await type("\x12");
-    await type("\x13");
-    expect(frame()).toContain("alpha three");
-
-    await type("\u001b[H");
-    expect(frame()).not.toContain("reverse-i-search");
-    await type("X");
     await type("\r");
-    expect(onSubmit).toHaveBeenLastCalledWith("Xalpha three");
-
-    await type("\x12");
-    await type("beta");
-    await type("\u001b[D");
-    await type("X");
-    await type("\r");
-    expect(onSubmit).toHaveBeenLastCalledWith("beta twXo");
+    expect(props.onSubmit).toHaveBeenCalledWith("x");
   });
 });

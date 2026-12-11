@@ -736,7 +736,7 @@ describe("/restart slash command", () => {
   });
 });
 
-describe("W1 slash menu ranking", () => {
+describe("slash menu ranking and aliases", () => {
   const advertised = [
     { name: "teamwork", description: "Work as a team" },
     { name: "compact", description: "Compact context" },
