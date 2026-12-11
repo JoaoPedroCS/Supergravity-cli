@@ -221,18 +221,36 @@ describe("PermissionModal narrow width", () => {
     });
   });
 
-  it("counts wrapped title rows at narrow columns without truncating", async () => {
+  it("counts every wrapped title row the modal renders", async () => {
+    const { Box } = await import("ink");
     const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
-    const shortPerm = makePermission({
-      title: "Run command",
-      rawInput: undefined,
-    });
-    const longTitle = "Run ".repeat(25).trim();
-    expect(longTitle.length).toBeGreaterThanOrEqual(99);
-    const longPerm = makePermission({ title: longTitle, rawInput: undefined });
-    const shortRows = permissionModalRows(shortPerm, 0, 3, 50);
-    const longRows = permissionModalRows(longPerm, 0, 3, 50);
-    expect(longRows).toBeGreaterThanOrEqual(shortRows + 1);
+    for (const width of [40, 50]) {
+      for (let length = width - 8; length <= width + 4; length += 1) {
+        const title = "word ".repeat(length).slice(0, length).trimEnd();
+        const permission = makePermission({ title, rawInput: undefined });
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(
+              Box,
+              { width, flexDirection: "column" },
+              React.createElement(PermissionModal, {
+                permission,
+                onSelect: vi.fn(),
+                onCancel: vi.fn(),
+                columns: width,
+              }),
+            ),
+          );
+        });
+        expect((instance.lastFrame() ?? "").split("\n").length, `${width}x${length}`).toBe(
+          permissionModalRows(permission, 0, 3, width),
+        );
+        await act(async () => {
+          cleanup();
+        });
+      }
+    }
   });
 });
 
