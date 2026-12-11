@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
@@ -17,6 +17,8 @@ export interface WindowedListOptions {
 
 export interface WindowedListState {
   selectedIndex: number;
+  /** Selection as of the last handled key, current even before the next render. */
+  currentIndex: () => number;
   windowStart: number;
   above: number;
   below: number;
@@ -40,12 +42,20 @@ export function useWindowedList({
   const safeInitialIndex = Number.isFinite(initialIndex)
     ? Math.floor(initialIndex)
     : 0;
-  const [nav, setNav] = useState({
+  const [nav, setNavState] = useState({
     selectedIndex: safeInitialIndex,
     windowStart: 0,
   });
-  const selected =
-    count > 0 ? Math.min(Math.max(nav.selectedIndex, 0), count - 1) : 0;
+  // Ink delivers every key of one stdin chunk before React re-renders, so
+  // keys read the selection from this ref rather than the render closure.
+  const navRef = useRef(nav);
+  const setNav = (next: typeof nav): void => {
+    navRef.current = next;
+    setNavState(next);
+  };
+  const clamp = (index: number): number =>
+    count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0;
+  const selected = clamp(nav.selectedIndex);
   const windowStart = adjustScrollWindow(
     nav.windowStart,
     selected,
@@ -54,13 +64,14 @@ export function useWindowedList({
   );
 
   useEffect(() => {
-    const next =
-      count > 0 ? Math.min(Math.max(safeInitialIndex, 0), count - 1) : 0;
+    const next = clamp(safeInitialIndex);
     setNav({
       selectedIndex: next,
       windowStart: adjustScrollWindow(0, next, count, visibleCount),
     });
   }, [initialIndex, resetKey]);
+
+  const currentIndex = (): number => clamp(navRef.current.selectedIndex);
 
   const handleKey = (_input: string, key: Key): void => {
     if (key.escape) {
@@ -71,32 +82,22 @@ export function useWindowedList({
       return;
     }
     if (key.upArrow || key.downArrow) {
-      setNav((prev) => {
-        const current =
-          count > 0
-            ? Math.min(Math.max(prev.selectedIndex, 0), count - 1)
-            : 0;
-        const next = (current + (key.upArrow ? -1 : 1) + count) % count;
-        const currentWindow = adjustScrollWindow(
-          prev.windowStart,
-          current,
-          count,
-          visibleCount,
-        );
-        return {
-          selectedIndex: next,
-          windowStart: adjustScrollWindow(
-            currentWindow,
-            next,
-            count,
-            visibleCount,
-          ),
-        };
+      const current = currentIndex();
+      const next = (current + (key.upArrow ? -1 : 1) + count) % count;
+      const currentWindow = adjustScrollWindow(
+        navRef.current.windowStart,
+        current,
+        count,
+        visibleCount,
+      );
+      setNav({
+        selectedIndex: next,
+        windowStart: adjustScrollWindow(currentWindow, next, count, visibleCount),
       });
       return;
     }
     if (key.return) {
-      onSelect(selected);
+      onSelect(currentIndex());
     }
   };
 
@@ -105,6 +106,7 @@ export function useWindowedList({
   return {
     handleKey,
     selectedIndex: selected,
+    currentIndex,
     windowStart,
     above: windowStart,
     below: Math.max(0, count - (windowStart + Math.min(count, visibleCount))),

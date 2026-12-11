@@ -3157,3 +3157,75 @@ describe("lazy overlay loading", () => {
     expect(OverlayHost).toBeDefined();
   });
 });
+
+describe("W4 overlays: keys coalesced into one stdin chunk", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("permission modal confirms the option moved to in the same chunk", async () => {
+    const onSelect = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission(),
+          onSelect,
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B\r");
+    });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("allow_always");
+  });
+
+  it("list pickers select the row moved to in the same chunk", async () => {
+    const onSelectConfig = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfigPicker, {
+          kind: "mode",
+          session: pickerSession({ modeId: "default" }),
+          onSelectConfig,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B\r");
+    });
+    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
+  });
+
+  it("ask_question Space toggles the option moved to in the same chunk", async () => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [
+            { question: "Pick", options: ["Red", "Blue", "Green"], is_multi_select: true },
+          ],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B ");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledWith("Blue");
+  });
+});
