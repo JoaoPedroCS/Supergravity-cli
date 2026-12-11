@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
-import { Text } from "ink";
+import { Box, Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SemanticPalette } from "./semantic-colors.js";
 import {
@@ -21,7 +21,11 @@ const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 const LINK_TARGET_RE = /^\]\(([^)\s]+)\)/;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
-const UNORDERED_LIST_RE = /^(\s*)[-*]\s+(.*)$/;
+const UNORDERED_LIST_RE = /^(\s*)[-*+]\s+(.*)$/;
+const TASK_ITEM_RE = /^\[([ xX])\]\s+(.*)$/;
+const HORIZONTAL_RULE_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+const BULLETS = ["•", "◦", "▪"] as const;
 const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 
@@ -175,6 +179,9 @@ export function formatInlineLineText(
   line: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
 ): string {
+  if (HORIZONTAL_RULE_RE.test(line)) {
+    return "";
+  }
   const headingMatch = HEADING_RE.exec(line);
   if (headingMatch) {
     return formatInlineSegmentsText(headingMatch[2] ?? "", options);
@@ -183,15 +190,37 @@ export function formatInlineLineText(
   if (quoteMatch) {
     return `│ ${formatInlineSegmentsText(quoteMatch[1] ?? "", options)}`;
   }
+  const item = parseListItem(line);
+  if (item) {
+    return `${item.marker} ${formatInlineSegmentsText(item.text, options)}`;
+  }
+  return formatInlineSegmentsText(line, options);
+}
+
+interface ListItem {
+  /** Indent plus bullet, number or checkbox, without the trailing space. */
+  marker: string;
+  text: string;
+  done: boolean;
+}
+
+function parseListItem(line: string): ListItem | null {
   const ulMatch = UNORDERED_LIST_RE.exec(line);
   if (ulMatch) {
-    return `${ulMatch[1] ?? ""}• ${formatInlineSegmentsText(ulMatch[2] ?? "", options)}`;
+    const indent = ulMatch[1]!;
+    const task = TASK_ITEM_RE.exec(ulMatch[2]!);
+    if (task) {
+      const done = task[1] !== " ";
+      return { marker: `${indent}${done ? "☑" : "☐"}`, text: task[2]!, done };
+    }
+    const bullet = BULLETS[Math.floor(indent.length / 2) % BULLETS.length]!;
+    return { marker: `${indent}${bullet}`, text: ulMatch[2]!, done: false };
   }
   const olMatch = ORDERED_LIST_RE.exec(line);
   if (olMatch) {
-    return `${olMatch[1] ?? ""}${olMatch[2] ?? ""} ${formatInlineSegmentsText(olMatch[3] ?? "", options)}`;
+    return { marker: `${olMatch[1]!}${olMatch[2]!}`, text: olMatch[3]!, done: false };
   }
-  return formatInlineSegmentsText(line, options);
+  return null;
 }
 
 /**
@@ -377,13 +406,32 @@ export function renderInlineLine(
   semantic: SemanticPalette,
   accent?: string,
 ): React.JSX.Element {
+  if (HORIZONTAL_RULE_RE.test(line)) {
+    return (
+      <Box
+        key={keyPrefix}
+        width="100%"
+        borderStyle="single"
+        borderTop
+        borderBottom={false}
+        borderLeft={false}
+        borderRight={false}
+        borderColor={semantic.borderSubtle}
+      />
+    );
+  }
+
   const headingMatch = HEADING_RE.exec(line);
   if (headingMatch) {
-    const level = headingMatch[1]?.length ?? 1;
-    const headingColor = level <= 2 ? accent : semantic.textMuted;
-    const segments = parseInlineSegments(headingMatch[2] ?? "");
+    const level = headingMatch[1]!.length;
+    const segments = parseInlineSegments(headingMatch[2]!);
     return (
-      <Text key={keyPrefix} bold color={headingColor}>
+      <Text
+        key={keyPrefix}
+        bold
+        underline={level === 1}
+        color={level <= 2 ? accent : level === 3 ? undefined : semantic.textMuted}
+      >
         {renderSegments(segments, linkOptions, semantic)}
       </Text>
     );
@@ -402,27 +450,12 @@ export function renderInlineLine(
     );
   }
 
-  const ulMatch = UNORDERED_LIST_RE.exec(line);
-  if (ulMatch) {
-    const indent = ulMatch[1] ?? "";
-    const segments = parseInlineSegments(ulMatch[2] ?? "");
+  const item = parseListItem(line);
+  if (item) {
     return (
-      <Text key={keyPrefix}>
-        <Text color={semantic.textMuted}>{`${indent}• `}</Text>
-        {renderSegments(segments, linkOptions, semantic)}
-      </Text>
-    );
-  }
-
-  const olMatch = ORDERED_LIST_RE.exec(line);
-  if (olMatch) {
-    const indent = olMatch[1] ?? "";
-    const marker = olMatch[2] ?? "";
-    const segments = parseInlineSegments(olMatch[3] ?? "");
-    return (
-      <Text key={keyPrefix}>
-        <Text color={semantic.textMuted}>{`${indent}${marker} `}</Text>
-        {renderSegments(segments, linkOptions, semantic)}
+      <Text key={keyPrefix} dimColor={item.done}>
+        <Text color={semantic.textMuted}>{`${item.marker} `}</Text>
+        {renderSegments(parseInlineSegments(item.text), linkOptions, semantic)}
       </Text>
     );
   }
@@ -549,9 +582,20 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   return normalizeBlankLines(blocks);
 }
 
+function isParagraphLine(line: string): boolean {
+  return (
+    line.length > 0 &&
+    !HORIZONTAL_RULE_RE.test(line) &&
+    !HEADING_RE.test(line) &&
+    !BLOCKQUOTE_RE.test(line) &&
+    parseListItem(line) === null
+  );
+}
+
 /**
  * Collapse every run of blank lines into one empty spacer line, keep exactly one spacer
- * around code blocks and tables, and drop blank lines at the start and end of the text.
+ * around code blocks and tables and before headings, turn setext underlines into headings,
+ * and drop blank lines at the start and end of the text.
  */
 function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
   const out: MarkdownBlock[] = [];
@@ -560,12 +604,19 @@ function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] 
 
   for (const block of blocks) {
     if (block.kind === "text") {
-      for (const line of block.lines) {
-        if (line.trim().length === 0) {
+      for (const rawLine of block.lines) {
+        if (rawLine.trim().length === 0) {
           spacerPending = true;
           continue;
         }
-        if (spacerPending && (lines.length > 0 || out.length > 0)) {
+        let line = rawLine;
+        const setext = SETEXT_UNDERLINE_RE.exec(line);
+        const previous = lines.at(-1);
+        if (setext && !spacerPending && previous !== undefined && isParagraphLine(previous)) {
+          lines.pop();
+          line = `${setext[1]!.startsWith("=") ? "#" : "##"} ${previous.trim()}`;
+        }
+        if ((spacerPending || HEADING_RE.test(line)) && (lines.length > 0 || out.length > 0)) {
           lines.push("");
         }
         spacerPending = false;

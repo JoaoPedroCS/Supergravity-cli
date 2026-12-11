@@ -3048,7 +3048,7 @@ describe("ChatStream viewport virtualization", () => {
       .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
       .split("\n");
     const firstBulletLine = baseLines[0] ?? "";
-    const dashCol = firstBulletLine.indexOf("•");
+    const dashCol = firstBulletLine.indexOf("◦");
     expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2) = col 4
 
     // Drag across the indented bullet on row 0 (1-based x = dashCol+1 .. dashCol+10)
@@ -3066,7 +3066,7 @@ describe("ChatStream viewport virtualization", () => {
       instance.stdin.write(`\u001b[<0;${dashCol + 10};1m`);
       await tick();
     });
-    expect(onCopy).toHaveBeenCalledWith("• item one");
+    expect(onCopy).toHaveBeenCalledWith("◦ item one");
 
     // 2. Wide Unicode characters (2-cell CJK) align by terminal cell column, not UTF-16 offset
     const wideLines = ["a界b界c"];
@@ -3271,7 +3271,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("#### Heading 4", linkOpts)).toBe("Heading 4");
     expect(formatInlineLineText("> quoted *prose*", linkOpts)).toBe("│ quoted prose");
-    expect(formatInlineLineText("  - bullet item", linkOpts)).toBe("  • bullet item");
+    expect(formatInlineLineText("  - bullet item", linkOpts)).toBe("  ◦ bullet item");
     expect(formatInlineLineText("1. ordered item", linkOpts)).toBe("1. ordered item");
   });
 
@@ -3853,5 +3853,25 @@ describe("W3 transcript viewport and markdown", () => {
     );
     expect(lines.find((line) => line.includes("quoted line"))).toContain("│ quoted line");
     expect(lines.find((line) => line.includes("code line"))).not.toContain("│");
+  });
+
+  it("renders rules, task lists, nested bullets and spaced headings, and the estimate agrees", async () => {
+    expect(splitMarkdownBlocks("Intro\n## Title\nbody\nSetext\n---\n\nafter\n\n---\n\nend")).toEqual([
+      { kind: "text", lines: ["Intro", "", "## Title", "body", "", "## Setext", "", "after", "", "---", "", "end"] },
+    ]);
+    const entry = assistantEntry({
+      id: "blocks",
+      text: "- [ ] todo\n- [x] done\n+ plus\n  - nested\n\n---\n\n### Third",
+      toolCalls: [],
+    });
+    const lines = await renderEntryFrame(entry, 40);
+    const frame = lines.join("\n");
+    expect(frame).toContain("☐ todo");
+    expect(frame).toContain("☑ done");
+    expect(frame).toContain("• plus");
+    expect(frame).toContain("◦ nested");
+    expect(frame).not.toContain("---");
+    expect(frame).toMatch(/─{20}/);
+    expect(estimateEntryRows(entry, 40, detailedOptions)).toBe(lines.length + 1);
   });
 });
