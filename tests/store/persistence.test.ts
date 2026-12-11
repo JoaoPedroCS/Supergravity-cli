@@ -1146,13 +1146,6 @@ describe("local-history (history.json)", () => {
         ]),
       ).toEqual(["first prompt", "second prompt", "third prompt"]);
 
-      // Cap at MAX_HISTORY_ENTRIES_PER_CWD (500)
-      for (let i = 0; i < MAX_HISTORY_ENTRIES_PER_CWD + 25; i++) {
-        reloaded.record(`entry-${i}`, "/ws/cap");
-      }
-      const capped = loadPromptHistory(file).filter((entry) => entry.cwd === "/ws/cap");
-      expect(capped).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
-      expect(capped[capped.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES_PER_CWD + 24}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1180,9 +1173,7 @@ describe("local-history (history.json)", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
-});
 
-describe("W1 prompt history", () => {
   const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
 
   it("does not repeat session prompts that already sit at the persisted tail", () => {
@@ -1204,20 +1195,26 @@ describe("W1 prompt history", () => {
     expect(mergePromptHistory([entry("describe")], ["[Image #1] describe"])).toEqual(["describe"]);
   });
 
+  it("skips oversized session prompts so they don't break the seam", () => {
+    const long = "x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1);
+    expect(mergePromptHistory([entry("a"), entry("b")], ["a", long, "b"])).toEqual(["a", "b"]);
+  });
+
   it("caps history per workspace and skips oversized prompts", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-cap-"));
     try {
       const file = path.join(dir, "history.json");
       const history = createLocalHistoryStore(file);
       history.record("kept elsewhere", "/b");
-      for (let i = 0; i < 600; i += 1) {
+      const recorded = MAX_HISTORY_ENTRIES_PER_CWD + 100;
+      for (let i = 0; i < recorded; i += 1) {
         history.record(`prompt ${i}`, "/a");
       }
       history.record("x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1), "/a");
 
       const reloaded = createLocalHistoryStore(file);
       expect(reloaded.list("/a")).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
-      expect(reloaded.list("/a").at(-1)?.text).toBe("prompt 599");
+      expect(reloaded.list("/a").at(-1)?.text).toBe(`prompt ${recorded - 1}`);
       expect(reloaded.list("/b").map((entry) => entry.text)).toEqual(["kept elsewhere"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
