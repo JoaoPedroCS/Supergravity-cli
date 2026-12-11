@@ -90,7 +90,8 @@ describe("writeFileAtomic", () => {
     {
       row: "rename onto a directory",
       setup: (file: string) => fs.mkdirSync(file),
-      code: "EISDIR",
+      // Windows reports a rename onto a directory as EPERM or EACCES.
+      code: isPosix ? "EISDIR" : expect.stringMatching(/^E(PERM|ACCES|ISDIR)$/),
     },
     {
       row: "writeSync failure",

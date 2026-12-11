@@ -3,6 +3,7 @@ import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,8 @@ import { hasCommand, isPosix } from "../helpers/env.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
-const IMPORT_TRACE = path.resolve(__dirname, "../helpers/import-trace.mjs");
+// A file URL, because `node --import C:\\...` fails on Windows.
+const IMPORT_TRACE = pathToFileURL(path.resolve(__dirname, "../helpers/import-trace.mjs")).href;
 
 function isAlive(pid: number): boolean {
   try {
@@ -280,15 +282,19 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     });
   });
 
-  it.each([["--version"], ["-v"], ["--help"], ["--isloated"]])(
-    "%s never loads Ink, React or the ACP SDK",
-    async (flag) => {
-      const { env } = makeEnv();
-      const run = spawnCli([flag], env, CLI_ENTRY, ["--import", IMPORT_TRACE]);
-      await run.exited;
-      expect(run.getStderr()).not.toContain("IMPORT_TRACE");
-    },
-  );
+  it.each([
+    { flag: "--version", code: 0, stdout: /^sgy \d+\.\d+\.\d+/ },
+    { flag: "-v", code: 0, stdout: /^sgy \d+\.\d+\.\d+/ },
+    { flag: "--help", code: 0, stdout: /Usage: sgy/ },
+    { flag: "--isloated", code: 2, stdout: /^$/ },
+  ])("$flag never loads Ink, React or the ACP SDK", async ({ flag, code, stdout }) => {
+    const { env } = makeEnv();
+    const run = spawnCli([flag], env, CLI_ENTRY, ["--import", IMPORT_TRACE]);
+    // The exit code and output prove the CLI really ran with the trace loaded.
+    expect((await run.exited).code).toBe(code);
+    expect(run.getStdout()).toMatch(stdout);
+    expect(run.getStderr()).not.toContain("IMPORT_TRACE");
+  });
 
   it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
     const { env } = makeEnv();

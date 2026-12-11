@@ -157,7 +157,11 @@ interface DispatchRow {
 const usage: Overlay = { kind: "settings", tab: "usage" };
 const helpFor = (commands: string[]) =>
   formatHelpText(commands.map((name) => ({ name, description: name })));
-const home = () => vi.stubEnv("HOME", path.join(WS, "home"));
+// os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
+const home = () => {
+  vi.stubEnv("HOME", path.join(WS, "home"));
+  vi.stubEnv("USERPROFILE", path.join(WS, "home"));
+};
 const added = (rel: string) => (h: Harness) =>
   expect(h.client.addDirectory).toHaveBeenCalledWith("s-1", path.join(WS, rel));
 
@@ -339,7 +343,7 @@ const DISPATCH: DispatchRow[] = [
   { input: "/add-dir sub", system: /Added folder/, check: added("sub") },
   { input: "/add-dir ~/proj", setup: home, system: /Added folder/, check: added("home/proj") },
   { input: "/add-dir ~", setup: home, system: /Added folder/, check: added("home") },
-  { input: "/add-dir a\\b", system: /Not a directory: ab$/ },
+  { input: "/add-dir a\\b", platform: "linux", system: /Not a directory: ab$/ },
   { input: "/add-dir a\\b", platform: "win32", system: /Added folder/, check: added("a\\b") },
   {
     input: "/add-dir ~\\proj",

@@ -787,7 +787,8 @@ function insideGitCheckout(dir: string): boolean {
 
 describe("workspace root & filtering", () => {
   it.runIf(hasCommand("git"))("resolves the toplevel with real git for a .git file and falls back to cwd when git fails", async () => {
-    const tmp = fs.realpathSync(tmpDir("af-repo-"));
+    // .native expands Windows 8.3 short names (RUNNER~1), as git does.
+    const tmp = fs.realpathSync.native(tmpDir("af-repo-"));
     // Keep git inside the temp dir even when TMPDIR lives in a repository; src inherits process.env.
     vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(tmp).GIT_CEILING_DIRECTORIES);
     vi.stubEnv("GIT_DIR", undefined);
