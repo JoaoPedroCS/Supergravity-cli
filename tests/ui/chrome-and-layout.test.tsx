@@ -30,7 +30,12 @@ import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode, resolveModelTheme, scaleEffortHex } from "../../src/ui/theme.js";
+import {
+  resolveColorMode,
+  resolveModelTheme,
+  resolveSemanticPalette,
+  scaleEffortHex,
+} from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -2336,7 +2341,7 @@ describe("formatModeDisplay and <Footer />", () => {
     expect(formatModeDisplay("accept-edits", [])).toEqual({
       prefix: "▸▸",
       label: "accept-edits",
-      color: "green",
+      color: resolveSemanticPalette("truecolor").statusSuccess,
     });
     expect(formatModeDisplay("accept-edits", [], { colorMode: "ansi16" })).toEqual({
       prefix: "▸▸",
@@ -2352,7 +2357,7 @@ describe("formatModeDisplay and <Footer />", () => {
     expect(formatModeDisplay("auto", [])).toEqual({
       prefix: "▸▸",
       label: "auto",
-      color: "#f59e0b",
+      color: resolveSemanticPalette("truecolor").statusWarning,
     });
     expect(formatModeDisplay("auto", [], { colorMode: "ansi16" })).toEqual({
       prefix: "▸▸",

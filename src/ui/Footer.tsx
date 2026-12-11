@@ -10,7 +10,13 @@ import {
 import { formatStatusLineQuota } from "./quota-format.js";
 import { cellWidth, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { formatModelWindow, formatTokenCount } from "./token-format.js";
-import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
+import {
+  AGY_DEFAULT_BLUE,
+  resolveSemanticPalette,
+  useTheme,
+  type ColorMode,
+  type SemanticPalette,
+} from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
 const REMOTE_TEXT = "⇄ remote";
@@ -29,15 +35,21 @@ export interface ModeDisplay {
 interface BuiltinModeStyle {
   prefix: string;
   label: string;
-  truecolor?: string;
-  ansi16?: string;
+  color?: (palette: SemanticPalette, colorMode: ColorMode) => string | undefined;
   dim?: boolean;
 }
 
-const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map([
-  ["accept-edits", { prefix: "▸▸", label: "accept-edits", truecolor: "green", ansi16: "green" }],
-  ["auto", { prefix: "▸▸", label: "auto", truecolor: "#f59e0b", ansi16: "yellow" }],
-  ["plan", { prefix: "▸▸", label: "plan", truecolor: AGY_DEFAULT_BLUE, ansi16: "blue" }],
+const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map<string, BuiltinModeStyle>([
+  ["accept-edits", { prefix: "▸▸", label: "accept-edits", color: (p) => p.statusSuccess }],
+  ["auto", { prefix: "▸▸", label: "auto", color: (p) => p.statusWarning }],
+  [
+    "plan",
+    {
+      prefix: "▸▸",
+      label: "plan",
+      color: (_, colorMode) => (colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE),
+    },
+  ],
   ["default", { prefix: "▸", label: "default", dim: true }],
 ]);
 
@@ -55,9 +67,7 @@ export function formatModeDisplay(
     const color =
       colorMode === "none"
         ? undefined
-        : colorMode === "ansi16"
-          ? builtin.ansi16
-          : builtin.truecolor;
+        : builtin.color?.(resolveSemanticPalette(colorMode), colorMode);
     return { prefix: builtin.prefix, label: builtin.label, color };
   }
   const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
