@@ -4,11 +4,9 @@ import { wrapText } from "./permission-details.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
-export type BannerTone = "error" | "warning";
-
 export interface BannerMessage {
   text: string;
-  tone: BannerTone;
+  tone: "error" | "warning";
 }
 
 const MAX_BANNER_TEXT_ROWS = 3;

@@ -14,6 +14,7 @@ import {
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 
@@ -36,7 +37,7 @@ export interface HeaderProps {
   showMascot?: boolean;
   /** How much of the header fits: compact is two text lines, line is the title row alone. */
   mode?: HeaderMode;
-  /** Terminal column width, used to hide the small tile in compact mode on narrow terminals. */
+  /** Terminal column width: narrow terminals drop the compact tile and the brand. */
   columns?: number;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
@@ -67,9 +68,6 @@ function resolveStatusMeta(
       return { icon: "✕", label: "Error", color: semantic.statusError };
   }
 }
-
-/** Below this width, and outside the full header, the brand gives its room to the title. */
-const BRAND_MIN_COLUMNS = 70;
 
 /** Title ("Supergravity · session") on the left and the status label on the right. */
 function HeaderTitleRow({
@@ -156,7 +154,7 @@ export const Header = React.memo(function Header({
   const folderName = formatWorkspaceFolderName(session.cwd);
 
   const statusMeta = resolveStatusMeta(session.status, semantic);
-  const showBrand = mode === "full" && (columns === undefined || columns >= BRAND_MIN_COLUMNS);
+  const showBrand = mode === "full" && (columns === undefined || columns >= MASCOT_MIN_COLUMNS);
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
@@ -247,7 +245,8 @@ export const Header = React.memo(function Header({
     );
   }
 
-  const minHeight = computeFullHeaderRows(showMascot && tileAllowed, Boolean(session.errorMessage));
+  const showTile = showMascot && tileAllowed;
+  const minHeight = computeFullHeaderRows(showTile, Boolean(session.errorMessage));
 
   return (
     <Box
@@ -259,7 +258,7 @@ export const Header = React.memo(function Header({
       paddingX={1}
       gap={2}
     >
-      {showMascot && tileAllowed ? (
+      {showTile ? (
         <ModelArt
           modelId={artModelId}
           effort={artEffort}
