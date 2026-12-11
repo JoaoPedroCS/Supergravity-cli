@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { act, createRef, type RefObject } from "react";
 import { describe, expect, it, test, vi, afterEach, beforeEach } from "vitest";
-import { INK_RENDER_OPTIONS } from "../../src/cli.js";
+import { INK_RENDER_OPTIONS, main } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
 import {
@@ -827,5 +827,40 @@ describe("color mode from FORCE_COLOR", () => {
 
   it("stops animations under FORCE_COLOR=0", () => {
     expect(animationsEnabled({ TERM: "xterm-256color", FORCE_COLOR: "0" }, true)).toBe(false);
+  });
+});
+
+describe("cli startup", () => {
+  function fakeTtyOut(writes: string[]) {
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    stdout.write = ((chunk: string) => {
+      writes.push(chunk);
+      return true;
+    }) as typeof stdout.write;
+    return stdout;
+  }
+
+  it("keeps chalk's level under NO_COLOR so inverse and bold still render", async () => {
+    const prevNoColor = process.env.NO_COLOR;
+    const prevForce = process.env.FORCE_COLOR;
+    const prevExitCode = process.exitCode;
+    process.env.NO_COLOR = "1";
+    delete process.env.FORCE_COLOR;
+    try {
+      await main([], process.env, {
+        checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) as never,
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        stdin: { isTTY: true },
+        stdout: fakeTtyOut([]) as never,
+        stderr: () => {},
+      });
+      expect(process.env.FORCE_COLOR).toBeUndefined();
+    } finally {
+      process.exitCode = prevExitCode;
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+      if (prevForce === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = prevForce;
+    }
   });
 });

@@ -272,11 +272,8 @@ export async function main(
     fail(NOT_A_TTY_ERROR, 2);
     return;
   }
-  // chalk ignores NO_COLOR; FORCE_COLOR=0 must be set before Ink loads it. An injected env
-  // (tests) must not leak into the global one.
-  if (env === process.env && env.NO_COLOR && env.FORCE_COLOR === undefined) {
-    process.env.FORCE_COLOR = "0";
-  }
+  // NO_COLOR is honoured by the theme (colour mode "none"); chalk keeps its level so
+  // bold, dim and inverse (the prompt caret, selection) still render.
   outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
   // Until the full signal handlers are installed, Ctrl+C only has to erase the Starting line.
