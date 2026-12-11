@@ -323,6 +323,57 @@ describe("SessionSwitcher", () => {
     },
   );
 
+  // Growing the terminal only ever adds rows: an optional element shown at h
+  // rows stays at h+1, the header is the last optional element dropped, and the
+  // list gets a few rows before the divider and spacer.
+  it("adds optional rows monotonically as the terminal grows from 9 to 30 rows", async () => {
+    const qb = (window: "5h" | "weekly", used: number): QuotaBucket => ({
+      id: `q-${window}`,
+      window,
+      usedPercent: used,
+      remainingFraction: 1 - used / 100,
+      usedFraction: used / 100,
+      resetTime: null,
+    });
+    const quota: QuotaViewState = {
+      enabled: true,
+      loading: false,
+      error: null,
+      snapshot: {
+        fetchedAt: Date.now(),
+        groups: [{ name: "Gemini Models", buckets: [qb("5h", 20), qb("weekly", 50)] }],
+      },
+    };
+    const badges = idleBadges(5, (i) => `Agent ${i}`);
+    let prev: Record<string, boolean> | null = null;
+    for (let rows = 9; rows <= 30; rows += 1) {
+      const { props } = switcherProps({ badges, activeSessionId: "s-0", columns: 100, rows, quotaState: quota });
+      const sw = await mountSwitcher(props);
+      const frame = sw.frame();
+      const lines = frame.split("\n");
+      expect(lines.length, `rows=${rows}`).toBeLessThanOrEqual(rows);
+      const footer = lines.findIndex((l) => l.includes("↑/↓ navigate"));
+      const shown: Record<string, boolean> = {
+        header: frame.includes("Supergravity · Agents"),
+        quota: frame.includes("Gemini · Session"),
+        defaults: frame.includes("effort:"),
+        divider: lines.some((l) => /^│\s*─{10,}\s*│$/.test(l)),
+        spacer: footer > 0 && /^│\s*│$/.test(lines[footer - 1]!),
+      };
+      const listRows = lines.filter((l) => /Agent \d/.test(l)).length;
+      // Three list rows (the group heading and two sessions) before the divider.
+      if (shown.divider) expect(listRows, `rows=${rows}`).toBeGreaterThanOrEqual(2);
+      if (Object.values(shown).some(Boolean)) expect(shown.header, `rows=${rows}`).toBe(true);
+      if (prev) {
+        for (const [key, was] of Object.entries(prev)) {
+          if (was) expect(shown[key], `${key} at rows=${rows}`).toBe(true);
+        }
+      }
+      prev = shown;
+      sw.instance.unmount();
+    }
+  });
+
   describe("prompt row", () => {
     function Harness(props: Partial<SwitcherProps>): React.JSX.Element {
       const [draft, setDraft] = React.useState("");
