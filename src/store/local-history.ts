@@ -83,6 +83,8 @@ export function savePromptHistory(
   writeJsonAtomic(filePath, capped);
 }
 
+const IMAGE_CHIP_TEXT_RE = /\[Image #\d+\] ?/g;
+
 function trimmedNonRepeating(texts: Iterable<string>): string[] {
   const result: string[] = [];
   for (const raw of texts) {
@@ -96,15 +98,18 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
 
 /**
  * Combine persisted workspace history (oldest → newest) with current session user
- * prompts (oldest → newest). Session prompts are usually already recorded at the
- * persisted tail, so the longest such overlap is merged instead of repeated.
+ * prompts (oldest → newest, as the transcript shows them). Their `[Image #N]` chips are
+ * dropped: history recalls text only. Session prompts are usually already recorded at
+ * the persisted tail, so the longest such overlap is merged instead of repeated.
  */
 export function mergePromptHistory(
   persisted: readonly PromptHistoryEntry[],
   sessionPrompts: readonly string[],
 ): string[] {
   const history = trimmedNonRepeating(persisted.map((entry) => entry.text));
-  const session = trimmedNonRepeating(sessionPrompts);
+  const session = trimmedNonRepeating(
+    sessionPrompts.map((text) => text.replace(IMAGE_CHIP_TEXT_RE, "")),
+  );
   let overlap = Math.min(history.length, session.length);
   while (
     overlap > 0 &&

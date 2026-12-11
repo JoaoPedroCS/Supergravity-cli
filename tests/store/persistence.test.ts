@@ -1198,4 +1198,8 @@ describe("W1 prompt history", () => {
       "B",
     ]);
   });
+
+  it("drops image chips from session prompts", () => {
+    expect(mergePromptHistory([entry("describe")], ["[Image #1] describe"])).toEqual(["describe"]);
+  });
 });
