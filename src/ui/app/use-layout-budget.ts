@@ -1,10 +1,23 @@
-import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../Header.js";
+import {
+  computeFullHeaderRows,
+  HEADER_COMPACT_ROWS,
+  HEADER_LINE_ROWS,
+  MIN_CHAT_ROWS,
+  type HeaderMode,
+} from "../Header.js";
 import { wrapText } from "../permission-details.js";
 import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
 /** PromptInput (3) + Footer (1). */
 const BOTTOM_CHROME_ROWS = 4;
+const FOOTER_ROWS = 1;
+/** Welcome rows the full header never takes. */
+const MIN_WELCOME_ROWS = 3;
+/** Content rows the compact header leaves before giving way to the one-line header. */
+const MIN_COMPACT_CONTENT_ROWS = 2;
+/** Detail rows the permission modal gets before the header drops to one line. */
+const MIN_MODAL_DETAIL_ROWS = 6;
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Minimum rows reserved for overlay pickers before falling back to compact header. */
@@ -62,7 +75,13 @@ export interface LayoutBudgetInput {
 }
 
 export interface LayoutBudget {
-  compactHeader: boolean;
+  /** Fewer rows than the prompt and footer need plus one: show only a notice and the footer. */
+  tooSmall: boolean;
+  headerMode: HeaderMode | "hidden";
+  /** The error banner fits above the prompt and footer. */
+  bannerVisible: boolean;
+  /** Rows for the prompt box and its dropdown: everything but header, banner and footer. */
+  promptMaxRows: number;
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
@@ -91,46 +110,58 @@ export function useLayoutBudget({
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
   const bottomChromeRows = BOTTOM_CHROME_ROWS;
+  const tooSmall = rows < bottomChromeRows + 1;
+  // The banner yields before the one-line header so the mode never steps down as rows grow.
+  const bannerVisible = rows >= bottomChromeRows + bannerRows + HEADER_LINE_ROWS + 1;
+  const visibleBannerRows = bannerVisible ? bannerRows : 0;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
-  // Switch to a compact text-only header when requested by headerSize or whenever
-  // the full header would leave fewer than MIN_CHAT_ROWS or squeeze an overlay.
-  const compactHeader =
-    headerSize === "small" ||
-    (headerScrollsWithChat
-      ? rows < fullHeaderRows + bottomChromeRows + bannerRows
-      : (hasMessages &&
-          rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
-        (hasOverlay &&
-          rows <
-            fullHeaderRows + bottomChromeRows + bannerRows + MIN_OVERLAY_ROWS));
-  const showHeaderMascot = wantsHeaderMascot && !compactHeader;
-  const headerRows = headerScrollsWithChat
-    ? 0
-    : compactHeader
-      ? HEADER_COMPACT_ROWS
-      : fullHeaderRows;
-  const overlayBudgetRows = Math.max(
-    1,
-    rows - headerRows - bottomChromeRows - bannerRows,
-  );
+  const freeRows = (headerRows: number) =>
+    rows - headerRows - bottomChromeRows - visibleBannerRows;
   const titleExtraRows =
     pendingPermission !== null
       ? permissionTitleRows(pendingPermission, columns) - 1
       : 0;
+  const detailRowsUnder = (headerRows: number) =>
+    freeRows(headerRows) -
+    PERMISSION_MODAL_CHROME_ROWS -
+    titleExtraRows -
+    (pendingPermission?.options.length ?? 0) -
+    1;
+  const fitsModal = (headerRows: number) =>
+    pendingPermission === null ||
+    detailRowsUnder(headerRows) >=
+      Math.min(MIN_MODAL_DETAIL_ROWS, permissionDetailLineCount ?? MIN_MODAL_DETAIL_ROWS);
+  const fullFits = headerScrollsWithChat
+    ? rows >= fullHeaderRows + bottomChromeRows + visibleBannerRows
+    : freeRows(fullHeaderRows) >= (hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
+      (!hasOverlay || freeRows(fullHeaderRows) >= MIN_OVERLAY_ROWS) &&
+      fitsModal(fullHeaderRows);
+  const pinnedMode = (): HeaderMode | "hidden" => {
+    if (freeRows(HEADER_COMPACT_ROWS) >= MIN_COMPACT_CONTENT_ROWS && fitsModal(HEADER_COMPACT_ROWS)) {
+      return "compact";
+    }
+    return freeRows(HEADER_LINE_ROWS) >= 1 ? "line" : "hidden";
+  };
+  const headerMode: HeaderMode | "hidden" =
+    headerSize !== "small" && fullFits
+      ? "full"
+      : headerScrollsWithChat
+        ? "compact"
+        : pinnedMode();
+  const showHeaderMascot = wantsHeaderMascot && headerMode === "full";
+  const headerRows = headerScrollsWithChat
+    ? 0
+    : { full: fullHeaderRows, compact: HEADER_COMPACT_ROWS, line: HEADER_LINE_ROWS, hidden: 0 }[
+        headerMode
+      ];
+  const overlayBudgetRows = Math.max(1, freeRows(headerRows));
   const permissionDetailRows = Math.max(
     MIN_PERMISSION_DETAIL_ROWS,
-    rows -
-      headerRows -
-      bottomChromeRows -
-      bannerRows -
-      PERMISSION_MODAL_CHROME_ROWS -
-      titleExtraRows -
-      (pendingPermission?.options.length ?? 0) -
-      1,
+    detailRowsUnder(headerRows),
   );
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
-  const chatFreeRows = rows - headerRows - bottomChromeRows - bannerRows;
+  const chatFreeRows = freeRows(headerRows);
   const dockMaxRows =
     pendingPermission !== null && permissionDetailLineCount !== undefined
       ? Math.max(
@@ -150,8 +181,11 @@ export function useLayoutBudget({
         ? 0
         : Math.max(0, Math.min(dockWantedRows, chatFreeRows - DOCK_MIN_CHAT_ROWS));
   return {
+    tooSmall,
+    headerMode,
+    bannerVisible,
+    promptMaxRows: rows - headerRows - visibleBannerRows - FOOTER_ROWS,
     dockMaxRows,
-    compactHeader,
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,

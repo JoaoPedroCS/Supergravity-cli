@@ -615,7 +615,7 @@ describe("ChatStream", () => {
             headerNode: React.createElement(Header, {
               session,
               showMascot: false,
-              compact: true,
+              mode: "compact",
             }),
           }),
         ),
@@ -2928,7 +2928,7 @@ describe("ChatStream viewport virtualization", () => {
           headerNode: React.createElement(Header, {
             session: makeSession({ title: "Non-sticky Header" }),
             showMascot: false,
-            compact: true,
+            mode: "compact",
           }),
         }),
       );

@@ -474,7 +474,10 @@ export function App({
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
   const {
-    compactHeader,
+    tooSmall,
+    headerMode,
+    bannerVisible,
+    promptMaxRows,
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
@@ -605,13 +608,13 @@ export function App({
     : undefined;
   const headerElement = useMemo(
     () =>
-      activeSession ? (
+      activeSession && headerMode !== "hidden" ? (
         <Header
           session={activeSession}
           overrideTitle={activeTitle}
           accentColor={activeAccentColor}
           showMascot={showHeaderMascot}
-          compact={compactHeader}
+          mode={headerMode}
           columns={columns}
           mouseEnabled={mouseEnabled}
           {...(orchestratorPair ? { orchestratorPair } : {})}
@@ -622,7 +625,7 @@ export function App({
       activeTitle,
       activeAccentColor,
       showHeaderMascot,
-      compactHeader,
+      headerMode,
       columns,
       mouseEnabled,
       orchestratorPair,
@@ -716,111 +719,118 @@ export function App({
       effort={themeEffort}
     >
       <Box flexDirection="column" width={columns} height={rows}>
-        {headerScrollsWithChat ? null : headerElement}
+        {tooSmall ? (
+          <Box flexGrow={1} paddingX={1}>
+            <Text wrap="truncate">Terminal too small</Text>
+          </Box>
+        ) : null}
+        <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
+          {headerScrollsWithChat ? null : headerElement}
 
-        {bannerError ? <ErrorBanner message={bannerError} /> : null}
+          {bannerError && bannerVisible ? <ErrorBanner message={bannerError} /> : null}
 
-        {hasMessages ? (
-          <ChatStream
-            key={activeSession.sessionId}
-            entries={activeSession.entries}
-            activeTurn={activeSession.activeTurn}
-            hideTrailingChoices={pendingAskQuestions !== null}
-            headerNode={headerScrollsWithChat ? headerElement : undefined}
-            scrollKeysActive={pendingPermission === null}
-            mouseScrollActive={mouseEnabled}
+          {hasMessages ? (
+            <ChatStream
+              key={activeSession.sessionId}
+              entries={activeSession.entries}
+              activeTurn={activeSession.activeTurn}
+              hideTrailingChoices={pendingAskQuestions !== null}
+              headerNode={headerScrollsWithChat ? headerElement : undefined}
+              scrollKeysActive={pendingPermission === null}
+              mouseScrollActive={mouseEnabled}
+              workspaceRoot={workspaceRoot}
+              fileIcons={localConfig.fileIcons}
+              chatDetail={localConfig.chatDetail}
+              transcriptExpanded={activeTranscriptExpanded}
+              columns={columns}
+              onCopySelection={handleCopySelection}
+            />
+          ) : (
+            <Welcome
+              modelId={activeSession.modelId}
+              modelName={
+                activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
+              }
+              effort={activeSession.thoughtLevel}
+              availableModels={activeSession.availableModels}
+              {...(orchestratorPair ? { orchestratorPair } : {})}
+              workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
+              columns={columns}
+              mascotState={activeMascotState}
+              showMascot={true}
+              mouseEnabled={mouseEnabled}
+            />
+          )}
+
+          {overlay !== null ? (
+            renderOverlay(overlay)
+          ) : pendingPermission !== null ? (
+            <React.Suspense fallback={null}>
+              <LazyPermissionModal
+                permission={pendingPermission}
+                detailLines={permissionDetailLines}
+                maxDetailRows={permissionDetailRows}
+                columns={columns}
+                rows={rows}
+                onSelect={actions.selectPermission}
+                onCancel={actions.cancelPermission}
+              />
+            </React.Suspense>
+          ) : pendingAskQuestions !== null ? (
+            <React.Suspense fallback={null}>
+              <LazyAskQuestionPicker
+                ref={askQuestionRef}
+                key={`ask-${activeSession.sessionId}`}
+                questions={pendingAskQuestions}
+                onSubmit={actions.submitAskQuestion}
+                onDismiss={actions.dismissAskQuestion}
+              />
+            </React.Suspense>
+          ) : null}
+
+          <ActivityDock
+            session={activeSession}
+            liveBuilders={liveBuilders}
+            maxRows={dockMaxRows - queueRows}
+            {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+          />
+
+          <QueuedPrompts
+            prompts={activeQueue}
+            paused={submission.isQueuePaused(activeSession.sessionId)}
+            maxRows={queueRows}
+          />
+
+          <PromptInput
+            ref={promptInputRef}
+            disabled={hasOverlay}
+            mouseEnabled={mouseEnabled}
+            isTurnRunning={isTurnRunning}
+            availableCommands={activeSession.availableCommands}
+            accentColor={activeAccentColor}
+            {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
+            columns={columns}
+            rows={promptMaxRows}
+            pendingDraft={pendingDraft}
+            onPendingDraftConsumed={clearPendingDraft}
             workspaceRoot={workspaceRoot}
             fileIcons={localConfig.fileIcons}
-            chatDetail={localConfig.chatDetail}
-            transcriptExpanded={activeTranscriptExpanded}
-            columns={columns}
+            onSubmit={submission.handleSubmitPrompt}
+            onForceSend={submission.handleForceSend}
+            onSubmitEmpty={submission.handleSubmitEmpty}
+            onRecallQueued={submission.handleRecallQueued}
+            onCancel={submission.handleCancelTurn}
+            onOpenSwitcher={handleOpenSwitcher}
+            onOpenHelp={submission.handleOpenHelp}
+            onCycleMode={actions.cycleMode}
+            historyEntries={historyEntries}
+            imagesSupported={imagesSupported}
+            onAttachError={setBannerError}
             onCopySelection={handleCopySelection}
+            {...(readClipboardContent ? { readClipboardContent } : {})}
+            {...(readClipboardImage ? { readClipboardImage } : {})}
           />
-        ) : (
-          <Welcome
-            modelId={activeSession.modelId}
-            modelName={
-              activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
-            }
-            effort={activeSession.thoughtLevel}
-            availableModels={activeSession.availableModels}
-            {...(orchestratorPair ? { orchestratorPair } : {})}
-            workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
-            columns={columns}
-            mascotState={activeMascotState}
-            showMascot={true}
-            mouseEnabled={mouseEnabled}
-          />
-        )}
-
-        {overlay !== null ? (
-          renderOverlay(overlay)
-        ) : pendingPermission !== null ? (
-          <React.Suspense fallback={null}>
-            <LazyPermissionModal
-              permission={pendingPermission}
-              detailLines={permissionDetailLines}
-              maxDetailRows={permissionDetailRows}
-              columns={columns}
-              rows={rows}
-              onSelect={actions.selectPermission}
-              onCancel={actions.cancelPermission}
-            />
-          </React.Suspense>
-        ) : pendingAskQuestions !== null ? (
-          <React.Suspense fallback={null}>
-            <LazyAskQuestionPicker
-              ref={askQuestionRef}
-              key={`ask-${activeSession.sessionId}`}
-              questions={pendingAskQuestions}
-              onSubmit={actions.submitAskQuestion}
-              onDismiss={actions.dismissAskQuestion}
-            />
-          </React.Suspense>
-        ) : null}
-
-        <ActivityDock
-          session={activeSession}
-          liveBuilders={liveBuilders}
-          maxRows={dockMaxRows - queueRows}
-          {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
-        />
-
-        <QueuedPrompts
-          prompts={activeQueue}
-          paused={submission.isQueuePaused(activeSession.sessionId)}
-          maxRows={queueRows}
-        />
-
-        <PromptInput
-          ref={promptInputRef}
-          disabled={hasOverlay}
-          mouseEnabled={mouseEnabled}
-          isTurnRunning={isTurnRunning}
-          availableCommands={activeSession.availableCommands}
-          accentColor={activeAccentColor}
-          {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
-          columns={columns}
-          rows={rows}
-          pendingDraft={pendingDraft}
-          onPendingDraftConsumed={clearPendingDraft}
-          workspaceRoot={workspaceRoot}
-          fileIcons={localConfig.fileIcons}
-          onSubmit={submission.handleSubmitPrompt}
-          onForceSend={submission.handleForceSend}
-          onSubmitEmpty={submission.handleSubmitEmpty}
-          onRecallQueued={submission.handleRecallQueued}
-          onCancel={submission.handleCancelTurn}
-          onOpenSwitcher={handleOpenSwitcher}
-          onOpenHelp={submission.handleOpenHelp}
-          onCycleMode={actions.cycleMode}
-          historyEntries={historyEntries}
-          imagesSupported={imagesSupported}
-          onAttachError={setBannerError}
-          onCopySelection={handleCopySelection}
-          {...(readClipboardContent ? { readClipboardContent } : {})}
-          {...(readClipboardImage ? { readClipboardImage } : {})}
-        />
+        </Box>
 
         <Footer
           modeId={activeSession.modeId}
