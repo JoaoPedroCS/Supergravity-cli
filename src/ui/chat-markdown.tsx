@@ -12,6 +12,7 @@ import {
 import { supportsHyperlinks } from "./terminal.js";
 import { truncateCells } from "./text-layout.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { workspaceRelativePath } from "../util/workspace-path.js";
 
 export { supportsHyperlinks };
 
@@ -126,13 +127,8 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
     const parsed = new URL(url);
     const fsPath = fileURLToPath(parsed);
     const fragment = parsed.hash || "";
-    if (workspaceRoot) {
-      const rel = path.relative(workspaceRoot, fsPath);
-      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
-        return `${rel.split(path.sep).join("/")}${fragment}`;
-      }
-    }
-    return `${fsPath}${fragment}`;
+    const rel = workspaceRelativePath(fsPath, workspaceRoot);
+    return rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`;
   } catch {
     return null;
   }
