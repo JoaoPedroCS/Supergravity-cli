@@ -72,9 +72,8 @@ const CONFIG_DEFAULTS: LocalConfig = {
   headerSize: "full",
   fileIcons: "unicode",
   chatDetail: "detailed",
-  // Which mode a new session gets by default is an open decision (TEST_REDESIGN_PLAN.md
-  // section 8), so these tests read the current default instead of pinning it.
-  defaultMode: createInMemoryConfigStore().get().defaultMode,
+  // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
+  defaultMode: "auto",
 };
 
 // ---- atomic-file ----

@@ -23,9 +23,10 @@ import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
 import { formatCliStartupError } from "../../src/cli.js";
 import { restoreSessionSettings } from "../../src/acp/session-settings.js";
+import { createSessionWithDefaults, newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
 import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
-import { DEFAULT_ORCHESTRATOR_CONFIG, type OrchestratorConfig } from "../../src/store/local-config.js";
+import { createInMemoryConfigStore, DEFAULT_ORCHESTRATOR_CONFIG, type OrchestratorConfig } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import { createSessionState } from "../../src/store/session-transitions.js";
@@ -3236,6 +3237,76 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     expect(store.getSession("expanded-session")?.modelId).toBe("gemini-4-hydrogen");
     expect(store.getSession("expanded-session")?.thoughtLevel).toBe("high");
 
+    expect(server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("default mode for new sessions (ST-020)", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+  /** agy's session/new payload, with an "auto" mode added to both mode catalogs. */
+  const withAutoMode = (sid: string) => {
+    const payload = defaultSessionNewPayload(sid) as {
+      modes: { availableModes: unknown[] };
+      configOptions: Array<{ id: string; options: unknown[] }>;
+    };
+    payload.modes.availableModes.push({ id: "auto", name: "Auto" });
+    payload.configOptions.find((o) => o.id === "mode")!.options.push({ value: "auto", name: "Auto" });
+    return payload;
+  };
+  // Decided by the owner: the saved default mode applies to new sessions only, and with
+  // nothing saved, new sessions start in auto (when agy offers it).
+  it.each<[string, boolean, string]>([
+    ["agy offers auto: the new session is switched to auto", true, "auto"],
+    ["agy has no auto mode: the session keeps agy's starting mode", false, "default"],
+  ])("%s", async (_name, offersAuto, expectedMode) => {
+    const { client, server, store } = createConnectedClient({
+      onSessionNew: (msg, child) => {
+        child.respond(msg.id!, offersAuto ? withAutoMode("s-new") : defaultSessionNewPayload("s-new"));
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+
+    const config = createInMemoryConfigStore();
+    expect(config.get().defaultMode).toBe("auto");
+    const { sessionId, warnings } = await createSessionWithDefaults(
+      client,
+      store,
+      "/repo",
+      newSessionDefaultsFromConfig(config.get()),
+    );
+
+    expect(warnings).toEqual([]);
+    expect(store.getSession(sessionId)?.modeId).toBe(expectedMode);
+    const modeSets = server.requests.filter(
+      (r) => r.method === "session/set_config_option" && r.params?.configId === "mode",
+    );
+    expect(modeSets.map((r) => r.params?.value)).toEqual(offersAuto ? ["auto"] : []);
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("a mode picked in one session is not saved as the default for the next", async () => {
+    let created = 0;
+    const { client, server, store } = createConnectedClient({
+      onSessionNew: (msg, child) => {
+        child.respond(msg.id!, withAutoMode(`s-${++created}`));
+      },
+    });
+    cleanups.push(() => client.stop());
+    await client.start();
+    const config = createInMemoryConfigStore();
+
+    const first = await createSessionWithDefaults(client, store, "/repo", newSessionDefaultsFromConfig(config.get()));
+    await client.setConfigOption(first.sessionId, "mode", "plan");
+    expect(store.getSession(first.sessionId)?.modeId).toBe("plan");
+    const second = await createSessionWithDefaults(client, store, "/repo", newSessionDefaultsFromConfig(config.get()));
+
+    expect(config.get().defaultMode).toBe("auto");
+    expect(store.getSession(second.sessionId)?.modeId).toBe("auto");
+    expect(store.getSession(first.sessionId)?.modeId).toBe("plan");
     expect(server.invariantErrors).toEqual([]);
   });
 });
