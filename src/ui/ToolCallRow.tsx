@@ -7,7 +7,7 @@ import type { ToolCallRecord } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
-import { cellWidth, truncateCells } from "./text-layout.js";
+import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
 import { wrapTextInkCompat } from "./chat-selection.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
@@ -337,22 +337,6 @@ function renderDiffDetailLine(line: DetailLine, key: string): React.JSX.Element 
 }
 
 const MIN_PATH_WIDTH = 6;
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function truncateMiddleCells(text: string, maxWidth: number): string {
-  if (cellWidth(text) <= maxWidth) return text;
-  const tailBudget = Math.floor((maxWidth - 1) / 2);
-  let tail = "";
-  let tailWidth = 0;
-  const parts = Array.from(graphemes.segment(text), (part) => part.segment);
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const partWidth = cellWidth(parts[i]!);
-    if (tailWidth + partWidth > tailBudget) break;
-    tail = parts[i]! + tail;
-    tailWidth += partWidth;
-  }
-  return truncateCells(text, maxWidth - tailWidth) + tail;
-}
 
 /**
  * Fit label and path into `width` cells: the label keeps at least half the room, the path is
