@@ -1034,7 +1034,7 @@ Owner test files: `tests/store/persistence.test.ts`. Rows: 39.
 | ST-043 | Removing the last entry deletes the workspace key. Unsafe workspace keys and invalid entries are ignored. | local-open-sessions.ts:161, :41-48, :136-140 (uncov) | partly in the mega test | yes | pure-unit | row in the NEW test |
 | ST-044 | History records a prompt per cwd, trimmed. A blank prompt is ignored. | src/store/local-history.ts:123 | P › persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts | yes | fs-in-tmpdir | KEEP |
 | ST-045 | Dedup applies only when the **global** last entry has the same text and cwd. Interleaving workspaces defeats it. | local-history.ts:129-132 | same | yes | fs-in-tmpdir | row in KEEP test |
-| ST-046 | The cap of 500 is **global across workspaces**, not per workspace as docs say. Applied on record and on load (load slice at :71 uncov). | local-history.ts:20, :71, :136 | same (record cap only) | yes | fs-in-tmpdir | add a load-over-500 row (gap) |
+| ST-046 | Since PR #2 the cap is 500 entries per workspace, with a 5,000-entry overall ceiling, applied on record and on load. | local-history.ts:20, :71, :136 | P › history cap rows (load and save tables) | yes | fs-in-tmpdir | history cap rows in `persistence` |
 | ST-047 | Invalid history entries and non-array JSON load as empty or filtered. | local-history.ts:29-61 (uncov 31, 34, 38, 61) | none | yes | pure-unit | row in KEEP test |
 | ST-048 | `mergePromptHistory` dedupes consecutive duplicates, including at the persisted/session seam. | local-history.ts:90 | P › persists atomically at 0600, … merges session prompts | yes | pure-unit | KEEP |
 | ST-049 | `record` re-reads disk, so two stores in one process don't clobber each other. | local-history.ts:128 | P › re-reads and merges history.json on record() so concurrent stores do not clobber each other | yes | fs-in-tmpdir | KEEP |
@@ -1149,7 +1149,7 @@ Owner test files: `tests/input/workspace-and-util.test.ts`; `tests/acp/subproces
 
 Inside rows that do have a code row:
 
-- D-087: history cap of 500 is global across workspaces, not per workspace (ST-046).
+- D-087: settled by PR #2; the history cap is per workspace (ST-046).
 - D-091: sessions.json read-merge-write keeps changes only within one process; overlapping cross-process writes lose changes (ST-037).
 - D-176: README's `xsel` doesn't exist in src (only wl-paste/wl-copy, xclip).
 - D-257/D-258: `isUnderRoot` has no production caller (ACP-111). Symlink and case-insensitive containment live in `filterSessionsByRoot` (the `/resume` filter, ACP-110), not in @mentions as the doc says.
@@ -1282,7 +1282,7 @@ Every D-row from the docs, its code rows, and its status: COVERED-BY-MAP (owned 
 | D-084 | config.json defaults: defaultMode = auto, orchestrator.enabled = false, headerSize = full, stickyHeader … | ST-020, ST-023 | COVERED-BY-MAP |  |
 | D-085 | defaultRole ("planner") is saved only when Custom Orchestrator is saved as default | ST-022, UIP-154, UIP-156 | COVERED-BY-MAP |  |
 | D-086 | Legacy chatDetail: "focused" migrates silently to "minimal" | ST-021 | COVERED-BY-MAP |  |
-| D-087 | history.json keeps per-workspace prompt history, up to 500 entries | ST-044, ST-046, ST-047 | COVERED-BY-MAP | MISMATCH: cap of 500 is global, not per workspace (ST-046) |
+| D-087 | history.json keeps per-workspace prompt history, up to 500 entries | ST-044, ST-046, ST-047 | COVERED-BY-MAP | settled by PR #2: per-workspace cap (ST-046) |
 | D-088 | history.json dedupes consecutive duplicate prompts | ST-045, ST-048 | COVERED-BY-MAP | dedup only vs global last entry (ST-045) |
 | D-089 | sessions.json stores local renames, colors, extra directories, optional role (planner/builder), parentSessionId, and … | ST-030, ST-032, ST-109 | COVERED-BY-MAP |  |
 | D-090 | Settings replayed during session/load are never persisted as the session's own | ST-082 | COVERED-BY-MAP |  |

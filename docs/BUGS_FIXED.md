@@ -212,3 +212,7 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | T4 | The Agents view could render one line more than the terminal (14 rows with a draft hint). Optional rows now give way first. | `c5e7faa` |
 | T5 | `listWorkspaceEntries` returned its cached array on a cache miss, so a caller could change the cache. | `8a4683f` |
 | T6 | `chalk` was imported by UI tests but not declared in `package.json`. | `d7b0081` |
+| T7 | The compact permission modal still overflowed at 100×12 with three or four options, and the title row count missed the `◆` prefix and the queue label. | `e000d44` |
+| T8 | Backspace, Delete and ←/→ split emoji into lone surrogates, which could be sent to agy. | `84de407` |
+| T9 | Agents view optional rows appeared and vanished as the terminal grew, and the Ctrl+X confirmation line could be off screen. | `b6d2076`, `05c69d0` |
+| T10 | The Agents view kept a blank row for a draft hint that typing had already hidden. | `62acf24` |
