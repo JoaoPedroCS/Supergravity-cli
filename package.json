@@ -1,6 +1,6 @@
 {
   "name": "supergravity-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An improved, keyboard-first terminal UI for Google's Antigravity CLI (agy acp)",
   "license": "MIT",
   "author": "JoaoPedroCS",
