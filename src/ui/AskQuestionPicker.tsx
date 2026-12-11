@@ -207,7 +207,10 @@ function AskQuestionStep({
     }
   });
 
-  const hint = `${isMultiSelect ? "↑/↓ Navigate · Space Toggle · Enter Confirm" : "↑/↓ Navigate · Enter Select"} · Esc ${escLabel}`;
+  const keys = isMultiSelect
+    ? "↑/↓ Navigate · Space Toggle · Enter Confirm"
+    : "↑/↓ Navigate · Enter Select";
+  const hint = `${keys} · Esc ${escLabel}`;
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (

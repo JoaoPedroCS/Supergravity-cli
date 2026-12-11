@@ -42,7 +42,7 @@ const DETAIL_RAIL_BORDER = {
 /** Enter is ignored this long after a request appears, so type-ahead never approves it. */
 export const PERMISSION_ENTER_GUARD_MS = 250;
 
-/** Focus a one-time allow, else a rejection, else anything not remembered: never a lone "always allow". */
+/** Focus a one-time allow, else a rejection, else any non-remembered option; never "always allow". */
 function initialPermissionIndex(options: readonly PermissionOption[]): number {
   const preferences: Array<(kind: string) => boolean> = [
     (kind) => kind === "allow_once",
