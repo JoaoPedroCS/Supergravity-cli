@@ -639,6 +639,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
     expect(instance.lastFrame() ?? "").toContain("Allow once");
+    // The modal ignores Enter for 250 ms after it appears (type-ahead guard).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({

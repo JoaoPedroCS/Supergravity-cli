@@ -34,7 +34,8 @@ export function permissionModalRows(
   const details =
     detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
   const optionRows = 1 + Math.max(1, permission.options.length);
-  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows;
+  const hintRows = 1;
+  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows + hintRows;
 }
 
 export interface LayoutBudgetInput {
