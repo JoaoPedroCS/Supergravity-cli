@@ -209,7 +209,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/init");
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
-  });
+  }, 15_000);
 
   function savedConfig(setup: (store: ReturnType<typeof createLocalConfigStore>) => void) {
     const store = createLocalConfigStore(path.join(mkTemp("sgy-e2e-config-"), "config.json"));

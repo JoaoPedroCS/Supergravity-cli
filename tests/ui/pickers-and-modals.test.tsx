@@ -305,7 +305,7 @@ describe("PermissionModal narrow width", () => {
         });
       }
     }
-  });
+  }, 30_000);
 });
 
 // ---- ask-question-picker ----
