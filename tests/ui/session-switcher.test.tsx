@@ -738,18 +738,11 @@ describe("SessionSwitcher", () => {
       await act(async () => {
         instance.stdin.write("abc");
       });
-      for (let i = 0; i < 2; i++) {
-        await act(async () => {
-          instance.stdin.write("\u001b");
-        });
-        await new Promise((r) => setTimeout(r, 60));
-      }
+      await pressEsc(instance.stdin);
+      await pressEsc(instance.stdin);
       expect(onClose).not.toHaveBeenCalled();
       expect(instance.lastFrame() ?? "").not.toContain("› abc");
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(instance.stdin);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -878,12 +871,8 @@ describe("SessionSwitcher", () => {
         const frame = instance.lastFrame() ?? "";
         expect(frame).toContain(SLASH_DRAFT_HINT);
         // Clear draft before next command
-        for (let i = 0; i < 2; i++) {
-          await act(async () => {
-            instance.stdin.write("\u001b");
-          });
-          await new Promise((r) => setTimeout(r, 60));
-        }
+        await pressEsc(instance.stdin);
+        await pressEsc(instance.stdin);
       }
     });
   });
