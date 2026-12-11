@@ -307,6 +307,15 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(run.getStderr()).toContain("IMPORT_TRACE @agentclientprotocol/sdk");
   });
 
+  // `true` and `false` are POSIX commands; `false` runs but exits non-zero.
+  it.runIf(isPosix).each([
+    { name: "true", present: true },
+    { name: "false", present: false },
+    { name: "sgy-no-such-command-xyz", present: false },
+  ])("hasCommand($name) is $present", ({ name, present }) => {
+    expect(hasCommand(name, [])).toBe(present);
+  });
+
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
     it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
     const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
