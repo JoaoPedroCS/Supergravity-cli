@@ -1724,14 +1724,16 @@ describe("turn end state", () => {
   });
 
   it.each(["max_tokens", "max_turn_requests", "refusal"])(
-    "settles unfinished calls without a marker when the turn stops with %s",
+    "settles unfinished calls and notes the cut-off turn when it stops with %s",
     (stopReason) => {
       const store = storeWithRunningTool(`s-${stopReason}`);
       store.completeTurn(`s-${stopReason}`, stopReason);
       const entries = store.getSession(`s-${stopReason}`)!.entries;
       const turn = entries.find((e) => e.role === "assistant")!;
       expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
-      expect(entries.some((e) => e.role === "system")).toBe(false);
+      expect(entries.filter((e) => e.role === "system")).toHaveLength(1);
+      expect(entries.at(-1)!.role).toBe("system");
+      expect(entries.at(-1)!.tone).toBeUndefined();
     },
   );
 
