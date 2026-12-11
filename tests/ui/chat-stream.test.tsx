@@ -3798,4 +3798,25 @@ describe("W3 transcript viewport and markdown", () => {
     expect(frame).toContain("second chunk");
     expect(frame).not.toMatch(/more lines/);
   });
+
+  it("parses CommonMark fences: tildes, longer runs and unclosed streaming fences", async () => {
+    expect(splitMarkdownBlocks("~~~python\nx = 1\n~~~")).toEqual([
+      { kind: "code", lang: "python", lines: ["x = 1"] },
+    ]);
+    const nested = "````md\n```js\ninner\n```\n````\nafter";
+    expect(splitMarkdownBlocks(nested)).toEqual([
+      { kind: "code", lang: "md", lines: ["```js", "inner", "```"] },
+      { kind: "text", lines: ["", "after"] },
+    ]);
+    expect(splitMarkdownBlocks("```ts\nconst a = 1;\n~~~\n``")).toEqual([
+      { kind: "code", lang: "ts", lines: ["const a = 1;", "~~~", "``"] },
+    ]);
+
+    const { extractCopyTargets } = await import("../../src/ui/copy-targets.js");
+    const targets = extractCopyTargets([assistantEntry({ id: "n", text: `${nested}\n~~~\ntilde\n~~~`, toolCalls: [] })]);
+    expect(targets.filter((target) => target.kind === "code").map((target) => target.text)).toEqual([
+      "```js\ninner\n```",
+      "tilde",
+    ]);
+  });
 });
