@@ -2057,6 +2057,72 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
   });
 
+  it.each([
+    // Roomy enough for the full modal, with its "Command:" label.
+    [80, 24, "Command:"],
+    [80, 15, "echo 0"],
+  ])("shows a permission request over a tall draft at %ix%i, and gives the draft its rows back", async (columns, rows, shown) => {
+    const { server, store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns, rows },
+    );
+    const promptBodyRows = () => {
+      const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+      return lines.length - 3 - lines.findLastIndex((line) => line.startsWith("╭"));
+    };
+    try {
+      const draft = Array.from({ length: 9 }, (_, i) => `draft ${i + 1}`).join("\n");
+      await act(async () => {
+        tty.stdin.write(`\u001b[200~${draft}\u001b[201~`);
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("draft 9"));
+      const draftRows = promptBodyRows();
+      server.children[0]!.requestClient("perm-tall", "session/request_permission", {
+        sessionId,
+        toolCall: {
+          toolCallId: "tc-tall",
+          title: "Run command",
+          name: "run_command",
+          rawInput: { CommandLine: Array.from({ length: 20 }, (_, i) => `echo ${i}`).join("\n") },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+          { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Run command"));
+      expect(frame.replace(/\n$/, "").split("\n").length).toBeLessThanOrEqual(rows);
+      for (const text of [shown, "echo 0", "Allow once", "Always allow", "Reject", "draft", "Ctx:"]) {
+        expect(frame).toContain(text);
+      }
+      await act(async () => {
+        tty.stdin.write("\u001b[B");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("❯ Allow once"));
+      await vi.waitFor(async () => {
+        await act(async () => {
+          tty.stdin.write("\r");
+        });
+        expect(server.clientResponses.find((r) => r.id === "perm-tall")?.result).toEqual({
+          outcome: { outcome: "selected", optionId: "allow_once" },
+        });
+      }, { interval: 300, timeout: 5_000 });
+      await waitForFrame(tty.getLastFrame, (f) => !f.includes("Allow once") && f.includes("draft 9"));
+      await vi.waitFor(() => expect(promptBodyRows()).toBe(draftRows));
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      await tty.unmount();
+    }
+  });
+
   it("ignores keys for a hidden permission and draft while the terminal is too small", async () => {
     const prompts: string[] = [];
     const { server, store, client } = createConnectedClient({
