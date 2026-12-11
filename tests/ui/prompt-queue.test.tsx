@@ -307,7 +307,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
   });
 });
 
-describe("W1 queued prompts", () => {
+describe("prompt queue title", () => {
   it("shortens the queue title to whole hints on a narrow terminal", async () => {
     const prompts = [{ text: "first" }, { text: "second" }];
     for (const paused of [false, true]) {
