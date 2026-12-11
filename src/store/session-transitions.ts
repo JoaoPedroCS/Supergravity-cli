@@ -17,6 +17,7 @@ import {
 } from "./session-updates.js";
 import { freezeTaskSteps } from "./task-steps.js";
 import { isUnfinishedToolCall } from "./tool-call-model.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 /** Return true when a turn is actively running (thinking, working, or awaiting approval). */
 export function isSessionTurnRunning(status: SessionStatus): boolean {
@@ -309,12 +310,13 @@ export function applySessionError(
   nextEntryId: () => string,
   now = Date.now(),
 ): SessionState {
+  const safeMessage = stripTerminalControls(message);
   const frozen = freezeTaskSteps(session);
   const turn = frozen.activeTurn;
   const entries = turn
     ? [
         ...flushActiveTurn(frozen.entries, interruptToolCalls(endOpenThought(turn, now))),
-        ...(turn.hidden ? [] : [errorEntry(nextEntryId(), `Turn failed: ${message}`)]),
+        ...(turn.hidden ? [] : [errorEntry(nextEntryId(), `Turn failed: ${safeMessage}`)]),
       ]
     : frozen.entries;
   return {
@@ -324,6 +326,6 @@ export function applySessionError(
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,
-    errorMessage: message,
+    errorMessage: safeMessage,
   };
 }

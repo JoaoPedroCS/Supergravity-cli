@@ -22,6 +22,7 @@ import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
 import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
   type ClipboardContent,
@@ -200,7 +201,9 @@ export function App({
   );
   const setBannerError = useCallback(
     (message: string | null) =>
-      setBanner(message === null ? null : { text: message, tone: "error" }),
+      setBanner(
+        message === null ? null : { text: stripTerminalControls(message), tone: "error" },
+      ),
     [],
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
