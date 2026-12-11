@@ -19,6 +19,7 @@ import {
   classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
+  SHORTCUT_GROUPS,
 } from "../../src/ui/slash-commands.js";
 
 // ---- slash-dispatch ----
@@ -748,5 +749,20 @@ describe("W1 slash menu ranking", () => {
 
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
+  });
+});
+
+describe("W1 shortcut reference", () => {
+  it("documents every prompt key in grouped shortcuts that /help lists", () => {
+    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual([
+      "Editing",
+      "Navigation",
+      "Turns & queue",
+      "Input",
+    ]);
+    const help = formatHelpText([]);
+    for (const key of ["Shift+Enter", "Ctrl+Y", "Alt+D", "Ctrl+X", "@", "Ctrl+R", "PgUp/PgDn"]) {
+      expect(help).toContain(key);
+    }
   });
 });
