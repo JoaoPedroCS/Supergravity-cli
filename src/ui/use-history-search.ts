@@ -182,10 +182,15 @@ export function useHistorySearch({
     if (key.ctrl || key.meta || !input) {
       return true;
     }
-    const printable = extractPrintableInput(input);
+    // Typed text and Enter batched in one chunk (`fix\r`, `fix\r\n`): search, then accept.
+    const enter = /\r\n?$|\n$/.exec(input);
+    const printable = extractPrintableInput(enter ? input.slice(0, enter.index) : input);
     if (printable) {
       setQuery((prev) => prev + printable);
       setMatchIndex(0);
+    }
+    if (enter) {
+      acceptAt("end");
     }
     return true;
   };

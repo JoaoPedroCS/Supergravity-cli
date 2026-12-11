@@ -2857,4 +2857,27 @@ describe("Ctrl+R search with keys batched in one chunk", () => {
     await act(async () => {});
     expect(instance.lastFrame() ?? "").toContain("beta two");
   });
+
+  it("accepts the match when the query text and Enter arrive together", async () => {
+    const { type, instance } = await renderInput({ historyEntries: ["fix bug", "other"] });
+    await type("\x12");
+    await type("fix\r");
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("> fix bug");
+  });
+});
+
+describe("Enter batched with other input", () => {
+  it("submits once when two Enter presses arrive together", async () => {
+    const { type, props } = await renderInput();
+    await type("abc");
+    await type("\r\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("abc");
+  });
+
+  it("submits text followed by CRLF", async () => {
+    const { type, props } = await renderInput();
+    await type("hello\r\n");
+    expect(props.onSubmit).toHaveBeenCalledWith("hello");
+  });
 });

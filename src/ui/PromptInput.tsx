@@ -637,6 +637,12 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
+      // Enter presses batched into one chunk (key repeat, `send-keys Enter Enter`).
+      if (/^\r+$/.test(input)) {
+        handleReturn(current);
+        return;
+      }
+
       const printableInput = extractPrintableInput(input);
       if (!printableInput) {
         return;
