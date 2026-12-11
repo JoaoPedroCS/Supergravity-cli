@@ -322,6 +322,10 @@ describe("PromptInput editing keys", () => {
     ["plain Right collapses a selection to its end", ["abcd", L, L, SHIFT_LEFT, R], "abXcd"],
     ["Esc clears a selection when idle", ["abcd", SHIFT_LEFT, ESC], "abcXd"],
     ["? on non-empty input is inserted", ["why", "?"], "why?X"],
+    ["Backspace removes a whole emoji, not half a surrogate pair", ["ab\u{1F600}", BS], "abX"],
+    ["Left/Right step over a whole emoji", ["x\u{1F600}y", L, L, "Z", R, "W"], "xZ\u{1F600}WXy"],
+    ["Forward Delete removes a whole emoji", ["x\u{1F600}y", L, L, FWD_DEL], "xXy"],
+    ["Right at the end of the input stays put", ["ab", R, R], "abX"],
     ["? on empty input opens help and is not inserted", ["?", "why", "?"], "why?X"],
   ];
 
