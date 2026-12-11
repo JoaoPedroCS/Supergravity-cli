@@ -188,21 +188,21 @@ describe("listWorkspaceEntries", () => {
         ]);
       },
     ],
-    [
-      "a hit returns a copy of the cached listing",
+    ...(["miss", "hit"] as const).map((call): [string, () => Promise<void>] => [
+      `a ${call} returns a copy, so changing it leaves the cached listing alone`,
       async () => {
-        const dir = makeTempDir("sgy-ws-cache-copy-");
+        const dir = makeTempDir(`sgy-ws-cache-copy-${call}-`);
         writeFile(dir, "a.txt");
-        await listWorkspaceEntries(dir);
-        const hit = await listWorkspaceEntries(dir);
-        hit.push({ path: "injected", isDir: false });
+        const miss = await listWorkspaceEntries(dir);
+        const returned = call === "miss" ? miss : await listWorkspaceEntries(dir);
+        returned.push({ path: "injected", isDir: false });
         writeFile(dir, "b.txt");
         // Within the TTL the cached listing is served (no b.txt), untouched by the caller's push.
         await expect(listWorkspaceEntries(dir)).resolves.toEqual([
           expect.objectContaining({ path: "a.txt", isDir: false }),
         ]);
       },
-    ],
+    ]),
     [
       "an empty root lists nothing",
       async () => {
