@@ -58,12 +58,27 @@ function splitLines(text: string): string[] {
 
 /** The permission modal's title (shown after "◆ "); the layout budget wraps the same text. */
 export function permissionTitle(permission: Pick<PendingPermission, "title">): string {
-  return stripTerminalControls(permission.title ?? "Approval required");
+  return showControls(permission.title ?? "Approval required");
 }
 
-/** Spell out control characters (as JSON escapes) so an approved command hides nothing. */
+// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
+const HIDDEN_FORMAT_RE = /[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
+
+/**
+ * Spell out control, bidi and zero-width characters (as JSON escapes) so an
+ * approved command or edit hides nothing; they are never removed or executed.
+ */
 function showControls(text: string): string {
-  return stripTerminalControls(text) === text ? text : JSON.stringify(text).slice(1, -1);
+  HIDDEN_FORMAT_RE.lastIndex = 0;
+  if (stripTerminalControls(text) === text && !HIDDEN_FORMAT_RE.test(text)) return text;
+  return JSON.stringify(text)
+    .slice(1, -1)
+    .replace(HIDDEN_FORMAT_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
+function displayLine(text: string): string {
+  return showControls(text.replace(/\t/g, "  "));
 }
 
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
@@ -144,9 +159,10 @@ function collapsedOpsToDetailLines(
   while (idx < collapsedOps.length) {
     const entry = collapsedOps[idx]!;
     if (entry.op === " ") {
-      const spans = formatContextSpans(entry.line, filePath, semantic, colorMode);
+      const line = displayLine(entry.line);
+      const spans = formatContextSpans(line, filePath, semantic, colorMode);
       lines.push({
-        text: `  ${entry.line}`,
+        text: `  ${line}`,
         dim: true,
         ...(spans ? { spans } : {}),
       });
@@ -155,7 +171,7 @@ function collapsedOpsToDetailLines(
     }
 
     if (entry.op === "…") {
-      lines.push({ text: `  ${entry.line}`, dim: true });
+      lines.push({ text: `  ${displayLine(entry.line)}`, dim: true });
       idx += 1;
       continue;
     }
@@ -164,11 +180,11 @@ function collapsedOpsToDetailLines(
     const removals: string[] = [];
     const additions: string[] = [];
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "-") {
-      removals.push(collapsedOps[idx]!.line);
+      removals.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "+") {
-      additions.push(collapsedOps[idx]!.line);
+      additions.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
 
@@ -223,7 +239,7 @@ function diffToLines(
   const ops = diffLines(oldText, newText);
   const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
   const header: DetailLine = {
-    text: `${oldText === null ? "New file" : "Diff"}: ${relativeDiffPath(filePath, workspaceRoot)}`,
+    text: `${oldText === null ? "New file" : "Diff"}: ${showControls(relativeDiffPath(filePath, workspaceRoot))}`,
     color: semantic.filePath,
     bold: true,
   };
@@ -287,7 +303,7 @@ export function buildCompactDiffPreview(
 
     if (diffs.length > 1) {
       allLines.push({
-        text: relativeDiffPath(diff.path, options.workspaceRoot),
+        text: showControls(relativeDiffPath(diff.path, options.workspaceRoot)),
         color: semantic.filePath,
         bold: true,
       });
@@ -312,7 +328,10 @@ function formatCommand(command: unknown): string | null {
     return command;
   }
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    return command.join(" ");
+    // Quote arguments that would otherwise blur where one ends and the next starts.
+    return command
+      .map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part))
+      .join(" ");
   }
   return null;
 }
@@ -343,7 +362,8 @@ function inputToLines(
     const commandText = formatCommand(rawInput.command ?? rawInput.cmd);
     if (commandText !== null) {
       command.push({ text: "Command:", dim: true });
-      for (const line of splitLines(commandText)) {
+      // Only real newlines split the command; a lone `\r` is spelled out instead.
+      for (const line of commandText.split(/\r?\n/)) {
         command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
       const { command: _c, cmd: _cmd, ...others } = rawInput;
@@ -356,7 +376,7 @@ function inputToLines(
     if (text.length > 0) {
       input.push({ text: "Input:", dim: true });
       for (const line of splitLines(text)) {
-        input.push({ text: line });
+        input.push({ text: displayLine(line) });
       }
     }
   }
@@ -380,7 +400,7 @@ function contentToLines(
       );
     } else {
       for (const line of splitLines(block.text)) {
-        lines.push({ text: line });
+        lines.push({ text: displayLine(line) });
       }
     }
   }
