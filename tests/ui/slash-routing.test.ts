@@ -722,3 +722,18 @@ describe("/restart slash command", () => {
     expect(opened).toEqual([{ kind: "restart_confirm", activeTurnCount: 2 }]);
   });
 });
+
+describe("W4 UI-only commands report through the status notice", () => {
+  it("/focus, /rename and /color confirm without writing to the transcript", () => {
+    const { ctx } = makeCtx();
+    ctx.showStatusNotice = vi.fn();
+    ctx.toggleChatDetail = vi.fn(() => "minimal" as const);
+
+    for (const command of ["/focus minimal", "/rename Payments", "/color coral", "/color default"]) {
+      expect(dispatchSlash(ctx, parse(command))).toBe("handled");
+    }
+
+    expect(ctx.showStatusNotice).toHaveBeenCalledTimes(4);
+    expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
+  });
+});

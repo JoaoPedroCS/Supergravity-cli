@@ -183,10 +183,7 @@ const renameHandler: SlashHandler = (ctx, args) => {
   }
   try {
     store.setSessionLocalTitle(session.sessionId, nextTitle);
-    store.appendSystemMessage(
-      session.sessionId,
-      `Renamed session to "${nextTitle}".`,
-    );
+    ctx.showStatusNotice(`Renamed session to "${nextTitle}"`);
   } catch (error) {
     ctx.setBannerError(`Failed to save session title: ${errorMessage(error)}`);
   }
@@ -211,16 +208,10 @@ const colorHandler: SlashHandler = (ctx, args) => {
   try {
     if (normalized === "default") {
       store.setSessionLocalColor(session.sessionId, undefined);
-      store.appendSystemMessage(
-        session.sessionId,
-        "Reset session color to default.",
-      );
+      ctx.showStatusNotice("Session color reset to default");
     } else {
       store.setSessionLocalColor(session.sessionId, normalized);
-      store.appendSystemMessage(
-        session.sessionId,
-        `Set session color to ${normalized}.`,
-      );
+      ctx.showStatusNotice(`Session color set to ${normalized}`);
     }
   } catch (error) {
     ctx.setBannerError(`Failed to save session color: ${errorMessage(error)}`);
@@ -363,7 +354,6 @@ const focusHandler: SlashHandler = (ctx, args) => {
   }
   const next = ctx.toggleChatDetail(explicit);
   ctx.showStatusNotice(`Chat detail: ${next} (Ctrl+O to expand)`);
-  ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
 };
 
 const copyHandler: SlashHandler = (ctx) => {
