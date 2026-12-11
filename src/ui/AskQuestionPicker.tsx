@@ -1,4 +1,4 @@
-import React, { useImperativeHandle, useRef, useState } from "react";
+import React, { useImperativeHandle, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
@@ -9,6 +9,7 @@ import {
   ScrollIndicators,
   useWindowedList,
 } from "./use-windowed-list.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 function printableOtherInput(input: string): string {
   if (isSgrMouseSequence(input)) {
@@ -266,27 +267,19 @@ export function AskQuestionPicker({
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
     () => new Set(),
   );
-  const [otherText, setOtherTextState] = useState("");
-  const otherTextRef = useRef("");
+  const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
   const [isEditingOther, setIsEditingOther] = useState(false);
   const terminal = useTerminalSize();
   const rows = maxHeightRows ?? terminal.rows;
 
-  const setOtherText = (update: string | ((prev: string) => string)): void => {
-    const next =
-      typeof update === "function" ? update(otherTextRef.current) : update;
-    otherTextRef.current = next;
-    setOtherTextState(next);
-  };
   useImperativeHandle(
     ref,
     () => ({
       clearOther: () => {
-        if (otherTextRef.current.length === 0) {
+        if (readOtherText().length === 0) {
           return false;
         }
-        otherTextRef.current = "";
-        setOtherTextState("");
+        setOtherText("");
         return true;
       },
     }),

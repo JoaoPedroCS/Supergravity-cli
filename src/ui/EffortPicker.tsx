@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo } from "react";
 import { Box, Text, useInput } from "ink";
 import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import {
@@ -20,6 +20,7 @@ import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { EffortBar } from "./EffortBar.js";
 import { PickerFrame } from "./use-windowed-list.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface EffortPickerProps {
   session: SessionState;
@@ -129,13 +130,8 @@ export function EffortPicker({
   }, [levels, session.thoughtLevel, session.modelId]);
   const clampIndex = (value: number): number =>
     levels.length ? Math.max(0, Math.min(value, levels.length - 1)) : 0;
-  const [selectedIndex, setSelectedIndexState] = useState(initialIndex);
-  // Keys in one stdin chunk arrive before a re-render, so they read this ref.
-  const selectedRef = useRef(initialIndex);
-  const setSelectedIndex = (value: number): void => {
-    selectedRef.current = clampIndex(value);
-    setSelectedIndexState(selectedRef.current);
-  };
+  const [selectedIndex, readSelectedIndex, setSelectedIndexState] = useChunkSafeState(initialIndex);
+  const setSelectedIndex = (value: number): void => setSelectedIndexState(clampIndex(value));
   useEffect(() => setSelectedIndex(initialIndex), [initialIndex]);
   const index = clampIndex(selectedIndex);
   const selected = levels[index];
@@ -191,10 +187,10 @@ export function EffortPicker({
     }
     if (key.leftArrow || key.upArrow || key.rightArrow || key.downArrow) {
       const step = key.leftArrow || key.upArrow ? -1 : 1;
-      setSelectedIndex(clampIndex(selectedRef.current) + step);
+      setSelectedIndex(readSelectedIndex() + step);
       return;
     }
-    const chosen = levels[clampIndex(selectedRef.current)];
+    const chosen = levels[readSelectedIndex()];
     if (!chosen) return;
     if (key.return) {
       onSelect(chosen.value, { saveAsDefault: false });

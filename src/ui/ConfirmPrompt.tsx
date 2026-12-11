@@ -1,6 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface ConfirmPromptProps {
   title: string;
@@ -23,8 +24,7 @@ export function ConfirmPrompt({
 }: ConfirmPromptProps): React.JSX.Element {
   const { semantic } = useTheme();
   const busy = useRef(false);
-  const [confirmFocused, setConfirmFocusedState] = useState(focusConfirm);
-  const confirmFocusedRef = useRef(focusConfirm);
+  const [confirmFocused, readConfirmFocused, setConfirmFocused] = useChunkSafeState(focusConfirm);
 
   const finish = (confirm: boolean): void => {
     busy.current = true;
@@ -38,12 +38,11 @@ export function ConfirmPrompt({
   useInput((input, key) => {
     if (busy.current) return;
     if (key.leftArrow || key.rightArrow || key.tab) {
-      confirmFocusedRef.current = !confirmFocusedRef.current;
-      setConfirmFocusedState(confirmFocusedRef.current);
+      setConfirmFocused((focused) => !focused);
       return;
     }
     if (key.return) {
-      finish(confirmFocusedRef.current);
+      finish(readConfirmFocused());
       return;
     }
     if (key.escape) {
