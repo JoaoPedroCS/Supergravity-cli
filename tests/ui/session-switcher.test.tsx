@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
+import { Box } from "ink";
 import type { BadgeSummary } from "../../src/types/acp.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import type { AcpClientLike } from "../../src/ui/App.js";
@@ -2284,6 +2285,34 @@ describe("Agents view input, scrolling and loading", () => {
       expect(bar.onClose).not.toHaveBeenCalled();
       await pressEsc(bar.instance.stdin);
       expect(bar.onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("shortens the command hint to fit a narrow terminal instead of cutting it", async () => {
+      const frameAt = (columns: number) => {
+        const instance = render(
+          React.createElement(
+            Box,
+            { width: columns, flexDirection: "column" },
+            React.createElement(AgentsDraftBar, {
+              defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+              columns,
+              onSubmitPrompt: vi.fn(),
+              onActivateSelectedRow: vi.fn(),
+              onClose: vi.fn(),
+              onEscape: () => false,
+              onActivity: vi.fn(),
+            }),
+          ),
+        );
+        const frame = instance.lastFrame() ?? "";
+        instance.unmount();
+        return frame;
+      };
+      expect(frameAt(100)).toContain("/commands to see available commands");
+      const narrowRow = frameAt(48).split("\n").find((line) => line.includes("New chat with")) ?? "";
+      expect(narrowRow).toContain("New chat with agy default");
+      expect(narrowRow).not.toContain("…");
+      expect(narrowRow).toMatch(/\? (for )?help/);
     });
   });
 });
