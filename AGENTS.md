@@ -86,6 +86,10 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
 - Test UI behavior through the fake agy, not a hand-written client mock. Never `vi.mock("ink")`. Assert on the rendered frame or on the JSON-RPC frames that agy receives.
 - `tests/helpers/ui.ts` has `renderTty` (a real Ink render with real sizes), `waitForFrame`, `pressEsc` and `flushMicrotasks`. Ink output is throttled, so wait about 100 ms before you assert on stdout.
 - Don't test constants, colors, ANSI details, animation frames or exact copy.
+- Each behavior has one owner test (see `docs/TEST_FEATURE_MAP.md`). Add an input as a row of the owner's `it.each` table rather than a new test.
+- No wall-clock budgets (`toBeLessThan(ms)` on elapsed time) and no fixed sleep before a negative assertion: use `vi.waitFor`, `waitForFrame`, fake timers, `vi.setSystemTime` or held fake-agy responses. Performance belongs in `npm run bench`.
+- `tests/helpers/env.ts` has `withPlatform("win32", fn)` to run Windows branches on any OS, `hasCommand` and `isPosix` for `describe.runIf`/`it.runIf` (never an `if` on the platform inside a test), and `gitEnvFor` for git in temp dirs. `tests/helpers/import-trace.mjs` checks which modules a CLI path loads.
+- `npm test` needs no build.
 
 ## Working rules
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
