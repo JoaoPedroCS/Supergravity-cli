@@ -4435,3 +4435,55 @@ describe("transcript viewport and markdown", () => {
     expect(instance.lastFrame() ?? "").not.toContain("new output");
   });
 });
+
+describe("code block language header", () => {
+  const codeEntry = (lang: string): TranscriptEntry =>
+    assistantEntry({
+      id: `code-${lang.length}`,
+      text: `Before\n\n\`\`\`${lang}\nconst a = 1;\nconst b = 2;\n\`\`\`\n\nAfter`,
+      toolCalls: [],
+    });
+  const renderRows = (entry: TranscriptEntry, width: number) => {
+    const inst = render(
+      <Box width={width} flexDirection="column">
+        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </ThemeProvider>
+      </Box>,
+    );
+    const lines = (inst.lastFrame() ?? "").trimEnd().split("\n");
+    inst.unmount();
+    return lines;
+  };
+
+  it("shows the fence language on one header row and estimates the rendered height", () => {
+    const longLang = "typescript-react extra info words that run past the width";
+    for (const width of [24, 40, 80]) {
+      const plain = renderRows(codeEntry(""), width);
+      const short = renderRows(codeEntry("ts"), width);
+      const long = renderRows(codeEntry(longLang), width);
+      expect(short.length).toBe(plain.length + 1);
+      expect(long.length).toBe(plain.length + 1);
+      const header = short[short.findIndex((l) => l.includes("const a")) - 1]!;
+      expect(header).toMatch(/\bts\b/);
+      for (const [lang, lines] of [["", plain], ["ts", short], [longLang, long]] as const) {
+        const estimated = estimateEntryRows(codeEntry(lang), width, {
+          chatDetail: "balanced",
+          fileIcons: "unicode",
+          stripChoices: false,
+        });
+        expect({ width, lang, rows: estimated }).toEqual({ width, lang, rows: lines.length + 1 });
+      }
+    }
+  });
+
+  it("keeps escape sequences from the fence language and body out of the copy picker labels", () => {
+    const text = "```ts\u001b[31m\u0007\nconst a = 1;\u001b]0;title\u0007\n```";
+    const targets = extractCopyTargets([assistantEntry({ id: "esc", text, toolCalls: [] })]);
+    const code = targets.find((t) => t.kind === "code")!;
+    expect(code.label).toBe("Code block #1 (ts)");
+    for (const target of targets) {
+      expect(target.label + target.preview).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    }
+  });
+});

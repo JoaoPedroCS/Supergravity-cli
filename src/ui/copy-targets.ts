@@ -1,6 +1,7 @@
 import type { TranscriptEntry } from "../types/acp.js";
 import { scanFences } from "./chat-markdown.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 export interface CopyTarget {
   id: string;
@@ -13,7 +14,7 @@ export interface CopyTarget {
 const DEFAULT_MAX_RECENT_REPLIES = 5;
 
 function formatPreview(text: string): string {
-  return collapseWhitespace(text).slice(0, 256);
+  return collapseWhitespace(stripTerminalControls(text, { keepLayout: true })).slice(0, 256);
 }
 
 /**
@@ -57,11 +58,12 @@ export function extractCopyTargets(
     if (segment.kind !== "code") continue;
     codeIndex += 1;
     const body = segment.lines.join("\n");
+    const lang = stripTerminalControls(segment.lang).trim();
     targets.push({
       id: `code-${newest.id}-${codeIndex}`,
       kind: "code",
-      label: segment.lang
-        ? `Code block #${codeIndex} (${segment.lang})`
+      label: lang
+        ? `Code block #${codeIndex} (${lang})`
         : `Code block #${codeIndex}`,
       preview: formatPreview(body),
       text: body,

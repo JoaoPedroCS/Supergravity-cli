@@ -641,6 +641,7 @@ export class AcpClient {
     this.clearInFlightState();
     this.store.markAllInFlightInterrupted(
       "agy acp exited unexpectedly; restarting and reloading sessions...",
+      { tone: "error" },
     );
     this.transport.clearDead(deadChild, deadConn);
 

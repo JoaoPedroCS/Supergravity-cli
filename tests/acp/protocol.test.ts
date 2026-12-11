@@ -867,6 +867,7 @@ describe("ACP protocol & AcpClient", () => {
     server.children[0]!.crash(1);
     expect(store.getSession(s1)?.status).toBe("interrupted");
     expect(store.getSession(s1)?.pendingPermission).toBeNull();
+    expect(store.getSession(s1)?.entries.at(-1)).toMatchObject({ role: "system", tone: "error" });
 
     await vi.waitFor(() => expect(server.children).toHaveLength(3));
     await p1;
