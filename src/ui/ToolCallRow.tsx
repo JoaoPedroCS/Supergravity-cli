@@ -231,8 +231,9 @@ const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command ou
 const EXPANDED_OUTPUT_LINES = 200;
 
 function previewLines(text: string, maxLines: number): string[] {
-  return text
-    .split(/\r?\n/)
+  return stripTerminalControls(text, { keepLayout: true })
+    .replace(/\t/g, "  ")
+    .split("\n")
     .filter((line) => line.trim().length > 0)
     .slice(0, maxLines);
 }

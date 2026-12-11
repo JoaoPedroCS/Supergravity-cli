@@ -6,6 +6,7 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -101,8 +102,6 @@ const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
-// CSI and OSC sequences, then any other C0 control but tab and newline.
-const CONTROL_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u0008\u000b-\u001f\u007f]/g;
 
 function parseResultText(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
@@ -116,7 +115,7 @@ function parseResultText(content: unknown): string | undefined {
       : [],
   );
   if (texts.length === 0) return undefined;
-  return texts.join("\n").replace(CONTROL_RE, "").slice(0, MAX_RESULT_TEXT_CHARS);
+  return stripTerminalControls(texts.join("\n"), { keepLayout: true }).slice(0, MAX_RESULT_TEXT_CHARS);
 }
 
 function parseToolDiffs(content: unknown): {
