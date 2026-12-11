@@ -86,7 +86,7 @@ export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpTool
   const hydro = resolveGuideModelId(builderModels, HYDROGEN_MODEL_RE, "gemini-4-hydrogen");
   const neon = resolveGuideModelId(builderModels, NEON_MODEL_RE, "gemini-4-neon");
   const routingGuide = [
-    "Subagent routing (if user didn't specify; pick lowest tier that finishes in one pass; require concise digests only: files, findings, verification):",
+    "Builder routing (if user didn't specify; pick lowest tier that finishes in one pass; require concise digests only: files, findings, verification):",
     `- ${hydro} (low): grep, file discovery, log/test triage, large cold-cache summaries.`,
     `- ${hydro} (medium): input-heavy mechanical work, boilerplate, docs, bulk edits/extraction.`,
     `- ${neon} (low): lightweight judgment, codebase Q&A, quick triage, small intuitive fixes.`,
@@ -99,7 +99,7 @@ export function buildDelegateTaskTool(options: DelegateTaskToolOptions): McpTool
 
   return {
     name: "delegate_task",
-    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). ALWAYS prefer this over the built-in sub-agent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.\n${routingGuide}`,
+    description: `Delegate multi-file coding or test loops to a Builder (default: ${options.builderModel}/${options.builderEffort}). Use delegate_task instead of invoke_subagent to hand work to a Builder. Call invoke_subagent only when the user explicitly asks for a native subagent. Handle tiny 1-file edits yourself. Max parallel: ${options.maxParallel}. Pass session_id only for immediate follow-ups on the same files; omit for new tasks.\n${routingGuide}`,
     inputSchema: {
       type: "object",
       properties: {

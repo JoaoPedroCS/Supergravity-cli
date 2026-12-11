@@ -910,7 +910,7 @@ Owner test files: `tests/acp/protocol.test.ts`; `tests/ui/chrome-and-layout.test
 
 | X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| X-020 | D-504 | OPEN BUG: Custom Orchestrator Planner should use only `delegate_task`, not native `invoke_subagent` | not implemented? (no code restricts `invoke_subagent`; it is only recognized for display at src/store/tool-call-model.ts:127-129) | none | not until fixed; behavior depends on agy | doc/code mismatch (documented open bug) |
+| X-020 | D-504 | The `delegate_task` description steers the Planner from `invoke_subagent` to `delegate_task` (explicit user request excepted), under a `Builder routing` header; native `invoke_subagent` calls are shown and keep the normal permission flow, never cancelled or auto-answered | src/acp/mcp-server.ts `buildDelegateTaskTool`; only recognized for display at src/store/tool-call-model.ts:127-129 | protocol › builds the delegate_task schema from %s; protocol › X-020 (2 rows) | model behavior can't be proven with the fake agy; the live count is in TEST_WATCHLIST | the lifecycle part of D-504 (attachment after a mid-session switch, toggle, reload) is still open |
 
 
 ## 15. Quota, usage stats and context window
@@ -1168,7 +1168,7 @@ Between the docs themselves, or the docs and `sgy --help`:
 
 
 1. **`delegate_task` effort enum.** FE §10 says effort is "capped `low|medium|high`". PS › MCP bridge says `low|medium|high|xhigh`, and the code agrees with PS: `src/acp/mcp-server.ts:15` `DELEGATE_TASK_EFFORTS = ["low","medium","high","xhigh"]`, error text at :165. FEATURES.md is stale. Only Hydrogen rejects xhigh (`src/acp/orchestrator.ts:148`).
-2. **"Concise 3-line routing guide".** PS › MCP bridge describes the `delegate_task` description that way. `src/acp/mcp-server.ts:87-97` builds a 9-line guide (header, 7 tiers, rules). The guide is also tool-description token overhead on every Planner turn while the orchestrator is enabled. It is opt-in, but it sits uneasily with the "No prompt overhead" invariant. The opt-in keepalive `.` turn and `/init`'s explicit prompt are similar documented exceptions.
+2. **"Concise 3-line routing guide"** (fixed in `PROJECT_SCOPE.md` for 0.2.0). PS › MCP bridge describes the `delegate_task` description that way. `src/acp/mcp-server.ts:87-97` builds a 9-line guide (header, 7 tiers, rules). The guide is also tool-description token overhead on every Planner turn while the orchestrator is enabled. It is opt-in, but it sits uneasily with the "No prompt overhead" invariant. The opt-in keepalive `.` turn and `/init`'s explicit prompt are similar documented exceptions.
 3. **Config tab orchestrator rows.** PS › Settings › Config lists "planner/builder model & effort, `maxParallel`, `builderIdleTtlSeconds`, `plannerCacheKeepalive`". `src/ui/settings/ConfigTab.tsx:189-221` has only four rows: Orchestrator (enable), Max parallel builders, Builder effort, and Planner keepalive. No row exists for the Planner model, Planner effort, Builder model or idle TTL. Those are reachable only through `/config set` (`src/ui/app/slash-dispatch.ts:432-452`) or `/model` → Custom Orchestrator. PS's Config list also omits the **Notifications** row that exists (`ConfigTab.tsx:182`); PS mentions it only under Background attention.
 4. **`/config get|set` scope.** PS says it "reads/updates `config.json` keys directly (including `orchestrator.*`...)", which implies any key. The code accepts only 8 `orchestrator.*` keys plus the alias `subagents.maxParallel` (`slash-dispatch.ts:432-452`). Keys like `quotaEnabled` and `chatDetail` are not settable that way.
 5. **AGENTS.md map lists `src/acp/agy-process.ts`**, which doesn't exist. Spawn logic is in `transport.ts`/`client.ts`. The map also leaves out `local-history.ts`, `local-open-sessions.ts`, `session-transitions.ts`, `session-settings.ts`, `permissions.ts`, `transport.ts`. Its "State-dir files" list leaves out `history.json`, `open-sessions.json` and `quota-cache.json`.
@@ -1673,7 +1673,7 @@ Every D-row from the docs, its code rows, and its status: COVERED-BY-MAP (owned 
 | D-468 | subagents.maxParallel is an alias for orchestrator.maxParallel | UIP-136 | COVERED-BY-MAP |  |
 | D-469 | Local MCP bridge + stdio shim attached to top-level sessions on session/new, … | ACP-068, ACP-071, ACP-073 | COVERED-BY-MAP |  |
 | D-470 | Bridge exposes a single delegate_task tool: task, optional session_id, model, effort (low/medium/high/xhigh) | ACP-121, ACP-122, ACP-125 | COVERED-BY-MAP |  |
-| D-471 | delegate_task description carries a routing guide (see contradictions: doc says 3 lines) | — | NO-TEST-NEEDED | description copy (doc says 3 lines, code has 9) |
+| D-471 | delegate_task description carries a 9-line routing guide under a `Builder routing` header | — | NO-TEST-NEEDED | description copy; the header is asserted in X-020's schema test |
 | D-472 | Toggling the orchestrator emits notifications/tools/list_changed | ACP-126 | COVERED-BY-MAP |  |
 | D-473 | Depth cap = 1: child builder sessions are created with mcpServers: [] | ACP-069 | COVERED-BY-MAP |  |
 | D-474 | Bridge limits authenticated messages to 1 MiB | ACP-124, ACP-123 | COVERED-BY-MAP |  |
@@ -1706,7 +1706,7 @@ Every D-row from the docs, its code rows, and its status: COVERED-BY-MAP (owned 
 | D-501 | Keepalive skipped below minContextTokens (20000) | ACP-137 | COVERED-BY-MAP |  |
 | D-502 | After setup succeeds, builders are tagged role: "builder" + parentSessionId in sessions.json | ST-109, ACP-129 | COVERED-BY-MAP |  |
 | D-503 | Builders excluded from /resume, nested in Agents view, shown in <SubagentStrip /> … | UIP-162, UIV-165, UIV-139, UIV-062, ACP-138 | COVERED-BY-MAP |  |
-| D-504 | OPEN BUG: Planner in Custom Orchestrator mode should use only delegate_task, not … | — | DOC-ONLY | X-020 |
+| D-504 | Planner in Custom Orchestrator mode is steered to delegate_task by the tool description (guidance only; the attachment lifecycle part is open) | protocol › builds the delegate_task schema from %s | COVERED-BY-MAP | X-020 |
 | D-505 | Ctrl+V reads clipboard: attaches PNG when present, else pastes UTF-8 text | UIP-055, IN-009, IN-005 | COVERED-BY-MAP |  |
 | D-506 | An empty bracketed paste reads a clipboard image (counts as Ctrl+V) | UIP-057 | COVERED-BY-MAP |  |
 | D-507 | Ctrl+V with no session still gives feedback | — | DOC-ONLY | X-021 |
