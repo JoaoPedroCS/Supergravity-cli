@@ -17,7 +17,6 @@ These were left out of the overhaul on purpose. Each needs an owner decision bef
 - **`Ctrl+W`** deletes a word like `Alt+Backspace` instead of readline's whitespace rubout.
 - **`Ctrl+C` inside an overlay** arms exit instead of closing the overlay.
 - **Number keys in the permission modal** to pick an option directly.
-- **Paste chips:** collapse large pastes into a `[Pasted N lines]` chip (the prompt is height-capped instead).
 - **Agents draft bar parity** with the main prompt editor (history, readline keys, selection).
 - **Asynchronous history writes:** `history.json` is still rewritten synchronously on submit (now capped).
 - **Booting phase:** a startup screen beyond the `Starting agy acp…` line.
@@ -27,13 +26,10 @@ These were left out of the overhaul on purpose. Each needs an owner decision bef
 - **File icons default** (`unicode` today; icons can read as cryptic at narrow widths).
 - **Timestamp format** (`HH:MM`, one row per assistant turn).
 - **A persistent mouse config key** (only `--no-mouse` today).
-- **Refusing `TERM=dumb`:** dropped; sgy still starts there with plain colors.
 - **Focus-aware bell and OSC 2 title:** alert only when the terminal is unfocused, and set the window title.
 - **`!` shell mode** run locally and never sent to agy. (Injecting shell output into the context and a rewind command are rejected: prompt overhead and no ACP RPC.)
 - **Exit code 1 always shows as failed:** any non-zero exit marks the call failed, so `grep` with no match reads as a failure. Kept on purpose; a per-command exception is open.
 - **Collapsing runs of spaces in prose** so wrapped rows start flush: kept, but it also collapses spaces someone wrote on purpose outside code.
-- **A new permission request cancels the pending one** for that session (the broker answers the older one `cancelled`): kept as is; queueing requests instead is open.
-- **`defaultMode` `auto`** for new sessions: not touched.
 - **Later ideas:** screen-reader/linear mode, mouse polish, a native-scrollback escape hatch, rebindable keys, prompt undo, `Ctrl+S` draft stash, vim mode, a configurable status line, a command palette, `@path#L20-45` line ranges, inline dimmed queued prompts.
 
 ### Follow-ups left from the TUI UX overhaul
@@ -46,10 +42,10 @@ These were left out of the overhaul on purpose. Each needs an owner decision bef
 - Agents view: a group heading can disagree with an `[Interrupted]` tag, and blank rows can sit above `+ New session`.
 - One mode vocabulary (`auto` vs `default`) across Settings and the footer.
 - `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier.
-- After the terminal shrinks below the too-small line and grows back, the permission modal's selection returns to Allow (the Enter guard still blocks an immediate approval).
+- After the terminal shrinks below the too-small line and grows back, the permission modal's selection returns to its starting point: Allow, or nothing when the prompt holds a draft (the Enter guard still blocks an immediate approval).
 - `ask_question` has no guard against an Enter typed ahead before the picker appeared.
 - The `Ctrl+C` stash is lost after visiting the Agents view, because the prompt unmounts there.
-- Nerd Font and other private-use glyphs are removed from typed text, because image chips use that range.
+- Nerd Font and other private-use glyphs are removed from typed text, because image and paste chips use that range.
 - On `Ctrl+O` or a resize, the view keeps the entry and row offset but not the exact line inside a long entry.
 - A Markdown table with only a header row shows nothing at narrow widths.
 - The shipped CLI runs React's development build. `NODE_ENV` can't simply be set in the CLI, because `agy` and the commands it runs inherit it; it needs to be set only around the React and Ink imports, or removed from the environment passed to `agy`.
@@ -74,17 +70,19 @@ Startup, resize, Esc, Ctrl+C exit and terminal restore passed a pty smoke test a
 ## Future Ideas
 These ideas are not scheduled. All entries are classified by importance from `0` to `100` (higher = more important) and difficulty (`Easy`, `Medium`, `Hard`, `Very Hard`), ordered from highest importance to lowest.
 
-1. **[70/100 | Easy] Real-terminal manual verification on macOS and Windows:**
-  - Run manual smoke checks on **macOS Terminal.app**, **macOS iTerm2**, and **Windows Terminal (PowerShell)**: `agy.cmd`/`agy.exe` launch, `%LOCALAPPDATA%\supergravity` state files, `WT_SESSION`/`iTerm.app` truecolor & `Terminal.app` fallback, `Ctrl+V` text & image paste (`pbpaste`/`pngpaste`/`osascript`, PowerShell), `/copy` & drag-selection, drag-drop paths, OSC 8 `file://` links, and `Ctrl+C` ×2 clean exit/restore without orphaned `agy` processes.
-2. **[65/100 | Medium] Talk to parent models while subagents/orchestrator builders are running:**
+1. **[85/100 | Medium] Talk to parent models while subagents/orchestrator builders are running:**
   - Allow chatting with a parent/orchestrator model while it is waiting on delegated subagent or builder tasks instead of queuing user messages until the outer turn finishes, so the model can respond mid-delegation while waiting.
-3. **[45/100 | Medium] `/handoff` command:**
+2. **[70/100 | Easy] Real-terminal manual verification on macOS and Windows:**
+  - Run manual smoke checks on **macOS Terminal.app**, **macOS iTerm2**, and **Windows Terminal (PowerShell)**: `agy.cmd`/`agy.exe` launch, `%LOCALAPPDATA%\supergravity` state files, `WT_SESSION`/`iTerm.app` truecolor & `Terminal.app` fallback, `Ctrl+V` text & image paste (`pbpaste`/`pngpaste`/`osascript`, PowerShell), `/copy` & drag-selection, drag-drop paths, OSC 8 `file://` links, and `Ctrl+C` ×2 clean exit/restore without orphaned `agy` processes.
+3. **[60/100 | Medium] Clearer inline diffs in the unfocused transcript:**
+  - Give edit summaries a consistent file path and change counts, then show diff previews with aligned line numbers, explicit `+` and `−` markers, and distinct row backgrounds for additions and deletions. Keep wrapped lines aligned with the code column and make omitted lines and the expansion affordance easy to spot.
+4. **[45/100 | Medium] `/handoff` command:**
   - Add a `/handoff [focus]` slash command that distills the current session's relevant context (goal, key decisions, touched files, and next steps, optionally steered by `[focus]`) and starts a fresh session (`session/new`) pre-filled or seeded with the handoff summary, keeping the `AGENTS.md` invariants (no hidden prompt overhead; local-only slash handling unless `agy acp` advertises it).
-4. **[40/100 | Easy] Setting to hide hints:**
+5. **[40/100 | Easy] Setting to hide hints:**
   - A `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
-5. **[30/100 | Hard] Voice input (speech-to-text):**
+6. **[30/100 | Hard] Voice input (speech-to-text):**
   - Explore adding voice input / transcription directly in the TUI, evaluating feasibility, runtime/startup weight, and local vs. external dependencies.
-6. **[30/100 | Very Hard] Custom secure web remote-control UI:**
+7. **[30/100 | Very Hard] Custom secure web remote-control UI:**
   - Explore building our own web interface for remote control (replacing/supplementing `agy`'s current remote control UI) hosted from the user's PC and accessible from mobile devices, with a strong focus on authentication, transport security, and safe command exposure.
 
 ## Shipped
