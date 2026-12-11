@@ -4,6 +4,7 @@ import { Box, Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { toolCallOutcome, type ToolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
@@ -185,9 +186,18 @@ export interface ToolCallHeader {
   commandLine?: string;
 }
 
+/** Untrusted text as one printable row: its first non-empty line, with ` …` if more follow. */
+function oneLine(text: string): string {
+  const lines = stripTerminalControls(text, { keepLayout: true })
+    .replace(/\t/g, " ")
+    .split("\n")
+    .filter((line) => line.trim().length > 0);
+  return lines.length > 1 ? `${lines[0]} …` : (lines[0] ?? "");
+}
+
 export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string): ToolCallHeader {
-  const baseLabel = toolCall.title || toolCall.name;
-  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
+  const baseLabel = oneLine(toolCall.title || toolCall.name);
+  const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
   const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>
     relativeToolPath(p, workspaceRoot),
   );
@@ -196,7 +206,9 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   const pathLabel =
     fullPath && !label.includes(fullPath) && !baseLabel.includes(fullPath) ? fullPath : undefined;
   const command =
-    toolCall.summary !== undefined && baseLabel.length > 0 ? rawCommand(toolCall) : undefined;
+    toolCall.summary !== undefined && baseLabel.length > 0
+      ? oneLine(rawCommand(toolCall))
+      : undefined;
   const fileName = paths.length > 0 ? normalizeLabel(path.basename(paths[0]!)) : "";
   const commandLine =
     command &&
