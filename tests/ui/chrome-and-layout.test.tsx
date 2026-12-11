@@ -1324,7 +1324,7 @@ describe("model art", () => {
     ["normal unknown model: safe fallback", "future-model-9", "normal", undefined, 3, 11, []],
     ["big at 64 cols: Big logo", "gemini-4-neon", "big", 64, 9, 64, []],
     ["big at 63 cols: Normal tile", "gemini-4-neon", "big", 63, 3, 11, ["", "", "Neon"]],
-  ] as const)("%s renders %i rows", (_name, modelId, size, columns, rows, width, parts) => {
+  ] as const)("%s", (_name, modelId, size, columns, rows, width, parts) => {
     const lines = art(modelId, size, columns);
     expect(lines).toHaveLength(rows);
     for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
