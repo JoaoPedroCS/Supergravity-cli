@@ -327,6 +327,9 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
 
       expect(free).toBeGreaterThanOrEqual(0);
       expect(b.promptMaxRows).toBeGreaterThanOrEqual(PROMPT_ROWS);
+      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(
+        input.rows,
+      );
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
       expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
@@ -383,6 +386,19 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
       }
     }
     expect(cases).toBeGreaterThan(10_000);
+  });
+
+  it("a prompt and dropdown within promptMaxRows never change the header", () => {
+    for (const input of grid()) {
+      const resting = useLayoutBudget(input);
+      if (resting.tooSmall) continue;
+      for (const promptRows of new Set([PROMPT_ROWS + 1, resting.promptMaxRows])) {
+        const open = useLayoutBudget({ ...input, promptRows });
+        expect(open.headerMode).toBe(resting.headerMode);
+        expect(open.bannerForm).toBe(resting.bannerForm);
+        expect(open.promptMaxRows).toBe(resting.promptMaxRows);
+      }
+    }
   });
 
   it("a taller terminal never gets a smaller header", () => {
@@ -3214,7 +3230,7 @@ describe("header modes keep the prompt and footer on screen", () => {
     expect(lines.at(-1)).toContain("Ctx");
   });
 
-  it("keeps the footer under an open slash menu at 60x20", async () => {
+  it("keeps the header and footer still under an open slash menu at 60x20", async () => {
     const tty = await mountLayoutApp(60, 20, {
       entries: makeLongEntries(6),
       availableCommands: Array.from({ length: 30 }, (_, i) => ({
@@ -3222,8 +3238,10 @@ describe("header modes keep the prompt and footer on screen", () => {
         description: `Command ${i}`,
       })),
     });
+    const before = tty.getLastFrame().split("\n");
     const frame = await typeUntil(tty, "/", (f) => f.includes("/model"));
-    expectPromptAndFooter(frame, 20);
+    const lines = expectPromptAndFooter(frame, 20);
+    expect(lines.slice(0, 3)).toEqual(before.slice(0, 3));
   });
 
   it("keeps the footer and mode visible under a permission modal at 60x20", async () => {
