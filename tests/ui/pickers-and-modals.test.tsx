@@ -3377,6 +3377,22 @@ describe("permission modal decisions", () => {
     expect(frame).toContain('"TargetFile": "/workspace/app/src/index.ts"');
   });
 
+  it("strips terminal controls from agy's labels and spells them out in the command", async () => {
+    const instance = await renderModal({
+      permission: makePermission({
+        title: "\u001b]0;pwned\u0007Run it",
+        name: "bash\u001b[2J",
+        rawInput: { command: "ls\u001b[2Krm -rf ~" },
+        options: [{ optionId: "o", name: "Allow\u001b]8;;x\u0007 once", kind: "allow_once" }],
+      }),
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).not.toMatch(/\u001b\]|\u001b\[2[JK]/);
+    expect(frame).toContain("Run it");
+    expect(frame).toContain("Allow once");
+    expect(frame).toContain("$ ls\\u001b[2Krm -rf ~");
+  });
+
   it.each([
     ["/home/u/proj", { command: "rm", args: ["-rf", "/home/u/proj/src"], cwd: "/tmp" }],
     ["/home/u/proj", { file_path: "/home/u/proj/a.ts", content: "/home/u/proj/secret\nline2" }],
@@ -3536,6 +3552,21 @@ describe("ask_question layout and layered Esc", () => {
     for (const word of words) {
       expect(frame).toContain(word);
     }
+    await tty.unmount();
+  });
+
+  it("strips terminal controls from agy's question and options", async () => {
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Proceed?\u001b]0;pwned\u0007", options: ["Yes\u001b[2J", "No"] }],
+        onSubmit: vi.fn(),
+        onDismiss: vi.fn(),
+      }),
+      { columns: 60, rows: 24 },
+    );
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Proceed?"));
+    expect(frame).not.toMatch(/\u001b\]0|\u001b\[2J/);
+    expect(frame).toContain("Yes");
     await tty.unmount();
   });
 

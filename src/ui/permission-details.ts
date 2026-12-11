@@ -7,6 +7,7 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import {
   langFromFilePath,
@@ -57,7 +58,12 @@ function splitLines(text: string): string[] {
 
 /** The modal's title, shown after a one-cell mark and a space; the layout budget wraps the same text. */
 export function permissionTitle(permission: Pick<PendingPermission, "title">): string {
-  return permission.title ?? "Approval required";
+  return stripTerminalControls(permission.title ?? "Approval required");
+}
+
+/** Spell out control characters (as JSON escapes) so an approved command hides nothing. */
+function showControls(text: string): string {
+  return stripTerminalControls(text) === text ? text : JSON.stringify(text).slice(1, -1);
 }
 
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
@@ -338,7 +344,7 @@ function inputToLines(
     if (commandText !== null) {
       command.push({ text: "Command:", dim: true });
       for (const line of splitLines(commandText)) {
-        command.push({ text: `$ ${line}`, color: semantic.command, bold: true });
+        command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
       const { command: _c, cmd: _cmd, ...others } = rawInput;
       rest = Object.keys(others).length > 0 ? others : undefined;
