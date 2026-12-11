@@ -441,6 +441,7 @@ export function App({
     onHistoryRecorded: bumpHistoryRevision,
   });
 
+  const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
     const cwd = activeSession?.cwd || workspaceRoot;
     const persisted = localHistoryStore?.list(cwd) ?? [];
@@ -452,8 +453,14 @@ export function App({
         }
       }
     }
-    return mergePromptHistory(persisted, sessionPrompts);
+    const next = mergePromptHistory(persisted, sessionPrompts);
+    const prev = historyEntriesRef.current;
+    // Streaming replaces `entries` on every chunk; keep the identity so the memoized prompt skips it.
+    return next.length === prev.length && next.every((entry, i) => entry === prev[i])
+      ? prev
+      : next;
   }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, historyRevision]);
+  historyEntriesRef.current = historyEntries;
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
