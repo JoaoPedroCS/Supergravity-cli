@@ -22,6 +22,7 @@ import {
   type SessionPreviewInfo,
 } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
+import { formatScrollIndicators } from "./use-windowed-list.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -256,9 +257,6 @@ export function SessionSwitcher({
     part.filter((line) => line.kind === "open").length;
   const above = countSessions(lines.slice(0, start));
   const below = countSessions(lines.slice(start + windowRows));
-  const moreText = [above > 0 ? `↑ ${above} more` : "", below > 0 ? `↓ ${below} more` : ""]
-    .filter(Boolean)
-    .join(" · ");
 
   return (
     <ThemeProvider
@@ -306,7 +304,7 @@ export function SessionSwitcher({
         />
         {showMoreRow ? (
           <Text dimColor wrap="truncate">
-            {moreText}
+            {formatScrollIndicators(above, below)}
           </Text>
         ) : null}
       </Box>
