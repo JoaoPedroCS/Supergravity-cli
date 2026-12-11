@@ -21,6 +21,7 @@ const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
 const UNORDERED_LIST_RE = /^(\s*)[-*]\s+(.*)$/;
 const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
+const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 
 export type TextSegment =
   | { kind: "plain"; value: string }
@@ -415,45 +416,59 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
   return out;
 }
 
+export type FenceSegment =
+  | { kind: "text"; lines: string[] }
+  | { kind: "code"; lang: string; lines: string[] };
+
+/**
+ * Split markdown into prose and fenced code. Follows CommonMark fences: ``` or ~~~ runs
+ * of three or more, closed only by the same character with a run at least as long. An
+ * unclosed fence (still streaming) runs to the end of the text.
+ */
+export function scanFences(text: string): FenceSegment[] {
+  const segments: FenceSegment[] = [];
+  let prose: string[] = [];
+  let fence: { marker: string; indent: number; lang: string; lines: string[] } | null = null;
+
+  for (const line of text.split(/\r?\n/)) {
+    if (fence) {
+      const close = FENCE_RE.exec(line);
+      if (close && close[3]!.trim() === "" && close[2]!.startsWith(fence.marker)) {
+        segments.push({ kind: "code", lang: fence.lang, lines: fence.lines });
+        fence = null;
+      } else {
+        fence.lines.push(line.replace(new RegExp(`^ {0,${fence.indent}}`), ""));
+      }
+      continue;
+    }
+    const open = FENCE_RE.exec(line);
+    const info = open?.[3]?.trim() ?? "";
+    if (open && !(open[2]!.startsWith("`") && info.includes("`"))) {
+      if (prose.length > 0) {
+        segments.push({ kind: "text", lines: prose });
+        prose = [];
+      }
+      fence = { marker: open[2]!, indent: open[1]!.length, lang: info, lines: [] };
+    } else {
+      prose.push(line);
+    }
+  }
+
+  if (fence) {
+    segments.push({ kind: "code", lang: fence.lang, lines: fence.lines });
+  } else if (prose.length > 0) {
+    segments.push({ kind: "text", lines: prose });
+  }
+  return segments;
+}
+
 /**
  * Split markdown text into alternating prose text, GFM tables, and fenced code blocks.
  */
 export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
-  const rawLines = text.split(/\r?\n/);
-  const blocks: MarkdownBlock[] = [];
-  let inCode = false;
-  let codeLang = "";
-  let buffer: string[] = [];
-
-  for (const line of rawLines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("```")) {
-      if (!inCode) {
-        if (buffer.length > 0) {
-          blocks.push(...splitTextAndTableBlocks(buffer));
-          buffer = [];
-        }
-        inCode = true;
-        codeLang = trimmed.slice(3).trim();
-      } else {
-        blocks.push({ kind: "code", lang: codeLang, lines: buffer });
-        buffer = [];
-        inCode = false;
-        codeLang = "";
-      }
-    } else {
-      buffer.push(line);
-    }
-  }
-
-  if (buffer.length > 0) {
-    if (inCode) {
-      blocks.push({ kind: "code", lang: codeLang, lines: buffer });
-    } else {
-      blocks.push(...splitTextAndTableBlocks(buffer));
-    }
-  }
-
+  const blocks = scanFences(text).flatMap((segment) =>
+    segment.kind === "code" ? [segment] : splitTextAndTableBlocks(segment.lines),
+  );
   return normalizeBlankLines(blocks);
 }
 
