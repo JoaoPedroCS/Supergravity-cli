@@ -68,7 +68,11 @@ export interface MainDeps {
     Pick<AcpClient, "start" | "stop"> &
     Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
-  stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
+  stdin?: Pick<NodeJS.ReadStream, "isTTY">;
+  stdout?: Pick<
+    NodeJS.WriteStream,
+    "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off"
+  >;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
@@ -133,6 +137,11 @@ export function parseCliFlags(argv: string[]): CliFlags {
   };
 }
 
+const NOT_A_TTY_ERROR = [
+  "sgy: needs an interactive terminal (stdin and stdout must be a TTY).",
+  "Run sgy directly in a terminal; piping into or out of it is not supported.",
+].join("\n");
+
 /** Usage text printed for `-h` / `--help`. */
 export function formatCliHelp(): string {
   return [
@@ -194,6 +203,11 @@ export async function main(
   }
   if (flags.version) {
     outStream.write(`sgy ${getCliVersion()}\n`);
+    return;
+  }
+  if (!(deps.stdin ?? process.stdin).isTTY || !outStream.isTTY) {
+    logError(NOT_A_TTY_ERROR);
+    process.exitCode = 2;
     return;
   }
 

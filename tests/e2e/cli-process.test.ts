@@ -213,11 +213,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
     expect(fs.existsSync(recordFile)).toBe(false);
 
-    const oldAgy = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
+    const oldAgy = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
     expect((await oldAgy.exited).code).toBe(1);
     expect(oldAgy.getStderr()).toContain("1.5.0");
 
-    const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
+    const authErr = spawnCliTty([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
     expect((await authErr.exited).code).toBe(1);
     expect(authErr.getStderr()).toContain("agy acp --login");
   });
@@ -430,7 +430,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         clear: () => {},
         waitUntilRenderFlush: async () => {},
       }) as never;
-    const quiet = Object.assign(new PassThrough(), { columns: 80, rows: 24 });
+    const quiet = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     const quotaStub = (events: string[]) =>
       ({
         start: () => events.push("quota.start"),
@@ -484,6 +484,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           }),
         quotaManager: quotaStub(events),
         stderr: () => {},
+        stdin: { isTTY: true },
         stdout: quiet as unknown as NodeJS.WriteStream,
         render: fakeRender,
       },
@@ -532,7 +533,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
             }),
           quotaManager: quotaStub([]),
           stderr: () => {},
-          stdout: quiet as unknown as NodeJS.WriteStream,
+          stdin: { isTTY: true },
+        stdout: quiet as unknown as NodeJS.WriteStream,
           render: () => {
             rendered += 1;
             return fakeRender();
@@ -614,6 +616,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           return c;
         },
         quotaManager: quota,
+        stdin,
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: (node, opts) =>
           inkRender(node, {
@@ -689,6 +692,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         },
         statsStore: throwingStats,
         quotaManager: quota,
+        stdin,
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: () =>
           ({
@@ -710,5 +714,17 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       }),
     ).not.toThrow();
     expect(store2.getSession("s-x")?.status).toBe("done");
+  });
+
+  describe("W6 terminal and CLI", () => {
+    it("refuses to start without a TTY, before writing any escape sequence", async () => {
+      const { recordFile, env } = makeEnv();
+      const piped = spawnCli([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      expect((await piped.exited).code).toBe(2);
+      expect(piped.getStderr()).toContain("interactive terminal");
+      expect(piped.getStderr().trim().split("\n").length).toBeLessThanOrEqual(2);
+      expect(piped.getStdout()).not.toContain("\x1b[");
+      expect(fs.existsSync(recordFile)).toBe(false);
+    });
   });
 });
