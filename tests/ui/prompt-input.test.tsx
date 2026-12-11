@@ -718,7 +718,6 @@ describe("PromptDropdown", () => {
     const { lastFrame } = await renderDropdown({
       items,
       selectedIndex: 0,
-      windowStart: 0,
       columns: 80,
     });
 
@@ -731,7 +730,6 @@ describe("PromptDropdown", () => {
     const { lastFrame: skillsOnlyFrame } = await renderDropdown({
       items,
       selectedIndex: 2,
-      windowStart: 2,
       maxVisible: 1,
       columns: 80,
     });
@@ -752,7 +750,6 @@ describe("PromptDropdown", () => {
       const { lastFrame } = await renderDropdown({
         items,
         selectedIndex: 4,
-        windowStart: 0,
         maxHeightRows,
         columns: 60,
       });
@@ -786,7 +783,6 @@ describe("PromptDropdown", () => {
     const { lastFrame } = await renderDropdown({
       items,
       selectedIndex: 4,
-      windowStart: 0,
       maxVisible: 8,
       maxHeightRows: 8,
       columns: 80,

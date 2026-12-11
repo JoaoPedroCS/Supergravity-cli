@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { Box, Text } from "ink";
 import {
   collapseWhitespace,
@@ -21,7 +21,6 @@ export interface DropdownItem {
 export interface PromptDropdownProps {
   items: readonly DropdownItem[];
   selectedIndex: number;
-  windowStart: number;
   maxVisible?: number;
   maxHeightRows?: number;
   columns: number;
@@ -69,6 +68,42 @@ function windowStartFor(
   return start;
 }
 
+interface DropdownWindow {
+  start: number;
+  end: number;
+  rows: number;
+  scrolls: boolean;
+  showFooter: boolean;
+}
+
+/**
+ * The item window to draw within `budget` rows (borders, footer and the "more" row included),
+ * or `null` when not even one item fits.
+ */
+function fitWindow(
+  items: readonly DropdownItem[],
+  selected: number,
+  previousStart: number,
+  cap: number,
+  budget: number,
+  hasFooter: boolean,
+): DropdownWindow | null {
+  const allRows = items.length + items.filter((_, index) => startsGroup(items, index, 0)).length;
+  // A window must fit one item, and its group heading when items are grouped.
+  const minRows = items.some((item) => item.group !== undefined) ? 2 : 1;
+  const fits = (fixedRows: number): boolean =>
+    allRows <= Math.min(cap, budget - fixedRows) || budget - fixedRows - 1 >= minRows;
+  if (!fits(2)) {
+    return null;
+  }
+  const showFooter = hasFooter && fits(3);
+  const fixedRows = showFooter ? 3 : 2;
+  const scrolls = allRows > Math.min(cap, budget - fixedRows);
+  const rows = scrolls ? Math.max(minRows, Math.min(cap, budget - fixedRows - 1)) : allRows;
+  const start = scrolls ? windowStartFor(items, previousStart, selected, rows) : 0;
+  return { start, end: fitEnd(items, start, rows), rows, scrolls, showFooter };
+}
+
 /**
  * Shared above-prompt dropdown with fuzzy-matched rows, optional group headings,
  * windowing (`↑ N more` / `↓ N more`) and two-column or single-column layout. It never
@@ -77,7 +112,6 @@ function windowStartFor(
 export const PromptDropdown = React.memo(function PromptDropdown({
   items,
   selectedIndex,
-  windowStart,
   maxVisible = MAX_VISIBLE_SUGGESTIONS,
   maxHeightRows,
   columns,
@@ -103,6 +137,22 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
       ? Math.max(0, Math.floor(maxHeightRows))
       : Infinity;
+  const cap = Number.isFinite(maxVisible)
+    ? Math.max(1, Math.floor(maxVisible))
+    : MAX_VISIBLE_SUGGESTIONS;
+  const selected = Math.max(0, Math.min(selectedIndex, items.length - 1));
+  const hasFooter =
+    hasDescriptions &&
+    items.some(
+      (item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth,
+    );
+  const previousStart = useRef(0);
+  const fitted =
+    items.length > 0 ? fitWindow(items, selected, previousStart.current, cap, budget, hasFooter) : null;
+  const windowStart = fitted?.start ?? 0;
+  useLayoutEffect(() => {
+    previousStart.current = windowStart;
+  }, [windowStart]);
 
   if (items.length === 0) {
     if (emptyLabel === undefined || budget < 1) {
@@ -129,33 +179,14 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     );
   }
 
-  const cap = Number.isFinite(maxVisible)
-    ? Math.max(1, Math.floor(maxVisible))
-    : MAX_VISIBLE_SUGGESTIONS;
-  const selected = Math.max(0, Math.min(selectedIndex, items.length - 1));
-  const hasFooter =
-    hasDescriptions &&
-    items.some(
-      (item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth,
-    );
-  const allRows = items.length + items.filter((_, index) => startsGroup(items, index, 0)).length;
-  // A window must fit one item, and its group heading when items are grouped.
-  const minRows = items.some((item) => item.group !== undefined) ? 2 : 1;
-  const fits = (fixedRows: number): boolean =>
-    allRows <= Math.min(cap, budget - fixedRows) || budget - fixedRows - 1 >= minRows;
-  if (!fits(2)) {
+  if (fitted === null) {
     return budget < 1 ? null : (
       <Text color={resolvedAccentColor} wrap="truncate-end">
         {`▎ ${items[selected]!.label}  ${selected + 1}/${items.length}`}
       </Text>
     );
   }
-  const showFooter = hasFooter && fits(3);
-  const fixedRows = showFooter ? 3 : 2;
-  const scrolls = allRows > Math.min(cap, budget - fixedRows);
-  const rows = scrolls ? Math.max(minRows, Math.min(cap, budget - fixedRows - 1)) : allRows;
-  const start = scrolls ? windowStartFor(items, windowStart, selected, rows) : 0;
-  const end = fitEnd(items, start, rows);
+  const { start, end, rows, scrolls, showFooter } = fitted;
   const visibleItems = items.slice(start, end);
   const headings = visibleItems.filter((_, index) => startsGroup(items, start + index, start)).length;
   const padding = Math.max(0, rows - visibleItems.length - headings);

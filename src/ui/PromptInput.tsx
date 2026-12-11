@@ -363,7 +363,6 @@ export const PromptInput = React.memo(function PromptInput({
           current.value.slice(0, current.cursor - 1) + "\n" + current.value.slice(current.cursor),
         selectionAnchor: null,
         suggestionIndex: 0,
-        windowStart: 0,
       });
       return;
     }
@@ -738,7 +737,6 @@ export const PromptInput = React.memo(function PromptInput({
         <PromptDropdown
           items={dropdown.items}
           selectedIndex={dropdown.selectedIndex}
-          windowStart={dropdown.windowStart}
           columns={terminalColumns}
           maxHeightRows={(maxRows ?? terminalRows) - promptRows}
           accentColor={caretColor}
