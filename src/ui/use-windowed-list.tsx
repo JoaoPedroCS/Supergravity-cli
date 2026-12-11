@@ -25,6 +25,35 @@ export interface WindowedListState {
   handleKey: (input: string, key: Key) => void;
 }
 
+/** Where a navigation key moves the selection, or null for any other key. */
+function targetIndex(
+  current: number,
+  count: number,
+  pageSize: number,
+  input: string,
+  key: Key,
+): number | null {
+  if (key.upArrow || (key.ctrl && input === "p")) {
+    return (current - 1 + count) % count;
+  }
+  if (key.downArrow || (key.ctrl && input === "n")) {
+    return (current + 1) % count;
+  }
+  if (key.pageUp) {
+    return Math.max(0, current - pageSize);
+  }
+  if (key.pageDown) {
+    return Math.min(count - 1, current + pageSize);
+  }
+  if (key.home) {
+    return 0;
+  }
+  if (key.end) {
+    return count - 1;
+  }
+  return null;
+}
+
 export function useWindowedList({
   itemCount,
   maxVisible,
@@ -73,7 +102,7 @@ export function useWindowedList({
 
   const currentIndex = (): number => clamp(navRef.current.selectedIndex);
 
-  const handleKey = (_input: string, key: Key): void => {
+  const handleKey = (input: string, key: Key): void => {
     if (key.escape) {
       onCancel();
       return;
@@ -81,9 +110,9 @@ export function useWindowedList({
     if (count === 0) {
       return;
     }
-    if (key.upArrow || key.downArrow) {
-      const current = currentIndex();
-      const next = (current + (key.upArrow ? -1 : 1) + count) % count;
+    const current = currentIndex();
+    const next = targetIndex(current, count, visibleCount, input, key);
+    if (next !== null) {
       const currentWindow = adjustScrollWindow(
         navRef.current.windowStart,
         current,

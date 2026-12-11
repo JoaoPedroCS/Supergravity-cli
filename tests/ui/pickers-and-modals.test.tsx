@@ -3456,3 +3456,47 @@ describe("W4 help overlay", () => {
     }
   });
 });
+
+describe("W4 list navigation keys", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("jumps with Home/End, pages with PgUp/PgDn and steps with Ctrl+N/P", async () => {
+    const { Text } = await import("ink");
+    const onSelect = vi.fn();
+    function List(): React.JSX.Element {
+      const nav = useWindowedList({
+        itemCount: 20,
+        maxVisible: 5,
+        initialIndex: 0,
+        onSelect,
+        onCancel: vi.fn(),
+      });
+      return React.createElement(Text, null, `row ${nav.selectedIndex}`);
+    }
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(List));
+    });
+    const pressThenSelect = async (keys: string): Promise<number> => {
+      await act(async () => {
+        instance.stdin.write(keys);
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      return onSelect.mock.lastCall?.[0] as number;
+    };
+
+    expect(await pressThenSelect("\u001b[F")).toBe(19);
+    expect(await pressThenSelect("\u001b[H")).toBe(0);
+    expect(await pressThenSelect("\u001b[6~")).toBe(5);
+    expect(await pressThenSelect("\u000e")).toBe(6);
+    expect(await pressThenSelect("\u0010")).toBe(5);
+    expect(await pressThenSelect("\u001b[5~")).toBe(0);
+    expect(instance.lastFrame()).toContain("row 0");
+  });
+});
