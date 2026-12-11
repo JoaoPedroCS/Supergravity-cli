@@ -2,8 +2,8 @@ import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
-import { resolveValidSessionColor } from "./session-colors.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
+import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
 import { truncateText } from "./slash-menu-layout.js";
@@ -112,7 +112,7 @@ export function ResumePicker({
       return;
     }
     const typed = extractPrintableInput(input);
-    if (typed.length > 0) {
+    if (typed.trim().length > 0 || (typed.length > 0 && queryRef.current.length > 0)) {
       setQuery(queryRef.current + typed);
     }
   });
