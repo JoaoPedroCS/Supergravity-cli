@@ -374,6 +374,23 @@ describe("SessionSwitcher", () => {
     }
   });
 
+  // The Ctrl+X confirmation line stays on screen together with the selected row.
+  it.each([
+    ["one session at 100x17", 1, 17, 0],
+    ["one session at 100x12", 1, 12, 0],
+    ["30 sessions at 100x24 after 15 Downs", 30, 24, 15],
+  ])("keeps the Ctrl+X confirmation visible: %s", async (_name, count, rows, downs) => {
+    const badges = idleBadges(count, (i) => `Agent ${i}`);
+    const { props } = switcherProps({ badges, activeSessionId: "s-0", columns: 100, rows });
+    const sw = await mountSwitcher(props);
+    for (let i = 0; i < downs; i += 1) await sw.press(DOWN);
+    await sw.press(CTRL_X);
+    const frame = sw.frame();
+    expect(frame.split("\n").length).toBeLessThanOrEqual(rows);
+    expect(frame).toContain(`› Agent ${downs}`);
+    expect(frame).toMatch(/Ctrl\+X.*2s/i);
+  });
+
   describe("prompt row", () => {
     function Harness(props: Partial<SwitcherProps>): React.JSX.Element {
       const [draft, setDraft] = React.useState("");

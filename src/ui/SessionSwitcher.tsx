@@ -213,12 +213,14 @@ export function SessionSwitcher({
   }, [badges, groups, localMeta, pendingRemoveSessionId]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
-  // Rows that always stay: the selected list row, + New session, the draft box, its hint and the key
+  // Rows that always stay: the selected list row (and its Ctrl+X confirmation
+  // while one is pending), + New session, the draft box, its hint and the key
   // hints. The optional rows are added in a fixed order and stop at the first
   // that does not fit, so growing the terminal never removes a row: the header
   // comes first (and is dropped last), then quota, the mode/effort strip, a few
   // list rows, the divider and the footer spacer. The list gets the rest.
-  const sessionLines = lines.length;
+  const pendingLine = lines.findIndex((line) => line.kind === "pending");
+  const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
   const coreRows =
     HOME_BORDER_ROWS +
@@ -227,6 +229,8 @@ export function SessionSwitcher({
     (draftHint ? 1 : 0) +
     FOOTER_MIN_ROWS;
   let spareRows = effectiveRows - coreRows - minListRows;
+  const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
+  spareRows -= pendingRows;
   let stillFitting = true;
   const fits = (wanted: boolean, rowCount: number): boolean => {
     if (!wanted) return false;
@@ -246,22 +250,23 @@ export function SessionSwitcher({
   const showFooterSpacer = fits(true, 1);
   const listBudget = Math.max(
     1,
-    minListRows + reservedList + spareRows,
+    minListRows + pendingRows + reservedList + spareRows,
   );
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
   const maxStart = Math.max(0, lines.length - listBudget);
-  const start =
+  let start =
     selectedLine >= 0
       ? adjustScrollWindow(
           windowStart,
-          selectedLine,
+          pendingLine >= 0 ? pendingLine : selectedLine,
           lines.length,
           listBudget,
         )
       : Math.min(windowStart, maxStart);
+  if (selectedLine >= 0 && selectedLine < start) start = selectedLine;
   useEffect(() => {
     if (windowStart !== start) {
       setWindowStart(start);
