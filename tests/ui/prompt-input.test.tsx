@@ -621,28 +621,31 @@ describe("PromptInput late clipboard results", () => {
 
 describe("PromptInput reads in flight when the session changes", () => {
   it.each([
-    { row: "a pasted relative image path", keys: [paste("./shot.png")] },
-    { row: "a Ctrl+V clipboard read", keys: [CTRL_V] },
-  ])("drops $row that lands in the next session's draft", async ({ keys }) => {
-    let resolve!: (image: PromptImage) => void;
-    const held = new Promise<PromptImage>((r) => {
+    { row: "a pasted relative image path", keys: [paste("./shot.png")], result: PNG_A },
+    { row: "a path that falls back to text", keys: [paste("./shot.png")], result: null },
+    { row: "a Ctrl+V clipboard read", keys: [CTRL_V], result: PNG_A },
+  ])("drops $row that lands in the next session's draft", async ({ keys, result }) => {
+    let resolve!: () => void;
+    const held = new Promise<void>((r) => {
       resolve = r;
     });
     const h = await renderInput({
       workspaceRoot: "/a",
       sessionKey: "s-1\u0000/a",
-      readClipboardImage: vi.fn(() => held),
-      loadPastedImage: vi.fn(() => held),
+      readClipboardImage: vi.fn(() => held.then(() => PNG_A)),
+      loadPastedImage: vi.fn(() => held.then(() => result)),
     });
-    await h.press("draft ", ...keys);
+    await h.press("draft", ...keys);
+    expect(keys[0] === CTRL_V ? h.props.readClipboardImage : h.props.loadPastedImage).toHaveBeenCalledOnce();
     await act(async () => {
       h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/b" sessionKey="s-2\u0000/b" />);
     });
     await act(async () => {
-      resolve(PNG_A);
-      await new Promise((r) => setTimeout(r, 50));
+      resolve();
+      await held;
     });
-    expect(h.frame()).not.toContain("[Image #1]");
+    await h.submit();
+    expect(h.submits()).toEqual([["draft"]]);
   });
 });
 
