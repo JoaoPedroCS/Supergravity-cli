@@ -51,11 +51,10 @@ import {
   visualRowOf,
   type VisualRow,
 } from "./prompt-wrap.js";
-import { PromptWindow, promptBodyRows } from "./prompt-window.js";
+import { PromptWindow, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
-import { promptPlaceholder } from "./slash-commands.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
 import { useTheme } from "./theme.js";
 
@@ -791,7 +790,7 @@ export const PromptInput = React.memo(function PromptInput({
         />
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor wrap="truncate-end">
-            {placeholder ?? promptPlaceholder(innerWidth - 1)}
+            {placeholder ?? promptPlaceholder(innerWidth - 1 /* caret cell */)}
           </Text>
         ) : null}
       </Box>
