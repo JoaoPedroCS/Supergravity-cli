@@ -3633,4 +3633,71 @@ describe("W3 transcript viewport and markdown", () => {
     expect(frame).toContain("streamed reply");
     expect(frame).not.toMatch(/more lines/);
   });
+
+  const renderEntryFrame = async (entry: TranscriptEntry, width: number): Promise<string[]> => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
+        </Box>,
+      );
+    });
+    return (instance.lastFrame() ?? "").trimEnd().split("\n");
+  };
+  const detailedOptions = { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false } as const;
+
+  it("keeps one blank row between paragraphs, lists and code blocks, and the estimate agrees", async () => {
+    const text = [
+      "",
+      "Para one line.",
+      "",
+      "",
+      "Para two line.",
+      "- item",
+      "```ts",
+      "const a = 1;",
+      "```",
+      "end",
+      "",
+    ].join("\n");
+    const entry = assistantEntry({ id: "spacing", text, toolCalls: [] });
+    const lines = await renderEntryFrame(entry, 40);
+    const rowOf = (needle: string) => lines.findIndex((line) => line.includes(needle));
+    expect(rowOf("Para two line.") - rowOf("Para one line.")).toBe(2);
+    expect(lines[rowOf("Para one line.") + 1]!.trim()).toBe("");
+    expect(rowOf("item") - rowOf("Para two line.")).toBe(1);
+    expect(lines[rowOf("item") + 1]!.trim()).toBe("");
+    expect(rowOf("end") - rowOf("const a = 1;")).toBe(2);
+    expect(rowOf("Para one line.")).toBe(0);
+    expect(estimateEntryRows(entry, 40, detailedOptions)).toBe(lines.length + 1);
+  });
+
+  it("keeps drag-copied text over unmounted rows identical to the mounted text with blank rows", async () => {
+    const entry = assistantEntry({
+      id: "copy",
+      text: "alpha\n\n\nbeta\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nafter",
+      toolCalls: [],
+    });
+    const width = 40;
+    const rows = extractUnmountedVirtualRows(
+      [entry],
+      {
+        viewportHeight: 4,
+        headerRows: 0,
+        width,
+        chatDetail: "detailed",
+        fileIcons: "unicode",
+        holdLastEntry: false,
+        cache: new WeakMap(),
+      },
+      { startIndex: 1, endIndex: 1, virtualized: true },
+      0,
+      100,
+    );
+    const copied = [...rows.values()].map((row) => row.text.trim());
+    const shown = (await renderEntryFrame(entry, width)).map((row) => row.trim());
+    expect(copied.slice(0, shown.length)).toEqual(shown);
+    expect(estimateEntryRows(entry, width, detailedOptions)).toBe(shown.length + 1);
+  });
 });
