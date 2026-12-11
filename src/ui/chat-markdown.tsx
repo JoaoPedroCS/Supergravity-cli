@@ -308,8 +308,11 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
     if (delimiter) {
       const close = findCloser(i + delimiter.length, delimiter);
       if (close !== -1 && !(delimiter === "__" && IDENTIFIER_RE.test(text.slice(i + 2, close)))) {
-        const flag = delimiter === "~~" ? "strike" : delimiter.length === 2 ? "bold" : "italic";
-        parseInlineInto(text.slice(i + delimiter.length, close), { ...style, [flag]: true }, out);
+        const spanStyle: InlineStyle =
+          delimiter === "~~"
+            ? { strike: true }
+            : { ...(delimiter.length >= 2 && { bold: true }), ...(delimiter.length !== 2 && { italic: true }) };
+        parseInlineInto(text.slice(i + delimiter.length, close), { ...style, ...spanStyle }, out);
         i = close + delimiter.length;
         continue;
       }
@@ -364,11 +367,12 @@ function trimCodeSpan(value: string): string {
     : value;
 }
 
-/** The emphasis delimiter that can open at `i`: `**`, `__`, `~~`, `*` or `_`. */
+/** The emphasis delimiter that can open at `i`: `***`, `**`, `__`, `~~`, `*` or `_`. */
 function emphasisDelimiter(text: string, i: number): string | null {
   const ch = text[i]!;
   if (ch !== "*" && ch !== "_" && ch !== "~") return null;
-  const delimiter = text[i + 1] === ch ? ch + ch : ch;
+  const run = text[i + 1] !== ch ? 1 : ch === "*" && text[i + 2] === ch ? 3 : 2;
+  const delimiter = ch.repeat(run);
   if (delimiter === "~") return null;
   const next = text[i + delimiter.length] ?? "";
   if (next === "" || /\s/.test(next)) return null;
@@ -404,7 +408,7 @@ function scanForCloser(text: string, from: number, delimiter: string): CloserSca
     }
     if (delimiter === "]" && text[i] === "]") return { from, at: i, closes: true };
     if (text.startsWith(delimiter, i) && i > from && delimiter !== "]") {
-      const isolated = delimiter.length === 2 || (text[i - 1] !== ch && text[i + 1] !== ch);
+      const isolated = delimiter.length > 1 || (text[i - 1] !== ch && text[i + 1] !== ch);
       const after = text[i + delimiter.length] ?? "";
       if (isolated && !/\s/.test(text[i - 1]!) && !(ch === "_" && WORD_CHAR_RE.test(after))) {
         return { from, at: i, closes: true };

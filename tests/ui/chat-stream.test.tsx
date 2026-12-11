@@ -3959,6 +3959,10 @@ describe("transcript viewport and markdown", () => {
       { text: "[](x) and " },
       { text: "a", url: "b" },
     ]);
+    expect(parseInlineSegments("***both*** done")).toEqual([
+      { text: "both", bold: true, italic: true },
+      { text: " done" },
+    ]);
     for (const line of ["the __init__ method", 'if __name__ == "__main__":', "path.join(__dirname, x)"]) {
       expect(parseInlineSegments(line)).toEqual([{ text: line }]);
     }
