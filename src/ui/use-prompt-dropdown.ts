@@ -54,12 +54,15 @@ export function usePromptDropdown({
   items: DropdownItem[];
   selectedIndex: number;
   windowStart: number;
+  /** Shown in place of rows when an `@` mention has none: indexing, or no match. */
+  emptyLabel: string | undefined;
   handleEscape: (current: InputState) => boolean;
   handleEnter: (current: InputState) => boolean;
   handleTab: (current: InputState) => void;
   handleArrow: (current: InputState, direction: -1 | 1, shift: boolean) => boolean;
 } {
   const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
+  const [indexedRoot, setIndexedRoot] = useState<string | null>(null);
   const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
   const loadedRootRef = useRef<string | null>(null);
   const loadedAtRef = useRef(0);
@@ -79,6 +82,7 @@ export function usePromptDropdown({
     loadedAtRef.current = 0;
     workspaceEntriesRef.current = [];
     setWorkspaceEntries([]);
+    setIndexedRoot(null);
   }, [workspaceRoot]);
 
   const suggestions = useMemo(
@@ -113,10 +117,12 @@ export function usePromptDropdown({
         loadedAtRef.current = Date.now();
         workspaceEntriesRef.current = entries;
         setWorkspaceEntries(entries);
+        setIndexedRoot(workspaceRoot);
       },
       () => {
         if (gen === fetchGenRef.current) {
           loadedRootRef.current = null;
+          setIndexedRoot(workspaceRoot);
         }
       },
     );
@@ -299,6 +305,16 @@ export function usePromptDropdown({
       : (mentionState?.matches ?? []);
   const activeCount =
     activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
+  const emptyMention =
+    !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
+      ? mentionState.mention
+      : null;
+  const emptyLabel =
+    emptyMention === null
+      ? undefined
+      : indexedRoot === workspaceRoot
+        ? `No files match "${emptyMention.query}"`
+        : "Indexing files…";
   const selectedIndex =
     activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
   const windowStart = adjustScrollWindow(
@@ -327,6 +343,7 @@ export function usePromptDropdown({
     items,
     selectedIndex,
     windowStart,
+    emptyLabel,
     handleEscape,
     handleEnter,
     handleTab,
