@@ -6,6 +6,7 @@ import {
   formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
+  minimalFailureLines,
   toolActivityMark,
 } from "./ChatEntryView.js";
 import {
@@ -17,9 +18,9 @@ import { layoutMarkdownTable } from "./markdown-table.js";
 import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
 import {
-  outputPreviewLines,
   resolveInlineDiffMaxLines,
   toolCallHeader,
+  toolResultLines,
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
@@ -148,9 +149,7 @@ function estimateToolCallRows(
       ).length;
     }
   }
-  if (detailed) {
-    rows += outputPreviewLines(toolCall.rawOutput, expanded ? 200 : undefined).length;
-  }
+  rows += toolResultLines(toolCall, detailed, expanded).length;
   return rows;
 }
 
@@ -249,7 +248,9 @@ export function estimateEntryRows(
       if (summary.length > 0) {
         blocks.push({
           kind: "tool_call",
-          rows: wrapTextInkCompat(`✓ ${summary}`, innerWidth).length,
+          rows:
+            wrapTextInkCompat(`✓ ${summary}`, innerWidth).length +
+            minimalFailureLines(entry.toolCalls).length,
         });
       }
     }
@@ -715,7 +716,10 @@ function renderEntryPlainLines(
       if (summary.length > 0) {
         blocks.push({
           kind: "tool_call",
-          lines: wrapTextInkCompat(`${toolActivityMark(entry.toolCalls)} ${summary}`, innerWidth),
+          lines: [
+            ...wrapTextInkCompat(`${toolActivityMark(entry.toolCalls)} ${summary}`, innerWidth),
+            ...minimalFailureLines(entry.toolCalls).map((line) => `  ${line}`),
+          ],
         });
       }
     }
