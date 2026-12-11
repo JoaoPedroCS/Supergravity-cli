@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createLoggedStream, teardownChildAndConnection } from "../../src/acp/transport.js";
 import {
   AcpClient,
@@ -206,6 +206,8 @@ describe("ACP protocol & AcpClient", () => {
     tempDirs.push(dir);
     const debugPath = path.join(dir, "debug.jsonl");
     const debugLogger = createDebugLogger(debug ? { enabled: true, filePath: debugPath } : { enabled: false });
+    // close() is idempotent: the body closes early to flush; this closes on failure too.
+    onTestFinished(() => debugLogger.close());
     const server = new FakeAgyServer();
     const client = track(new AcpClient({
       store: new SessionStore(),
@@ -880,6 +882,7 @@ describe("ACP protocol & AcpClient", () => {
     tempDirs.push(dir);
     const debugPath = path.join(dir, "u.jsonl");
     const logger = createDebugLogger({ enabled: true, filePath: debugPath });
+    onTestFinished(() => logger.close());
 
     const { server, store, client } = createConnectedClient(
       {
@@ -1425,6 +1428,7 @@ describe("ACP protocol & AcpClient", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-lock-"));
     tempDirs.push(dir);
     const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "d.jsonl") });
+    onTestFinished(() => logger.close());
     let releaseWrite!: () => void;
     const written: unknown[] = [];
     const ended: string[] = [];
@@ -1452,7 +1456,6 @@ describe("ACP protocol & AcpClient", () => {
     else await write.catch(() => {});
     expect(written).toHaveLength(1);
     expect(ended).toEqual([end === "close" ? "close" : "abort:bye"]);
-    logger.close();
   });
 
   it("restart() respawns agy acp, applies updated autoCompactOverride, reloads open sessions with replay, and skips closed ones", async () => {
