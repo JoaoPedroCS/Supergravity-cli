@@ -67,11 +67,15 @@ export function formatHistorySearchLine(
   const full = truncateCells(`${prefix}${preview}${suffix}`, innerWidth);
   const prefixLen = Math.min(prefix.length, full.length);
   const rest = full.slice(prefixLen);
-  const start =
+  // Matched on the original text: lower-casing can change a string's length.
+  const found =
     query.length > 0
-      ? rest.slice(0, preview.length).toLowerCase().indexOf(query.toLowerCase())
-      : -1;
-  const end = start === -1 ? 0 : start + query.length;
+      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(
+          rest.slice(0, preview.length),
+        )
+      : null;
+  const start = found ? found.index : -1;
+  const end = found ? found.index + found[0].length : 0;
   return {
     head: full.slice(0, prefixLen),
     before: start === -1 ? rest : rest.slice(0, start),

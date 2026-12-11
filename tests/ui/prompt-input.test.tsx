@@ -11,6 +11,7 @@ import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js"
 import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 import {
   PromptInput,
   type PromptInputHandle,
@@ -2514,6 +2515,11 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     await type("\u001b[A");
     await type("\u001b[A");
     expect(instance.lastFrame() ?? "").toContain("> older");
+  });
+
+  it("bolds the matched text even when lower-casing changes the entry's length", () => {
+    expect(formatHistorySearchLine("x", "İİx", 1, 1, 80).matched).toBe("x");
+    expect(formatHistorySearchLine("a.b", "xa.b", 1, 1, 80).matched).toBe("a.b");
   });
 
   it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
