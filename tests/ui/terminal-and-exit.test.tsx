@@ -863,4 +863,38 @@ describe("cli startup", () => {
       else process.env.FORCE_COLOR = prevForce;
     }
   });
+
+  it("reports a setup error on its own line and removes the early signal handlers", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-startup-"));
+    const notADir = path.join(tmp, "file");
+    fs.writeFileSync(notADir, "x");
+    const writes: string[] = [];
+    const errors: string[] = [];
+    const sigintBefore = process.listenerCount("SIGINT");
+    const sigtermBefore = process.listenerCount("SIGTERM");
+    const prevExitCode = process.exitCode;
+    try {
+      await expect(
+        main(["--debug"], { XDG_STATE_HOME: notADir }, {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          stdin: { isTTY: true },
+          stdout: fakeTtyOut(writes) as never,
+          stderr: (m) => errors.push(m),
+          render: vi.fn() as never,
+        }),
+      ).resolves.toBeUndefined();
+      expect(writes.join("")).toContain("\r\u001b[2K");
+      expect(errors.at(-1)).toMatch(/^sgy: /);
+      expect(process.exitCode).toBe(1);
+      expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
+      expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+    } finally {
+      process.exitCode = prevExitCode;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

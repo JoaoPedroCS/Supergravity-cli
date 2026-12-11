@@ -235,6 +235,26 @@ export async function main(
   env: NodeJS.ProcessEnv = process.env,
   deps: MainDeps = {},
 ): Promise<void> {
+  const startup: StartupGuard = {};
+  try {
+    await runMain(argv, env, deps, startup);
+  } catch (error) {
+    if (!startup.abort) throw error;
+    startup.abort(error);
+  }
+}
+
+/** Reports a setup error thrown while the "Starting agy acp…" line and early handlers are up. */
+interface StartupGuard {
+  abort?: (error: unknown) => void;
+}
+
+async function runMain(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  deps: MainDeps,
+  startup: StartupGuard,
+): Promise<void> {
   const flags = parseCliFlags(argv);
   const outStream = deps.stdout ?? process.stdout;
   let startingLineShown = false;
@@ -288,6 +308,11 @@ export async function main(
   }
   process.on("SIGINT", handleEarlySignal);
   process.on("SIGTERM", handleEarlySignal);
+  startup.abort = (error) => {
+    startup.abort = undefined;
+    removeEarlySignalHandlers();
+    fail(formatCliStartupError(error), 1);
+  };
 
   const [
     availability,
@@ -331,6 +356,7 @@ export async function main(
   const renderApp = deps.render ?? render;
 
   if (!availability.ok) {
+    startup.abort = undefined;
     removeEarlySignalHandlers();
     fail(availability.error, 1);
     return;
@@ -512,6 +538,7 @@ export async function main(
     cleanupSync();
   };
 
+  startup.abort = undefined;
   removeEarlySignalHandlers();
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
