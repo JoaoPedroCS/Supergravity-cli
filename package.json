@@ -22,9 +22,14 @@
     "README.md",
     "LICENSE"
   ],
-  "repository": { "type": "git", "url": "https://github.com/JoaoPedroCS/Supergravity-cli.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JoaoPedroCS/Supergravity-cli.git"
+  },
   "homepage": "https://github.com/JoaoPedroCS/Supergravity-cli#readme",
-  "bugs": { "url": "https://github.com/JoaoPedroCS/Supergravity-cli/issues" },
+  "bugs": {
+    "url": "https://github.com/JoaoPedroCS/Supergravity-cli/issues"
+  },
   "bin": {
     "sgy": "dist/cli.js",
     "supergravity-cli": "dist/cli.js"
@@ -42,7 +47,9 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",
     "ink": "^8.0.0",
-    "react": "^19.3.1"
+    "react": "^19.3.1",
+    "string-width": "^9.0.0",
+    "wrap-ansi": "^10.0.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
