@@ -2248,7 +2248,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         expect(ctx.server.prompts.find((p) => p.sessionId === ctx.parentId)?.prompt).toEqual([
           { type: "text", text: "use a subagent to list the files" },
         ]);
-        expect(ctx.server.requests.filter((r) => r.method === "session/cancel")).toEqual([]);
+        expect(ctx.server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
         expect(ctx.server.clientResponses).toEqual([]);
         expect(toolCallsOf(ctx.store, ctx.parentId).find((tc) => tc.name === "invoke_subagent")).toMatchObject({
           status: "completed",
@@ -2279,7 +2279,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         );
         // The client never answers or cancels on its own; only the user's choice answers.
         expect(ctx.server.clientResponses).toEqual([]);
-        expect(ctx.server.requests.filter((r) => r.method === "session/cancel")).toEqual([]);
+        expect(ctx.server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
         ctx.client.resolvePermission(ctx.parentId, { outcome: "selected", optionId: "allow" });
         await vi.waitFor(() =>
           expect(ctx.server.clientResponses.find((r) => r.id === "perm-sub")?.result).toEqual({
