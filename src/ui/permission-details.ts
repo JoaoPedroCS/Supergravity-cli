@@ -69,9 +69,9 @@ function showControls(text: string): string {
   return stripTerminalControls(text) === text ? text : JSON.stringify(text).slice(1, -1);
 }
 
-/** A line of file or tool text as shown, with controls spelled out. */
+/** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
 function displayLine(text: string): string {
-  return showControls(text);
+  return showControls(text.replace(/\t/g, "  "));
 }
 
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {

@@ -221,6 +221,18 @@ describe("PermissionModal", () => {
     expect(all).toContain("hidden");
     expect(all).toContain("\\u001b[8m");
   });
+
+  it("expands tabs in diff lines so wrapped rows fit the modal", () => {
+    const rows = buildPermissionDetailLines(
+      { rawInput: undefined, content: [{ kind: "diff", path: "/w/main.go", oldText: "", newText: "\t\t\t" + "x".repeat(70) }] },
+      74,
+      "none",
+      "/w",
+    );
+    const xRows = rows.filter((row) => row.text.includes("x"));
+    expect(xRows.every((row) => !row.text.includes("\t") && row.text.length <= 74)).toBe(true);
+    expect(xRows.map((row) => row.text).join("").split("x").length - 1).toBe(70);
+  });
 });
 
 describe("PermissionModal narrow width", () => {
