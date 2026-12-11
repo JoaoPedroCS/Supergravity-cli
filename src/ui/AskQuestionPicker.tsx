@@ -3,7 +3,7 @@ import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
-import { useTerminalSize, wrapCells } from "./text-layout.js";
+import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import {
   PickerFrame,
@@ -31,6 +31,8 @@ export interface AskQuestionPickerProps {
   onDismiss: () => void;
   /** Rows the picker may use; defaults to the terminal height. */
   maxHeightRows?: number;
+  /** Width of the picker's container; defaults to the terminal width. */
+  columns?: number;
 }
 
 interface AnsweredStep {
@@ -83,10 +85,20 @@ function AskQuestionStep({
   const isMultiSelect = Boolean(question.is_multi_select);
   const condensed = rows <= 16;
   // Condensed: title + indicators. Framed: border, title, spacer, indicators.
-  const questionLines = wrapCells(
+  const questionWidth = columns - (condensed ? 2 : 4);
+  const wrappedQuestion = wrapCells(
     stripTerminalControls(question.question, { keepLayout: true }),
-    columns - (condensed ? 2 : 4),
+    questionWidth,
   );
+  // A question taller than the rows allow is cut short so one option still shows.
+  const maxQuestionLines = Math.max(1, rows - (condensed ? 2 : 5) - 1);
+  const questionLines =
+    wrappedQuestion.length <= maxQuestionLines
+      ? wrappedQuestion
+      : [
+          ...wrappedQuestion.slice(0, maxQuestionLines - 1),
+          truncateCells(wrappedQuestion.slice(maxQuestionLines - 1).join(" "), questionWidth),
+        ];
   const chromeRows = (condensed ? 2 : 5) + questionLines.length;
   const maxVisible = Math.max(1, rows - chromeRows);
 
@@ -266,6 +278,7 @@ export function AskQuestionPicker({
   onSubmit,
   onDismiss,
   maxHeightRows,
+  columns,
 }: AskQuestionPickerProps): React.JSX.Element {
   const [questionIndex, setQuestionIndex] = useState(0);
   // One entry per answered question, so Back can restore what was chosen there.
@@ -276,7 +289,7 @@ export function AskQuestionPicker({
   );
   const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
   const [isEditingOther, setIsEditingOther] = useState(false);
-  const terminal = useTerminalSize();
+  const terminal = useTerminalSize(columns);
   const rows = maxHeightRows ?? terminal.rows;
 
   useImperativeHandle(
