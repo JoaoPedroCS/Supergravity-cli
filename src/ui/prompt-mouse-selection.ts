@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
-import { chipId, expandChips, type InputState } from "./prompt-editing.js";
+import { promptCharWidth, type InputState } from "./prompt-editing.js";
 import {
   computeMouseSelection,
   visualPointToHit,
@@ -18,6 +18,8 @@ export interface UsePromptMouseSelectionOptions {
   stateRef: RefObject<InputState>;
   commitState: (next: InputState) => void;
   onCopySelection: () => boolean;
+  /** Visual row of the draft drawn on the first text row (non-zero once the body scrolls). */
+  firstVisibleRow: number;
 }
 
 interface PromptDragState {
@@ -50,10 +52,11 @@ export function usePromptMouseSelection({
   stateRef,
   commitState,
   onCopySelection,
+  firstVisibleRow,
 }: UsePromptMouseSelectionOptions): void {
   const dragRef = useRef<PromptDragState>({ ...IDLE_DRAG });
-  const latestRef = useRef({ hasTopBorder, commitState, onCopySelection });
-  latestRef.current = { hasTopBorder, commitState, onCopySelection };
+  const latestRef = useRef({ hasTopBorder, commitState, onCopySelection, firstVisibleRow });
+  latestRef.current = { hasTopBorder, commitState, onCopySelection, firstVisibleRow };
 
   useEffect(() => {
     if (!enabled || !stdin) {
@@ -89,13 +92,12 @@ export function usePromptMouseSelection({
       const textLeft = rect.left + 4;
       const innerWidth = Math.max(1, rect.width - 6);
 
-      const getHitOptions = (state: InputState) =>
-        state.images.length > 0
-          ? { charWidth: (ch: string) => (chipId(ch) !== null ? expandChips(ch).length : 1) }
-          : undefined;
+      const hitOptions = { charWidth: promptCharWidth };
 
       const clampCell = (evX: number, evY: number) => ({
-        row: Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
+        row:
+          latestRef.current.firstVisibleRow +
+          Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
         col: Math.max(0, Math.min(innerWidth, evX - 1 - textLeft)),
       });
 
@@ -123,7 +125,7 @@ export function usePromptMouseSelection({
             continue;
           }
           const cell = clampCell(ev.x, ev.y);
-          const hit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, getHitOptions(state));
+          const hit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, hitOptions);
           dragRef.current = {
             anchorHit: hit,
             anchorCell: cell,
@@ -153,7 +155,7 @@ export function usePromptMouseSelection({
             cell.row,
             cell.col,
             innerWidth,
-            getHitOptions(state),
+            hitOptions,
           );
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, drag.isDragging);
           latestRef.current.commitState({
@@ -175,7 +177,7 @@ export function usePromptMouseSelection({
             cell.row,
             cell.col,
             innerWidth,
-            getHitOptions(state),
+            hitOptions,
           );
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, didDrag);
           dragRef.current = { ...IDLE_DRAG };

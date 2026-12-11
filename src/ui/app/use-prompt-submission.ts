@@ -362,7 +362,7 @@ export function usePromptSubmission({
         text,
         ...(attachments ? { attachments } : {}),
       };
-      const historyText = (attachments?.displayText ?? text).trim();
+      const historyText = text.trim();
       if (historyText.length > 0 && localHistoryStore) {
         localHistoryStore.record(historyText, session.cwd || workspaceRoot);
         onHistoryRecorded?.();

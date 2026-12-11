@@ -11,13 +11,13 @@ import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js"
 import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
 import type { AvailableCommand, SessionState, PromptImage } from "../../src/types/acp.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
+import { formatHistorySearchLine } from "../../src/ui/use-history-search.js";
 import {
-  isCtrlEnterSequence,
-  isShiftEnterSequence,
   PromptInput,
   type PromptInputHandle,
   type PromptInputProps,
 } from "../../src/ui/PromptInput.js";
+import { isCtrlEnterSequence, isShiftEnterSequence } from "../../src/ui/prompt-keys.js";
 import {
   computeMouseSelection,
   computeVisualRows,
@@ -194,9 +194,12 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/" opens menu (/clear at 0, /new at 1); Down + Enter runs "/new" immediately, never "/".
+    // "/" opens the menu; Down twice + Enter runs the highlighted "/model" at once, never "/".
     await act(async () => {
       instance.stdin.write("/");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\u001b[B");
@@ -205,8 +208,8 @@ describe("PromptInput", () => {
       instance.stdin.write("\r");
     });
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("/new");
-    expect(instance.lastFrame() ?? "").not.toContain("> /new");
+    expect(onSubmit).toHaveBeenCalledWith("/model");
+    expect(instance.lastFrame() ?? "").not.toContain("> /model");
 
     // Partial no-arg agent command: "/comp" + Enter runs "/compact" immediately, never "/comp".
     await act(async () => {
@@ -235,18 +238,14 @@ describe("PromptInput", () => {
       );
     });
 
-    // "/perm" highlights /permissions-mode; Down moves to /permissions.
     await act(async () => {
       instance.stdin.write("/perm");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\r");
     });
 
-    expect(onSubmit).toHaveBeenCalledWith("/permissions");
+    expect(onSubmit).toHaveBeenCalledWith("/permissions-mode");
     expect(instance.lastFrame() ?? "").not.toContain("> /perm");
 
     // Pressing Enter again does not submit anything since input was cleared.
@@ -369,25 +368,22 @@ describe("PromptInput", () => {
       );
     });
 
-    // Tab on /perm + Down completes "/permissions" into input.
+    // Tab on /perm completes "/permissions-mode" into input.
     await act(async () => {
       instance.stdin.write("/perm");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
     });
     await act(async () => {
       instance.stdin.write("\t");
     });
 
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("> /permissions ");
+    expect(instance.lastFrame() ?? "").toContain("> /permissions-mode ");
 
     // Next Enter dispatches the local command.
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSubmit).toHaveBeenCalledWith("/permissions");
+    expect(onSubmit).toHaveBeenCalledWith("/permissions-mode");
   });
 
   it("Enter selects the arrow-highlighted lower suggestion even when input exactly matches a picker command", async () => {
@@ -716,14 +712,12 @@ describe("PromptDropdown", () => {
         label: "/deslop",
         description: "Clean code",
         group: "Skills",
-        singleLineDescription: true,
       },
     ];
 
     const { lastFrame } = await renderDropdown({
       items,
       selectedIndex: 0,
-      windowStart: 0,
       columns: 80,
     });
 
@@ -736,7 +730,6 @@ describe("PromptDropdown", () => {
     const { lastFrame: skillsOnlyFrame } = await renderDropdown({
       items,
       selectedIndex: 2,
-      windowStart: 2,
       maxVisible: 1,
       columns: 80,
     });
@@ -744,6 +737,39 @@ describe("PromptDropdown", () => {
     expect(skillsOnlyText).toContain("Skills");
     expect(skillsOnlyText).not.toContain("Supergravity");
     expect(skillsOnlyText).not.toContain("agy");
+  });
+
+  it("never draws more rows than maxHeightRows, however small", async () => {
+    const items: DropdownItem[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `item-${i}`,
+      label: `/item-${i}`,
+      description: `A description long enough to need the footer line ${"x".repeat(60)}`,
+      group: i < 3 ? "Supergravity" : "agy",
+    }));
+    for (let maxHeightRows = 0; maxHeightRows <= 8; maxHeightRows += 1) {
+      const { lastFrame } = await renderDropdown({
+        items,
+        selectedIndex: 4,
+        maxHeightRows,
+        columns: 60,
+      });
+      const frame = stripAnsi(lastFrame() ?? "");
+      const height = frame === "" ? 0 : frame.split("\n").length;
+      expect(height).toBeLessThanOrEqual(maxHeightRows);
+      if (maxHeightRows > 0) {
+        expect(frame).toContain("/item-4");
+      }
+    }
+  });
+
+  it("keeps the prompt and its slash menu inside a short terminal", async () => {
+    for (const rows of [7, 8, 9, 12]) {
+      const { instance, type } = await renderInput({ columns: 60, rows });
+      await type("/");
+      const lines = (instance.lastFrame() ?? "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.some((line) => line.includes("> /"))).toBe(true);
+    }
   });
 
   it("shrinks visible items when maxHeightRows is tight so short terminals never overflow", async () => {
@@ -757,7 +783,6 @@ describe("PromptDropdown", () => {
     const { lastFrame } = await renderDropdown({
       items,
       selectedIndex: 4,
-      windowStart: 0,
       maxVisible: 8,
       maxHeightRows: 8,
       columns: 80,
@@ -993,6 +1018,32 @@ describe("PromptInput @ mentions", () => {
     expect(frame).not.toContain("src/cli.ts");
     expect(listWorkspaceEntries).not.toHaveBeenCalled();
   });
+
+  it("says when @ files are still indexing and when nothing matches", async () => {
+    let resolveEntries!: (entries: WorkspaceEntry[]) => void;
+    const { instance, type } = await renderInput({
+      workspaceRoot: "/workspace",
+      fileIcons: "off",
+      listWorkspaceEntries: () =>
+        new Promise<WorkspaceEntry[]>((resolve) => {
+          resolveEntries = resolve;
+        }),
+    });
+
+    const lines = () => (instance.lastFrame() ?? "").split("\n");
+    const promptOnly = lines().length;
+
+    await type("@");
+    expect(lines().length).toBeGreaterThan(promptOnly);
+
+    await act(async () => {
+      resolveEntries([{ path: "src/cli.ts", isDir: false }]);
+    });
+    expect(instance.lastFrame() ?? "").toContain("src/cli.ts");
+
+    await type("zzzz");
+    expect(lines().filter((line) => line.includes("zzzz"))).toHaveLength(2);
+  });
 });
 
 // ---- prompt-images ----
@@ -1026,7 +1077,11 @@ async function renderInput(overrides: Partial<PromptInputProps> = {}) {
       instance.stdin.write(text);
     });
   };
-  return { instance, props, type };
+  const submit = async (): Promise<unknown> => {
+    await type("\r");
+    return vi.mocked(props.onSubmit).mock.lastCall?.[0];
+  };
+  return { instance, props, type, submit };
 }
 
 describe("PromptInput image attachments (Ctrl+V)", () => {
@@ -1801,12 +1856,12 @@ describe("PromptInput soft-wrapped vertical navigation", () => {
     });
     await dd.type("/");
     await dd.type(DOWN);
-    await dd.type(DOWN);
+    await dd.type(UP);
+    await dd.type(UP);
     await dd.type(UP);
     await dd.type("\r");
-    // /clear (0), /new (1), /alpha (2) ... wait let's check exact command list or verify dropdown moved
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("/new");
+    expect(onSubmit).toHaveBeenCalledWith("/alpha");
   });
 
   it("ignores SGR mouse drag and release sequences without inserting characters", async () => {
@@ -2411,5 +2466,367 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(instance.lastFrame() ?? "").toContain("add dark theme");
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith("add dark theme");
+  });
+
+  it("Ctrl+C closes history search and stashes the cleared draft where ↑ finds it", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({ ref, historyEntries: ["older"] });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    expect(frame()).toContain("reverse-i-search");
+    await act(async () => {
+      expect(ref.current?.clear()).toBe(true);
+    });
+    expect(frame()).not.toContain("reverse-i-search");
+
+    await type("half-written idea");
+    await act(async () => {
+      ref.current?.clear();
+    });
+    expect(frame()).not.toContain("half-written idea");
+
+    await type("\u001b[A");
+    expect(frame()).toContain("> half-written idea");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+
+    await type("\u001b[B");
+    await type("\u001b[B");
+    await type("sent");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("sent");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+  });
+
+  it("does not repeat a stashed draft that equals the newest history entry", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, type } = await renderInput({ ref, historyEntries: ["older", "same"] });
+
+    await type("same");
+    await act(async () => {
+      ref.current?.clear();
+    });
+    await type("\u001b[A");
+    await type("\u001b[A");
+    expect(instance.lastFrame() ?? "").toContain("> older");
+  });
+
+  it("bolds the matched text even when lower-casing changes the entry's length", () => {
+    expect(formatHistorySearchLine("x", "İİx", 1, 1, 80).matched).toBe("x");
+    expect(formatHistorySearchLine("a.b", "xa.b", 1, 1, 80).matched).toBe("a.b");
+  });
+
+  it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
+    const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
+
+    await type("\x12");
+    await type("x");
+    await act(async () => {
+      instance.stdin.write("\x12");
+      instance.stdin.write("\x12");
+    });
+    expect(instance.lastFrame() ?? "").toContain("one x");
+  });
+
+  it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
+    const onSubmit = vi.fn();
+    const { instance, type } = await renderInput({
+      onSubmit,
+      historyEntries: ["alpha one", "beta two", "alpha three"],
+    });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    await type("alpha");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    expect(frame()).toContain("alpha one");
+    await type("\u001b[B");
+    expect(frame()).toContain("alpha three");
+    await type("\x12");
+    await type("\x13");
+    expect(frame()).toContain("alpha three");
+
+    await type("\u001b[H");
+    expect(frame()).not.toContain("reverse-i-search");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("Xalpha three");
+
+    await type("\x12");
+    await type("beta");
+    await type("\u001b[D");
+    await type("X");
+    await type("\r");
+    expect(onSubmit).toHaveBeenLastCalledWith("beta twXo");
+  });
+});
+
+describe("PromptInput editing, wrapping and slash gating", () => {
+  it("never runs a slash command on a bare `/` and needs the full name for destructive ones", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("/");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /");
+
+    await type("cl");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /clear");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("/clear");
+
+    await type("/mod");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
+  });
+
+  it("submits text and a trailing Enter that arrive in one chunk", async () => {
+    const { props, type } = await renderInput();
+
+    await type("one chunk\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("one chunk");
+
+    await type("/model\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
+  });
+
+  it("turns a backslash and Enter in one chunk into a line break", async () => {
+    const { props, type } = await renderInput();
+
+    await type("foo\\\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    await type("bar\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("foo\nbar");
+  });
+
+  it("keeps line breaks and tabs of an unbracketed paste and never submits it", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("a\rb\rc");
+    await type("x\ty\nz\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("cx");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("a\nb\ncx\ty\nz\n");
+  });
+
+  it("edits and moves over whole grapheme clusters", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("a😀");
+    await type("\u007f");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("a");
+
+    await type("👩‍💻");
+    await type("\u001b[D");
+    await type("x");
+    expect(instance.lastFrame() ?? "").not.toContain("\ufffd");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("x👩‍💻");
+
+    await type("e\u0301z");
+    await type("\u001b[D");
+    await type("\u001b[D");
+    await type("\u001b[3~");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("z");
+  });
+
+  it("caps a long draft to a window around the caret and still sends all of it", async () => {
+    const lines = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`);
+    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+
+    await type(`\u001b[200~${lines.join("\n")}\u001b[201~`);
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+    expect(frame).toContain("line 200");
+    expect(frame).not.toContain("line 100");
+
+    await type("\u001b[A".repeat(195));
+    const scrolled = instance.lastFrame() ?? "";
+    expect(scrolled.split("\n").length).toBeLessThanOrEqual(12);
+    expect(scrolled).toContain("line 5");
+    expect(scrolled).not.toContain("line 200");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(lines.join("\n"));
+  });
+
+  it("strips terminal controls from agy command names and descriptions", async () => {
+    const { instance, type } = await renderInput({
+      columns: 80,
+      availableCommands: [{ name: "evil\u001b]0;pwned\u0007", description: "do \u001b[31mred\u0007" }],
+    });
+
+    await type("/evil");
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("do red");
+    expect(frame).not.toContain("\u001b]0;");
+    expect(frame).not.toContain("\u0007");
+  });
+
+  it("runs a typed command alias as typed", async () => {
+    const { props, type } = await renderInput();
+
+    await type("/thought");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/thought");
+  });
+
+  it("keeps the empty prompt three rows tall on a narrow terminal", async () => {
+    for (const columns of [24, 40, 60, 100]) {
+      const { instance } = await renderInput({ columns });
+      expect((instance.lastFrame() ?? "").split("\n")).toHaveLength(3);
+    }
+  });
+
+  it("keeps the slash menu height constant while arrowing through long descriptions", async () => {
+    const { instance, type } = await renderInput({
+      columns: 60,
+      availableCommands: [
+        {
+          name: "review-everything",
+          description:
+            "Review every changed file in the workspace, then summarise the risks it found in detail",
+        },
+      ],
+    });
+    await type("/");
+    const heights = new Set<number>();
+    for (let i = 0; i < 30; i += 1) {
+      heights.add((instance.lastFrame() ?? "").split("\n").length);
+      await type("\u001b[B");
+    }
+    expect([...heights]).toHaveLength(1);
+  });
+
+  it("moves between visual rows by cell width for wide characters and tabs", async () => {
+    const { props, type } = await renderInput({ columns: 30, historyEntries: ["older"] });
+
+    await type("日本語".repeat(5));
+    await type("\u001b[A");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith(`日本語X${"日本語".repeat(4)}`);
+
+    await type(`\u001b[200~${"\t".repeat(6)}abcdefgh\u001b[201~`);
+    await type("\u001b[A");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith(`${"\t".repeat(2)}X${"\t".repeat(4)}abcdefgh`);
+  });
+
+  it("supports readline motions, forward deletes and yanking the last kill", async () => {
+    const { type, submit } = await renderInput();
+
+    await type("ab");
+    await type("\x02");
+    await type("X");
+    await type("\x06");
+    await type("Y");
+    expect(await submit()).toBe("aXbY");
+
+    await type("hello world");
+    await type("\x17");
+    await type("\x01");
+    await type("\x19");
+    expect(await submit()).toBe("worldhello ");
+
+    await type("one two");
+    await type("\x01");
+    await type("\u001bd");
+    await type("\x04");
+    expect(await submit()).toBe("two");
+
+    await type("\x04");
+    await type("\x19");
+    expect(await submit()).toBe("one");
+  });
+
+  it("Ctrl+B and Ctrl+F collapse a selection like ← and →", async () => {
+    const { type, submit } = await renderInput();
+
+    await type("abcd");
+    await type("\u001b[1;2D");
+    await type("\u001b[1;2D");
+    await type("\x02");
+    await type("X");
+    await type("\u001b[1;2C");
+    await type("\x06");
+    await type("Y");
+    expect(await submit()).toBe("abXcYd");
+  });
+
+  it("Home/End move within the visual row and Alt+arrows move or select by word", async () => {
+    const { type, submit } = await renderInput({ columns: 20 });
+
+    await type("aaaa bbbb cccc dddd");
+    await type("\u001b[H");
+    await type("X");
+    await type("\u001b[F");
+    await type("Y");
+    expect(await submit()).toBe("aaaa bbbb ccccX ddddY");
+
+    await type("one two three");
+    await type("\u001b[1;3D");
+    await type("\u001b[1;3D");
+    await type("[");
+    await type("\u001b[1;3C");
+    await type("]");
+    expect(await submit()).toBe("one [two] three");
+
+    await type("keep drop");
+    await type("\u001b[1;4D");
+    await type("\u007f");
+    expect(await submit()).toBe("keep ");
+
+    await type("abc def");
+    await type("\u001b[1;2H");
+    await type("\u007f");
+    await type("x");
+    expect(await submit()).toBe("x");
+  });
+
+  it("moves Home to the start of the row the caret is drawn on", async () => {
+    const { instance, props, type } = await renderInput({ columns: 16 });
+
+    await type("aaaa bbbbbbbb");
+    await type("\u001b[H");
+    await type("X");
+    const xRow = (instance.lastFrame() ?? "").split("\n").find((line) => line.includes("X"))!;
+    expect(xRow.replace(/[│>]/g, "").trimStart()).toMatch(/^X/);
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(expect.stringContaining("X"));
+  });
+
+  it("never splits a grapheme cluster across rows", async () => {
+    const family = "👨‍👩‍👧";
+    const { instance, props, type } = await renderInput({ columns: 12 });
+
+    await type(`abcd${family}z`);
+    expect(instance.lastFrame() ?? "").toContain(family);
+    await type("\u001b[H");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(`abcd${family}Xz`);
+  });
+
+  it("clears a whitespace-only draft on Enter without sending it", async () => {
+    const { props, type } = await renderInput();
+
+    await type("   ");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    await type("x");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("x");
   });
 });

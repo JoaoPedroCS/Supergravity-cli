@@ -6,11 +6,22 @@ export interface VisualRow {
 
 export interface VerticalMoveOptions {
   desiredCol?: number;
+  /** Precomputed `computeVisualRows` result for the same value, width and charWidth. */
+  rows?: readonly VisualRow[];
   firstLinePrefixCols?: number;
   charWidth?: (ch: string) => number;
 }
 
 const defaultCharWidth = (): number => 1;
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Grapheme clusters of `value[from, to)` with their absolute start index. */
+function* clustersOf(value: string, from: number, to: number): Generator<[number, string]> {
+  for (const { index, segment } of graphemes.segment(value.slice(from, to))) {
+    yield [from + index, segment];
+  }
+}
 
 function sanitizePositiveWidth(width: number): number {
   return Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
@@ -47,18 +58,12 @@ export function computeVisualRows(
   let col = 0;
   let maxCols = rowMaxWidth(0);
 
-  let i = 0;
-  while (i < value.length) {
-    const cp = value.codePointAt(i)!;
-    const ch = String.fromCodePoint(cp);
-    const len = ch.length;
-
+  for (const [i, ch] of clustersOf(value, 0, value.length)) {
     if (ch === "\n") {
       rows.push({ start: rowStart, end: i, visualLen: col });
-      rowStart = i + len;
+      rowStart = i + 1;
       col = 0;
       maxCols = rowMaxWidth(rows.length);
-      i += len;
       continue;
     }
 
@@ -69,17 +74,36 @@ export function computeVisualRows(
       col = 0;
       maxCols = rowMaxWidth(rows.length);
     }
-
     col += w;
-    i += len;
   }
 
+  if (col >= maxCols) {
+    // A full last row leaves no cell for the caret after it, so the caret starts a new row.
+    rows.push({ start: rowStart, end: value.length, visualLen: col });
+    rowStart = value.length;
+    col = 0;
+  }
   rows.push({ start: rowStart, end: value.length, visualLen: col });
   return rows;
 }
 
-function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): boolean {
+export function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): boolean {
   return rowIndex + 1 < rows.length && rows[rowIndex + 1]!.start === rows[rowIndex]!.end;
+}
+
+/** Index of the visual row that shows `cursor` (a soft-wrap seam belongs to the next row). */
+export function visualRowOf(rows: readonly VisualRow[], cursor: number): number {
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (rows[mid]!.start <= cursor) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low;
 }
 
 function locateCursor(
@@ -89,23 +113,12 @@ function locateCursor(
   charWidth: (ch: string) => number,
 ): { rowIdx: number; visualCol: number } {
   const clamped = Math.max(0, Math.min(cursor, value.length));
-  let rowIdx = rows.length - 1;
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r]!;
-    const soft = isSoftWrappedRow(rows, r);
-    if (soft ? clamped >= row.start && clamped < row.end : clamped >= row.start && clamped <= row.end) {
-      rowIdx = r;
-      break;
-    }
-  }
+  const rowIdx = visualRowOf(rows, clamped);
 
   const row = rows[rowIdx]!;
   let visualCol = 0;
-  let i = row.start;
-  while (i < clamped && i < row.end) {
-    const ch = String.fromCodePoint(value.codePointAt(i)!);
+  for (const [, ch] of clustersOf(value, row.start, Math.min(clamped, row.end))) {
     visualCol += safeCharWidth(ch, charWidth);
-    i += ch.length;
   }
   return { rowIdx, visualCol };
 }
@@ -124,16 +137,13 @@ function cursorForTargetCol(
   let bestDist = Math.abs(targetCol - 0);
 
   let col = 0;
-  let i = row.start;
-  while (i < row.end) {
+  for (const [i, ch] of clustersOf(value, row.start, row.end)) {
     const dist = Math.abs(targetCol - col);
     if (dist < bestDist) {
       bestDist = dist;
       bestCursor = i;
     }
-    const ch = String.fromCodePoint(value.codePointAt(i)!);
     col += safeCharWidth(ch, charWidth);
-    i += ch.length;
   }
 
   if (!soft) {
@@ -148,7 +158,7 @@ function cursorForTargetCol(
 
 /**
  * Move the cursor vertically by one visual row (`-1` up, `+1` down), preserving `desiredCol`
- * across shorter lines and measuring codepoints/chips via `charWidth`.
+ * across shorter lines and measuring grapheme clusters and chips via `charWidth`.
  * Returns `null` when already on the first (for `-1`) or last (for `+1`) visual row.
  */
 export function moveCursorVerticallyVisual(
@@ -159,7 +169,8 @@ export function moveCursorVerticallyVisual(
   options: VerticalMoveOptions = {},
 ): { cursor: number; desiredCol: number } | null {
   const charWidth = options.charWidth ?? defaultCharWidth;
-  const rows = computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
+  const rows =
+    options.rows ?? computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
   const { rowIdx, visualCol } = locateCursor(value, cursor, rows, charWidth);
   const targetRowIdx = rowIdx + direction;
   if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
@@ -194,26 +205,22 @@ export function visualPointToHit(
   const targetCol = Math.max(0, Math.floor(visualCol));
 
   let col = 0;
-  let i = row.start;
-  while (i < row.end) {
-    const ch = String.fromCodePoint(value.codePointAt(i)!);
+  for (const [i, ch] of clustersOf(value, row.start, row.end)) {
     const w = safeCharWidth(ch, charWidth);
     if (targetCol < col + w) {
       return { index: i, isPastLineEnd: false, rowEnd: row.end };
     }
     col += w;
-    i += ch.length;
   }
 
   return { index: row.end, isPastLineEnd: true, rowEnd: row.end };
 }
 
-function nextCodepointIndex(value: string, idx: number, maxEnd: number): number {
-  if (idx >= maxEnd) {
-    return idx;
+function nextClusterIndex(value: string, idx: number, maxEnd: number): number {
+  for (const [i, ch] of clustersOf(value, idx, maxEnd)) {
+    return i + ch.length;
   }
-  const cp = value.codePointAt(idx);
-  return cp === undefined ? idx : Math.min(maxEnd, idx + String.fromCodePoint(cp).length);
+  return idx;
 }
 
 /**
@@ -232,7 +239,7 @@ export function computeMouseSelection(
   if (current.index > anchor.index) {
     const end = current.isPastLineEnd
       ? current.index
-      : nextCodepointIndex(value, current.index, current.rowEnd);
+      : nextClusterIndex(value, current.index, current.rowEnd);
     return end === anchor.index
       ? { cursor: anchor.index, selectionAnchor: null }
       : { selectionAnchor: anchor.index, cursor: end };
@@ -241,14 +248,14 @@ export function computeMouseSelection(
   if (current.index < anchor.index) {
     const start = anchor.isPastLineEnd
       ? anchor.index
-      : nextCodepointIndex(value, anchor.index, anchor.rowEnd);
+      : nextClusterIndex(value, anchor.index, anchor.rowEnd);
     return start === current.index
       ? { cursor: current.index, selectionAnchor: null }
       : { selectionAnchor: start, cursor: current.index };
   }
 
   if (!anchor.isPastLineEnd) {
-    const end = nextCodepointIndex(value, anchor.index, anchor.rowEnd);
+    const end = nextClusterIndex(value, anchor.index, anchor.rowEnd);
     if (end > anchor.index) {
       return { selectionAnchor: anchor.index, cursor: end };
     }

@@ -28,7 +28,9 @@ import {
 import {
   createLocalHistoryStore,
   loadPromptHistory,
-  MAX_HISTORY_ENTRIES,
+  MAX_HISTORY_ENTRIES_PER_CWD,
+  MAX_HISTORY_BYTES,
+  MAX_HISTORY_ENTRY_LENGTH,
   mergePromptHistory,
 } from "../../src/store/local-history.js";
 import {
@@ -1145,13 +1147,6 @@ describe("local-history (history.json)", () => {
         ]),
       ).toEqual(["first prompt", "second prompt", "third prompt"]);
 
-      // Cap at MAX_HISTORY_ENTRIES (500)
-      for (let i = 0; i < MAX_HISTORY_ENTRIES + 25; i++) {
-        reloaded.record(`entry-${i}`, "/ws/cap");
-      }
-      const capped = loadPromptHistory(file);
-      expect(capped).toHaveLength(MAX_HISTORY_ENTRIES);
-      expect(capped[capped.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1175,6 +1170,73 @@ describe("local-history (history.json)", () => {
       storeA.record("from B", "/ws/b");
       expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
       expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
+
+  it("does not repeat session prompts that already sit at the persisted tail", () => {
+    expect(mergePromptHistory([entry("old"), entry("A"), entry("B")], ["A", "B"])).toEqual([
+      "old",
+      "A",
+      "B",
+    ]);
+    expect(mergePromptHistory([entry("old"), entry("A")], ["A", "B"])).toEqual(["old", "A", "B"]);
+    expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual([
+      "A",
+      "old",
+      "A",
+      "B",
+    ]);
+  });
+
+  it("drops image chips from session prompts", () => {
+    expect(mergePromptHistory([entry("describe")], ["[Image #1] describe"])).toEqual(["describe"]);
+  });
+
+  it("skips oversized session prompts so they don't break the seam", () => {
+    const long = "x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1);
+    expect(mergePromptHistory([entry("a"), entry("b")], ["a", long, "b"])).toEqual(["a", "b"]);
+  });
+
+  it("caps the total bytes of history text, keeping the newest", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-bytes-"));
+    try {
+      const file = path.join(dir, "history.json");
+      const history = createLocalHistoryStore(file);
+      const big = "y".repeat(MAX_HISTORY_ENTRY_LENGTH - 10);
+      const recorded = Math.ceil(MAX_HISTORY_BYTES / big.length) + 10;
+      for (let i = 0; i < recorded; i += 1) {
+        history.record(`${i} ${big}`, `/ws/${i}`);
+      }
+
+      const texts = createLocalHistoryStore(file).list().map((entry) => entry.text);
+      const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+      expect(bytes).toBeLessThanOrEqual(MAX_HISTORY_BYTES);
+      expect(texts.at(-1)?.startsWith(`${recorded - 1} `)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps history per workspace and skips oversized prompts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-cap-"));
+    try {
+      const file = path.join(dir, "history.json");
+      const history = createLocalHistoryStore(file);
+      history.record("kept elsewhere", "/b");
+      const recorded = MAX_HISTORY_ENTRIES_PER_CWD + 100;
+      for (let i = 0; i < recorded; i += 1) {
+        history.record(`prompt ${i}`, "/a");
+      }
+      history.record("x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1), "/a");
+
+      const reloaded = createLocalHistoryStore(file);
+      expect(reloaded.list("/a")).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
+      expect(reloaded.list("/a").at(-1)?.text).toBe(`prompt ${recorded - 1}`);
+      expect(reloaded.list("/b").map((entry) => entry.text)).toEqual(["kept elsewhere"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
