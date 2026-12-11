@@ -740,6 +740,40 @@ describe("PromptDropdown", () => {
     expect(skillsOnlyText).not.toContain("agy");
   });
 
+  it("never draws more rows than maxHeightRows, however small", async () => {
+    const items: DropdownItem[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `item-${i}`,
+      label: `/item-${i}`,
+      description: `A description long enough to need the footer line ${"x".repeat(60)}`,
+      group: i < 3 ? "Supergravity" : "agy",
+    }));
+    for (let maxHeightRows = 0; maxHeightRows <= 8; maxHeightRows += 1) {
+      const { lastFrame } = await renderDropdown({
+        items,
+        selectedIndex: 4,
+        windowStart: 0,
+        maxHeightRows,
+        columns: 60,
+      });
+      const frame = stripAnsi(lastFrame() ?? "");
+      const height = frame === "" ? 0 : frame.split("\n").length;
+      expect(height).toBeLessThanOrEqual(maxHeightRows);
+      if (maxHeightRows > 0) {
+        expect(frame).toContain("/item-4");
+      }
+    }
+  });
+
+  it("keeps the prompt and its slash menu inside a short terminal", async () => {
+    for (const rows of [7, 8, 9, 12]) {
+      const { instance, type } = await renderInput({ columns: 60, rows });
+      await type("/");
+      const lines = (instance.lastFrame() ?? "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.some((line) => line.includes("> /"))).toBe(true);
+    }
+  });
+
   it("shrinks visible items when maxHeightRows is tight so short terminals never overflow", async () => {
     const items: DropdownItem[] = Array.from({ length: 10 }, (_, i) => ({
       id: `item-${i}`,

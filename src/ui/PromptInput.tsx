@@ -97,6 +97,8 @@ export interface PromptInputProps {
   columns?: number;
   /** Optional terminal row override (defaults to `useTerminalSize()`). */
   rows?: number;
+  /** Most rows the prompt and its dropdown may take together (defaults to the terminal rows). */
+  maxRows?: number;
   /** Declarative draft to restore into an empty input (e.g. failed Agents-view submit). */
   pendingDraft?: PendingDraft | null;
   onPendingDraftConsumed?: (id: number) => void;
@@ -169,6 +171,7 @@ export const PromptInput = React.memo(function PromptInput({
   borderLabel,
   columns,
   rows,
+  maxRows,
   pendingDraft = null,
   onPendingDraftConsumed,
   onSubmit,
@@ -684,6 +687,7 @@ export const PromptInput = React.memo(function PromptInput({
   const cursorRow = visualRowOf(visualRows, state.cursor);
   // A scrolling draft gives one body row to the hidden-lines count.
   const windowHeight = visualRows.length > bodyRows ? bodyRows - 1 : visualRows.length;
+  const promptRows = Math.min(visualRows.length, bodyRows) + 2;
   const windowStart = adjustScrollWindow(
     windowStartRef.current,
     cursorRow,
@@ -743,7 +747,7 @@ export const PromptInput = React.memo(function PromptInput({
           selectedIndex={dropdown.selectedIndex}
           windowStart={dropdown.windowStart}
           columns={terminalColumns}
-          maxHeightRows={Math.max(1, terminalRows - 3)}
+          maxHeightRows={(maxRows ?? terminalRows) - promptRows}
           accentColor={caretColor}
           emptyLabel={dropdown.emptyLabel}
         />

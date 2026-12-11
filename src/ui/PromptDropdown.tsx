@@ -71,8 +71,8 @@ function windowStartFor(
 
 /**
  * Shared above-prompt dropdown with fuzzy-matched rows, optional group headings,
- * windowing (`↑ N more` / `↓ N more`), two-column or single-column layout, and
- * adaptive `maxHeightRows` shrinking for short terminals.
+ * windowing (`↑ N more` / `↓ N more`) and two-column or single-column layout. It never
+ * draws more than `maxHeightRows` rows: below a one-item window it draws one summary line.
  */
 export const PromptDropdown = React.memo(function PromptDropdown({
   items,
@@ -99,9 +99,21 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     [items, columns],
   );
 
+  const budget =
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
+      ? Math.max(0, Math.floor(maxHeightRows))
+      : Infinity;
+
   if (items.length === 0) {
-    if (emptyLabel === undefined) {
+    if (emptyLabel === undefined || budget < 1) {
       return null;
+    }
+    if (budget < 3) {
+      return (
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+          {emptyLabel}
+        </Text>
+      );
     }
     return (
       <Box
@@ -126,14 +138,22 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     items.some(
       (item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth,
     );
-  const fixedRows = 2 + (hasFooter ? 1 : 0);
-  const budget =
-    maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
-      ? Math.max(1, Math.floor(maxHeightRows))
-      : Infinity;
   const allRows = items.length + items.filter((_, index) => startsGroup(items, index, 0)).length;
+  // A window must fit one item, and its group heading when items are grouped.
+  const minRows = items.some((item) => item.group !== undefined) ? 2 : 1;
+  const fits = (fixedRows: number): boolean =>
+    allRows <= Math.min(cap, budget - fixedRows) || budget - fixedRows - 1 >= minRows;
+  if (!fits(2)) {
+    return budget < 1 ? null : (
+      <Text color={resolvedAccentColor} wrap="truncate-end">
+        {`▎ ${items[selected]!.label}  ${selected + 1}/${items.length}`}
+      </Text>
+    );
+  }
+  const showFooter = hasFooter && fits(3);
+  const fixedRows = showFooter ? 3 : 2;
   const scrolls = allRows > Math.min(cap, budget - fixedRows);
-  const rows = scrolls ? Math.max(1, Math.min(cap, budget - fixedRows - 1)) : allRows;
+  const rows = scrolls ? Math.max(minRows, Math.min(cap, budget - fixedRows - 1)) : allRows;
   const start = scrolls ? windowStartFor(items, windowStart, selected, rows) : 0;
   const end = fitEnd(items, start, rows);
   const visibleItems = items.slice(start, end);
@@ -220,7 +240,7 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           {hidden.join("  ")}
         </Text>
       ) : null}
-      {hasFooter ? (
+      {showFooter ? (
         <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
           {collapseWhitespace(items[selected]!.description ?? "") || " "}
         </Text>
