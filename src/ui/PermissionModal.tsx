@@ -39,7 +39,10 @@ const DETAIL_RAIL_BORDER = {
   left: "▎",
 } as const;
 
-/** Enter is ignored this long after a request appears, so type-ahead never approves it. */
+/**
+ * Enter confirms only after this long with no Enter since the request appeared, so
+ * type-ahead or a held key never approves it.
+ */
 export const PERMISSION_ENTER_GUARD_MS = 250;
 
 /** Focus a one-time allow, else a rejection, else any non-remembered option; never "always allow". */
@@ -118,6 +121,7 @@ export function PermissionModal({
       return;
     }
     if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
+      shownAtRef.current = performance.now();
       return;
     }
     nav.handleKey(input, key);
