@@ -85,73 +85,77 @@ export function Welcome({
       alignItems="center"
       justifyContent="center"
     >
-      {showMascot && spriteFits ? (
-        <ModelArt
-          modelId={modelId}
-          effort={effort}
-          {...(orchestratorPair ? { orchestratorPair } : {})}
-          state={mascotState}
-          size="big"
-          columns={columns}
-          mouseEnabled={mouseEnabled}
-        />
-      ) : null}
-      <Box marginTop={showMascot && spriteFits ? 1 : 0}>
-        <Text bold color={accent}>
-          Supergravity
-        </Text>
-      </Box>
-      {orchestratorPairLabel ? (
-        <Text wrap="truncate">
-          <Text color={accent} bold>Orchestrator</Text>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
-          <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
-          {workspaceName ? (
-            <>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
-              <Text color={semantic.textMuted}>{workspaceName}</Text>
-            </>
-          ) : null}
-        </Text>
-      ) : displayModel ? (
-        <Text wrap="truncate">
-          <Text color={accent}>{displayModel}</Text>
-          {effort ? (
-            <>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
-              <Text color={dimAccent ?? accent}>{effort}</Text>
-            </>
-          ) : null}
-          {workspaceName ? (
-            <>
-              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
-              <Text color={semantic.textMuted}>{workspaceName}</Text>
-            </>
-          ) : null}
-        </Text>
-      ) : (
-        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
-          Type a message to start · / for commands · ← for sessions
-        </Text>
-      )}
-      {shortcutsFit ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text wrap="truncate">
-            <Text color={accent}>/model  </Text>
-            <Text color={semantic.textMuted}>Switch model &amp; effort</Text>
-            <Text>     </Text>
-            <Text color={accent}>←  </Text>
-            <Text color={semantic.textMuted}>Agents view</Text>
-          </Text>
-          <Text wrap="truncate">
-            <Text color={accent}>/resume </Text>
-            <Text color={semantic.textMuted}>Resume past session  </Text>
-            <Text>     </Text>
-            <Text color={accent}>?  </Text>
-            <Text color={semantic.textMuted}>All shortcuts</Text>
+      {/* One centered block: on a half-row offset Yoga rounds boxes up and text down, so
+          separately centered rows would overlap. */}
+      <Box flexDirection="column" alignItems="center" flexShrink={0} width="100%">
+        {showMascot && spriteFits ? (
+          <ModelArt
+            modelId={modelId}
+            effort={effort}
+            {...(orchestratorPair ? { orchestratorPair } : {})}
+            state={mascotState}
+            size="big"
+            columns={columns}
+            mouseEnabled={mouseEnabled}
+          />
+        ) : null}
+        <Box marginTop={showMascot && spriteFits ? 1 : 0}>
+          <Text bold color={accent}>
+            Supergravity
           </Text>
         </Box>
-      ) : null}
+        {orchestratorPairLabel ? (
+          <Text wrap="truncate">
+            <Text color={accent} bold>Orchestrator</Text>
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+            <Text color={dimAccent ?? accent}>{orchestratorPairLabel}</Text>
+            {workspaceName ? (
+              <>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={semantic.textMuted}>{workspaceName}</Text>
+              </>
+            ) : null}
+          </Text>
+        ) : displayModel ? (
+          <Text wrap="truncate">
+            <Text color={accent}>{displayModel}</Text>
+            {effort ? (
+              <>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={dimAccent ?? accent}>{effort}</Text>
+              </>
+            ) : null}
+            {workspaceName ? (
+              <>
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+                <Text color={semantic.textMuted}>{workspaceName}</Text>
+              </>
+            ) : null}
+          </Text>
+        ) : (
+          <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate">
+            Type a message to start · / for commands · ← for sessions
+          </Text>
+        )}
+        {shortcutsFit ? (
+          <Box flexDirection="column" marginTop={1}>
+            <Text wrap="truncate">
+              <Text color={accent}>/model  </Text>
+              <Text color={semantic.textMuted}>Switch model &amp; effort</Text>
+              <Text>     </Text>
+              <Text color={accent}>←  </Text>
+              <Text color={semantic.textMuted}>Agents view</Text>
+            </Text>
+            <Text wrap="truncate">
+              <Text color={accent}>/resume </Text>
+              <Text color={semantic.textMuted}>Resume past session  </Text>
+              <Text>     </Text>
+              <Text color={accent}>?  </Text>
+              <Text color={semantic.textMuted}>All shortcuts</Text>
+            </Text>
+          </Box>
+        ) : null}
+      </Box>
     </Box>
   );
 }

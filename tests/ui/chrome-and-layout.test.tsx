@@ -1662,6 +1662,7 @@ describe("<Welcome />", () => {
   it.each([
     ["70 cols: Big art", 70, 24, {}, [neonBigLine], []],
     ["69 cols: text wordmark", 69, 23, {}, ["Supergravity", "gemini-4-neon"], [neonBigLine]],
+    ["69 cols: text wordmark centered on a half row", 69, 24, {}, ["Supergravity", "gemini-4-neon"], [neonBigLine]],
     [
       "orchestrator pair: Planner → Builder tiles",
       80,
