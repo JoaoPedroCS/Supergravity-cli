@@ -301,9 +301,7 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
       );
       const headerRows = input.headerScrollsWithChat
         ? 0
-        : b.compactHeader
-          ? HEADER_COMPACT_ROWS
-          : fullHeader;
+        : { full: fullHeader, compact: HEADER_COMPACT_ROWS, line: 1, hidden: 0 }[b.headerMode];
       const free = input.rows - headerRows - bottom - input.bannerRows;
 
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
@@ -312,16 +310,16 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
       expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
       // The header mascot only shows in a chat, with room, and never over an approval.
       if (b.showHeaderMascot) {
-        expect(b.compactHeader).toBe(false);
+        expect(b.headerMode).toBe("full");
         expect(input.pendingPermission).toBeNull();
         expect(input.hasMessages).toBe(true);
       }
       // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
-      if (!b.compactHeader && input.hasMessages && !input.headerScrollsWithChat) {
+      if (b.headerMode === "full" && input.hasMessages && !input.headerScrollsWithChat) {
         expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
       }
       // A full pinned header next to an overlay still leaves the picker 9 rows.
-      if (!b.compactHeader && input.hasOverlay && !input.headerScrollsWithChat) {
+      if (b.headerMode === "full" && input.hasOverlay && !input.headerScrollsWithChat) {
         expect(free).toBeGreaterThanOrEqual(9);
       }
       if (input.pendingPermission === null) {
@@ -347,7 +345,7 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
       for (const hasMessages of [false, true]) {
         let sawFull = false;
         for (let rows = 8; rows <= 80; rows += 1) {
-          const { compactHeader } = useLayoutBudget({
+          const { headerMode } = useLayoutBudget({
             rows,
             hasMessages,
             hasOverlay,
@@ -357,7 +355,7 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
             bannerRows: 0,
             headerScrollsWithChat: false,
           });
-          if (!compactHeader) sawFull = true;
+          if (headerMode === "full") sawFull = true;
           else expect(sawFull).toBe(false);
         }
       }
@@ -919,7 +917,7 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
       headerScrollsWithChat: false,
       headerSize: "small",
     });
-    expect(tall.compactHeader).toBe(true);
+    expect(tall.headerMode).toBe("compact");
     expect(tall.showHeaderMascot).toBe(false);
 
     const permission = perm(2);
@@ -937,7 +935,7 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
       dockWantedRows: 10,
       permissionDetailLineCount: 2,
     });
-    expect(withPerm.compactHeader).toBe(true);
+    expect(withPerm.headerMode).toBe("compact");
     // 40 rows - 3 (compact header) - 4 (bottom chrome overlay) = 33 chatFreeRows
     // permissionModalRows(perm(2), 2, detailRows, 100) = 2 + 1 + 0 + 3 + 3 = 9
     // leftover for dock = min(10, 33 - 9) = 10; permissionDetailRows >= 2 (no truncation)
@@ -2093,7 +2091,7 @@ describe("<Header /> ModelArt integration", () => {
     for (const compact of [false, true]) {
       const { lastFrame } = render(
         <ThemeProvider modelId="gemini-4-neon">
-          <Header session={session} compact={compact} />
+          <Header session={session} mode={compact ? "compact" : "full"} />
         </ThemeProvider>,
       );
       const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
@@ -2109,7 +2107,7 @@ describe("<Header /> ModelArt integration", () => {
 
     const { lastFrame } = render(
       <ThemeProvider modelId="gemini-4-neon">
-        <Header session={session} compact />
+        <Header session={session} mode="compact" />
       </ThemeProvider>,
     );
     const frame = lastFrame() ?? "";
@@ -2207,13 +2205,13 @@ describe("<Header /> ModelArt integration", () => {
       const neonFrame =
         render(
           <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
-            <Header session={neonSession} compact={compact} columns={100} />
+            <Header session={neonSession} mode={compact ? "compact" : "full"} columns={100} />
           </ThemeProvider>,
         ).lastFrame() ?? "";
       const argonFrame =
         render(
           <ThemeProvider modelId="gemini-4-argon" effort="high" colorMode="truecolor">
-            <Header session={argonSession} compact={compact} columns={100} />
+            <Header session={argonSession} mode={compact ? "compact" : "full"} columns={100} />
           </ThemeProvider>,
         ).lastFrame() ?? "";
 
@@ -2243,7 +2241,7 @@ describe("<Header /> ModelArt integration", () => {
     const orchFrame =
       render(
         <ThemeProvider modelId="gemini-pro-orchestrator" colorMode="truecolor">
-          <Header session={orchSession} compact={false} columns={100} />
+          <Header session={orchSession} columns={100} />
         </ThemeProvider>,
       ).lastFrame() ?? "";
     expect(extractPrefix(orchFrame, "Orchestrator")).toContain("38;2;");
@@ -2252,7 +2250,7 @@ describe("<Header /> ModelArt integration", () => {
     const noneFrame =
       render(
         <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="none">
-          <Header session={neonSession} compact={false} columns={100} />
+          <Header session={neonSession} columns={100} />
         </ThemeProvider>,
       ).lastFrame() ?? "";
     expect(noneFrame).not.toContain("38;2;");
@@ -2957,7 +2955,7 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     await act(async () => {
       compact = render(
         <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <Header session={session} orchestratorPair={orchestratorPair} compact />
+          <Header session={session} orchestratorPair={orchestratorPair} mode="compact" />
         </ThemeProvider>,
       );
     });
@@ -3084,5 +3082,171 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     });
     const ultraPlain = stripAnsi(ultraNarrowInst.lastFrame() ?? "").trim();
     expect(ultraPlain).toBe("OR");
+  });
+});
+
+describe("W5 header modes keep the prompt and footer on screen", () => {
+  const BOTTOM_ROWS = 4;
+  const MODE_RANK = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
+  const permission = (options: number) =>
+    ({
+      options: Array.from({ length: options }, (_, i) => ({
+        optionId: `o${i}`,
+        name: `Option ${i}`,
+        kind: "allow_once",
+      })),
+    }) as unknown as NonNullable<SessionState["pendingPermission"]>;
+
+  function headerRowsFor(mode: string, input: { hasMessages: boolean; hasError: boolean }): number {
+    if (mode === "full") return computeFullHeaderRows(false, input.hasError);
+    if (mode === "compact") return HEADER_COMPACT_ROWS;
+    return mode === "line" ? 1 : 0;
+  }
+
+  it("never lets header and banner push the prompt or footer off screen (rows 4-60)", () => {
+    for (let rows = 4; rows <= 60; rows += 1)
+      for (const hasMessages of [false, true])
+        for (const hasOverlay of [false, true])
+          for (const hasError of [false, true])
+            for (const pendingPermission of [null, permission(3)])
+              for (const bannerRows of [0, 3, 5]) {
+                const input = {
+                  rows,
+                  columns: 60,
+                  hasMessages,
+                  hasOverlay: hasOverlay || pendingPermission !== null,
+                  hasError,
+                  mascotFitsWidth: false,
+                  pendingPermission,
+                  bannerRows,
+                  headerScrollsWithChat: false,
+                };
+                const b = useLayoutBudget(input);
+                expect(b.tooSmall).toBe(rows < BOTTOM_ROWS + 1);
+                if (b.tooSmall) continue;
+                const banner = b.bannerVisible ? bannerRows : 0;
+                expect(headerRowsFor(b.headerMode, input) + banner + BOTTOM_ROWS).toBeLessThanOrEqual(rows);
+                const headerRows = headerRowsFor(b.headerMode, input);
+                expect(headerRows + banner + b.promptMaxRows + 1).toBe(rows);
+                expect(b.overlayBudgetRows).toBeLessThanOrEqual(
+                  Math.max(1, rows - headerRows - banner - BOTTOM_ROWS),
+                );
+                if (pendingPermission !== null && b.headerMode !== "line" && b.headerMode !== "hidden") {
+                  expect(b.permissionDetailRows).toBeGreaterThanOrEqual(6);
+                }
+              }
+  });
+
+  it("a taller terminal never steps the header mode down", () => {
+    for (const hasOverlay of [false, true])
+      for (const hasMessages of [false, true])
+        for (const bannerRows of [0, 3]) {
+          let best = -1;
+          for (let rows = 4; rows <= 80; rows += 1) {
+            const { headerMode } = useLayoutBudget({
+              rows,
+              hasMessages,
+              hasOverlay,
+              hasError: false,
+              mascotFitsWidth: true,
+              pendingPermission: null,
+              bannerRows,
+              headerScrollsWithChat: false,
+            });
+            expect(MODE_RANK[headerMode]).toBeGreaterThanOrEqual(best);
+            best = MODE_RANK[headerMode];
+          }
+        }
+  });
+
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  async function mountApp(
+    columns: number,
+    rows: number,
+    session: Partial<SessionState> = {},
+  ): Promise<RenderedTty> {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession(session));
+    store.setActiveSession("s-1");
+    const tty = await renderTty(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      { columns, rows },
+    );
+    cleanups.push(() => tty.unmount());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    return tty;
+  }
+
+  function expectPromptAndFooter(frame: string, rows: number): string[] {
+    const lines = frame.replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(rows);
+    expect(lines.at(-1)).toContain("Ctx");
+    expect(lines.some((line) => line.includes("> "))).toBe(true);
+    return lines;
+  }
+
+  for (const [columns, rows] of [
+    [100, 5],
+    [100, 7],
+    [40, 8],
+  ] as const) {
+    for (const withMessages of [false, true]) {
+      it(`shows the prompt and footer at ${columns}x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+        const tty = await mountApp(columns, rows, withMessages ? { entries: makeLongEntries(6) } : {});
+        expectPromptAndFooter(tty.getLastFrame(), rows);
+      });
+    }
+  }
+
+  it("shows a too-small notice and the footer below 5 rows", async () => {
+    const tty = await mountApp(100, 4);
+    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(4);
+    expect(lines.join("\n")).toMatch(/too small/i);
+    expect(lines.at(-1)).toContain("Ctx");
+  });
+
+  it("keeps the footer under an open slash menu at 60x20", async () => {
+    const tty = await mountApp(60, 20, {
+      entries: makeLongEntries(6),
+      availableCommands: Array.from({ length: 30 }, (_, i) => ({
+        name: `cmd${i}`,
+        description: `Command ${i}`,
+      })),
+    });
+    await act(async () => {
+      tty.stdin.write("/");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    const lines = expectPromptAndFooter(tty.getLastFrame(), 20);
+    expect(lines.join("\n")).toContain("/model");
+  });
+
+  it("keeps the footer and mode visible under a permission modal at 60x20", async () => {
+    const tty = await mountApp(60, 20, {
+      status: "waiting_approval",
+      entries: makeLongEntries(4),
+      pendingPermission: {
+        sessionId: "s-1",
+        toolCallId: "p-1",
+        title: "Run the build",
+        rawInput: { command: Array.from({ length: 12 }, (_, i) => `step ${i}`).join("\n") },
+        options: [
+          { optionId: "allow", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      } as SessionState["pendingPermission"],
+    });
+    const lines = expectPromptAndFooter(tty.getLastFrame(), 20);
+    expect(lines.at(-1)).toContain("default");
+    expect(lines.join("\n")).toContain("Allow once");
   });
 });

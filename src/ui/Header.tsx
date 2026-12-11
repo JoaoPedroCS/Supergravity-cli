@@ -21,6 +21,10 @@ import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 export const MIN_CHAT_ROWS = 8;
 /** Compact header height (2 text lines + top/bottom border). */
 export const HEADER_COMPACT_ROWS = 4;
+/** One borderless title line for very short terminals. */
+export const HEADER_LINE_ROWS = 1;
+
+export type HeaderMode = "full" | "compact" | "line";
 
 export interface HeaderProps {
   session: SessionState;
@@ -30,8 +34,8 @@ export interface HeaderProps {
   accentColor?: string;
   /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
-  /** Render a compact 2-line text-only header when vertical space is tight. */
-  compact?: boolean;
+  /** How much of the header fits: compact is two text lines, line is the title row alone. */
+  mode?: HeaderMode;
   /** Terminal column width, used to hide the small tile in compact mode on narrow terminals. */
   columns?: number;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
@@ -128,7 +132,7 @@ export const Header = React.memo(function Header({
   overrideTitle,
   accentColor,
   showMascot = true,
-  compact = false,
+  mode = "full",
   columns,
   mouseEnabled,
   orchestratorPair,
@@ -173,7 +177,21 @@ export const Header = React.memo(function Header({
   const artModelId = orchestratorPair ? "orchestrator" : session.modelId;
   const artEffort = orchestratorPair ? undefined : session.thoughtLevel;
 
-  if (compact) {
+  if (mode === "line") {
+    return (
+      <Box flexShrink={0} height={HEADER_LINE_ROWS} paddingX={1}>
+        <Box flexGrow={1}>
+          <HeaderTitleRow
+            displayTitle={displayTitle}
+            accentColor={validAccentColor}
+            statusMeta={statusMeta}
+          />
+        </Box>
+      </Box>
+    );
+  }
+
+  if (mode === "compact") {
     const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
     return (
       <Box
