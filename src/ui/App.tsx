@@ -790,7 +790,7 @@ export function App({
             />
           )}
 
-          {overlay !== null ? (
+          {tooSmall ? null : overlay !== null ? (
             renderOverlay(overlay)
           ) : pendingPermission !== null ? (
             <React.Suspense fallback={null}>
@@ -832,7 +832,7 @@ export function App({
           <Box ref={promptBoxRef} flexDirection="column" flexShrink={0}>
             <PromptInput
               ref={promptInputRef}
-              disabled={hasOverlay}
+              disabled={hasOverlay || tooSmall}
               mouseEnabled={mouseEnabled}
               isTurnRunning={isTurnRunning}
               availableCommands={activeSession.availableCommands}

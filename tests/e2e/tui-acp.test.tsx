@@ -18,7 +18,7 @@ import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
-import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
+import { flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   const stopClients: Array<() => Promise<void>> = [];
@@ -1552,7 +1552,62 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("W5: flags the active session's approval in the footer while an overlay hides it", async () => {
+  it("ignores keys for a hidden permission and draft while the terminal is too small", async () => {
+    const prompts: string[] = [];
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        prompts.push(JSON.stringify(msg.params));
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    stopClients.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns: 100, rows: 24 },
+    );
+    try {
+      server.children[0]!.requestClient("perm-small", "session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "tc-small", title: "Run shell", name: "bash" },
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      await tty.resize(100, 4);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      await tty.resize(100, 24);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      expect(server.clientResponses.some((r) => r.id === "perm-small")).toBe(false);
+      expect(store.getSession(sessionId)?.status).toBe("waiting_approval");
+
+      await pressEsc(tty.stdin);
+      await vi.waitFor(() => expect(store.getSession(sessionId)?.status).not.toBe("waiting_approval"));
+      await act(async () => {
+        tty.stdin.write("hidden draft");
+      });
+      await tty.resize(100, 4);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      expect(prompts).toEqual([]);
+      await tty.resize(100, 24);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("hidden draft"));
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("flags the active session's approval in the footer while an overlay hides it", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await typeAndSubmit(instance, "/context");
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Context"));
