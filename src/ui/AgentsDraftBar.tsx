@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Box, Text, useInput } from "ink";
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { Box, Text, useInput, usePaste } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatModeDisplay } from "./Footer.js";
 import { resolveModelDisplayName } from "../domain/models.js";
@@ -7,6 +7,7 @@ import { resolveModelTheme, useTheme } from "./theme.js";
 import { isSgrMouseSequence } from "./terminal.js";
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+const PASTE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
 
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
@@ -33,8 +34,16 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
 }: AgentsDraftBarProps): React.JSX.Element {
   const [localDraft, setLocalDraft] = useState("");
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const [escArmed, setEscArmed] = useState(false);
   const draft = controlledDraft ?? localDraft;
+  // Ink delivers every key of one stdin chunk before re-rendering, so edits
+  // build on this ref rather than on the rendered draft.
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   const setDraft = (next: string): void => {
+    draftRef.current = next;
     if (onDraftChange) {
       onDraftChange(next);
     } else {
@@ -64,26 +73,39 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const submit = async (): Promise<void> => {
     onActivity();
     setDismissedHint(null);
-    const shouldClear = await onSubmitPrompt(draft);
+    const shouldClear = await onSubmitPrompt(draftRef.current);
     if (shouldClear !== false) {
       setDraft("");
     }
   };
 
+  const append = (text: string): void => {
+    if (text.length > 0) {
+      onActivity();
+      setDraft(draftRef.current + text);
+      setDismissedHint(hint ?? null);
+    }
+  };
+
   useInput((input, key) => {
+    const current = draftRef.current;
     if (key.escape) {
       if (onEscape()) return;
-      if (draft.length > 0) {
+      if (current.length === 0) {
+        onClose();
+      } else if (escArmed) {
+        setEscArmed(false);
         setDraft("");
         setDismissedHint(hint ?? null);
       } else {
-        onClose();
+        setEscArmed(true);
       }
       return;
     }
+    setEscArmed(false);
 
     if (key.rightArrow) {
-      if (draft.length === 0) {
+      if (current.length === 0) {
         onActivity();
         onActivateSelectedRow();
       }
@@ -91,7 +113,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     }
 
     if (key.return) {
-      if (draft.trim().length > 0) {
+      if (current.trim().length > 0) {
         void submit();
       } else {
         onActivity();
@@ -101,8 +123,8 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     }
 
     if (key.backspace || key.delete) {
-      if (draft.length > 0) {
-        setDraft(Array.from(draft).slice(0, -1).join(""));
+      if (current.length > 0) {
+        setDraft(Array.from(current).slice(0, -1).join(""));
         setDismissedHint(hint ?? null);
       }
       return;
@@ -112,17 +134,16 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       !key.ctrl &&
       !key.meta &&
       !key.tab &&
-      !key.escape &&
       !input.includes("\u001b") &&
       !isSgrMouseSequence(input)
     ) {
-      const text = input.replace(CONTROL_CHARS, "");
-      if (text.length > 0) {
-        onActivity();
-        setDraft(draft + text);
-        setDismissedHint(hint ?? null);
-      }
+      append(input.replace(CONTROL_CHARS, ""));
     }
+  });
+
+  usePaste((text) => {
+    setEscArmed(false);
+    append(text.replace(PASTE_CONTROL_CHARS, ""));
   });
 
   return (
@@ -136,7 +157,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       >
         <Text color={defaultTheme.accent}>›</Text>
         {draft.length > 0 ? (
-          <Text wrap="truncate-start">{draft}</Text>
+          <Text wrap="truncate-start">{draft.replaceAll("\n", "↵")}</Text>
         ) : (
           <Text dimColor wrap="truncate">
             {placeholder}
@@ -149,17 +170,25 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
         </Text>
       ) : null}
       <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-        <Text
-          color={modeDisplay.color}
-          dimColor={modeDisplay.dim}
-          bold={!modeDisplay.dim}
-          wrap="truncate"
-        >
-          {`${modeDisplay.prefix} ${modeDisplay.label}`}
-        </Text>
-        <Text dimColor wrap="truncate">
-          {` · effort: ${effortLabel}`}
-        </Text>
+        {escArmed ? (
+          <Text color={theme.semantic.statusWarning} wrap="truncate">
+            Esc again to clear the draft
+          </Text>
+        ) : (
+          <>
+            <Text
+              color={modeDisplay.color}
+              dimColor={modeDisplay.dim}
+              bold={!modeDisplay.dim}
+              wrap="truncate"
+            >
+              {`${modeDisplay.prefix} ${modeDisplay.label}`}
+            </Text>
+            <Text dimColor wrap="truncate">
+              {` · effort: ${effortLabel}`}
+            </Text>
+          </>
+        )}
       </Box>
     </>
   );

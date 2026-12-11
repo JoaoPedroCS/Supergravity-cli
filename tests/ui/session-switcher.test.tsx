@@ -726,7 +726,7 @@ describe("SessionSwitcher", () => {
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
 
-    it("Esc clears the draft first, then closes", async () => {
+    it("Esc twice clears the draft first, then closes", async () => {
       const onClose = vi.fn();
       let instance!: ReturnType<typeof render>;
       await act(async () => {
@@ -737,10 +737,12 @@ describe("SessionSwitcher", () => {
       await act(async () => {
         instance.stdin.write("abc");
       });
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      for (let i = 0; i < 2; i++) {
+        await act(async () => {
+          instance.stdin.write("\u001b");
+        });
+        await new Promise((r) => setTimeout(r, 60));
+      }
       expect(onClose).not.toHaveBeenCalled();
       expect(instance.lastFrame() ?? "").not.toContain("› abc");
       await act(async () => {
@@ -875,10 +877,12 @@ describe("SessionSwitcher", () => {
         const frame = instance.lastFrame() ?? "";
         expect(frame).toContain(SLASH_DRAFT_HINT);
         // Clear draft before next command
-        await act(async () => {
-          instance.stdin.write("\u001b");
-        });
-        await new Promise((r) => setTimeout(r, 60));
+        for (let i = 0; i < 2; i++) {
+          await act(async () => {
+            instance.stdin.write("\u001b");
+          });
+          await new Promise((r) => setTimeout(r, 60));
+        }
       }
     });
   });
@@ -2182,5 +2186,79 @@ describe("W6 Agents view", () => {
     } finally {
       await client.stop();
     }
+  });
+
+  describe("draft bar", () => {
+    function renderDraftBar(overrides: { onClose?: () => void } = {}) {
+      const onSubmitPrompt = vi.fn(() => true);
+      const onClose = overrides.onClose ?? vi.fn();
+      const instance = render(
+        React.createElement(AgentsDraftBar, {
+          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+          onSubmitPrompt,
+          onActivateSelectedRow: vi.fn(),
+          onClose,
+          onEscape: () => false,
+          onActivity: vi.fn(),
+        }),
+      );
+      return { instance, onSubmitPrompt, onClose };
+    }
+
+    it("keeps every key of a chunk that types, deletes and types again", async () => {
+      let bar!: ReturnType<typeof renderDraftBar>;
+      await act(async () => {
+        bar = renderDraftBar();
+      });
+      await act(async () => {
+        bar.instance.stdin.write("ab\u007fc");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("ac");
+    });
+
+    it("keeps the line breaks of a bracketed paste", async () => {
+      let bar!: ReturnType<typeof renderDraftBar>;
+      await act(async () => {
+        bar = renderDraftBar();
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\u001b[200~first line\nsecond line\u001b[201~");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("first line\nsecond line");
+    });
+
+    it("clears the draft only on a second Esc", async () => {
+      let bar!: ReturnType<typeof renderDraftBar>;
+      await act(async () => {
+        bar = renderDraftBar();
+      });
+      await act(async () => {
+        bar.instance.stdin.write("keep me");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\u001b");
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      const armed = bar.instance.lastFrame() ?? "";
+      expect(armed).toContain("keep me");
+      expect(armed).toContain("Esc again");
+      await act(async () => {
+        bar.instance.stdin.write("\u001b");
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(bar.instance.lastFrame() ?? "").not.toContain("keep me");
+      expect(bar.onClose).not.toHaveBeenCalled();
+      await act(async () => {
+        bar.instance.stdin.write("\u001b");
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(bar.onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });
