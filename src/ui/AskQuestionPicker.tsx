@@ -1,13 +1,16 @@
-import React, { useImperativeHandle, useRef, useState } from "react";
+import React, { useImperativeHandle, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalSize, wrapCells } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import {
   PickerFrame,
   ScrollIndicators,
   useWindowedList,
 } from "./use-windowed-list.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 function printableOtherInput(input: string): string {
   if (isSgrMouseSequence(input)) {
@@ -26,6 +29,15 @@ export interface AskQuestionPickerProps {
   questions: AskQuestionItem[];
   onSubmit: (answerText: string) => void;
   onDismiss: () => void;
+  /** Rows the picker may use; defaults to the terminal height. */
+  maxHeightRows?: number;
+}
+
+interface AnsweredStep {
+  answer: string;
+  focus: number;
+  selectedIndices: Set<number>;
+  otherText: string;
 }
 
 interface AskQuestionStepProps {
@@ -33,13 +45,17 @@ interface AskQuestionStepProps {
   questionIndex: number;
   questionCount: number;
   rows: number;
+  columns: number;
   otherText: string;
   setOtherText: (update: string | ((prev: string) => string)) => void;
   isEditingOther: boolean;
   setIsEditingOther: (editing: boolean) => void;
   selectedIndices: Set<number>;
   setSelectedIndices: (update: (prev: Set<number>) => Set<number>) => void;
-  onAnswer: (answer: string) => void;
+  /** Row focused when the step opens (the earlier answer's row after Back). */
+  initialFocus: number;
+  onAnswer: (answer: string, focus: number) => void;
+  onBack: () => void;
   onDismiss: () => void;
 }
 
@@ -48,21 +64,37 @@ function AskQuestionStep({
   questionIndex,
   questionCount,
   rows,
+  columns,
   otherText,
   setOtherText,
   isEditingOther,
   setIsEditingOther,
   selectedIndices,
   setSelectedIndices,
+  initialFocus,
   onAnswer,
+  onBack,
   onDismiss,
 }: AskQuestionStepProps): React.JSX.Element {
+  const { accent } = useTheme();
   const options = question.options;
   const otherIndex = options.length;
   const itemCount = otherIndex + 1;
   const isMultiSelect = Boolean(question.is_multi_select);
   const condensed = rows <= 16;
-  const maxVisible = Math.max(1, rows - (condensed ? 3 : 6));
+  // Condensed: title + indicators. Framed: border, title, spacer, indicators.
+  const questionLines = wrapCells(
+    stripTerminalControls(question.question, { keepLayout: true }),
+    columns - (condensed ? 2 : 4),
+  );
+  const chromeRows = (condensed ? 2 : 5) + questionLines.length;
+  const maxVisible = Math.max(1, rows - chromeRows);
+
+  const [escLabel, cancel] = isEditingOther
+    ? ["Stop typing", () => setIsEditingOther(false)]
+    : questionIndex > 0
+      ? ["Back", onBack]
+      : ["Dismiss", onDismiss];
 
   const selectItem = (index: number): void => {
     if (isEditingOther) {
@@ -74,10 +106,10 @@ function AskQuestionStep({
           chosen.push(otherText.trim());
         }
         if (chosen.length > 0) {
-          onAnswer(chosen.join(", "));
+          onAnswer(chosen.join(", "), index);
         }
       } else if (otherText.length > 0) {
-        onAnswer(otherText);
+        onAnswer(otherText, index);
       }
       return;
     }
@@ -98,14 +130,14 @@ function AskQuestionStep({
         chosen.push(otherText.trim());
       }
       if (chosen.length > 0) {
-        onAnswer(chosen.join(", "));
+        onAnswer(chosen.join(", "), index);
       }
       return;
     }
 
     if (index === otherIndex) {
       if (otherText.length > 0) {
-        onAnswer(otherText);
+        onAnswer(otherText, index);
       } else {
         setIsEditingOther(true);
       }
@@ -113,35 +145,31 @@ function AskQuestionStep({
     }
     const chosen = options[index];
     if (chosen !== undefined) {
-      onAnswer(chosen);
+      onAnswer(chosen, index);
     }
   };
 
   const nav = useWindowedList({
     itemCount,
     maxVisible,
-    initialIndex: 0,
+    initialIndex: initialFocus,
     onSelect: selectItem,
-    onCancel: onDismiss,
+    onCancel: cancel,
   });
 
   useInput((input, key) => {
     if (key.escape || key.return) {
       return;
     }
-    if (key.upArrow || key.downArrow) {
-      if (isEditingOther) {
-        setIsEditingOther(false);
-      }
+    const focused = nav.currentIndex();
+    if (isEditingOther && focused !== otherIndex) {
+      setIsEditingOther(false);
       return;
     }
 
     const printableInput = printableOtherInput(input);
     if (isEditingOther) {
-      if (key.delete) {
-        return;
-      }
-      if (key.backspace) {
+      if (key.backspace || key.delete) {
         setOtherText((prev) => prev.slice(0, -1));
         return;
       }
@@ -152,15 +180,15 @@ function AskQuestionStep({
     }
 
     if (isMultiSelect && input === " ") {
-      if (nav.selectedIndex === otherIndex) {
+      if (focused === otherIndex) {
         setIsEditingOther(true);
       } else {
         setSelectedIndices((prev) => {
           const next = new Set(prev);
-          if (next.has(nav.selectedIndex)) {
-            next.delete(nav.selectedIndex);
+          if (next.has(focused)) {
+            next.delete(focused);
           } else {
-            next.add(nav.selectedIndex);
+            next.add(focused);
           }
           return next;
         });
@@ -169,7 +197,7 @@ function AskQuestionStep({
     }
 
     if (
-      nav.selectedIndex === otherIndex &&
+      focused === otherIndex &&
       printableInput &&
       !key.ctrl &&
       !key.meta
@@ -179,9 +207,10 @@ function AskQuestionStep({
     }
   });
 
-  const hint = isMultiSelect
-    ? "↑/↓ Navigate · Space Toggle · Enter Confirm · Esc Dismiss"
-    : "↑/↓ Navigate · Enter Select · Esc Dismiss";
+  const keys = isMultiSelect
+    ? "↑/↓ Navigate · Space Toggle · Enter Confirm"
+    : "↑/↓ Navigate · Enter Select";
+  const hint = `${keys} · Esc ${escLabel}`;
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (
@@ -191,10 +220,12 @@ function AskQuestionStep({
           ? `Question ${questionIndex + 1} of ${questionCount}`
           : "Question"
       }
-      subtitle={question.question}
       hint={hint}
       condensed={condensed}
     >
+      {questionLines.map((line, index) => (
+        <Text key={index}>{line}</Text>
+      ))}
       <Box flexDirection="column">
         {Array.from({ length: visibleCount }, (_, offset) => {
           const index = nav.windowStart + offset;
@@ -202,7 +233,7 @@ function AskQuestionStep({
           if (index === otherIndex) {
             return (
               <Box key="other" flexDirection="row" gap={1}>
-                <Text color={isFocused ? "magenta" : undefined} bold={isFocused}>
+                <Text color={isFocused ? accent : undefined} bold={isFocused}>
                   {isFocused ? "❯" : " "} Other
                   {isEditingOther || otherText.length > 0
                     ? `: ${otherText}${isEditingOther ? "▌" : ""}`
@@ -216,9 +247,9 @@ function AskQuestionStep({
           const prefix = isMultiSelect ? (isChecked ? "[x]" : "[ ]") : " ";
           return (
             <Box key={`${index}-${option}`} flexDirection="row" gap={1}>
-              <Text color={isFocused ? "magenta" : undefined} bold={isFocused}>
+              <Text color={isFocused ? accent : undefined} bold={isFocused}>
                 {isFocused ? "❯" : " "} {isMultiSelect ? `${prefix} ` : ""}
-                {option}
+                {stripTerminalControls(option)}
               </Text>
             </Box>
           );
@@ -234,49 +265,62 @@ export function AskQuestionPicker({
   questions,
   onSubmit,
   onDismiss,
+  maxHeightRows,
 }: AskQuestionPickerProps): React.JSX.Element {
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [answers, setAnswers] = useState<string[]>([]);
+  // One entry per answered question, so Back can restore what was chosen there.
+  const [answered, setAnswered] = useState<AnsweredStep[]>([]);
+  const [initialFocus, setInitialFocus] = useState(0);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
     () => new Set(),
   );
-  const [otherText, setOtherTextState] = useState("");
-  const otherTextRef = useRef("");
+  const [otherText, readOtherText, setOtherText] = useChunkSafeState("");
   const [isEditingOther, setIsEditingOther] = useState(false);
-  const { rows } = useTerminalSize();
+  const terminal = useTerminalSize();
+  const rows = maxHeightRows ?? terminal.rows;
 
-  const setOtherText = (update: string | ((prev: string) => string)): void => {
-    const next =
-      typeof update === "function" ? update(otherTextRef.current) : update;
-    otherTextRef.current = next;
-    setOtherTextState(next);
-  };
   useImperativeHandle(
     ref,
     () => ({
       clearOther: () => {
-        if (otherTextRef.current.length === 0) {
+        if (readOtherText().length === 0) {
           return false;
         }
-        otherTextRef.current = "";
-        setOtherTextState("");
+        setOtherText("");
         return true;
       },
     }),
     [],
   );
 
-  const advanceWithAnswer = (answer: string): void => {
-    const nextAnswers = [...answers, answer];
+  const advanceWithAnswer = (answer: string, focus: number): void => {
+    const nextAnswered = [
+      ...answered,
+      { answer, focus, selectedIndices, otherText: readOtherText() },
+    ];
     if (questionIndex + 1 < questions.length) {
-      setAnswers(nextAnswers);
+      setAnswered(nextAnswered);
       setQuestionIndex((prev) => prev + 1);
+      setInitialFocus(0);
       setSelectedIndices(new Set());
       setOtherText("");
       setIsEditingOther(false);
     } else {
-      onSubmit(nextAnswers.join("\n"));
+      onSubmit(nextAnswered.map((step) => step.answer).join("\n"));
     }
+  };
+
+  const goBack = (): void => {
+    const previous = answered.at(-1);
+    if (!previous) {
+      return;
+    }
+    setAnswered(answered.slice(0, -1));
+    setQuestionIndex((prev) => prev - 1);
+    setInitialFocus(previous.focus);
+    setSelectedIndices(previous.selectedIndices);
+    setOtherText(previous.otherText);
+    setIsEditingOther(false);
   };
 
   const currentQuestion = questions[questionIndex];
@@ -303,13 +347,16 @@ export function AskQuestionPicker({
       questionIndex={questionIndex}
       questionCount={questions.length}
       rows={rows}
+      columns={terminal.columns}
       otherText={otherText}
       setOtherText={setOtherText}
       isEditingOther={isEditingOther}
       setIsEditingOther={setIsEditingOther}
       selectedIndices={selectedIndices}
       setSelectedIndices={setSelectedIndices}
+      initialFocus={initialFocus}
       onAnswer={advanceWithAnswer}
+      onBack={goBack}
       onDismiss={onDismiss}
     />
   );

@@ -1,20 +1,26 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
-import type { PendingPermission } from "../types/acp.js";
+import type { PendingPermission, PermissionOption } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   buildPermissionDetailLines,
+  permissionTitle,
   type PermissionDetailLine,
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
-  onSelect: (optionId: string) => void;
+  /** Receives the request that was on screen, so a stale answer can be told apart. */
+  onSelect: (optionId: string, shown: PendingPermission) => void;
   onCancel: () => void;
   detailLines?: readonly PermissionDetailLine[];
   /** Rows available for the scrollable detail area (defaults to half the terminal). */
   maxDetailRows?: number;
+  /** Session cwd; paths under it render relative when the modal builds its own detail lines. */
+  cwd?: string;
   columns?: number;
   rows?: number;
 }
@@ -33,6 +39,25 @@ const DETAIL_RAIL_BORDER = {
   left: "▎",
 } as const;
 
+/** Enter is ignored this long after a request appears, so type-ahead never approves it. */
+export const PERMISSION_ENTER_GUARD_MS = 250;
+
+/** Focus a one-time allow, else a rejection, else any non-remembered option; never "always allow". */
+function initialPermissionIndex(options: readonly PermissionOption[]): number {
+  const preferences: Array<(kind: string) => boolean> = [
+    (kind) => kind === "allow_once",
+    (kind) => kind.startsWith("reject"),
+    (kind) => !kind.endsWith("_always"),
+  ];
+  for (const prefers of preferences) {
+    const index = options.findIndex((option) => prefers(option.kind));
+    if (index >= 0) {
+      return index;
+    }
+  }
+  return 0;
+}
+
 /**
  * Render a dynamic permission prompt modal using the options provided by `agy`.
  */
@@ -42,80 +67,57 @@ export function PermissionModal({
   onCancel,
   detailLines: preparedDetailLines,
   maxDetailRows,
+  cwd,
   columns: overrideColumns,
   rows: overrideRows,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [permission.toolCallId]);
-
   const options = permission.options;
-  const clampedIndex =
-    options.length > 0
-      ? ((selectedIndex % options.length) + options.length) % options.length
-      : 0;
+  const nav = useWindowedList({
+    itemCount: options.length,
+    maxVisible: options.length,
+    initialIndex: initialPermissionIndex(options),
+    listen: false,
+    resetKey: permission,
+    onSelect: (index) => {
+      const chosen = options[index];
+      if (chosen) {
+        onSelect(chosen.optionId, permission);
+      }
+    },
+    onCancel,
+  });
 
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
   const detailLines = useMemo(
     () =>
       preparedDetailLines ??
-      buildPermissionDetailLines(permission, detailWidth, colorMode),
-    [preparedDetailLines, permission, detailWidth, colorMode],
+      buildPermissionDetailLines(permission, detailWidth, colorMode, cwd),
+    [preparedDetailLines, permission, detailWidth, colorMode, cwd],
   );
   const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
   const overflows = detailLines.length > viewportRows;
   // Reserve two rows for the "above"/"below" indicators when scrolling.
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
-  const maxScroll = Math.max(0, detailLines.length - visibleRows);
-
-  const [scrollTop, setScrollTop] = useState(0);
+  const { top: clampedScroll, maxScroll, handleKey: scrollDetails } = useScrollOffset(
+    detailLines.length,
+    visibleRows,
+    { resetKey: permission },
+  );
+  const shownAtRef = useRef(performance.now());
   useEffect(() => {
-    setScrollTop(0);
-  }, [permission.toolCallId]);
-  const clampedScroll = Math.min(scrollTop, maxScroll);
+    shownAtRef.current = performance.now();
+  }, [permission]);
 
-  useInput((_input, key) => {
-    if (key.escape) {
-      onCancel();
+  useInput((input, key) => {
+    if (scrollDetails(key)) {
       return;
     }
-
-    if (key.pageDown || key.pageUp) {
-      const step = Math.max(1, visibleRows - 1);
-      setScrollTop(
-        Math.max(0, Math.min(maxScroll, clampedScroll + (key.pageDown ? step : -step))),
-      );
+    if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
       return;
     }
-    if (key.home || key.end) {
-      setScrollTop(key.home ? 0 : maxScroll);
-      return;
-    }
-
-    if (options.length === 0) {
-      return;
-    }
-
-    if (key.upArrow) {
-      setSelectedIndex((prev) => (prev - 1 + options.length) % options.length);
-      return;
-    }
-
-    if (key.downArrow) {
-      setSelectedIndex((prev) => (prev + 1) % options.length);
-      return;
-    }
-
-    if (key.return) {
-      const chosen = options[clampedIndex];
-      if (chosen) {
-        onSelect(chosen.optionId);
-      }
-    }
+    nav.handleKey(input, key);
   });
 
   return (
@@ -127,21 +129,14 @@ export function PermissionModal({
       paddingX={1}
       paddingY={0}
     >
-      <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Box flexShrink={0}>
-          <Text bold color={semantic.statusWarning}>
-            {`◆ ${permission.title ?? "Approval Required"}`}
-          </Text>
-        </Box>
-        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-          [↑/↓] Select · [Enter] Confirm · [Esc] Deny{overflows ? " · [PgUp/PgDn] Scroll" : ""}
-        </Text>
-      </Box>
+      <Text bold color={semantic.statusWarning}>
+        {`◆ ${permissionTitle(permission)}`}
+      </Text>
 
       {permission.name ? (
         <Box marginTop={1}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
-          <Text bold>{permission.name}</Text>
+          <Text bold>{stripTerminalControls(permission.name)}</Text>
         </Box>
       ) : null}
 
@@ -208,17 +203,24 @@ export function PermissionModal({
       ) : (
         <Box flexDirection="column" marginTop={1}>
           {options.map((opt, index) => {
-            const isSelected = index === clampedIndex;
+            const isSelected = index === nav.selectedIndex;
+            const isReject = opt.kind.startsWith("reject");
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
-                <Text color={isSelected ? semantic.statusWarning : undefined} bold={isSelected}>
-                  {isSelected ? "▎" : " "} {opt.name}
+                <Text
+                  color={isReject ? semantic.statusError : isSelected ? semantic.statusWarning : undefined}
+                  bold={isSelected}
+                >
+                  {isSelected ? "❯" : " "} {stripTerminalControls(opt.name)}
                 </Text>
               </Box>
             );
           })}
         </Box>
       )}
+      <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+        {`Enter confirm · Esc cancel turn · ↑/↓ select${overflows ? " · PgUp/PgDn scroll" : ""}`}
+      </Text>
     </Box>
   );
 }

@@ -1,5 +1,5 @@
 import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../Header.js";
-import { wrapText } from "../permission-details.js";
+import { permissionTitle, wrapText } from "../permission-details.js";
 import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
@@ -19,8 +19,8 @@ function permissionTitleRows(
   columns?: number,
 ): number {
   if (columns === undefined) return 1;
-  const title = permission.title ?? "Permission Required";
-  return wrapText(title, Math.max(10, columns - 4)).length;
+  // An ASCII stand-in for the one-cell "◆" mark keeps wrapText on its fast path.
+  return wrapText(`* ${permissionTitle(permission)}`, Math.max(10, columns - 4)).length;
 }
 
 /** Exact rows the permission modal renders for the given detail viewport. */
@@ -34,7 +34,8 @@ export function permissionModalRows(
   const details =
     detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
   const optionRows = 1 + Math.max(1, permission.options.length);
-  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows;
+  const hintRows = 1;
+  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows + hintRows;
 }
 
 export interface LayoutBudgetInput {
