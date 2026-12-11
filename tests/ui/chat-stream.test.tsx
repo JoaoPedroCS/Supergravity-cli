@@ -3660,3 +3660,22 @@ describe("W2 minimal summary", () => {
     expect(frame).toContain("⊘");
   });
 });
+
+describe("W2 command labels", () => {
+  it("never cuts a long command label inside a surrogate pair", () => {
+    const command = `${"a".repeat(30)}😀😀 and more`;
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "x", name: "bash", title: "Run", kind: "execute", status: "completed", rawInput: { CommandLine: command }, locations: [] },
+      ],
+    });
+    const frame =
+      render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="balanced" />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(frame).toContain("Ran 1 command");
+    expect(frame).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\uFFFD/);
+  });
+});

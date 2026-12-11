@@ -2,6 +2,7 @@ import path from "node:path";
 import { extractSteps } from "../store/task-steps.js";
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { stripTrailingNumberedChoices } from "./chat-markdown.js";
+import { truncateCells } from "./text-layout.js";
 
 export type BalancedRenderItem =
   | { kind: "thought_summary"; key: string; label: string; isLive: boolean }
@@ -61,11 +62,11 @@ function commandLabel(tc: ToolCallRecord): string {
       (input as { command?: unknown }).command;
     if (typeof cmd === "string" && cmd.trim().length > 0) {
       const firstLine = cmd.trim().split(/\r?\n/)[0]!;
-      return firstLine.length > 32 ? `${firstLine.slice(0, 31)}…` : firstLine;
+      return truncateCells(firstLine, 32);
     }
   }
   const fallback = tc.summary || tc.title || tc.name;
-  return fallback.length > 32 ? `${fallback.slice(0, 31)}…` : fallback;
+  return truncateCells(fallback, 32);
 }
 
 function formatThoughtDuration(ms: number | null, isLive: boolean): string {
