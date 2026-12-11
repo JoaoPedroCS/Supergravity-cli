@@ -3587,3 +3587,50 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
     expect(frame).not.toContain("KEEPALIVE_STREAMING_SECRET");
   });
 });
+
+describe("W3 transcript viewport and markdown", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const userEntry = (id: string, text: string): TranscriptEntry => ({
+    id,
+    role: "user",
+    text,
+    toolCalls: [],
+    blocks: [],
+  });
+
+  it("follows the tail again when a new prompt is submitted while scrolled up", async () => {
+    const history = Array.from({ length: 20 }, (_, i) => userEntry(`m${i}`, `message ${i}`));
+    const view = (entries: TranscriptEntry[], activeTurn: TranscriptEntry | null) =>
+      React.createElement(
+        Box,
+        { height: 8, flexDirection: "column" },
+        React.createElement(ChatStream, { entries, activeTurn, hideTrailingChoices: false }),
+      );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(history, null));
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/↓ \d+ more lines/);
+
+    const reply = assistantEntry({ id: "a1", text: "streamed reply", toolCalls: [] });
+    await act(async () => {
+      instance.rerender(view([...history, userEntry("new", "NEW PROMPT")], reply));
+      await tick();
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("NEW PROMPT");
+    expect(frame).toContain("streamed reply");
+    expect(frame).not.toMatch(/more lines/);
+  });
+});
