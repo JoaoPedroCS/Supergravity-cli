@@ -2,17 +2,18 @@ import path from "node:path";
 import React, { memo } from "react";
 import { Box, Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
-import type { ToolCallRecord, ToolCallStatus } from "../types/acp.js";
+import { toolCallOutcome, type ToolCallOutcome } from "../store/tool-call-model.js";
+import type { ToolCallRecord } from "../types/acp.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
-const TOOL_STATUS_ICONS: Record<ToolCallStatus, string> = {
-  in_progress: "●",
+const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
+  running: "●",
   pending: "◐",
-  completed: "✓",
+  succeeded: "✓",
   failed: "✗",
-  answered: "✓",
+  interrupted: "⊘",
 };
 
 const TOOL_KIND_GLYPHS: Readonly<Record<string, string>> = {
@@ -83,14 +84,15 @@ export function classifyToolCallCategory(
 
 /** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
-  toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent">,
+  toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted">,
   _accent: string | undefined,
   colorMode: ColorMode = "truecolor",
 ): ToolCallPillStyle {
   const semantic = resolveSemanticPalette(colorMode);
   const category = classifyToolCallCategory(toolCall);
   const categoryColor = categoryGlyphColor(category, semantic);
-  const statusIcon = TOOL_STATUS_ICONS[toolCall.status];
+  const outcome = toolCallOutcome(toolCall);
+  const statusIcon = TOOL_STATUS_ICONS[outcome];
   const glyph =
     category === "subagent"
       ? "◇"
@@ -98,11 +100,11 @@ export function resolveToolCallPillStyle(
         ? (TOOL_KIND_GLYPHS[toolCall.kind] ?? "·")
         : undefined;
 
-  if (toolCall.status === "completed" || toolCall.status === "answered") {
+  if (outcome === "succeeded" || outcome === "interrupted") {
     return {
       category,
       statusIcon,
-      statusColor: semantic.statusSuccess,
+      statusColor: outcome === "succeeded" ? semantic.statusSuccess : semantic.textMuted,
       statusDim: true,
       glyph,
       glyphColor: categoryColor,
@@ -115,7 +117,7 @@ export function resolveToolCallPillStyle(
     };
   }
 
-  if (toolCall.status === "in_progress") {
+  if (outcome === "running") {
     return {
       category,
       statusIcon,
@@ -132,8 +134,7 @@ export function resolveToolCallPillStyle(
     };
   }
 
-  const stateColor =
-    toolCall.status === "pending" ? semantic.statusWarning : semantic.statusError;
+  const stateColor = outcome === "pending" ? semantic.statusWarning : semantic.statusError;
   return {
     category,
     statusIcon,
@@ -148,6 +149,11 @@ export function resolveToolCallPillStyle(
     badgeColor: stateColor,
     badgeDim: false,
   };
+}
+
+/** The bracketed status word after a tool call's header. */
+export function toolCallBadge(toolCall: Pick<ToolCallRecord, "status" | "interrupted">): string {
+  return toolCallOutcome(toolCall) === "interrupted" ? "interrupted" : toolCall.status;
 }
 
 export function relativeToolPath(p: string, workspaceRoot?: string): string {
@@ -247,7 +253,6 @@ export const ToolCallPill = memo(function ToolCallPill({
   const { accent, colorMode, semantic } = useTheme();
   const detailed = chatDetail === "detailed" || transcriptExpanded;
   const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
-  const completed = toolCall.status === "completed" || toolCall.status === "answered";
   const baseLabel = toolCall.title || toolCall.name;
   const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
   const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
@@ -290,7 +295,7 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         </Text>
         {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
-          <Text color={semantic.filePath} dimColor={completed}>
+          <Text color={semantic.filePath} dimColor={style.labelDim}>
             {pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}
           </Text>
         ) : null}
@@ -311,7 +316,7 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         ) : null}
         <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
-          [{toolCall.status}]
+          [{toolCallBadge(toolCall)}]
         </Text>
       </Box>
       {detailed && showTitle ? (

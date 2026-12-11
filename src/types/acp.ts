@@ -105,6 +105,8 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
+  /** Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished. */
+  interrupted?: boolean;
 }
 
 export interface PermissionOption {
@@ -168,6 +170,8 @@ export interface TranscriptEntry {
   timestamp?: number;
   /** When true, omit from the rendered chat transcript (e.g. internal cache keepalive turns). */
   hidden?: boolean;
+  /** System entries only: `error` renders as a failure, anything else as a muted notice. */
+  tone?: "notice" | "error";
 }
 
 export interface AvailableModel {

@@ -1551,4 +1551,44 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.invariantErrors).toEqual([]);
   });
+
+  describe("W2 turn end state", () => {
+    it("settles a cancelled turn's running tool call and marks the turn Interrupted", async () => {
+      let activePromptId: number | string | null = null;
+      const { store, sessionId, instance } = await mountRealApp({
+        onSessionCancel: (_msg, child) => {
+          if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
+          activePromptId = null;
+        },
+        onSessionPrompt: (msg, child) => {
+          activePromptId = msg.id!;
+          child.notify("session/update", {
+            sessionId: msg.params?.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-build",
+              name: "bash",
+              kind: "execute",
+              title: "npm run build",
+              status: "in_progress",
+            },
+          });
+          child.requestClient("perm-build", "session/request_permission", {
+            sessionId: msg.params?.sessionId,
+            toolCall: { toolCallId: "tc-build", title: "npm run build", name: "bash" },
+            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+          });
+        },
+      });
+
+      await typeAndSubmit(instance, "build it");
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+      await pressEsc(instance.stdin);
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+      const frame = await waitForFrame(() => instance.lastFrame() ?? "", (f) => /^. Interrupted\s*$/m.test(f));
+      expect(frame).toContain("npm run build");
+      expect(frame).not.toMatch(/in_progress|pending|\[system\]/);
+      expect(frame).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●◐]/);
+    });
+  });
 });

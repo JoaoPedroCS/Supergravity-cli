@@ -28,6 +28,29 @@ const TOOL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
   "answered",
 ]);
 
+export function isUnfinishedToolCall(tc: ToolCallRecord): boolean {
+  return tc.status === "in_progress" || tc.status === "pending";
+}
+
+export type ToolCallOutcome = "running" | "pending" | "succeeded" | "failed" | "interrupted";
+
+/** What a call amounts to for display; a late completing update overrides `interrupted`. */
+export function toolCallOutcome(
+  tc: Pick<ToolCallRecord, "status" | "interrupted">,
+): ToolCallOutcome {
+  switch (tc.status) {
+    case "in_progress":
+      return tc.interrupted ? "interrupted" : "running";
+    case "pending":
+      return tc.interrupted ? "interrupted" : "pending";
+    case "failed":
+      return "failed";
+    case "completed":
+    case "answered":
+      return "succeeded";
+  }
+}
+
 /** Return candidate input objects (`update.args`, `update.rawInput`, `record.rawInput`) in priority order. */
 export function toolInputRecords(
   record: Pick<ToolCallRecord, "rawInput"> | undefined,

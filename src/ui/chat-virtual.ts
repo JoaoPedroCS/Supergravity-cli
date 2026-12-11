@@ -21,6 +21,7 @@ import {
   relativeToolPath,
   resolveInlineDiffMaxLines,
   resolveToolCallPillStyle,
+  toolCallBadge,
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
@@ -156,7 +157,7 @@ function estimateToolCallRows(
   if (typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0) {
     headerParts.push(`✗ exit ${toolCall.exitCode}`);
   }
-  headerParts.push(`[${toolCall.status}]`);
+  headerParts.push(`[${toolCallBadge(toolCall)}]`);
 
   let rows = wrapTextInkCompat(headerParts.join(" "), innerWidth).length;
   if (detailed) {
@@ -691,9 +692,10 @@ function renderEntryPlainLines(
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
-    const innerWidth = Math.max(1, safeWidth - 9);
+    const innerWidth = Math.max(1, safeWidth - 2);
     const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
-    const lines = wrapped.map((line, i) => (i === 0 ? `[system] ${line}` : `         ${line}`));
+    const gutter = entry.tone === "error" ? "✗" : "·";
+    const lines = wrapped.map((line, i) => `${i === 0 ? gutter : " "} ${line}`);
     lines.push("");
     return lines;
   }
