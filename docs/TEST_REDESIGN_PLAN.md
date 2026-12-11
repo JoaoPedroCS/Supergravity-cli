@@ -10,21 +10,26 @@ This file is a plan in the `docs/*_PLAN.md` sense of `AGENTS.md`. When the redes
 
 ## 0. Status (PR #4)
 
-The rewrite is done on branch `test/redesign-rewrite`. Measured on that branch, 4 CPUs, Node 22:
+The rewrite is done on branch `test/redesign-rewrite`, built on top of PR #2 (the safety, approval, history and long-paste fixes), whose new tests are folded into the rewritten files. Measured on that branch, 4 CPUs, Node 22:
 
-| Measure | Before (`5146ad6`) | After |
+| Measure | Before (`5146ad6`) | After (PR #2 + rewrite) |
 |---|---|---|
-| `it` blocks (an `it.each` counts as 1) | about 800 | 485 |
-| Runtime cases (table rows counted) | 828 | 1,685 (1 is an `it.fails` that records a bug) |
-| Test code | 28,649 lines | 21,161 lines |
-| v8 coverage, lines covered | 10,925 (90.7%) | 11,681 (95.1%) |
-| v8 coverage, branches covered | 9,324 (82.3%) | 10,058 (87.1%) |
+| `it` blocks (an `it.each` counts as 1) | 803 | 497 |
+| Runtime cases (table rows counted) | 828 | 1,719 (1 is an `it.fails` that records a bug) |
+| Test code | 28,649 lines | 21,618 lines |
+| v8 coverage, lines | 90.7% | 95.1% |
+| v8 coverage, branches | 82.3% | 87.1% |
 | Needs a built `dist/` | yes | no |
 | Tests with wall-clock thresholds | 7 | 0 |
 
-The suite passed 3 normal runs, a shuffled run and 2 runs with 4 CPUs kept busy. About 105 mutations were tried in private copies of `src/`, at least two per area. All were caught except two that don't change behavior; one that first survived (the `/new`, `/clear` and new-session warning banners kept only the first warning) led to three added tests, which now catch it. Tests went from about 800 to 485 mostly because inputs were folded into `it.each` tables, not because tests were deleted: of the 791 verdicts in Appendix A, 46 were DROP and 367 MERGE, and every merged input survives as a table row.
+The suite passed repeated normal runs, shuffled runs and runs with 4 CPUs kept busy, and CI on Linux, macOS and Windows. About 135 mutations were tried in private copies of `src/`, at least two per area. All were caught except two that don't change behavior; the few that first survived led to added rows, which now catch them.
 
-Deviations from this plan: the `platform` parameter of section 6 was done with `withPlatform()` in `tests/helpers/env.ts` instead of a `src/` change, so `src/` is untouched. MOVE verdicts across files were left in place (they still pass; moving them is cosmetic). Scenarios were kept to one flow each, and each step asserts before the next runs, so a failure points at its step; the long-scenario debugging cost a review of PR #3 raised is the trade-off for covering wiring once.
+Tests went from 803 to 497 mostly because inputs were folded into `it.each` tables, not because tests were deleted: of the 791 verdicts in Appendix A, 46 were DROP and 367 MERGE, and every merged input survives as a table row.
+
+Deviations from this plan:
+- The `platform` parameter of section 6 was done with `withPlatform()` in `tests/helpers/env.ts` instead of a `src/` change, so the rewrite changes no `src/` file.
+- MOVE verdicts across files were left in place (they pass; moving them is cosmetic).
+- Scenarios were kept to one flow each, and each step asserts before the next runs, so a failure points at its step. The debugging cost of long scenarios, raised in a review of PR #3, is the trade-off for covering wiring once.
 
 ## 1. Baseline (measured on `5146ad6`)
 
@@ -167,7 +172,7 @@ These are behaviors where the code and the docs disagree, or where the code look
 | Finding | Evidence | Options |
 |---|---|---|
 | Concurrent instances lose each other's writes to `sessions.json` and `history.json` | 4 processes × 50 writes lost about 61–64% of entries in 5/5 runs (no corruption, only lost updates). Docs say concurrent instances keep each other's changes | Add a lock file or re-read on conflict, or document the limit |
-| History cap of 500 is global, not per workspace | `local-history.ts:136`; FEATURES.md says per workspace | Fix the doc or the code |
+| Settled by PR #2: the 500-entry history cap is per workspace, with an overall ceiling | `local-history.ts` | Owned by the history cap rows in `persistence` |
 | Ctrl+Backspace sent as `^H` (VTE-style terminals) deletes one character, not a word | Reproduced in `PromptInput`; FEATURES.md promises word delete | Treat `\x08` as word delete, or document |
 | tmux-wrapped OSC 52 is dropped under tmux 3.3+ defaults | Verified in tmux 3.4: DCS-wrapped OSC 52 dropped, raw OSC 52 captured | Emit raw OSC 52 (or both) under `$TMUX` |
 | `TERM=dumb` still enters the alt screen and turns on mouse reporting | Verified in tmux | Skip alt screen and mouse for `TERM=dumb` |
@@ -176,10 +181,10 @@ These are behaviors where the code and the docs disagree, or where the code look
 | `/config get|set` only accepts 8 `orchestrator.*` keys, docs imply any key | `slash-dispatch.ts:432-452` | Fix the doc or extend |
 | Dead code: `SessionStore.flushActive`, the envelope branch in `unwrapSessionUpdate`, `computeToolDiffStats`, `isUnderRoot` | No callers | Delete instead of testing |
 | Open bug D-504 (Planner should use only `delegate_task`) | ROADMAP | Test comes with the fix |
-| A newer permission request for the same session cancels the earlier one (ACP-102) | `permissions.ts` `handleRequest`; reported by a review of PR #3 as a lost approval when agy asks twice | Queue requests, or document one-at-a-time. No owner test pins either side |
-| The background alert puts the session title into OSC 9 unsanitised (UIV-180) | `App.tsx` attention effect; reported by the same review as an escape-code leak | Strip control characters from the title. The attention test matches the alert loosely |
+| Settled by PR #2: overlapping permission requests now queue (ACP-102) | `permissions.ts` `handleRequest`; reported by a review of PR #3 as a lost approval when agy asks twice | Owned by the PermissionBroker table and the approvals scenario |
+| Settled by PR #2: session titles and OSC 9 alerts are stripped of control characters (UIV-180) | `App.tsx` attention effect; reported by the same review as an escape-code leak | Owned by the attention scenario's hostile-title rows |
 | `defaultMode` defaults to `auto` and is sent to every new session, overriding the mode agy or the user picked (ST-020) | `local-config.ts` FIELDS; reported by the same review | Default to no mode. Tests read the default instead of pinning it |
-| Very long pastes | Reported by the same review; not reproduced or located here | Investigate before writing a test |
+| Settled by PR #2: long pastes fold into chips and the prompt height is capped | Reported by the same review; not reproduced or located here | Owned by the long-paste table in `prompt-input` |
 | Kitty Ctrl+O toggles twice, so it does nothing (UIV-064) | Ink already decodes `\x1b[111;5u` as Ctrl+O and `App.tsx` also matches the raw bytes; confirmed by removing the raw handler | Drop the raw match. Recorded as an `it.fails` test in `chat-stream`, which starts failing once fixed |
 | At 100×12 a long permission modal pushes the prompt and footer off screen | Found by the layout matrix in `chrome-and-layout` | Cap the modal height. The matrix row only checks that the frame fits |
 | The Agents view with a draft hint at 14 rows renders 15 lines | Found in `session-switcher` | Fix the row budget |
