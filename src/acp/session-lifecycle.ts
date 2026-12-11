@@ -15,6 +15,7 @@ import {
 } from "../store/session-store.js";
 import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/sanitize.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
   LOGGED_OUT_MESSAGE,
@@ -621,7 +622,7 @@ export async function listAllSessions(conn: ClientConnection): Promise<ListedSes
       collected.push({
         sessionId: info.sessionId,
         cwd: info.cwd,
-        ...(typeof info.title === "string" ? { title: info.title } : {}),
+        ...(typeof info.title === "string" ? { title: stripTerminalControls(info.title) } : {}),
         ...(typeof info.updatedAt === "string" ? { updatedAt: info.updatedAt } : {}),
       });
     }

@@ -543,10 +543,10 @@ describe("PermissionModal", () => {
       UP,
       ENTER,
     );
-    expect(onSelect).toHaveBeenLastCalledWith("reject_always");
+    expect(onSelect).toHaveBeenLastCalledWith("reject_always", undefined);
     // ↓ wraps back to the first, then moves on to the second option.
     await diff.run(DOWN, DOWN, ENTER);
-    expect(onSelect).toHaveBeenLastCalledWith("allow_always");
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", undefined);
     expect(onCancel).not.toHaveBeenCalled();
     await diff.run(ESC);
     expect(onCancel).toHaveBeenCalledTimes(1);
@@ -572,14 +572,14 @@ describe("PermissionModal", () => {
     await view.run({ lacks: [/\d+ of \d+/] }, ENTER, { quiet: true });
     later(600);
     await view.run(DOWN, ENTER);
-    expect(onSelect).toHaveBeenLastCalledWith("allow_always");
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", "req-1");
 
     // Another request queued behind the current one shows the position, keeps the
     // selection and does not restart the guard.
     await view.rerender(modal("req-1", { queuePosition: 1, queueLength: 2 }));
     await view.run({ sees: ["Run shell command (1 of 2)"] }, ENTER);
     expect(onSelect).toHaveBeenCalledTimes(2);
-    expect(onSelect).toHaveBeenLastCalledWith("allow_always");
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", "req-1");
 
     // Advancing to the next request restarts the guard and the selection.
     await view.rerender(modal("req-2", { queuePosition: 1, queueLength: 1 }));
@@ -591,7 +591,7 @@ describe("PermissionModal", () => {
     later(600);
     await view.run(ENTER);
     expect(onSelect).toHaveBeenCalledTimes(3);
-    expect(onSelect).toHaveBeenLastCalledWith("allow_once");
+    expect(onSelect).toHaveBeenLastCalledWith("allow_once", "req-2");
   });
 
   // With a prompt draft, nothing is selected, so a stray Enter (typed for the prompt)
@@ -620,7 +620,7 @@ describe("PermissionModal", () => {
       ENTER,
     );
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith(optionId);
+    expect(onSelect).toHaveBeenCalledWith(optionId, undefined);
   });
 
   // Title near the 46-column wrap width at 50 columns, with and without a queue label.

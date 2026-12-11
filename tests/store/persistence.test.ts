@@ -443,6 +443,8 @@ describe("local-session-meta", () => {
     { row: "title and color", entry: { title: "Auth work", color: "cyan" }, expected: { title: "Auth work", color: "cyan" } },
     { row: "trimmed title, color and parent", entry: { title: " t ", color: " red ", role: "builder", parentSessionId: " p " }, expected: { title: "t", color: "red", role: "builder", parentSessionId: "p" } },
     { row: "non-string color", entry: { title: "Bugfix", color: 123 }, expected: { title: "Bugfix" } },
+    { row: "terminal controls in a title", entry: { title: "Old\u001b]0;pwn\u0007 title" }, expected: { title: "Old title" } },
+    { row: "a title of only terminal controls", entry: { title: "\u001b[31m" }, expected: undefined },
     { row: "blank title only", entry: { title: "   " }, expected: undefined },
     { row: "a string entry", entry: "not-an-object", expected: undefined },
     { row: "an array entry", entry: ["nope"], expected: undefined },

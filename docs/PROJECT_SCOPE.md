@@ -181,7 +181,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `↑`/`↓` navigates soft-wrapped visual lines (accounting for `[Image #N]` chip widths and keeping a sticky visual column) when no dropdown is open and not recalling a queued prompt; at the top/bottom visual line boundary, `↑` jumps to the start (`0`) and `↓` jumps to the end (`value.length`), extending selection with `Shift`.
   - Readline & selection shortcuts: `Ctrl+A`/`Ctrl+E` (line start/end), `Ctrl+U`/`Ctrl+K` (kill to line start/end), `Ctrl+W`/`Alt+Backspace`/`Ctrl+Backspace` (delete previous word), `Ctrl+Left`/`Ctrl+Right` and `Alt+B`/`Alt+F` (word jump), `Shift+Arrow` selection (`Ctrl+Shift+Left/Right` by word, replace on typing/Backspace/Delete, `Ctrl+Shift+C` copy, `Esc` clear).
   - Mouse click-to-position cursor and drag-to-select + auto-copy work inside the prompt input bar (disabled with `--no-mouse` or when an overlay is open).
-  - Pastes use bracketed paste, with newlines normalized. Pastes of 10 or more lines fold into an inline `[Pasted N lines]` chip and expand verbatim on send or copy; the prompt text area caps at roughly one-third of the terminal height with cursor-following scroll.
+  - Pastes use bracketed paste, with newlines normalized. Pastes of 10 or more lines fold into an inline `[Pasted N lines]` chip and expand verbatim on send, copy, queue recall, history and failed-send restore; the prompt text area caps at roughly one-third of the terminal height with cursor-following scroll.
   - Forward Delete deletes at the cursor.
   - ← on an empty input (with no selection) opens the Agents view.
 - **`@` mentions:**
@@ -258,7 +258,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **Permission modal:**
   - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
   - On a short terminal it drops the blank rows between its sections and, if needed, shows one combined scroll line, so the prompt and footer stay on screen; the details scroll (PgUp/PgDn/Home/End) and are never cut.
-  - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. Overlapping permission requests for a session are queued FIFO (`1 of N`) instead of cancelling earlier requests, and turn/session cancellation cancels all queued requests. `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next queued request (and starts unselected when the prompt holds a draft), while `Esc` denies immediately. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
+  - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. Overlapping permission requests for a session are queued FIFO (`1 of N`) instead of cancelling earlier requests, and turn/session cancellation cancels all queued requests. The modal sends back the `requestId` it showed, and `PermissionBroker` drops the answer when that request is no longer the head. `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next queued request (and starts unselected when the prompt holds a draft), while `Esc` denies immediately. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
   - Esc, or closing the session, answers `cancelled`.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.

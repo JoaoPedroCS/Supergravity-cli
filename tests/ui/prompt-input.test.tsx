@@ -1011,6 +1011,19 @@ describe("PromptInput long pastes and height cap", () => {
     expect(h.submits()).toEqual([[pasted]]);
   });
 
+  it("keeps a folded paste verbatim when a prompt with an image is restored", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const h = await renderInput({ ref, columns: 80, rows: 24 });
+    const displayText = `see ${PASTE_12} [Image #1] `;
+    const sent = [`see ${PASTE_12}`, chipOf(displayText)];
+    await h.press("see ", paste(PASTE_12), " ", CTRL_V, "\r");
+    expect(h.submits()).toEqual([sent]);
+
+    // Queue recall and a failed send bring back `displayText`.
+    await h.press({ run: () => ref.current!.restore({ text: displayText, images: [PNG_A] }) }, "\r");
+    expect(h.submits()).toEqual([sent, sent]);
+  });
+
   it("caps the height of a long typed prompt and scrolls to keep the cursor row in view", async () => {
     const typed = lines(15, "manual");
     const h = await renderInput({ columns: 80, rows: 24 });
