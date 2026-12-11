@@ -25,7 +25,6 @@ import {
   handleEditingKey,
   insertAt,
   isCtrlShiftC,
-  isKillKey,
   moveCursor,
   nextGraphemeBoundary,
   prevGraphemeBoundary,
@@ -618,13 +617,11 @@ export const PromptInput = React.memo(function PromptInput({
 
       const edited = handleEditingKey(current, input, key);
       if (edited !== null) {
-        const removed = current.value.length - edited.value.length;
-        if (removed > 0 && isKillKey(input, key)) {
-          killRef.current = sanitizeInput(
-            current.value.slice(edited.cursor, edited.cursor + removed),
-          );
+        const { killed, ...next } = edited;
+        if (killed) {
+          killRef.current = sanitizeInput(killed);
         }
-        commitState(edited);
+        commitState(next);
         return;
       }
 
