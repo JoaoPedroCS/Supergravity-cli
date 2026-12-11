@@ -3760,4 +3760,42 @@ describe("W3 transcript viewport and markdown", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("↓ 16 more lines");
   });
+
+  it("jumps to the top with Ctrl+Home and back to the followed tail with Ctrl+End", async () => {
+    const entries = Array.from({ length: 30 }, (_, i) => userEntry(`j${i}`, `message ${i}`));
+    const view = (activeTurn: TranscriptEntry | null) => (
+      <Box height={10} flexDirection="column">
+        <ChatStream entries={entries} activeTurn={activeTurn} hideTrailingChoices={false} />
+      </Box>
+    );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(null));
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[1;5H");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("message 0");
+
+    await act(async () => {
+      instance.rerender(view(assistantEntry({ id: "r", text: "first chunk", toolCalls: [] })));
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/↓ \d+ more lines · new output/);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[1;5F");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("first chunk");
+    await act(async () => {
+      instance.rerender(view(assistantEntry({ id: "r", text: "first chunk\nsecond chunk", toolCalls: [] })));
+      await tick();
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("second chunk");
+    expect(frame).not.toMatch(/more lines/);
+  });
 });
