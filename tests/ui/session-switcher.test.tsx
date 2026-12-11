@@ -277,9 +277,15 @@ describe("SessionSwitcher", () => {
     if (frameText) expect(sw.frame()).toContain(frameText);
   });
 
-  // At 14 rows a draft hint overflows the frame by one line today, so the hint row starts at 15.
+  // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
+  // then the header) so the frame never outgrows the terminal; 9 rows is the floor
+  // that still holds the list row, + New session, the draft box, the hint and the key hints.
   it.each([
+    [9, true],
+    [10, true],
+    [12, true],
     [14, false],
+    [14, true],
     [15, true],
     [24, true],
   ])(
