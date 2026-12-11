@@ -421,7 +421,7 @@ function deleteSelectionOrBackward(state: InputState): InputState {
   if (state.cursor <= 0) {
     return state;
   }
-  return replaceRange(state, state.cursor - 1, state.cursor);
+  return replaceRange(state, prevCodePoint(state.value, state.cursor).index, state.cursor);
 }
 
 /** Delete the active selection, or the single character/chip at `cursor` on Forward Delete. */
@@ -433,7 +433,7 @@ function deleteSelectionOrForward(state: InputState): InputState {
   if (state.cursor >= state.value.length) {
     return state;
   }
-  return replaceRange(state, state.cursor, state.cursor + 1);
+  return replaceRange(state, state.cursor, nextCodePoint(state.value, state.cursor).nextIndex);
 }
 
 /** Kill from the start of the current line up to `cursor` (`Ctrl+U`). */
@@ -518,7 +518,7 @@ export function handleEditingKey(
     if (!key.shift && !key.meta && state.value.length === 0) {
       return null;
     }
-    return moveCursor(state, state.cursor - 1, Boolean(key.shift));
+    return moveCursor(state, prevCodePoint(state.value, state.cursor).index, Boolean(key.shift));
   }
 
   if (key.rightArrow) {
@@ -529,7 +529,9 @@ export function handleEditingKey(
     if (sel) {
       return { ...state, cursor: sel.end, selectionAnchor: null };
     }
-    return moveCursor(state, state.cursor + 1, Boolean(key.shift));
+    const next =
+      state.cursor < state.value.length ? nextCodePoint(state.value, state.cursor).nextIndex : state.cursor;
+    return moveCursor(state, next, Boolean(key.shift));
   }
 
   if (key.backspace) {
