@@ -3314,3 +3314,37 @@ describe("W5 banner height", () => {
     expect(lines.join("\n")).not.toContain("Error:");
   });
 });
+
+describe("W5 transcript scrolling under an overlay", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  async function press(tty: RenderedTty, keys: string): Promise<void> {
+    await act(async () => {
+      tty.stdin.write(keys);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+  }
+
+  it("ignores PgUp and the wheel while /context is open", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession({ entries: makeLongEntries(40) }));
+    store.setActiveSession("s-1");
+    const tty = await renderTty(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      { columns: 80, rows: 40 },
+    );
+    cleanups.push(() => tty.unmount());
+    await press(tty, "/context");
+    await press(tty, "\r");
+    const before = tty.getLastFrame();
+    expect(before).toContain("Message line 40");
+    await press(tty, "\u001b[5~");
+    await press(tty, "\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    expect(tty.getLastFrame()).toContain("Message line 40");
+  });
+});
