@@ -445,7 +445,7 @@ function renderSegments(
 }
 
 /**
- * Render one inline markdown line as an Ink `<Text>` element.
+ * Render one inline markdown line as one Ink row.
  */
 export function renderInlineLine(
   line: string,
@@ -630,7 +630,7 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
   const blocks = scanFences(text).flatMap((segment) =>
     segment.kind === "code" ? [segment] : splitTextAndTableBlocks(segment.lines),
   );
-  return normalizeBlankLines(blocks);
+  return normalizeTextLines(blocks);
 }
 
 function isParagraphLine(line: string): boolean {
@@ -645,10 +645,10 @@ function isParagraphLine(line: string): boolean {
 
 /**
  * Collapse every run of blank lines into one empty spacer line, keep exactly one spacer
- * around code blocks and tables and before headings, turn setext underlines into headings,
- * and drop blank lines at the start and end of the text.
+ * around code blocks and tables and before headings, turn the setext underline of a
+ * one-line paragraph into a heading, and drop blank lines at the start and end of the text.
  */
-function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
+function normalizeTextLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
   const out: MarkdownBlock[] = [];
   let lines: string[] = [];
   let spacerPending = false;
@@ -665,11 +665,17 @@ function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] 
         const isLastLine = block === blocks.at(-1) && index === block.lines.length - 1;
         const setext = isLastLine ? null : SETEXT_UNDERLINE_RE.exec(line);
         const previous = lines.at(-1);
-        if (setext && !spacerPending && previous !== undefined && isParagraphLine(previous)) {
+        const beforePrevious = lines.at(-2);
+        const oneLineParagraph =
+          previous !== undefined &&
+          isParagraphLine(previous) &&
+          (beforePrevious === undefined || !isParagraphLine(beforePrevious));
+        if (setext && !spacerPending && oneLineParagraph) {
           lines.pop();
           line = `${setext[1]!.startsWith("=") ? "#" : "##"} ${previous.trim()}`;
         }
-        if ((spacerPending || HEADING_RE.test(line)) && (lines.length > 0 || out.length > 0)) {
+        const needsSpacer = spacerPending || HEADING_RE.test(line);
+        if (needsSpacer && (lines.length > 0 || out.length > 0) && lines.at(-1) !== "") {
           lines.push("");
         }
         spacerPending = false;

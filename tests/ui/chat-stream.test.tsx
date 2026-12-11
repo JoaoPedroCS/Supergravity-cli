@@ -3858,15 +3858,15 @@ describe("transcript viewport and markdown", () => {
     expect(lines.find((line) => line.includes("code line"))).not.toContain("│");
   });
 
-  it("does not turn a streaming list marker or a short dash line into a setext heading", () => {
-    for (const text of ["Steps:\n-", "Steps:\n--", "Steps:\n---", "Steps:\n--\nmore"]) {
+  it("turns only a finished underline under a one-line paragraph into a setext heading", () => {
+    for (const text of ["Steps:\n-", "Steps:\n--", "Steps:\n---", "Steps:\n--\nmore", "one\ntwo\n===\nmore"]) {
       const [block] = splitMarkdownBlocks(text);
       expect(block?.kind === "text" && block.lines.some((line) => line.startsWith("#"))).toBe(false);
     }
   });
 
   it("renders rules, task lists, nested bullets and spaced headings, and the estimate agrees", async () => {
-    expect(splitMarkdownBlocks("Intro\n## Title\nbody\nSetext\n---\n\nafter\n\n---\n\nend")).toEqual([
+    expect(splitMarkdownBlocks("Intro\n## Title\nbody\n\nSetext\n---\n\nafter\n\n---\n\nend")).toEqual([
       { kind: "text", lines: ["Intro", "", "## Title", "body", "", "## Setext", "", "after", "", "---", "", "end"] },
     ]);
     const entry = assistantEntry({
