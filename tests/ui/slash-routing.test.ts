@@ -723,7 +723,7 @@ describe("/restart slash command", () => {
   });
 });
 
-describe("W4 UI-only commands report through the status notice", () => {
+describe("UI-only commands report through the status notice", () => {
   it("/focus, /rename and /color confirm without writing to the transcript", () => {
     const { ctx } = makeCtx();
     ctx.showStatusNotice = vi.fn();
