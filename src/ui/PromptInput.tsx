@@ -562,7 +562,9 @@ export const PromptInput = React.memo(function PromptInput({
             current,
             direction,
             historyNavRef.current,
-            stash === null ? historyEntries : [...historyEntries, stash],
+            stash === null || stash === historyEntries.at(-1)
+              ? historyEntries
+              : [...historyEntries, stash],
           );
           if (step) {
             historyNavRef.current = step.nav;

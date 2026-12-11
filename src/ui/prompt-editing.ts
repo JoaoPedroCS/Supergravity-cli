@@ -482,9 +482,9 @@ export function handleEditingKey(
       case "w":
         return deleteWordBackward(state);
       case "b":
-        return moveCursor(state, prevGraphemeBoundary(state.value, state.cursor), false);
+        return handleEditingKey(state, "", { leftArrow: true }) ?? state;
       case "f":
-        return moveCursor(state, nextGraphemeBoundary(state.value, state.cursor), false);
+        return handleEditingKey(state, "", { rightArrow: true });
       case "d":
         return state.value.length > 0 ? deleteSelectionOrForward(state) : null;
       default:

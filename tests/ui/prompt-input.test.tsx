@@ -2503,6 +2503,19 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(frame()).toContain("> older");
   });
 
+  it("does not repeat a stashed draft that equals the newest history entry", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, type } = await renderInput({ ref, historyEntries: ["older", "same"] });
+
+    await type("same");
+    await act(async () => {
+      ref.current?.clear();
+    });
+    await type("\u001b[A");
+    await type("\u001b[A");
+    expect(instance.lastFrame() ?? "").toContain("> older");
+  });
+
   it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
     const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
 
@@ -2721,6 +2734,20 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     await type("\x04");
     await type("\x19");
     expect(await submit()).toBe("one");
+  });
+
+  it("Ctrl+B and Ctrl+F collapse a selection like ← and →", async () => {
+    const { type, submit } = await renderInput();
+
+    await type("abcd");
+    await type("\u001b[1;2D");
+    await type("\u001b[1;2D");
+    await type("\x02");
+    await type("X");
+    await type("\u001b[1;2C");
+    await type("\x06");
+    await type("Y");
+    expect(await submit()).toBe("abXcYd");
   });
 
   it("Home/End move within the visual row and Alt+arrows move or select by word", async () => {
