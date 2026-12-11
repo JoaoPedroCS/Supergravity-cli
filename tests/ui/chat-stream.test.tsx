@@ -3822,8 +3822,8 @@ describe("W3 transcript viewport and markdown", () => {
       { text: " now" },
     ]);
     expect(parseInlineSegments("\\*a\\* and \\_b\\_")).toEqual([{ text: "*a* and _b_" }]);
-    expect(parseInlineSegments("__strong__ and *it **both** here*")).toEqual([
-      { text: "strong", bold: true },
+    expect(parseInlineSegments("__very strong__ and *it **both** here*")).toEqual([
+      { text: "very strong", bold: true },
       { text: " and " },
       { text: "it ", italic: true },
       { text: "both", italic: true, bold: true },
@@ -3850,6 +3850,13 @@ describe("W3 transcript viewport and markdown", () => {
     );
     expect(lines.find((line) => line.includes("quoted line"))).toContain("│ quoted line");
     expect(lines.find((line) => line.includes("code line"))).not.toContain("│");
+  });
+
+  it("does not turn a streaming list marker or a short dash line into a setext heading", () => {
+    for (const text of ["Steps:\n-", "Steps:\n--", "Steps:\n---", "Steps:\n--\nmore"]) {
+      const [block] = splitMarkdownBlocks(text);
+      expect(block?.kind === "text" && block.lines.some((line) => line.startsWith("#"))).toBe(false);
+    }
   });
 
   it("renders rules, task lists, nested bullets and spaced headings, and the estimate agrees", async () => {
@@ -3916,6 +3923,29 @@ describe("W3 transcript viewport and markdown", () => {
     expect(onCopy).toHaveBeenCalledWith(
       "◆ first sentence wraps across rows here\n\n    const value = computeSomethingVeryLongIdentifierName();",
     );
+  });
+
+  it("leaves delimiters literal when they cannot open or close a span", () => {
+    expect(parseInlineSegments("price is 5*3 and *em*")).toEqual([
+      { text: "price is 5*3 and " },
+      { text: "em", italic: true },
+    ]);
+    expect(parseInlineSegments("[](x) and [a](b)")).toEqual([
+      { text: "[](x) and " },
+      { text: "a", url: "b" },
+    ]);
+    for (const line of ["the __init__ method", 'if __name__ == "__main__":', "path.join(__dirname, x)"]) {
+      expect(parseInlineSegments(line)).toEqual([{ text: line }]);
+    }
+  });
+
+  it("parses long lines of unmatched delimiters in linear time", () => {
+    const n = 100_000;
+    for (const unit of ["*a ", "_a ", "~~a ", "[a ", "**a ", "*a *b "]) {
+      const line = unit.repeat(n / unit.length);
+      const text = parseInlineSegments(line).map((seg) => seg.text).join("");
+      expect(text.length).toBeGreaterThan(0);
+    }
   });
 
   it("links bare URLs and keeps balanced parentheses in link targets", () => {

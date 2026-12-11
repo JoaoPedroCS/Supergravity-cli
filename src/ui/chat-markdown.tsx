@@ -19,6 +19,7 @@ const INLINE_SYNTAX_RE = /[`*_~[\\]|https?:\/\//;
 const INNER_SPACE_RUN_RE = /\S[ \t]{2}/;
 const ESCAPABLE_RE = /[!-/:-@[-`{-~]/;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const IDENTIFIER_RE = /^[\p{L}\p{N}_]+$/u;
 const LINK_TARGET_RE = /^\]\(((?:[^()\s]|\([^()\s]*\))+)\)/;
 const BARE_URL_RE = /https?:\/\/[^\s<>`]+/y;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
@@ -26,7 +27,7 @@ const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
 const UNORDERED_LIST_RE = /^(\s*)[-*+]\s+(.*)$/;
 const TASK_ITEM_RE = /^\[([ xX])\]\s+(.*)$/;
 const HORIZONTAL_RULE_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-{3,})[ \t]*$/;
 const BULLETS = ["•", "◦", "▪"] as const;
 const ORDERED_LIST_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
@@ -239,6 +240,17 @@ export function parseInlineSegments(line: string): TextSegment[] {
 }
 
 function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): void {
+  // A failed search stays failed for every later opener up to where it stopped, so caching
+  // the last scan per delimiter keeps lines full of unmatched openers linear.
+  const scans = new Map<string, CloserScan>();
+  const findCloser = (from: number, delimiter: string): number => {
+    let scan = scans.get(delimiter);
+    if (scan === undefined || from < scan.from || from >= scan.at) {
+      scan = scanForCloser(text, from, delimiter);
+      scans.set(delimiter, scan);
+    }
+    return scan.closes ? scan.at : -1;
+  };
   const push = (value: string, spanStyle: InlineStyle = style) => {
     if (value.length === 0) return;
     const last = out.at(-1);
@@ -278,7 +290,7 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
       continue;
     }
     if (ch === "[") {
-      const labelEnd = findCloser(text, i + 1, "]");
+      const labelEnd = findCloser(i + 1, "]");
       const target = labelEnd === -1 ? null : LINK_TARGET_RE.exec(text.slice(labelEnd));
       if (target && labelEnd > i + 1) {
         const label = parseInlineSegments(text.slice(i + 1, labelEnd));
@@ -299,8 +311,8 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
     }
     const delimiter = emphasisDelimiter(text, i);
     if (delimiter) {
-      const close = findCloser(text, i + delimiter.length, delimiter);
-      if (close !== -1) {
+      const close = findCloser(i + delimiter.length, delimiter);
+      if (close !== -1 && !(delimiter === "__" && IDENTIFIER_RE.test(text.slice(i + 2, close)))) {
         const flag = delimiter === "~~" ? "strike" : delimiter.length === 2 ? "bold" : "italic";
         parseInlineInto(text.slice(i + delimiter.length, close), { ...style, [flag]: true }, out);
         i = close + delimiter.length;
@@ -369,12 +381,20 @@ function emphasisDelimiter(text: string, i: number): string | null {
   return delimiter;
 }
 
+interface CloserScan {
+  from: number;
+  /** Where the scan stopped: a closer, an opener that blocks the span, or the end of text. */
+  at: number;
+  closes: boolean;
+}
+
 /**
- * Index of the delimiter that closes a span opened before `from`, skipping escapes and
- * code spans, or -1. Emphasis closers need a non-space before them; `_` closers also need
- * a word boundary after.
+ * Scan for the delimiter that closes a span opened before `from`, skipping escapes and
+ * code spans. Emphasis closers need a non-space before them; `_` closers also need a word
+ * boundary after. A single `*`/`_` stops at a new opener of the same kind, so `5*3 and *em*`
+ * leaves the first `*` literal.
  */
-function findCloser(text: string, from: number, delimiter: string): number {
+function scanForCloser(text: string, from: number, delimiter: string): CloserScan {
   const ch = delimiter[0]!;
   for (let i = from; i < text.length; ) {
     if (text[i] === "\\") {
@@ -387,22 +407,20 @@ function findCloser(text: string, from: number, delimiter: string): number {
       i = close === -1 ? i + run : close + run;
       continue;
     }
-    if (text.startsWith(delimiter, i) && i > from) {
-      if (delimiter === "]") return i;
-      const isolated =
-        delimiter.length === 2 || (text[i - 1] !== ch && text[i + 1] !== ch);
+    if (delimiter === "]" && text[i] === "]") return { from, at: i, closes: true };
+    if (text.startsWith(delimiter, i) && i > from && delimiter !== "]") {
+      const isolated = delimiter.length === 2 || (text[i - 1] !== ch && text[i + 1] !== ch);
       const after = text[i + delimiter.length] ?? "";
-      if (
-        isolated &&
-        !/\s/.test(text[i - 1]!) &&
-        !(ch === "_" && WORD_CHAR_RE.test(after))
-      ) {
-        return i;
+      if (isolated && !/\s/.test(text[i - 1]!) && !(ch === "_" && WORD_CHAR_RE.test(after))) {
+        return { from, at: i, closes: true };
+      }
+      if (isolated && delimiter.length === 1 && /\s/.test(text[i - 1]!) && after !== "" && !/\s/.test(after)) {
+        return { from, at: i, closes: false };
       }
     }
     i += 1;
   }
-  return -1;
+  return { from, at: text.length, closes: false };
 }
 
 function renderSegments(
@@ -644,13 +662,15 @@ function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] 
 
   for (const block of blocks) {
     if (block.kind === "text") {
-      for (const rawLine of block.lines) {
+      for (const [index, rawLine] of block.lines.entries()) {
         if (rawLine.trim().length === 0) {
           spacerPending = true;
           continue;
         }
         let line = rawLine;
-        const setext = SETEXT_UNDERLINE_RE.exec(line);
+        // The last line may still be streaming (`-` before ` item`), so it never underlines.
+        const isLastLine = block === blocks.at(-1) && index === block.lines.length - 1;
+        const setext = isLastLine ? null : SETEXT_UNDERLINE_RE.exec(line);
         const previous = lines.at(-1);
         if (setext && !spacerPending && previous !== undefined && isParagraphLine(previous)) {
           lines.pop();
