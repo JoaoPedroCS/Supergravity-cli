@@ -884,6 +884,32 @@ describe("SessionStore local config and load helpers", () => {
     expect(s.modelId).toBe("m");
   });
 
+  it("finishLoad settles calls a replayed history left unfinished as interrupted", () => {
+    const store = new SessionStore();
+    const call = (id: string, status: "in_progress" | "completed") => ({
+      toolCallId: id,
+      name: "bash",
+      title: id,
+      kind: "execute" as const,
+      status,
+      locations: [],
+    });
+    store.upsertSession(
+      makeSession("s1", {
+        status: "thinking",
+        entries: [assistantEntry({ id: "old", toolCalls: [call("cancelled", "in_progress"), call("done", "completed")] })],
+        activeTurn: assistantEntry({ id: "t", text: "partial", toolCalls: [call("cut", "in_progress")] }),
+      }),
+    );
+    store.finishLoad("s1", META, { replayed: false });
+    const calls = store.getSession("s1")!.entries.flatMap((e) => e.toolCalls);
+    expect(Object.fromEntries(calls.map((tc) => [tc.toolCallId, tc.interrupted ?? false]))).toEqual({
+      cancelled: true,
+      done: false,
+      cut: true,
+    });
+  });
+
   it("persists settings on applyConfig and mode updates but never on finishLoad", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-"));
     try {

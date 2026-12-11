@@ -118,7 +118,8 @@ export function applyFinishLoad(
 ): SessionState {
   const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
   if (!options.replayed) {
-    next.entries = flushActiveTurn(next.entries, next.activeTurn);
+    // A finished replay leaves nothing running: any call it left open was cut off earlier.
+    next.entries = flushActiveTurn(next.entries, next.activeTurn).map(interruptToolCalls);
     next.activeTurn = null;
     next.status = "idle";
   } else if (session.status === "error") {
