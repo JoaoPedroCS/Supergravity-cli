@@ -3872,6 +3872,12 @@ describe("W2 thinking labels", () => {
       activeTurn: assistantEntry({ id: "live", toolCalls: [running] }),
     });
     expect(working).toContain("Working…");
+    const awaiting = renderStream({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({ id: "live", toolCalls: [{ ...running, status: "pending" }] }),
+    });
+    expect(awaiting).toContain("awaiting approval");
+    expect(awaiting).not.toContain("Working");
     const writing = renderStream({
       chatDetail: "minimal",
       activeTurn: assistantEntry({

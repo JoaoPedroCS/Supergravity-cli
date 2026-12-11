@@ -1,7 +1,7 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { extractSteps } from "../store/task-steps.js";
-import { toolCallOutcome } from "../store/tool-call-model.js";
+import { isUnfinishedToolCall, toolCallOutcome } from "../store/tool-call-model.js";
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
@@ -482,9 +482,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     );
 
     if (isStreaming) {
-      const activeTool = [...visibleToolCalls]
-        .reverse()
-        .find((tc) => tc.status === "in_progress" || tc.status === "pending");
+      const activeTool = visibleToolCalls.findLast(isUnfinishedToolCall);
       const textStreaming = entry.blocks.at(-1)?.kind === "text";
       if (
         !textStreaming &&
@@ -496,7 +494,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
           node: (
             <ThinkingIndicator
               active={true}
-              label={activeTool ? "Working…" : undefined}
+              label={activeTool?.status === "in_progress" ? "Working…" : undefined}
               clock={clock}
             />
           ),
