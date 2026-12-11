@@ -1193,8 +1193,8 @@ From PS › What it is (Non-goals), Deferred, Unsupported Commands and Excluded 
 - **Excluded features:** reading `~/.gemini/antigravity*`, OAuth tokens, the keyring or daemon state (#57); `_meta.antigravity.systemPrompt.append`; `_meta.antigravity.autoReview`.
 - **Rejected architecture:** client-spawned N agy processes (2.5× RAM, ~100× slower). Only agy's own `--process-per-session` is used.
 - **Watch list (blocked on agy; no client behavior to test):** external-turn sync without restart; auto-compact notice; post-compaction `usage_update` timing; the ACP `plan` update (already accepted as a checklist, D-row in Activity).
-- **Future Ideas (not implemented):** macOS/Windows real-terminal verification; talking to the parent while builders run; `/handoff`; a `showHints` setting; voice input; a custom web remote-control UI.
-- **Needs a person at a real terminal (ROADMAP):** Ctrl+V image paste on X11. Also the kitty-less Ctrl+Shift+C limit and the terminal's own Shift+mouse selection (PS › Ctrl+C › Limit).
+- **Future Ideas (not implemented; now in `docs/future-plans/PENDING.md`):** macOS/Windows real-terminal verification; talking to the parent while builders run; `/handoff`; a `showHints` setting; voice input; a custom web remote-control UI.
+- **Needs a person at a real terminal (now in `docs/future-plans/PENDING.md`):** Ctrl+V image paste on X11. Also the kitty-less Ctrl+Shift+C limit and the terminal's own Shift+mouse selection (PS › Ctrl+C › Limit).
 
 ## Appendix 1. Documented behavior → code rows
 

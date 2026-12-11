@@ -447,4 +447,4 @@ These are commands and features left out on purpose because of ACP limits or pol
 | `_meta.antigravity.systemPrompt.append` | Adds tokens to every turn | Never |
 | `_meta.antigravity.autoReview` | Undocumented internal field | A documented ACP field |
 
-Re-check the ACP-blocked rows on each agy update (see the watch list in [ROADMAP.md](./ROADMAP.md#watch-list-blocked-on-agy)).
+Re-check the ACP-blocked rows on each agy update (see "Blocked on agy" in [future-plans/PENDING.md](./future-plans/PENDING.md#7-blocked-on-agy)).
