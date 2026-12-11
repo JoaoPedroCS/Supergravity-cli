@@ -25,6 +25,7 @@ import {
   handleEditingKey,
   insertAt,
   isCtrlShiftC,
+  isKillKey,
   moveCursor,
   nextGraphemeBoundary,
   promptCharWidth,
@@ -207,6 +208,7 @@ export const PromptInput = React.memo(function PromptInput({
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
   // The draft Ctrl+C last cleared: the newest entry ↑ recalls until the next submit.
   const stashRef = useRef<string | null>(null);
+  const killRef = useRef("");
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
@@ -594,8 +596,21 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
+      if (key.ctrl && !key.shift && !key.meta && input === "y") {
+        if (killRef.current.length > 0) {
+          commitState(insertAt(current, killRef.current));
+        }
+        return;
+      }
+
       const edited = handleEditingKey(current, input, key);
       if (edited !== null) {
+        const removed = current.value.length - edited.value.length;
+        if (removed > 0 && isKillKey(input, key)) {
+          killRef.current = sanitizeInput(
+            current.value.slice(edited.cursor, edited.cursor + removed),
+          );
+        }
         commitState(edited);
         return;
       }

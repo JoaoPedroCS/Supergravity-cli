@@ -366,6 +366,24 @@ function deleteWordBackward(state: InputState): InputState {
   return replaceRange(state, prevWordBoundary(state.value, state.cursor), state.cursor);
 }
 
+/** Delete the active selection or the next word (`Alt+D`). */
+function deleteWordForward(state: InputState): InputState {
+  const sel = getSelectionRange(state);
+  if (sel) {
+    return replaceRange(state, sel.start, sel.end);
+  }
+  return replaceRange(state, state.cursor, nextWordBoundary(state.value, state.cursor));
+}
+
+/** Keys whose deleted text becomes the kill buffer that `Ctrl+Y` yanks. */
+export function isKillKey(input: string, key: EditingKey): boolean {
+  return (
+    (Boolean(key.ctrl) && !key.meta && !key.shift && ["k", "u", "w"].includes(input)) ||
+    (Boolean(key.meta) && !key.ctrl && input === "d") ||
+    (Boolean(key.backspace) && Boolean(key.meta || key.ctrl))
+  );
+}
+
 /** Move `cursor` to `nextCursor`, extending or clearing the selection anchor. */
 export function moveCursor(
   state: InputState,
@@ -463,6 +481,12 @@ export function handleEditingKey(
         return killToLineEnd(state);
       case "w":
         return deleteWordBackward(state);
+      case "b":
+        return moveCursor(state, prevGraphemeBoundary(state.value, state.cursor), false);
+      case "f":
+        return moveCursor(state, nextGraphemeBoundary(state.value, state.cursor), false);
+      case "d":
+        return state.value.length > 0 ? deleteSelectionOrForward(state) : null;
       default:
         return null;
     }
@@ -474,6 +498,9 @@ export function handleEditingKey(
     }
     if (input === "f") {
       return moveCursor(state, nextWordBoundary(state.value, state.cursor), false);
+    }
+    if (input === "d") {
+      return deleteWordForward(state);
     }
   }
 
