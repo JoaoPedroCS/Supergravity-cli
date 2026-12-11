@@ -10,7 +10,7 @@ const EXIT_DRAIN_IDLE_MS = 250;
 const TASKKILL_TIMEOUT_MS = 3000;
 /** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
 const CMD_UNSAFE_ARG_RE = /[&|<>^%!"\r\n\0]/;
-const MINIMUM_AGY_VERSION = "1.5.0";
+export const MINIMUM_AGY_VERSION = "1.5.0";
 const AVAILABILITY_TIMEOUT_MS = 10_000;
 const WINDOWS_AGY_EXTENSIONS = [".exe", ".com", ".cmd", ".bat"] as const;
 const wrappedChildren = new WeakSet<ChildProcess>();

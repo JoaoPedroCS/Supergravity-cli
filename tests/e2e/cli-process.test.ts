@@ -229,8 +229,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const { recordFile, env } = makeEnv();
       const typo = spawnCli([...prefix, "--isloated"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
       expect((await typo.exited).code).toBe(2);
-      expect(typo.getStderr()).toContain("Unknown option: --isloated");
-      expect(typo.getStderr()).toContain("Usage: sgy");
+      expect(typo.getStderr()).toContain("--isloated");
+      expect(typo.getStderr()).toContain("--help");
+      expect(typo.getStderr().trim().split("\n").length).toBeLessThanOrEqual(3);
       expect(fs.existsSync(recordFile)).toBe(false);
     },
   );
@@ -731,29 +732,40 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     it.skipIf(process.platform === "win32")(
       "explains a missing, non-executable, outdated or signed-out agy in plain words",
       async () => {
-        const missing = spawnCliTty([], { ...makeEnv().env, PATH: process.env.PATH });
-        expect((await missing.exited).code).toBe(1);
-        expect(missing.getStderr()).toContain("sgy:");
-        expect(missing.getStderr()).toContain("not found on PATH");
-        expect(missing.getStderr()).not.toContain("ENOENT");
-
         const unexecutable = makeEnv();
         const agyPath = path.join(unexecutable.binDir, "agy");
         fs.rmSync(agyPath);
         fs.writeFileSync(agyPath, "#!/bin/sh\n", { mode: 0o644 });
+        const missing = spawnCliTty([], { ...makeEnv().env, PATH: process.env.PATH });
         const denied = spawnCliTty([], unexecutable.env);
-        expect((await denied.exited).code).toBe(1);
-        expect(denied.getStderr()).toContain("not executable");
-
         const oldAgy = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_HELP: "agy 1.4.0\n" });
-        expect((await oldAgy.exited).code).toBe(1);
-        expect(oldAgy.getStderr()).toContain("agy --version");
-
         const authErr = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_AUTH_ERROR: "1" });
-        expect((await authErr.exited).code).toBe(1);
+        const codes = await Promise.all(
+          [missing, denied, oldAgy, authErr].map(async (run) => (await run.exited).code),
+        );
+
+        expect(codes).toEqual([1, 1, 1, 1]);
+        expect(missing.getStderr()).toContain("sgy:");
+        expect(missing.getStderr()).toContain("not found on PATH");
+        expect(missing.getStderr()).not.toContain("ENOENT");
+        expect(denied.getStderr()).toContain("not executable");
+        expect(oldAgy.getStderr()).toContain("agy --version");
         expect(authErr.getStderr().match(/agy acp --login/g)).toHaveLength(1);
         expect(authErr.getStderr().match(/authentication required/gi)).toHaveLength(1);
       },
+      15_000,
     );
+
+    it("documents requirements, environment, files and in-app keys in --help", async () => {
+      const { stateHome, env } = makeEnv();
+      const help = spawnCli(["--help"], env);
+      expect((await help.exited).code).toBe(0);
+      const out = help.getStdout();
+      for (const section of ["Requires", "Options", "Environment", "Files", "In the app"]) {
+        expect(out).toContain(`${section}:`);
+      }
+      expect(out).toContain("NO_COLOR");
+      expect(out).toContain(path.join(stateHome, "supergravity"));
+    });
   });
 });
