@@ -3280,3 +3280,37 @@ describe("W5 budget follows the measured prompt height", () => {
       expect(lines.some((line) => line.includes("six"))).toBe(true);
     });
 });
+
+describe("W5 banner height", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  it("clamps a long startup warning to three lines and labels it a warning", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession({ entries: makeLongEntries(6) }));
+    store.setActiveSession("s-1");
+    const warning = Array.from({ length: 40 }, (_, i) => `warning-word-${i}`).join(" ");
+    const tty = await renderTty(
+      React.createElement(App, {
+        store,
+        client: layoutClient(),
+        workspaceRoot: "/workspace/app",
+        startupWarning: warning,
+      }),
+      { columns: 60, rows: 16 },
+    );
+    cleanups.push(() => tty.unmount());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(16);
+    expect(lines.at(-1)).toContain("Ctx");
+    const bannerLines = lines.filter((line) => line.includes("warning-word"));
+    expect(bannerLines).toHaveLength(3);
+    expect(bannerLines.at(-1)).toContain("…");
+    expect(lines.join("\n")).not.toContain("Error:");
+  });
+});

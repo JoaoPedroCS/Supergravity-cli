@@ -35,7 +35,12 @@ import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
 import { Footer } from "./Footer.js";
-import { ErrorBanner, NoSessionBanner } from "./ErrorBanner.js";
+import {
+  bannerRows,
+  ErrorBanner,
+  NoSessionBanner,
+  type BannerMessage,
+} from "./ErrorBanner.js";
 import {
   buildLiveBuilders,
   buildOrchestratorArtPair,
@@ -187,7 +192,14 @@ export function App({
   const { columns, rows } = useTerminalSize();
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  const [bannerError, setBannerError] = useState<string | null>(startupWarning ?? null);
+  const [banner, setBanner] = useState<BannerMessage | null>(
+    startupWarning ? { text: startupWarning, tone: "warning" } : null,
+  );
+  const setBannerError = useCallback(
+    (message: string | null) =>
+      setBanner(message === null ? null : { text: message, tone: "error" }),
+    [],
+  );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [activeAutoCompact, setActiveAutoCompact] = useState<ParsedAutoCompactOverride | null>(
     launchAutoCompact,
@@ -469,7 +481,7 @@ export function App({
 
   const activeQueue =
     (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
-  const bannerRows = bannerError ? 3 : 0;
+  const bannerHeight = bannerRows(banner, columns);
   const hasMessages =
     activeSession !== null &&
     (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
@@ -492,7 +504,7 @@ export function App({
     hasError: Boolean(activeSession?.errorMessage),
     mascotFitsWidth,
     pendingPermission,
-    bannerRows,
+    bannerRows: bannerHeight,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
     ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
@@ -635,7 +647,7 @@ export function App({
     ],
   );
 
-  const sessionsRows = Math.max(0, rows - bannerRows - (footerNotice ? 1 : 0));
+  const sessionsRows = Math.max(0, rows - bannerHeight - (footerNotice ? 1 : 0));
   const imagesSupported = client.supportsImagePrompts?.() ?? false;
 
   const renderOverlay = (open: Overlay): React.JSX.Element => (
@@ -671,7 +683,7 @@ export function App({
   if (overlay?.kind === "sessions") {
     return (
       <Box flexDirection="column" width={columns} height={rows}>
-        {bannerError ? <ErrorBanner message={bannerError} /> : null}
+        {banner ? <ErrorBanner banner={banner} columns={columns} /> : null}
         {renderOverlay(overlay)}
         {exitNoticeLine}
       </Box>
@@ -682,8 +694,8 @@ export function App({
     return (
       <ThemeProvider modelId="" effort={undefined}>
         <Box flexDirection="column" width={columns} height={rows}>
-          {bannerError ? (
-            <ErrorBanner message={bannerError} fixedHeight={false} />
+          {banner ? (
+            <ErrorBanner banner={banner} columns={columns} fixedHeight={false} />
           ) : null}
           <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
@@ -730,7 +742,7 @@ export function App({
         <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
           {headerScrollsWithChat ? null : headerElement}
 
-          {bannerError && bannerVisible ? <ErrorBanner message={bannerError} /> : null}
+          {banner && bannerVisible ? <ErrorBanner banner={banner} columns={columns} /> : null}
 
           {hasMessages ? (
             <ChatStream
