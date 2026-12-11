@@ -3609,6 +3609,45 @@ describe("ask_question layout and layered Esc", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [false, "\u001b[B\r", "B"],
+    [true, "\u001b[B \u001b[Bx\r", "B, x"],
+  ])("Back restores the earlier answer (multi-select %s)", async (multi, keys, answer) => {
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [
+            { question: "First?", options: ["A", "B"], is_multi_select: multi },
+            { question: "Second?", options: ["C"] },
+          ],
+          onSubmit,
+          onDismiss: vi.fn(),
+        }),
+      );
+    });
+    for (const chunk of keys.split("\r").slice(0, -1)) {
+      await act(async () => {
+        instance.stdin.write(chunk);
+      });
+    }
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Second?");
+
+    await pressEsc(instance.stdin);
+    expect(instance.lastFrame() ?? "").toContain("First?");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(`${answer}\nC`);
+  });
 });
 
 describe("help overlay", () => {

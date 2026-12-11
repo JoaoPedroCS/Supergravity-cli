@@ -33,6 +33,13 @@ export interface AskQuestionPickerProps {
   maxHeightRows?: number;
 }
 
+interface AnsweredStep {
+  answer: string;
+  focus: number;
+  selectedIndices: Set<number>;
+  otherText: string;
+}
+
 interface AskQuestionStepProps {
   question: AskQuestionItem;
   questionIndex: number;
@@ -45,7 +52,9 @@ interface AskQuestionStepProps {
   setIsEditingOther: (editing: boolean) => void;
   selectedIndices: Set<number>;
   setSelectedIndices: (update: (prev: Set<number>) => Set<number>) => void;
-  onAnswer: (answer: string) => void;
+  /** Row focused when the step opens (the earlier answer's row after Back). */
+  initialFocus: number;
+  onAnswer: (answer: string, focus: number) => void;
   onBack: () => void;
   onDismiss: () => void;
 }
@@ -62,6 +71,7 @@ function AskQuestionStep({
   setIsEditingOther,
   selectedIndices,
   setSelectedIndices,
+  initialFocus,
   onAnswer,
   onBack,
   onDismiss,
@@ -96,10 +106,10 @@ function AskQuestionStep({
           chosen.push(otherText.trim());
         }
         if (chosen.length > 0) {
-          onAnswer(chosen.join(", "));
+          onAnswer(chosen.join(", "), index);
         }
       } else if (otherText.length > 0) {
-        onAnswer(otherText);
+        onAnswer(otherText, index);
       }
       return;
     }
@@ -120,14 +130,14 @@ function AskQuestionStep({
         chosen.push(otherText.trim());
       }
       if (chosen.length > 0) {
-        onAnswer(chosen.join(", "));
+        onAnswer(chosen.join(", "), index);
       }
       return;
     }
 
     if (index === otherIndex) {
       if (otherText.length > 0) {
-        onAnswer(otherText);
+        onAnswer(otherText, index);
       } else {
         setIsEditingOther(true);
       }
@@ -135,14 +145,14 @@ function AskQuestionStep({
     }
     const chosen = options[index];
     if (chosen !== undefined) {
-      onAnswer(chosen);
+      onAnswer(chosen, index);
     }
   };
 
   const nav = useWindowedList({
     itemCount,
     maxVisible,
-    initialIndex: 0,
+    initialIndex: initialFocus,
     onSelect: selectItem,
     onCancel: cancel,
   });
@@ -255,7 +265,9 @@ export function AskQuestionPicker({
   maxHeightRows,
 }: AskQuestionPickerProps): React.JSX.Element {
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [answers, setAnswers] = useState<string[]>([]);
+  // One entry per answered question, so Back can restore what was chosen there.
+  const [answered, setAnswered] = useState<AnsweredStep[]>([]);
+  const [initialFocus, setInitialFocus] = useState(0);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
     () => new Set(),
   );
@@ -278,24 +290,33 @@ export function AskQuestionPicker({
     [],
   );
 
-  const advanceWithAnswer = (answer: string): void => {
-    const nextAnswers = [...answers, answer];
+  const advanceWithAnswer = (answer: string, focus: number): void => {
+    const nextAnswered = [
+      ...answered,
+      { answer, focus, selectedIndices, otherText: readOtherText() },
+    ];
     if (questionIndex + 1 < questions.length) {
-      setAnswers(nextAnswers);
+      setAnswered(nextAnswered);
       setQuestionIndex((prev) => prev + 1);
+      setInitialFocus(0);
       setSelectedIndices(new Set());
       setOtherText("");
       setIsEditingOther(false);
     } else {
-      onSubmit(nextAnswers.join("\n"));
+      onSubmit(nextAnswered.map((step) => step.answer).join("\n"));
     }
   };
 
   const goBack = (): void => {
-    setAnswers((prev) => prev.slice(0, -1));
+    const previous = answered.at(-1);
+    if (!previous) {
+      return;
+    }
+    setAnswered(answered.slice(0, -1));
     setQuestionIndex((prev) => prev - 1);
-    setSelectedIndices(new Set());
-    setOtherText("");
+    setInitialFocus(previous.focus);
+    setSelectedIndices(previous.selectedIndices);
+    setOtherText(previous.otherText);
     setIsEditingOther(false);
   };
 
@@ -330,6 +351,7 @@ export function AskQuestionPicker({
       setIsEditingOther={setIsEditingOther}
       selectedIndices={selectedIndices}
       setSelectedIndices={setSelectedIndices}
+      initialFocus={initialFocus}
       onAnswer={advanceWithAnswer}
       onBack={goBack}
       onDismiss={onDismiss}
