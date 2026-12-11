@@ -40,7 +40,7 @@ export function HelpOverlay({
         .flatMap((line) => wrapHelpLine(line, columns - CHROME_COLUMNS)),
     [availableCommands, columns],
   );
-  const visibleRows = Math.max(1, maxHeightRows - CHROME_ROWS);
+  const visibleRows = Math.max(0, maxHeightRows - CHROME_ROWS);
   const { top, handleKey } = useScrollOffset(lines.length, visibleRows, { arrows: true });
 
   useInput((input, key) => {

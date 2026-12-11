@@ -313,7 +313,11 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     for (const input of grid()) {
       cases += 1;
       const b = useLayoutBudget(input);
-      expect(b.tooSmall).toBe(input.rows < PROMPT_ROWS + FOOTER_ROWS + 1);
+      const modalShown =
+        input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
+      if (input.rows < PROMPT_ROWS + FOOTER_ROWS + 1 || !modalShown) {
+        expect(b.tooSmall).toBe(input.rows < PROMPT_ROWS + FOOTER_ROWS + 1);
+      }
       if (b.tooSmall) continue;
       const bannerRows =
         input.bannerRows === 0
@@ -330,7 +334,19 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
         input.rows,
       );
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
-      expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
+      expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
+      if (modalShown) {
+        // The whole modal fits beside the chrome: no option is ever cut off.
+        expect(
+          permissionModalRows(
+            input.pendingPermission!,
+            input.permissionDetailLineCount!,
+            b.permissionDetailRows,
+            input.columns,
+            b.permissionShowToolName,
+          ),
+        ).toBeLessThanOrEqual(free);
+      }
       expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
       expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
       // The header mascot only shows in a chat, with room, and never over an approval.

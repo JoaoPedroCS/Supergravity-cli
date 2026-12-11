@@ -511,6 +511,7 @@ export function App({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    permissionShowToolName,
     dockMaxRows,
   } = useLayoutBudget({
     rows,
@@ -756,10 +757,19 @@ export function App({
       <Box flexDirection="column" width={columns} height={rows}>
         {tooSmall ? (
           <Box flexGrow={1} paddingX={1}>
-            <Text wrap="truncate">Terminal too small</Text>
+            <Text wrap="truncate">
+              {pendingPermission !== null
+                ? "Terminal too small · an approval is pending"
+                : "Terminal too small"}
+            </Text>
           </Box>
         ) : null}
-        <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
+        <Box
+          display={tooSmall ? "none" : "flex"}
+          flexDirection="column"
+          flexGrow={1}
+          overflow="hidden"
+        >
           {headerScrollsWithChat ? null : headerElement}
 
           {banner ? (
@@ -808,6 +818,7 @@ export function App({
                 permission={pendingPermission}
                 detailLines={permissionDetailLines}
                 maxDetailRows={permissionDetailRows}
+                showToolName={permissionShowToolName}
                 columns={columns}
                 rows={rows}
                 onSelect={actions.selectPermission}
