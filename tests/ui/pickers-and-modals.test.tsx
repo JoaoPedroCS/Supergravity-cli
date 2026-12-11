@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
-import { render as inkRender } from "ink";
+import { Box, render as inkRender, Text } from "ink";
 import React from "react";
 import { act } from "react";
 import { PassThrough } from "node:stream";
@@ -36,6 +36,8 @@ import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
+import { permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
 import { PERMISSION_ENTER_GUARD_MS, PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
 import {
@@ -196,8 +198,6 @@ describe("PermissionModal", () => {
 
 describe("PermissionModal narrow width", () => {
   it("renders exactly the rows the layout budget counts at 50 columns", async () => {
-    const { Box } = await import("ink");
-    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
     const permission = makePermission({ rawInput: undefined });
     let instance!: ReturnType<typeof render>;
     await act(async () => {
@@ -222,8 +222,6 @@ describe("PermissionModal narrow width", () => {
   });
 
   it("counts every wrapped title row the modal renders", async () => {
-    const { Box } = await import("ink");
-    const { permissionModalRows } = await import("../../src/ui/app/use-layout-budget.js");
     for (const width of [40, 50]) {
       for (let length = width - 8; length <= width + 4; length += 1) {
         const title = "word ".repeat(length).slice(0, length).trimEnd();
@@ -3328,7 +3326,6 @@ describe("permission modal decisions", () => {
     props: Partial<React.ComponentProps<typeof PermissionModal>> = {},
     width = 100,
   ): Promise<ReturnType<typeof render>> {
-    const { Box } = await import("ink");
     let instance!: ReturnType<typeof render>;
     await act(async () => {
       instance = render(
@@ -3615,37 +3612,43 @@ describe("ask_question layout and layered Esc", () => {
 });
 
 describe("help overlay", () => {
-  it("scrolls to the end within its height and closes on Esc, ? or q", async () => {
-    const { HelpOverlay } = await import("../../src/ui/HelpOverlay.js");
-    for (const closeKey of ["\u001b", "?", "q"]) {
-      const onClose = vi.fn();
-      const tty = await renderTty(
-        React.createElement(HelpOverlay, {
-          availableCommands: [{ name: "compact", description: "Compact context" }],
-          columns: 80,
-          maxHeightRows: 12,
-          onClose,
-        }),
-        { columns: 80, rows: 24 },
-      );
-      let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
-      expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
-      expect(frame).toMatch(/↓ \d+ more/);
+  const renderHelp = (onClose = vi.fn()) =>
+    renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+        columns: 80,
+        maxHeightRows: 12,
+        onClose,
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+  it("scrolls to the end within its height", async () => {
+    const tty = await renderHelp();
+    let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
+    expect(frame).toMatch(/↓ \d+ more/);
+    await act(async () => {
+      tty.stdin.write("\u001b[F");
+    });
+    frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Tips:"));
+    expect(frame).toMatch(/↑ \d+ more/);
+    await tty.unmount();
+  });
+
+  it.each(["\u001b", "?", "q"])("closes on %j", async (closeKey) => {
+    const onClose = vi.fn();
+    const tty = await renderHelp(onClose);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    if (closeKey === "\u001b") {
+      await pressEsc(tty.stdin);
+    } else {
       await act(async () => {
-        tty.stdin.write("\u001b[F");
+        tty.stdin.write(closeKey);
       });
-      frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Tips:"));
-      expect(frame).toMatch(/↑ \d+ more/);
-      if (closeKey === "\u001b") {
-        await pressEsc(tty.stdin);
-      } else {
-        await act(async () => {
-          tty.stdin.write(closeKey);
-        });
-      }
-      expect(onClose).toHaveBeenCalledTimes(1);
-      await tty.unmount();
     }
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
   });
 });
 
@@ -3657,7 +3660,6 @@ describe("list navigation keys", () => {
   });
 
   it("jumps with Home/End, pages with PgUp/PgDn and steps with Ctrl+N/P", async () => {
-    const { Text } = await import("ink");
     const onSelect = vi.fn();
     function List(): React.JSX.Element {
       const nav = useWindowedList({
