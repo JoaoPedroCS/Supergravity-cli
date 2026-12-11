@@ -38,6 +38,26 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/**
+ * SIGKILLs every fake agy that a record file says was spawned and is still
+ * alive. A failed test can leave one behind (e.g. one told to ignore SIGTERM),
+ * and killing only our direct child would orphan it.
+ */
+function killRecordedFakeAgys(recordFile: string): void {
+  if (!fs.existsSync(recordFile)) return;
+  for (const line of fs.readFileSync(recordFile, "utf8").split("\n")) {
+    if (!line) continue;
+    const entry = JSON.parse(line) as { event: string; pid?: number };
+    if (entry.event === "spawn" && typeof entry.pid === "number" && isAlive(entry.pid)) {
+      try {
+        process.kill(entry.pid, "SIGKILL");
+      } catch {
+        // exited in between
+      }
+    }
+  }
+}
+
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
   const children: ChildProcess[] = [];
@@ -56,7 +76,9 @@ describe("CLI real subprocess & terminal contract", () => {
       }
     }
     while (tempDirs.length > 0) {
-      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      const dir = tempDirs.pop()!;
+      killRecordedFakeAgys(path.join(dir, "agy-record.jsonl"));
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
