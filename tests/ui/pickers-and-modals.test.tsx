@@ -233,6 +233,17 @@ describe("PermissionModal", () => {
     expect(xRows.every((row) => !row.text.includes("\t") && row.text.length <= 74)).toBe(true);
     expect(xRows.map((row) => row.text).join("").split("x").length - 1).toBe(70);
   });
+
+  it("shows a lone carriage return, hidden format characters and argument boundaries", () => {
+    const text = (rawInput: unknown) =>
+      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
+    expect(text({ command: "echo a\rrm x" }).filter((row) => row.startsWith("$ "))).toEqual([
+      "$ echo a\\rrm x",
+    ]);
+    expect(text({ command: "ls \u202egnp.exe" })).toContain("$ ls \\u202egnp.exe");
+    expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
+    expect(text({ command: ["rm", "-rf", "a", "b"] })).toContain("$ rm -rf a b");
+  });
 });
 
 describe("PermissionModal narrow width", () => {
