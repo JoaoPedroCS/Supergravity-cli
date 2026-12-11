@@ -1978,7 +1978,7 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Setting title \nAll tests pass");
   });
 
-  it("releases a held escape tail when the turn ends so no text is lost", () => {
+  it("ends the turn cleanly when a chunk stops inside an escape sequence", () => {
     const store = storeWithSession();
     store.applySessionUpdate("s-1", {
       sessionUpdate: "agent_message_chunk",
@@ -2007,5 +2007,37 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     });
     send("31mtext");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("red text");
+  });
+
+  it("joins a split escape when the first chunk opens the assistant turn", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("\u001b[");
+    send("31mHello");
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
+  });
+
+  it("forgets a held escape when the transcript is reset", () => {
+    const store = storeWithSession();
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("a \u001b[");
+    const turnId = store.getSession("s-1")!.activeTurn!.id;
+    store.resetTranscript("s-1");
+    store.restoreTranscript("s-1", {
+      entries: [],
+      activeTurn: { id: turnId, role: "assistant", text: "", toolCalls: [], blocks: [] },
+      taskSteps: null,
+    });
+    send("31mb");
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
   });
 });

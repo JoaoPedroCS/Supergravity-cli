@@ -239,6 +239,14 @@ function heldEscapeKey(sessionId: string, turnId: string): string {
   return `${sessionId}\u0000${turnId}`;
 }
 
+/** Forget any held tails of a session whose transcript is reset or removed. */
+export function dropHeldEscapes(sessionId: string): void {
+  const prefix = `${sessionId}\u0000`;
+  for (const key of heldEscapes.keys()) {
+    if (key.startsWith(prefix)) heldEscapes.delete(key);
+  }
+}
+
 function splitUnfinishedEscape(text: string): [complete: string, tail: string] {
   const match = UNFINISHED_ESCAPE_RE.exec(text);
   if (!match || match[0].length > MAX_HELD_ESCAPE_CHARS) return [text, ""];
@@ -335,7 +343,9 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
     );
     if (tail.length > 0) heldEscapes.set(key, { kind, tail });
     const chunk = stripTerminalControls(complete, { keepLayout: true });
-    if (chunk.length === 0 && turn === prepared.turn) {
+    // Keep a new turn whose only content so far is a held tail, so the next
+    // chunk finds the tail under the same turn id.
+    if (chunk.length === 0 && turn === prepared.turn && tail.length === 0) {
       return null;
     }
     const nextTurn = chunk.length > 0 ? appendChunk(turn, kind, chunk, ctx.now?.()) : turn;

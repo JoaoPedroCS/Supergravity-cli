@@ -30,6 +30,7 @@ import {
   mapStatusToBadge,
 } from "./session-transitions.js";
 import {
+  dropHeldEscapes,
   SESSION_UPDATE_HANDLERS,
   unwrapSessionUpdate,
   type UpdateContext,
@@ -375,6 +376,7 @@ export class SessionStore {
 
   /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
+    dropHeldEscapes(sessionId);
     this.transitionSession(sessionId, (session) => ({
       ...session,
       entries: [],
@@ -403,6 +405,7 @@ export class SessionStore {
 
   removeSession(id: string): void {
     this.loadingSessions.delete(id);
+    dropHeldEscapes(id);
     if (!this.sessions.has(id)) {
       return;
     }
