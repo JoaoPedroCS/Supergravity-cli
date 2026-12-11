@@ -2018,7 +2018,7 @@ describe("SessionSwitcher", () => {
 
 });
 
-describe("W6 Agents view", () => {
+describe("Agents view input, scrolling and loading", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
