@@ -21,7 +21,7 @@ jobs:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
     env:
       # Linux and macOS must run the PTY tests: a missing python3 fails instead of skipping.
-      SGY_REQUIRE_PTY: ${{ runner.os != 'Windows' && '1' || '' }}
+      SGY_REQUIRE_PTY: ${{ matrix.os != 'windows-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
