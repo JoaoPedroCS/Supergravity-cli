@@ -43,13 +43,13 @@ sgy --help       # requirements, options, environment, files and in-app keys
 sgy --version
 ```
 
-`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2.
+`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2. A setup error prints its own `sgy:` line and exits with code 1.
 
 ### Environment
 
 | Variable | Effect |
 |---|---|
-| `NO_COLOR=1` | No colors (sets `FORCE_COLOR=0` for the UI); model tiles and animations off |
+| `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
 | `SUPERGRAVITY_DEBUG=1` | Same as `--debug` |
 | `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
@@ -61,7 +61,7 @@ sgy --version
 |---|---|
 | `Shift+Tab` | Cycle permission mode (`default` → `accept-edits` → `auto` → `plan`) |
 | `←` (empty prompt) | Open the Agents view (manage parallel sessions) |
-| `/` · `@` | Fuzzy slash-command menu · workspace file mentions |
+| `/` · `@` | Fuzzy slash-command menu · workspace file mentions (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
 | `Ctrl+V` | Paste text or clipboard images (`[Image #N]` chips) |
 | `PgUp` / `PgDn` · Wheel | Scroll chat history (drag to auto-copy) |
 | `Ctrl+Home` / `Ctrl+End` | Jump to the top of the chat / back to the latest output |
@@ -84,7 +84,7 @@ Local config, session metadata, and usage stats are stored in `~/.local/state/su
 
 - **Linux:** Tested on Wayland (Konsole, Zed) and X11 (`wl-clipboard`, `xclip`/`xsel`).
 - **macOS & Windows:** First-class support implemented in Batch 18 (`pbpaste`/`pbcopy`/`pngpaste`/`osascript`, PowerShell clipboard, Windows `PATH`/`PATHEXT` spawn resolution, `%LOCALAPPDATA%\supergravity`, and 3-OS CI), pending additional real-terminal verification.
-- **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped).
+- **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped). A copy that only went out by OSC 52 says "Sent to terminal clipboard (OSC 52)", since the terminal can't confirm it.
 
 ## Disclaimers
 
