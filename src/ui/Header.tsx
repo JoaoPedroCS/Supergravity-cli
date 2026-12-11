@@ -146,7 +146,9 @@ export const Header = React.memo(function Header({
   mouseEnabled,
   orchestratorPair,
 }: HeaderProps): React.JSX.Element {
-  const { accent, dimAccent, semantic } = useTheme();
+  const { accent, dimAccent, semantic, colorMode } = useTheme();
+  // Tiles are color blocks; without color they read as noise.
+  const tileAllowed = colorMode !== "none";
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
@@ -203,7 +205,8 @@ export const Header = React.memo(function Header({
   }
 
   if (mode === "compact") {
-    const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
+    const showCompactTile =
+      tileAllowed && (columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS);
     return (
       <Box
         flexDirection="row"
@@ -246,7 +249,7 @@ export const Header = React.memo(function Header({
     );
   }
 
-  const minHeight = computeFullHeaderRows(showMascot, Boolean(session.errorMessage));
+  const minHeight = computeFullHeaderRows(showMascot && tileAllowed, Boolean(session.errorMessage));
 
   return (
     <Box
@@ -258,7 +261,7 @@ export const Header = React.memo(function Header({
       paddingX={1}
       gap={2}
     >
-      {showMascot ? (
+      {showMascot && tileAllowed ? (
         <ModelArt
           modelId={artModelId}
           effort={artEffort}

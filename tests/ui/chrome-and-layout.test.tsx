@@ -2278,7 +2278,7 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
     });
   });
 
-  it("renders Big art at 64 cols and Normal tile at 50 cols even when height fits only Normal tile", async () => {
+  it("renders Big art from 70 cols and only the text wordmark at 50 cols", async () => {
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
     const artMode =
       resolveColorMode() === "none"
@@ -2292,10 +2292,10 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
     await act(async () => {
       big = render(
         <ThemeProvider modelId="gemini-4-neon">
-          <Box width={64} height={24}>
+          <Box width={70} height={24}>
             <Welcome
               modelId="gemini-4-neon"
-              columns={64}
+              columns={70}
               mascotState="idle"
               showMascot={true}
             />
@@ -2323,11 +2323,9 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
       );
     });
     await vi.waitFor(() => {
-      const frame = normal.lastFrame() ?? "";
-      expect(frame).toContain("10");
-      expect(frame).toContain("Ne");
-      expect(frame).toContain("Neon");
+      expect(normal.lastFrame() ?? "").toContain("gemini-4-neon");
     });
+    expect(normal.lastFrame() ?? "").not.toMatch(/\b10\b/);
     expect(stripAnsi(normal.lastFrame() ?? "")).not.toContain(neonBigLine);
   });
 });
@@ -3496,5 +3494,60 @@ describe("W5 welcome and header identity", () => {
     const frame = await mountApp(40, 12, { entries: makeLongEntries(4) });
     expect(frame).toContain("Long chat session");
     expect(frame).not.toContain("Supergravity");
+  });
+});
+
+describe("W5 mascot under NO_COLOR and narrow widths", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const session = () => {
+    const s = createSessionState("s1", "/workspace/app");
+    s.title = "Refactor header";
+    s.modelId = "gemini-4-neon";
+    s.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+    return s;
+  };
+
+  for (const mode of ["full", "compact"] as const) {
+    it(`drops the ${mode} header tile under NO_COLOR`, async () => {
+      const frame = async (colorMode: "none" | "truecolor") => {
+        let inst!: ReturnType<typeof render>;
+        await act(async () => {
+          inst = render(
+            <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode}>
+              <Header session={session()} mode={mode} showMascot columns={100} />
+            </ThemeProvider>,
+          );
+        });
+        return (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+      };
+      expect(await frame("truecolor")).toMatch(/\b10\b/);
+      const plain = await frame("none");
+      expect(plain).not.toMatch(/\b10\b/);
+      expect(plain).toContain("Refactor header");
+    });
+  }
+
+  it("shows the text wordmark instead of block art on a narrow welcome screen", async () => {
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+          <Box height={30} width={64}>
+            <Welcome modelId="gemini-4-neon" columns={64} mascotState="idle" showMascot />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const plain = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(plain).toContain("gemini-4-neon");
+    expect(plain).not.toContain("█");
   });
 });

@@ -11,6 +11,7 @@ import {
   MODEL_NORMAL_ROWS,
 } from "../mascot/model-art.generated.js";
 import type { AvailableModel, MascotState } from "../types/acp.js";
+import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { useTheme } from "./theme.js";
 
@@ -53,7 +54,7 @@ export function Welcome({
   mouseEnabled,
   showModelLine = true,
 }: WelcomeProps): React.JSX.Element {
-  const { accent, dimAccent, semantic } = useTheme();
+  const { accent, dimAccent, semantic, colorMode } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
@@ -64,7 +65,12 @@ export function Welcome({
       : effectiveCols >= MODEL_ART_NORMAL_MIN_COLS
         ? MODEL_NORMAL_ROWS
         : 1;
-  const spriteFits = hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
+  // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
+  const spriteFits =
+    colorMode !== "none" &&
+    effectiveCols >= MASCOT_MIN_COLUMNS &&
+    hasMeasured &&
+    height >= artRows + WELCOME_TEXT_ROWS;
   const shortcutsFit =
     hasMeasured &&
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
