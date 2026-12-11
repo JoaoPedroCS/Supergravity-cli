@@ -8,6 +8,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
+import { wrapTextInkCompat } from "./chat-selection.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
 export const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
@@ -96,7 +97,6 @@ export function toolOutcomeColor(
 /** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
   toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted" | "exitCode">,
-  _accent: string | undefined,
   colorMode: ColorMode = "truecolor",
 ): ToolCallPillStyle {
   const semantic = resolveSemanticPalette(colorMode);
@@ -163,7 +163,7 @@ export function resolveToolCallPillStyle(
 }
 
 /** The words that follow a tool header; the status icon alone covers running and success. */
-export function toolCallStatusWord(
+function toolCallStatusWord(
   toolCall: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
 ): string | undefined {
   switch (toolCallOutcome(toolCall)) {
@@ -187,12 +187,14 @@ function isNearDuplicate(a: string, b: string): boolean {
   return x.length > 0 && y.length > 0 && (x.includes(y) || y.includes(x));
 }
 
-export interface ToolCallHeader {
+interface ToolCallHeader {
   label: string;
   /** First touched path, shown when the label doesn't already name it. */
   pathLabel?: string;
   /** The raw command under the header in detailed views, unless it repeats the label or file. */
   commandLine?: string;
+  /** Raw first path, for its file icon, when `pathLabel` is shown. */
+  iconPath?: string;
 }
 
 /** Untrusted text as one printable row: its first non-empty line, with ` …` if more follow. */
@@ -207,9 +209,8 @@ function oneLine(text: string): string {
 export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string): ToolCallHeader {
   const baseLabel = oneLine(toolCall.title || toolCall.name);
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
-  const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>
-    relativeToolPath(p, workspaceRoot),
-  );
+  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
+  const paths = rawPaths.map((p) => relativeToolPath(p, workspaceRoot));
   const fullPath =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathLabel =
@@ -225,7 +226,7 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
     !(fileName.length > 0 && normalizeLabel(command).includes(fileName))
       ? command
       : undefined;
-  return { label, pathLabel, commandLine };
+  return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
 }
 
 export function relativeToolPath(p: string, workspaceRoot?: string): string {
@@ -360,20 +361,106 @@ function truncateMiddleCells(text: string, maxWidth: number): string {
  */
 function fitHeader(
   label: string,
-  path: string | undefined,
+  pathText: string | undefined,
   width: number,
-): { label: string; path?: string } {
+): { label: string; pathText?: string } {
   const labelWidth = cellWidth(label);
-  if (!path) return { label: truncateCells(label, width) };
-  if (labelWidth + 1 + cellWidth(path) <= width) return { label, path };
+  if (!pathText) return { label: truncateCells(label, width) };
+  if (labelWidth + 1 + cellWidth(pathText) <= width) return { label, pathText };
   const fittedLabel = truncateCells(
     label,
-    Math.min(labelWidth, Math.max(Math.ceil(width / 2), width - 1 - cellWidth(path))),
+    Math.min(labelWidth, Math.max(Math.ceil(width / 2), width - 1 - cellWidth(pathText))),
   );
   const pathWidth = width - 1 - cellWidth(fittedLabel);
   return pathWidth >= MIN_PATH_WIDTH
-    ? { label: fittedLabel, path: truncateMiddleCells(path, pathWidth) }
+    ? { label: fittedLabel, pathText: truncateMiddleCells(pathText, pathWidth) }
     : { label: truncateCells(label, width) };
+}
+
+interface ToolRowOptions {
+  workspaceRoot?: string;
+  fileIcons: FileIconMode;
+  chatDetail: ChatDetail;
+  transcriptExpanded?: boolean;
+  colorMode: ColorMode;
+}
+
+/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
+function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
+  const expanded = options.transcriptExpanded ?? false;
+  const detailed = options.chatDetail === "detailed" || expanded;
+  const style = resolveToolCallPillStyle(toolCall, options.colorMode);
+  const header = toolCallHeader(toolCall, options.workspaceRoot);
+  const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
+  const diffPreview =
+    toolCall.diffs && toolCall.diffs.length > 0
+      ? buildCompactDiffPreview(toolCall.diffs, {
+          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
+          colorMode: options.colorMode,
+          workspaceRoot: options.workspaceRoot,
+        })
+      : null;
+  const added = diffPreview?.added ? `+${diffPreview.added}` : "";
+  const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
+  const exitText = toolCall.exitCode ? `exit ${toolCall.exitCode}` : "";
+  const statusWord = toolCallStatusWord(toolCall) ?? "";
+  const suffix = [added, removed, exitText, statusWord].filter((part) => part.length > 0);
+  const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
+  const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
+  const fitted = fitHeader(
+    header.label,
+    header.pathLabel && (pathIcon ? `${pathIcon} ${header.pathLabel}` : header.pathLabel),
+    width - prefixWidth - suffixWidth,
+  );
+  return {
+    style,
+    label: fitted.label,
+    pathText: fitted.pathText,
+    added,
+    removed,
+    exitText,
+    statusWord,
+    commandLine: detailed ? header.commandLine : undefined,
+    diffPreview: diffPreview && diffPreview.lines.length > 0 ? diffPreview : null,
+    outputLines: toolResultLines(toolCall, detailed, expanded),
+  };
+}
+
+const diffOmittedText = (omitted: number): string =>
+  `… +${omitted} more diff lines (ctrl+o to expand)`;
+
+/** The rows a tool call renders as, in plain text: used for its height and for copying it. */
+export function toolCallPlainLines(
+  toolCall: ToolCallRecord,
+  width: number,
+  options: Omit<ToolRowOptions, "colorMode">,
+): string[] {
+  const row = toolRowModel(toolCall, width, { ...options, colorMode: "none" });
+  const header = [
+    row.style.statusIcon,
+    row.style.glyph,
+    row.label,
+    row.pathText,
+    row.added,
+    row.removed,
+    row.exitText,
+    row.statusWord,
+  ].filter((part) => part !== undefined && part.length > 0);
+  const indentWidth = Math.max(1, width - 2);
+  const lines = [truncateCells(header.join(" "), width)];
+  if (row.commandLine) lines.push(`  ${truncateCells(row.commandLine, indentWidth)}`);
+  if (row.diffPreview) {
+    const diffText = row.diffPreview.lines.map((line) => line.text);
+    if (row.diffPreview.omittedLines > 0) {
+      diffText.push(diffOmittedText(row.diffPreview.omittedLines));
+    }
+    for (const text of diffText) {
+      const wrapped = wrapTextInkCompat(text.length > 0 ? text : " ", indentWidth);
+      lines.push(...wrapped.map((line) => `▎ ${line}`));
+    }
+  }
+  lines.push(...row.outputLines.map((line) => `  ${truncateCells(line, indentWidth)}`));
+  return lines;
 }
 
 export const ToolCallPill = memo(function ToolCallPill({
@@ -392,39 +479,16 @@ export const ToolCallPill = memo(function ToolCallPill({
   /** Columns available to the row; the header is fitted to one line of this width. */
   width: number;
 }): React.JSX.Element {
-  const { accent, colorMode, semantic } = useTheme();
-  const detailed = chatDetail === "detailed" || transcriptExpanded;
-  const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
-  const header = toolCallHeader(toolCall, workspaceRoot);
-  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const pathIcon =
-    header.pathLabel && rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
-  const exitFailed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
-  const statusWord = toolCallStatusWord(toolCall);
-  const outputLines = toolResultLines(toolCall, detailed, transcriptExpanded);
-  const diffPreview =
-    toolCall.diffs && toolCall.diffs.length > 0
-      ? buildCompactDiffPreview(toolCall.diffs, {
-          maxLines: resolveInlineDiffMaxLines(chatDetail, transcriptExpanded),
-          colorMode,
-          workspaceRoot,
-        })
-      : null;
-  const diffStats = diffPreview
-    ? [
-        diffPreview.added > 0 ? `+${diffPreview.added}` : "",
-        diffPreview.removed > 0 ? `−${diffPreview.removed}` : "",
-      ]
-    : ["", ""];
-  const exitText = exitFailed ? `exit ${toolCall.exitCode}` : "";
-  const suffix = [...diffStats, exitText, statusWord ?? ""].filter((part) => part.length > 0);
-  const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
-  const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
-  const { label, path: pathText } = fitHeader(
-    header.label,
-    header.pathLabel && (pathIcon ? `${pathIcon} ${header.pathLabel}` : header.pathLabel),
-    width - prefixWidth - suffixWidth,
-  );
+  const { colorMode, semantic } = useTheme();
+  const row = toolRowModel(toolCall, width, {
+    workspaceRoot,
+    fileIcons,
+    chatDetail,
+    transcriptExpanded,
+    colorMode,
+  });
+  const { style, label, pathText, added, removed, exitText, statusWord, commandLine } = row;
+  const { diffPreview, outputLines } = row;
 
   return (
     <Box flexDirection="column">
@@ -449,8 +513,8 @@ export const ToolCallPill = memo(function ToolCallPill({
             {` ${pathText}`}
           </Text>
         ) : null}
-        {diffStats[0] ? <Text color={semantic.diffAdd}>{` ${diffStats[0]}`}</Text> : null}
-        {diffStats[1] ? <Text color={semantic.diffRemove}>{` ${diffStats[1]}`}</Text> : null}
+        {added ? <Text color={semantic.diffAdd}>{` ${added}`}</Text> : null}
+        {removed ? <Text color={semantic.diffRemove}>{` ${removed}`}</Text> : null}
         {exitText ? <Text color={semantic.statusError}>{` ${exitText}`}</Text> : null}
         {statusWord ? (
           <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
@@ -458,18 +522,18 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         ) : null}
       </Text>
-      {detailed && header.commandLine ? (
+      {commandLine ? (
         <Box paddingLeft={2}>
           <Text
             color={style.category === "execute" ? semantic.command : undefined}
             dimColor
             wrap="truncate-end"
           >
-            {header.commandLine}
+            {commandLine}
           </Text>
         </Box>
       ) : null}
-      {diffPreview && diffPreview.lines.length > 0 ? (
+      {diffPreview ? (
         <Box
           flexDirection="column"
           borderStyle={CODE_RAIL_BORDER}
@@ -483,7 +547,7 @@ export const ToolCallPill = memo(function ToolCallPill({
           {diffPreview.lines.map((line, i) => renderDiffDetailLine(line, `d-${i}`))}
           {diffPreview.omittedLines > 0 ? (
             <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-              {`… +${diffPreview.omittedLines} more diff lines (ctrl+o to expand)`}
+              {diffOmittedText(diffPreview.omittedLines)}
             </Text>
           ) : null}
         </Box>

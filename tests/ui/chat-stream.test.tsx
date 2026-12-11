@@ -811,10 +811,10 @@ describe("ToolCallPill rich lines", () => {
 
     const accent = "#FF2E4D";
     const semantic = resolveSemanticPalette("truecolor");
-    const editStyle = resolveToolCallPillStyle(editCall, accent, "truecolor");
-    const execStyle = resolveToolCallPillStyle(execToolCall, accent, "truecolor");
-    const readStyle = resolveToolCallPillStyle(readCall, accent, "truecolor");
-    const subStyle = resolveToolCallPillStyle(subagentCall, accent, "truecolor");
+    const editStyle = resolveToolCallPillStyle(editCall, "truecolor");
+    const execStyle = resolveToolCallPillStyle(execToolCall, "truecolor");
+    const readStyle = resolveToolCallPillStyle(readCall, "truecolor");
+    const subStyle = resolveToolCallPillStyle(subagentCall, "truecolor");
 
     // Completed tool calls share muted statusSuccess + neutral dimmed label/badge,
     // while keeping distinct semantic category glyphs and tints.
@@ -849,7 +849,6 @@ describe("ToolCallPill rich lines", () => {
     // Active in_progress uses semantic statusWorking + crisp category glyph + neutral bold label (never model accent).
     const runningStyle = resolveToolCallPillStyle(
       { ...execToolCall, status: "in_progress" },
-      accent,
       "truecolor",
     );
     expect(runningStyle.statusColor).toBe(semantic.statusWorking);
@@ -865,7 +864,6 @@ describe("ToolCallPill rich lines", () => {
 
     const pendingStyle = resolveToolCallPillStyle(
       { ...readCall, status: "pending" },
-      accent,
       "truecolor",
     );
     expect(pendingStyle.statusColor).toBe(semantic.statusWarning);
@@ -875,7 +873,6 @@ describe("ToolCallPill rich lines", () => {
 
     const failedStyle = resolveToolCallPillStyle(
       { ...editCall, status: "failed" },
-      accent,
       "truecolor",
     );
     expect(failedStyle.statusColor).toBe(semantic.statusError);
@@ -884,7 +881,7 @@ describe("ToolCallPill rich lines", () => {
     expect(failedStyle.labelDim).toBe(false);
 
     // NO_COLOR omits color tokens while keeping glyphs and dim hierarchy.
-    const noColorStyle = resolveToolCallPillStyle(editCall, accent, "none");
+    const noColorStyle = resolveToolCallPillStyle(editCall, "none");
     expect(noColorStyle.statusColor).toBeUndefined();
     expect(noColorStyle.glyphColor).toBeUndefined();
     expect(noColorStyle.labelColor).toBeUndefined();
@@ -3795,6 +3792,31 @@ describe("W2 tool header", () => {
     expect(lines.find((l) => l.includes("Run the whole"))).toContain("exit 1");
     expect(lines.join("\n")).not.toMatch(/\[(completed|pending|failed|in_progress)\]/);
     expect(lines.filter((l) => l.includes("npm test"))).toHaveLength(1);
+  });
+
+  it("copies off-screen tool rows as they render", async () => {
+    for (const chatDetail of ["minimal", "balanced", "detailed"] as const) {
+      const rows = extractUnmountedVirtualRows(
+        [toolsEntry],
+        {
+          viewportHeight: 40,
+          headerRows: 0,
+          width: 50,
+          chatDetail,
+          fileIcons: "unicode",
+          workspaceRoot: "/workspace/app",
+          holdLastEntry: false,
+          cache: new WeakMap(),
+        },
+        { startIndex: 1, endIndex: 1, virtualized: true },
+        0,
+        100,
+      );
+      const copied = [...rows.values()].map((row) => row.text.trimEnd());
+      const shown = await renderAt(50, chatDetail);
+      expect({ chatDetail, rows: copied }).toEqual({ chatDetail, rows: [...shown.map((l) => l.trimEnd()), ""] });
+      cleanup();
+    }
   });
 
   it("estimates the rendered height of tool rows at every width and detail level", async () => {
