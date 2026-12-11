@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { BadgeSummary, SessionStatus } from "../../types/acp.js";
 import type { BackgroundAttention } from "../Footer.js";
+import { stripTerminalControls } from "../../util/terminal-text.js";
 
 const BELL_COOLDOWN_MS = 5_000;
 
@@ -51,7 +52,8 @@ export function useAttention(
       return;
     }
     lastBellAtRef.current = now;
-    const label = alert.overrideTitle || alert.title || "Background session";
+    const label =
+      stripTerminalControls(alert.overrideTitle || alert.title || "") || "Background session";
     const reason = alert.status === "waiting_approval" ? "needs approval" : "needs input";
     process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
   }, [badges, notifications, activeHidden]);

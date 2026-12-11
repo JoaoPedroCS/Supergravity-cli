@@ -19,6 +19,7 @@ import {
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
 import {
+  type BadgeSummary,
   type SessionState,
   type TranscriptEntry,
   type TaskStep,
@@ -96,7 +97,8 @@ import {
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { flushMicrotasks, renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { useAttention } from "../../src/ui/app/use-attention.js";
 
 // ---- overlays in a 12-row terminal ----
 const ROWS = 12;
@@ -3358,6 +3360,42 @@ describe("token counts", () => {
     );
     expect(line).toContain(`(${formatModelWindow(400_000)})`);
     expect(line).not.toMatch(/\dK/);
+  });
+});
+
+describe("background attention bell", () => {
+  it("never writes control characters from a session title to the terminal", async () => {
+    const writes: string[] = [];
+    const isTTY = process.stdout.isTTY;
+    process.stdout.isTTY = true;
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const badge = (status: BadgeSummary["status"]): BadgeSummary => ({
+      sessionId: "bg",
+      title: "evil\x1b]0;pwned\x07\x1b[2Jtitle",
+      cwd: "/workspace/app",
+      status,
+      badge: "Idle",
+      isActive: false,
+    });
+    function Probe({ badges }: { badges: BadgeSummary[] }) {
+      useAttention(badges, true, false);
+      return null;
+    }
+    try {
+      const inst = render(<Probe badges={[badge("working")]} />);
+      inst.rerender(<Probe badges={[badge("waiting_approval")]} />);
+      await flushMicrotasks();
+      const alerts = writes.filter((w) => w.includes("]9;"));
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toContain("title");
+      expect(alerts[0]).toMatch(/^\x07\x1b\]9;[^\x00-\x1f]*\x07$/);
+    } finally {
+      process.stdout.isTTY = isTTY;
+      vi.restoreAllMocks();
+    }
   });
 });
 
