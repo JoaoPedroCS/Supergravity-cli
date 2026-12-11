@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
@@ -227,4 +227,42 @@ export function groupRuns<T, K>(
     }
   }
   return groups;
+}
+
+/**
+ * Scroll offset for a fixed-height text viewport: PgUp/PgDn move a page less
+ * one row of overlap, Home/End jump, and ↑/↓ move one row when `arrows` is set.
+ */
+export function useScrollOffset(
+  lineCount: number,
+  visibleRows: number,
+  { arrows = false, resetKey }: { arrows?: boolean; resetKey?: unknown } = {},
+): { top: number; maxScroll: number; handleKey: (key: Key) => boolean } {
+  const maxScroll = Math.max(0, lineCount - visibleRows);
+  const [offset, setOffset] = useState(0);
+  useEffect(() => setOffset(0), [resetKey]);
+
+  const handleKey = (key: Key): boolean => {
+    if (key.home || key.end) {
+      setOffset(key.home ? 0 : maxScroll);
+      return true;
+    }
+    const page = Math.max(1, visibleRows - 1);
+    const step = key.pageUp
+      ? -page
+      : key.pageDown
+        ? page
+        : arrows && key.upArrow
+          ? -1
+          : arrows && key.downArrow
+            ? 1
+            : 0;
+    if (step === 0) {
+      return false;
+    }
+    setOffset((prev) => Math.max(0, Math.min(maxScroll, Math.min(prev, maxScroll) + step)));
+    return true;
+  };
+
+  return { top: Math.min(offset, maxScroll), maxScroll, handleKey };
 }
