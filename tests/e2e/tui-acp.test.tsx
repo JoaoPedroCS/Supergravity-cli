@@ -1740,6 +1740,40 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     }
   });
 
+  it("ignores Ctrl+C and Ctrl+O while the terminal is too small", async () => {
+    const { store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns: 100, rows: 24 },
+    );
+    try {
+      await act(async () => {
+        tty.stdin.write("kept draft");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
+      await tty.resize(100, 4);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await act(async () => {
+        tty.stdin.write("\u0003");
+      });
+      await act(async () => {
+        tty.stdin.write("\u000f");
+      });
+      await flushMicrotasks();
+      expect(tty.getLastFrame()).not.toContain("transcript details");
+      await tty.resize(100, 24);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
+    } finally {
+      await tty.unmount();
+    }
+  });
+
   it("flags the active session's approval in the footer while an overlay hides it", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await typeAndSubmit(instance, "/context");
