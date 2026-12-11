@@ -198,7 +198,7 @@ interface ToolCallHeader {
 }
 
 /** Untrusted text as one printable row: its first non-empty line, with ` …` if more follow. */
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   const lines = stripTerminalControls(text, { keepLayout: true })
     .replace(/\t/g, " ")
     .split("\n")
