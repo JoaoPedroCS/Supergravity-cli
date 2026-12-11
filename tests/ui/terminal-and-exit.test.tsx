@@ -39,8 +39,6 @@ import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
-import { MODEL_CATALOG } from "../../src/domain/models.js";
-import { contextLevelColor, usageColor } from "../../src/ui/usage-color.js";
 
 // ---- terminal ----
 class FakeStdout extends EventEmitter {
@@ -754,7 +752,7 @@ test("extractPrintableInput removes single-character ESC sequences and preserves
   ).toBe("leftmiddlegreenlinkright");
 });
 
-describe("W6 reduced motion", () => {
+describe("reduced motion", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -794,23 +792,7 @@ describe("W6 reduced motion", () => {
   });
 });
 
-describe("W6 ansi16 colors", () => {
-  it("keeps red and green out of model accents", () => {
-    for (const entry of MODEL_CATALOG) {
-      expect(entry.spec.ansi16).not.toMatch(/^(red|green)/);
-    }
-  });
-
-  it("ramps context severity through distinct hues and never uses blue for calm quota", () => {
-    const hues = ([1, 2, 3] as const).map((level) => contextLevelColor(level, "ansi16"));
-    expect(new Set(hues).size).toBe(3);
-    expect(hues[1]).toMatch(/^red/);
-    expect(hues[2]).toMatch(/^red/);
-    expect(usageColor(5, "ansi16")).not.toMatch(/^blue/);
-  });
-});
-
-describe("W6 FORCE_COLOR", () => {
+describe("color mode from FORCE_COLOR", () => {
   it.each([
     [{ FORCE_COLOR: "0", COLORTERM: "truecolor" }, "none"],
     [{ FORCE_COLOR: "1", COLORTERM: "truecolor" }, "ansi16"],

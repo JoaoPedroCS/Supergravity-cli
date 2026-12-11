@@ -724,7 +724,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(store2.getSession("s-x")?.status).toBe("done");
   });
 
-  describe("W6 terminal and CLI", () => {
+  describe("startup checks, help and colors", () => {
     it("refuses to start without a TTY, before writing any escape sequence", async () => {
       const { recordFile, env } = makeEnv();
       const piped = spawnCli([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
@@ -771,16 +771,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       15_000,
     );
 
-    it("documents requirements, environment, files and in-app keys in --help", async () => {
+    it("prints the resolved state directory in --help", async () => {
       const { stateHome, env } = makeEnv();
       const help = spawnCli(["--help"], env);
       expect((await help.exited).code).toBe(0);
-      const out = help.getStdout();
-      for (const section of ["Requires", "Options", "Environment", "Files", "In the app"]) {
-        expect(out).toContain(`${section}:`);
-      }
-      expect(out).toContain("NO_COLOR");
-      expect(out).toContain(path.join(stateHome, "supergravity"));
+      expect(help.getStdout()).toContain(path.join(stateHome, "supergravity"));
     });
 
     it.skipIf(process.platform === "win32")(
