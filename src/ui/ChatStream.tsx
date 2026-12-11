@@ -408,7 +408,7 @@ export const ChatStream = memo(function ChatStream({
       if (!key.pageUp && !key.pageDown) {
         return;
       }
-      const page = Math.max(1, viewport.height - 1);
+      const page = Math.max(1, viewport.height - 2);
       if (key.pageUp) {
         setPinnedTop(Math.max(0, offsetTop - page));
         return;

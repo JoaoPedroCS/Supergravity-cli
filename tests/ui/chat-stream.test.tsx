@@ -3737,4 +3737,27 @@ describe("W3 transcript viewport and markdown", () => {
       expect(lines.join("\n")).toContain("Thinking");
     }
   });
+
+  it("pages by the viewport height minus two rows of overlap", async () => {
+    const entries = Array.from({ length: 30 }, (_, i) => userEntry(`p${i}`, `message ${i}`));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box height={10} flexDirection="column">
+          <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} />
+        </Box>,
+      );
+      await tick();
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("↓ 8 more lines");
+    await act(async () => {
+      instance.stdin.write("\u001b[5~");
+      await tick();
+    });
+    expect(instance.lastFrame() ?? "").toContain("↓ 16 more lines");
+  });
 });
