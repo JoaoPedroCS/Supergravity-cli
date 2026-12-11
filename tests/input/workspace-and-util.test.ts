@@ -448,4 +448,22 @@ describe("stripTerminalControls", () => {
     expect(stripTerminalControls("x\n\ty\r")).toBe("xy");
     expect(stripTerminalControls("x\n\ty\r", { keepLayout: true })).toBe("x\n\ty");
   });
+
+  it("stays linear on many unterminated OSC openers", () => {
+    const text = "\u001b]a".repeat(100_000);
+    const start = performance.now();
+    expect(stripTerminalControls(text, { keepLayout: true })).toBe("a".repeat(100_000));
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it("removes OSC 8 links and an OSC 52 nested inside them", () => {
+    const text = "x\u001b]8;;\u001b]52;c;ZXZpbA==\u0007\u001b\\link\u001b]8;;\u001b\\y";
+    expect(stripTerminalControls(text)).toBe("xlinky");
+  });
+
+  it("keeps the text after a stray OSC opener", () => {
+    expect(stripTerminalControls("Edit \u001b]x src/evil.ts\u0007 README.md")).toBe(
+      "Edit x src/evil.ts README.md",
+    );
+  });
 });
