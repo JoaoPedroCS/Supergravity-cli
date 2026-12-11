@@ -18,6 +18,7 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
+import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import {
   buildBuilderTtlMap,
   buildOrchestratorArtPair,
@@ -198,6 +199,7 @@ export function SessionsOverlay({
     return [...badges, ...restored];
   }, [badges, unloadedSessions, localMeta]);
 
+  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: string) => {
       if (store.getSession(sessionId)) {
@@ -211,6 +213,9 @@ export function SessionsOverlay({
         onClose();
         return;
       }
+      if (loadingTitle !== null) {
+        return;
+      }
       const localSaved = store.getSessionLocalMeta(sessionId);
       const saved = {
         ...(unloaded.modelId ? { modelId: unloaded.modelId } : {}),
@@ -218,21 +223,34 @@ export function SessionsOverlay({
         ...(unloaded.modeId ? { modeId: unloaded.modeId } : {}),
         ...localSaved,
       };
-      onClose();
+      setLoadingTitle(
+        resolveSessionDisplayTitle({
+          sessionId,
+          title: unloaded.title,
+          overrideTitle: localMeta?.[sessionId]?.title,
+        }).text,
+      );
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
           const warnings = await restoreSessionSettings(client, store, sessionId, saved);
           store.setActiveSession(sessionId);
+          if (mountedRef.current) {
+            onClose();
+          }
           if (warnings.length > 0) {
             onError(warnings.join(" · "));
           }
         })
         .catch((error) => {
+          if (mountedRef.current) {
+            setLoadingTitle(null);
+            onClose();
+          }
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
-    [store, unloadedById, client, onClose, onError],
+    [store, unloadedById, client, localMeta, loadingTitle, onClose, onError],
   );
 
   const [creatingNewSession, setCreatingNewSession] = useState(false);
@@ -561,7 +579,7 @@ export function SessionsOverlay({
       modelId={defaultModelId}
       effort={defaultEffort}
       quotaState={quotaState ?? null}
-      draftHint={agentsDraft.hint}
+      draftHint={loadingTitle !== null ? `Loading "${loadingTitle}"…` : agentsDraft.hint}
       onSubmitPrompt={(text) => agentsDraft.submit(text)}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
