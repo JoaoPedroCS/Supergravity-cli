@@ -4487,3 +4487,56 @@ describe("code block language header", () => {
     }
   });
 });
+
+describe("tab-indented text layout", () => {
+  it("estimates tab-indented code at Ink's expanded width", async () => {
+    const text =
+      "```go\nfunc main() {\n\tfor {\n\t\tif err := doSomething(ctx, longArgumentName, other); err != nil {\n\t\t\treturn\n\t\t}\n\t}\n}\n```";
+    const entry = assistantEntry({ text });
+    const est = estimateEntryRows(entry, 80, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <Box width={80} flexDirection="column">
+          <ChatStream
+            entries={[entry]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            columns={80}
+            chatDetail="detailed"
+            hyperlinksEnabled={false}
+          />
+        </Box>,
+      );
+    });
+    expect(est).toBe((inst.lastFrame() ?? "").trimEnd().split("\n").length + 1);
+  });
+
+  it("reads tab-indented rows back as drawn, without blank rows", async () => {
+    let node: DOMElement | null = null;
+    function Probe() {
+      const ref = React.useRef<DOMElement>(null);
+      React.useLayoutEffect(() => {
+        node = ref.current;
+      });
+      return (
+        <Box ref={ref} width={30} flexDirection="column" overflow="hidden">
+          <Text>{"\t\t\tif err != nil { return }\n\t\t\tstep(ctx)"}</Text>
+        </Box>
+      );
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    const frame = (inst.lastFrame() ?? "").split("\n").map((l) => l.trimEnd());
+    const lines = extractVisibleLinesFromViewport(node).map((l) => l.trimEnd());
+    expect(frame.length).toBeGreaterThan(2);
+    expect(lines.slice(0, frame.length)).toEqual(frame);
+  });
+});
