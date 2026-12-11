@@ -2084,7 +2084,7 @@ describe("<Header /> ModelArt integration", () => {
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
+      firstContentLine.indexOf("Refactor header"),
     );
   });
 
@@ -2121,7 +2121,7 @@ describe("<Header /> ModelArt integration", () => {
     expect(lines).toHaveLength(HEADER_COMPACT_ROWS);
     expect(plain).toContain("10");
     expect(plain).toContain("Ne");
-    expect(plain).toContain("Supergravity");
+    expect(plain).not.toContain("Supergravity");
     expect(plain).toContain("Refactor header");
     expect(plain).toContain("Gemini 4 Neon");
     expect(plain).toContain("Anti-friction");
@@ -2131,7 +2131,7 @@ describe("<Header /> ModelArt integration", () => {
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
+      firstContentLine.indexOf("Refactor header"),
     );
   });
 
@@ -2220,10 +2220,12 @@ describe("<Header /> ModelArt integration", () => {
           </ThemeProvider>,
         ).lastFrame() ?? "";
 
-      const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
-      const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
-      expect(neonTitlePrefix).toBe(argonTitlePrefix);
-      expect(neonTitlePrefix).not.toContain("38;2;");
+      if (!compact) {
+        const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
+        const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
+        expect(neonTitlePrefix).toBe(argonTitlePrefix);
+        expect(neonTitlePrefix).not.toContain("38;2;");
+      }
 
       const neonModelPrefix = extractPrefix(neonFrame, "Gemini 4 Neon");
       const neonEffortPrefix = extractPrefix(neonFrame, "high");
@@ -3461,5 +3463,38 @@ describe("W5 Ctrl+C exit notice", () => {
       inst.stdin.write("\u0003");
     });
     expect(inst.lastFrame()).toContain("2 queued");
+  });
+});
+
+describe("W5 welcome and header identity", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  async function mountApp(columns: number, rows: number, session: Partial<SessionState>) {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession(session));
+    store.setActiveSession("s-1");
+    const tty = await renderTty(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      { columns, rows },
+    );
+    cleanups.push(() => tty.unmount());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    return tty.getLastFrame();
+  }
+
+  it("names the model once on the welcome screen", async () => {
+    const frame = await mountApp(80, 24, {});
+    expect(frame.split("Gemini 2.5 Pro").length - 1).toBe(1);
+  });
+
+  it("gives a narrow header's title the brand's room", async () => {
+    const frame = await mountApp(40, 12, { entries: makeLongEntries(4) });
+    expect(frame).toContain("Long chat session");
+    expect(frame).not.toContain("Supergravity");
   });
 });

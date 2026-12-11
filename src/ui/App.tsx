@@ -786,6 +786,7 @@ export function App({
               mascotState={activeMascotState}
               showMascot={true}
               mouseEnabled={mouseEnabled}
+              showModelLine={headerMode === "line" || headerMode === "hidden"}
             />
           )}
 
