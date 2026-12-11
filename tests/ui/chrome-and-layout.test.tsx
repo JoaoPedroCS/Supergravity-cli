@@ -24,7 +24,7 @@ import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
-import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { App, type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
@@ -63,7 +63,13 @@ import { formatModeDisplay, formatStatusLineContext, Footer, planFooter } from "
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
-import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import {
+  FOOTER_ROWS,
+  MIN_MODAL_DETAIL_ROWS,
+  PROMPT_ROWS,
+  permissionModalRows,
+  useLayoutBudget,
+} from "../../src/ui/app/use-layout-budget.js";
 import {
   QUOTA_STALE_MS,
   formatResetTime,
@@ -264,8 +270,8 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     }) as unknown as NonNullable<SessionState["pendingPermission"]>;
 
   const grid = function* () {
-    for (let rows = 10; rows <= 60; rows += 1)
-      for (const columns of [40, 80, 160])
+    for (let rows = 4; rows <= 60; rows += 1)
+      for (const columns of [40, 80])
         for (const hasMessages of [false, true])
           for (const hasOverlay of [false, true])
             for (const hasError of [false, true])
@@ -275,8 +281,8 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
                   permission(2),
                   permission(4, "x ".repeat(120)),
                 ])
-                  for (const dockWantedRows of [0, 4, 30])
-                    for (const bannerRows of [0, 1])
+                  for (const dockWantedRows of [0, 30])
+                    for (const bannerRows of [0, 3, 5])
                       yield {
                         rows,
                         columns,
@@ -299,16 +305,19 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     for (const input of grid()) {
       cases += 1;
       const b = useLayoutBudget(input);
-      const bottom = 4;
-      const fullHeader = computeFullHeaderRows(
-        input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
-        input.hasError,
-      );
-      const headerRows = input.headerScrollsWithChat
-        ? 0
-        : { full: fullHeader, compact: HEADER_COMPACT_ROWS, line: 1, hidden: 0 }[b.headerMode];
-      const free = input.rows - headerRows - bottom - input.bannerRows;
+      expect(b.tooSmall).toBe(input.rows < PROMPT_ROWS + FOOTER_ROWS + 1);
+      if (b.tooSmall) continue;
+      const bannerRows =
+        input.bannerRows === 0
+          ? 0
+          : b.bannerForm === "full"
+            ? input.bannerRows
+            : 1;
+      const free =
+        input.rows - b.headerRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS;
 
+      expect(free).toBeGreaterThanOrEqual(0);
+      expect(b.promptMaxRows).toBeGreaterThanOrEqual(PROMPT_ROWS);
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
       expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
@@ -320,18 +329,40 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
         expect(input.hasMessages).toBe(true);
       }
       // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
-      if (b.headerMode === "full" && input.hasMessages && !input.headerScrollsWithChat) {
+      if (
+        b.headerMode === "full" &&
+        input.hasMessages &&
+        !input.headerScrollsWithChat
+      ) {
         expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
       }
       // A full pinned header next to an overlay still leaves the picker 9 rows.
-      if (b.headerMode === "full" && input.hasOverlay && !input.headerScrollsWithChat) {
+      if (
+        b.headerMode === "full" &&
+        input.hasOverlay &&
+        !input.headerScrollsWithChat
+      ) {
         expect(free).toBeGreaterThanOrEqual(9);
+      }
+      // Above the one-line header, an approval keeps its minimum detail rows.
+      if (
+        input.pendingPermission !== null &&
+        !input.headerScrollsWithChat &&
+        (b.headerMode === "full" || b.headerMode === "compact")
+      ) {
+        expect(b.permissionDetailRows).toBeGreaterThanOrEqual(
+          MIN_MODAL_DETAIL_ROWS,
+        );
       }
       if (input.pendingPermission === null) {
         // Pickers keep the dock at 0; otherwise the dock always leaves 3 chat rows.
         if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
-        else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
-      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
+        else if (b.dockMaxRows > 0)
+          expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
+      } else if (
+        input.permissionDetailLineCount !== undefined &&
+        b.dockMaxRows > 0
+      ) {
         // Under the permission modal the dock only gets rows the modal leaves free.
         const modal = permissionModalRows(
           input.pendingPermission,
@@ -345,25 +376,32 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     expect(cases).toBeGreaterThan(10_000);
   });
 
-  it("a taller terminal never switches a full header back to compact", () => {
+  it("a taller terminal never gets a smaller header", () => {
+    const rank = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
     for (const hasOverlay of [false, true])
-      for (const hasMessages of [false, true]) {
-        let sawFull = false;
-        for (let rows = 8; rows <= 80; rows += 1) {
-          const { headerMode } = useLayoutBudget({
-            rows,
-            hasMessages,
-            hasOverlay,
-            hasError: false,
-            mascotFitsWidth: true,
-            pendingPermission: null,
-            bannerRows: 0,
-            headerScrollsWithChat: false,
-          });
-          if (headerMode === "full") sawFull = true;
-          else expect(sawFull).toBe(false);
-        }
-      }
+      for (const hasMessages of [false, true])
+        for (const pendingPermission of [null, permission(3)])
+          for (const bannerRows of [0, 3, 5]) {
+            const best = new Map<number, number>();
+            for (let rows = 4; rows <= 80; rows += 1)
+              for (const promptRows of [3, 6, 12]) {
+                const { headerMode } = useLayoutBudget({
+                  rows,
+                  hasMessages,
+                  hasOverlay: hasOverlay || pendingPermission !== null,
+                  hasError: false,
+                  mascotFitsWidth: true,
+                  pendingPermission,
+                  bannerRows,
+                  headerScrollsWithChat: false,
+                  promptRows,
+                });
+                expect(rank[headerMode]).toBeGreaterThanOrEqual(
+                  best.get(promptRows) ?? -1,
+                );
+                best.set(promptRows, rank[headerMode]);
+              }
+          }
   });
 });
 
@@ -3090,80 +3128,7 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
   });
 });
 
-describe("W5 header modes keep the prompt and footer on screen", () => {
-  const BOTTOM_ROWS = 4;
-  const MODE_RANK = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
-  const permission = (options: number) =>
-    ({
-      options: Array.from({ length: options }, (_, i) => ({
-        optionId: `o${i}`,
-        name: `Option ${i}`,
-        kind: "allow_once",
-      })),
-    }) as unknown as NonNullable<SessionState["pendingPermission"]>;
-
-  function headerRowsFor(mode: string, input: { hasMessages: boolean; hasError: boolean }): number {
-    if (mode === "full") return computeFullHeaderRows(false, input.hasError);
-    if (mode === "compact") return HEADER_COMPACT_ROWS;
-    return mode === "line" ? 1 : 0;
-  }
-
-  it("never lets header and banner push the prompt or footer off screen (rows 4-60)", () => {
-    for (let rows = 4; rows <= 60; rows += 1)
-      for (const hasMessages of [false, true])
-        for (const hasOverlay of [false, true])
-          for (const hasError of [false, true])
-            for (const pendingPermission of [null, permission(3)])
-              for (const bannerRows of [0, 3, 5]) {
-                const input = {
-                  rows,
-                  columns: 60,
-                  hasMessages,
-                  hasOverlay: hasOverlay || pendingPermission !== null,
-                  hasError,
-                  mascotFitsWidth: false,
-                  pendingPermission,
-                  bannerRows,
-                  headerScrollsWithChat: false,
-                };
-                const b = useLayoutBudget(input);
-                expect(b.tooSmall).toBe(rows < BOTTOM_ROWS + 1);
-                if (b.tooSmall) continue;
-                const banner = b.bannerVisible ? bannerRows : 0;
-                expect(headerRowsFor(b.headerMode, input) + banner + BOTTOM_ROWS).toBeLessThanOrEqual(rows);
-                const headerRows = headerRowsFor(b.headerMode, input);
-                expect(headerRows + banner + b.promptMaxRows + 1).toBe(rows);
-                expect(b.overlayBudgetRows).toBeLessThanOrEqual(
-                  Math.max(1, rows - headerRows - banner - BOTTOM_ROWS),
-                );
-                if (pendingPermission !== null && b.headerMode !== "line" && b.headerMode !== "hidden") {
-                  expect(b.permissionDetailRows).toBeGreaterThanOrEqual(6);
-                }
-              }
-  });
-
-  it("a taller terminal never steps the header mode down", () => {
-    for (const hasOverlay of [false, true])
-      for (const hasMessages of [false, true])
-        for (const bannerRows of [0, 3]) {
-          let best = -1;
-          for (let rows = 4; rows <= 80; rows += 1) {
-            const { headerMode } = useLayoutBudget({
-              rows,
-              hasMessages,
-              hasOverlay,
-              hasError: false,
-              mascotFitsWidth: true,
-              pendingPermission: null,
-              bannerRows,
-              headerScrollsWithChat: false,
-            });
-            expect(MODE_RANK[headerMode]).toBeGreaterThanOrEqual(best);
-            best = MODE_RANK[headerMode];
-          }
-        }
-  });
-
+describe("header modes keep the prompt and footer on screen", () => {
   const cleanups: Array<() => Promise<void>> = [];
   afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!();
@@ -3173,12 +3138,18 @@ describe("W5 header modes keep the prompt and footer on screen", () => {
     columns: number,
     rows: number,
     session: Partial<SessionState> = {},
+    props: Partial<AppProps> = {},
   ): Promise<RenderedTty> {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(layoutSession(session));
     store.setActiveSession("s-1");
     const tty = await renderTty(
-      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      React.createElement(App, {
+        store,
+        client: layoutClient(),
+        workspaceRoot: "/workspace/app",
+        ...props,
+      }),
       { columns, rows },
     );
     cleanups.push(() => tty.unmount());
@@ -3208,6 +3179,14 @@ describe("W5 header modes keep the prompt and footer on screen", () => {
       });
     }
   }
+
+  it("keeps a one-line banner when the boxed banner does not fit", async () => {
+    for (const rows of [6, 9]) {
+      const tty = await mountApp(60, rows, {}, { startupWarning: "agy 0.1 is older than supported" });
+      const lines = expectPromptAndFooter(tty.getLastFrame(), rows);
+      expect(lines.some((line) => line.includes("agy 0.1"))).toBe(true);
+    }
+  });
 
   it("shows a too-small notice and the footer below 5 rows", async () => {
     const tty = await mountApp(100, 4);

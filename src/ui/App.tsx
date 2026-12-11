@@ -502,7 +502,7 @@ export function App({
   const {
     tooSmall,
     headerMode,
-    bannerVisible,
+    bannerForm,
     promptMaxRows,
     showHeaderMascot,
     overlayBudgetRows,
@@ -754,7 +754,9 @@ export function App({
         <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
           {headerScrollsWithChat ? null : headerElement}
 
-          {banner && bannerVisible ? <ErrorBanner banner={banner} columns={columns} /> : null}
+          {banner ? (
+            <ErrorBanner banner={banner} columns={columns} oneLine={bannerForm === "line"} />
+          ) : null}
 
           {hasMessages ? (
             <ChatStream

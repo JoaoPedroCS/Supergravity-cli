@@ -33,14 +33,26 @@ export function ErrorBanner({
   banner,
   columns,
   fixedHeight = true,
+  oneLine = false,
 }: {
   banner: BannerMessage;
   columns: number;
   /** Keep the banner from shrinking when the terminal is short. */
   fixedHeight?: boolean;
+  /** Squeeze the banner onto one unboxed row when the boxed form does not fit. */
+  oneLine?: boolean;
 }): React.JSX.Element {
   const { semantic } = useTheme();
   const color = banner.tone === "error" ? semantic.statusError : semantic.statusWarning;
+  if (oneLine) {
+    return (
+      <Box flexShrink={0} paddingX={1}>
+        <Text color={color} wrap="truncate">
+          {bannerLines(banner, columns).join(" ")}
+        </Text>
+      </Box>
+    );
+  }
   return (
     <Box
       {...(fixedHeight ? { flexShrink: 0 } : {})}
