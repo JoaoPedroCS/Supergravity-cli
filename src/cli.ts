@@ -22,6 +22,7 @@ import {
   resolveStateDir,
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
+import { resolveSessionDisplayTitle } from "./store/session-title.js";
 import type { QuotaManager } from "./acp/quota.js";
 import type { RemoteControlRunner } from "./acp/remote-control.js";
 import {
@@ -179,6 +180,21 @@ export function formatCliHelp(stateDir: string): string {
 export function formatUnknownFlagsError(unknown: readonly string[]): string {
   const list = unknown.map((arg) => `'${arg}'`).join(", ");
   return `sgy: unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
+}
+
+/** Dim line printed on the primary screen after exit when the session has a transcript. */
+function formatResumeHint(store: SessionStore): string | null {
+  const session = store.getActiveSession();
+  if (!session || session.entries.length === 0) {
+    return null;
+  }
+  const { text } = resolveSessionDisplayTitle({
+    sessionId: session.sessionId,
+    title: session.title,
+    firstPrompt: session.firstPrompt,
+    overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
+  });
+  return `\u001b[2mSession "${text}" saved · resume with: sgy, then /resume\u001b[22m\n`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
@@ -349,6 +365,7 @@ export async function main(
   let asyncCleanupDone = false;
   let cleanupPromise: Promise<void> | null = null;
   let signalCode: number | null = null;
+  let resumeHint: string | null = null;
 
   const flushStatsSync = (): void => {
     try {
@@ -508,6 +525,7 @@ export async function main(
       if (typeof exitResult === "number") {
         process.exitCode = exitResult;
       }
+      resumeHint = formatResumeHint(store);
     } finally {
       resizeController?.dispose();
       resizeController = null;
@@ -517,6 +535,9 @@ export async function main(
     process.exitCode = 1;
   } finally {
     restoreTerminal();
+    if (resumeHint) {
+      outStream.write(resumeHint);
+    }
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
     process.off("uncaughtException", handleFatal);
