@@ -735,38 +735,68 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(fs.existsSync(recordFile)).toBe(false);
     });
 
+    it.each([
+      ["an outdated", { FAKE_AGY_HELP: "agy 1.4.0\n" }, "agy --version"],
+      ["a signed-out", { FAKE_AGY_AUTH_ERROR: "1" }, "agy acp --login"],
+    ] as const)("explains %s agy before the app starts, on every platform", async (_name, extra, hint) => {
+      const { binDir, stateHome } = makeEnv();
+      if (process.platform !== "win32") {
+        fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+      }
+      const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+      const savedEnv = { ...process.env };
+      // Only the temp bin dir goes on PATH, so a real agy on this machine is never reached.
+      Object.assign(process.env, extra, { [pathKey]: binDir });
+      const errors: string[] = [];
+      const render = vi.fn();
+      try {
+        await main(
+          [],
+          { XDG_STATE_HOME: stateHome },
+          {
+            resolveWorkspaceRoot: async () => "/workspace/app",
+            stdin: { isTTY: true },
+            stdout: Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 }),
+            stderr: (message) => errors.push(message),
+            render: render as never,
+          },
+        );
+      } finally {
+        for (const key of Object.keys(process.env)) {
+          if (!(key in savedEnv)) delete process.env[key];
+        }
+        Object.assign(process.env, savedEnv);
+      }
+      expect(process.exitCode).toBe(1);
+      expect(render).not.toHaveBeenCalled();
+      // The fix appears once, not repeated by every layer that saw the error.
+      expect(errors.join("\n").split(hint)).toHaveLength(2);
+    });
+
     it.skipIf(process.platform === "win32")(
-      "explains a missing, non-executable, outdated or signed-out agy in plain words",
+      "explains a missing or non-executable agy in plain words",
       async () => {
         // Only temp dirs go on PATH, so a real agy installed on this machine can never be reached.
-        const hermetic = (extra: Record<string, string> = {}, setup?: (binDir: string) => void) => {
-          const { binDir, env } = makeEnv(extra);
-          fs.symlinkSync(process.execPath, path.join(binDir, "node"));
-          setup?.(binDir);
+        const hermetic = (setup: (binDir: string) => void) => {
+          const { binDir, env } = makeEnv();
+          fs.rmSync(path.join(binDir, "agy"));
+          setup(binDir);
           return { ...env, PATH: binDir };
         };
-        const missing = spawnCliTty([], hermetic({}, (binDir) => fs.rmSync(path.join(binDir, "agy"))));
+        const missing = spawnCliTty([], hermetic(() => {}));
         const denied = spawnCliTty(
           [],
-          hermetic({}, (binDir) => {
-            fs.rmSync(path.join(binDir, "agy"));
-            fs.writeFileSync(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o644 });
-          }),
+          hermetic((binDir) => fs.writeFileSync(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o644 })),
         );
-        const oldAgy = spawnCliTty([], hermetic({ FAKE_AGY_HELP: "agy 1.4.0\n" }));
-        const authErr = spawnCliTty([], hermetic({ FAKE_AGY_AUTH_ERROR: "1" }));
         const codes = await Promise.all(
-          [missing, denied, oldAgy, authErr].map(async (run) => (await run.exited).code),
+          [missing, denied].map(async (run) => (await run.exited).code),
         );
 
-        expect(codes).toEqual([1, 1, 1, 1]);
+        expect(codes).toEqual([1, 1]);
         expect(missing.getStderr()).toContain("sgy:");
         expect(missing.getStderr()).toContain("not found on PATH");
         expect(missing.getStderr()).not.toContain("ENOENT");
         expect(denied.getStderr()).toContain("not executable");
-        expect(oldAgy.getStderr()).toContain("agy --version");
-        expect(authErr.getStderr().match(/agy acp --login/g)).toHaveLength(1);
-        expect(authErr.getStderr().match(/authentication required/gi)).toHaveLength(1);
       },
       15_000,
     );
