@@ -12,7 +12,6 @@ export interface InputState {
   /** Selection anchor index in `value`, or `null` when no selection is active. */
   selectionAnchor: number | null;
   suggestionIndex: number;
-  windowStart: number;
   dropdownDismissed: boolean;
   suggestionNavigated: boolean;
   /** Images whose `[Image #N]` chips live in `value`. */
@@ -29,7 +28,6 @@ export const EMPTY_STATE: InputState = {
   cursor: 0,
   selectionAnchor: null,
   suggestionIndex: 0,
-  windowStart: 0,
   dropdownDismissed: false,
   suggestionNavigated: false,
   images: [],
@@ -154,7 +152,6 @@ function replaceRange(
     cursor: from + replacement.length,
     selectionAnchor: null,
     suggestionIndex: 0,
-    windowStart: 0,
     images: nextImages,
   };
 }

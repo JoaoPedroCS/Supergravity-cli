@@ -10,11 +10,7 @@ import {
 import type { FileIconMode } from "../store/local-config.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
-import {
-  adjustScrollWindow,
-  MAX_VISIBLE_SUGGESTIONS,
-  formatSlashCommandLabel,
-} from "./slash-menu-layout.js";
+import { formatSlashCommandLabel } from "./slash-menu-layout.js";
 import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
 import {
@@ -54,7 +50,6 @@ export function usePromptDropdown({
 }: PromptDropdownOptions): {
   items: DropdownItem[];
   selectedIndex: number;
-  windowStart: number;
   /** Shown in place of rows when an `@` mention has none: indexing, or no match. */
   emptyLabel: string | undefined;
   handleEscape: (current: InputState) => boolean;
@@ -165,7 +160,6 @@ export function usePromptDropdown({
       cursor: mention.start + insertion.length,
       selectionAnchor: null,
       suggestionIndex: 0,
-      windowStart: 0,
     });
   };
 
@@ -215,7 +209,6 @@ export function usePromptDropdown({
           cursor: completed.length,
           selectionAnchor: null,
           suggestionIndex: 0,
-          windowStart: 0,
           images: [],
         });
       }
@@ -251,7 +244,6 @@ export function usePromptDropdown({
         cursor: completed.length,
         selectionAnchor: null,
         suggestionIndex: 0,
-        windowStart: 0,
         images: [],
       });
       return;
@@ -289,12 +281,6 @@ export function usePromptDropdown({
       ...current,
       suggestionNavigated: true,
       suggestionIndex: nextIndex,
-      windowStart: adjustScrollWindow(
-        current.windowStart,
-        nextIndex,
-        activeCount,
-        MAX_VISIBLE_SUGGESTIONS,
-      ),
     });
     return true;
   };
@@ -318,12 +304,6 @@ export function usePromptDropdown({
         : "Indexing files…";
   const selectedIndex =
     activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
-  const windowStart = adjustScrollWindow(
-    state.windowStart,
-    selectedIndex,
-    activeCount,
-    MAX_VISIBLE_SUGGESTIONS,
-  );
   const items = useMemo<DropdownItem[]>(() => {
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({
@@ -344,7 +324,6 @@ export function usePromptDropdown({
   return {
     items,
     selectedIndex,
-    windowStart,
     emptyLabel,
     handleEscape,
     handleEnter,
