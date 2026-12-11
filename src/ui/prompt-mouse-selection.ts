@@ -18,6 +18,8 @@ export interface UsePromptMouseSelectionOptions {
   stateRef: RefObject<InputState>;
   commitState: (next: InputState) => void;
   onCopySelection: () => boolean;
+  /** Visual row of the draft drawn on the first text row (non-zero once the body scrolls). */
+  firstVisibleRow: number;
 }
 
 interface PromptDragState {
@@ -50,10 +52,11 @@ export function usePromptMouseSelection({
   stateRef,
   commitState,
   onCopySelection,
+  firstVisibleRow,
 }: UsePromptMouseSelectionOptions): void {
   const dragRef = useRef<PromptDragState>({ ...IDLE_DRAG });
-  const latestRef = useRef({ hasTopBorder, commitState, onCopySelection });
-  latestRef.current = { hasTopBorder, commitState, onCopySelection };
+  const latestRef = useRef({ hasTopBorder, commitState, onCopySelection, firstVisibleRow });
+  latestRef.current = { hasTopBorder, commitState, onCopySelection, firstVisibleRow };
 
   useEffect(() => {
     if (!enabled || !stdin) {
@@ -95,7 +98,9 @@ export function usePromptMouseSelection({
           : undefined;
 
       const clampCell = (evX: number, evY: number) => ({
-        row: Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
+        row:
+          latestRef.current.firstVisibleRow +
+          Math.max(0, Math.min(textHeight - 1, evY - 1 - textTop)),
         col: Math.max(0, Math.min(innerWidth, evX - 1 - textLeft)),
       });
 

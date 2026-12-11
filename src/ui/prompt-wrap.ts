@@ -6,6 +6,8 @@ export interface VisualRow {
 
 export interface VerticalMoveOptions {
   desiredCol?: number;
+  /** Precomputed `computeVisualRows` result for the same value, width and charWidth. */
+  rows?: readonly VisualRow[];
   firstLinePrefixCols?: number;
   charWidth?: (ch: string) => number;
 }
@@ -78,8 +80,23 @@ export function computeVisualRows(
   return rows;
 }
 
-function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): boolean {
+export function isSoftWrappedRow(rows: readonly VisualRow[], rowIndex: number): boolean {
   return rowIndex + 1 < rows.length && rows[rowIndex + 1]!.start === rows[rowIndex]!.end;
+}
+
+/** Index of the visual row that shows `cursor` (a soft-wrap seam belongs to the next row). */
+export function visualRowOf(rows: readonly VisualRow[], cursor: number): number {
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (rows[mid]!.start <= cursor) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low;
 }
 
 function locateCursor(
@@ -89,15 +106,7 @@ function locateCursor(
   charWidth: (ch: string) => number,
 ): { rowIdx: number; visualCol: number } {
   const clamped = Math.max(0, Math.min(cursor, value.length));
-  let rowIdx = rows.length - 1;
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r]!;
-    const soft = isSoftWrappedRow(rows, r);
-    if (soft ? clamped >= row.start && clamped < row.end : clamped >= row.start && clamped <= row.end) {
-      rowIdx = r;
-      break;
-    }
-  }
+  const rowIdx = visualRowOf(rows, clamped);
 
   const row = rows[rowIdx]!;
   let visualCol = 0;
@@ -159,7 +168,8 @@ export function moveCursorVerticallyVisual(
   options: VerticalMoveOptions = {},
 ): { cursor: number; desiredCol: number } | null {
   const charWidth = options.charWidth ?? defaultCharWidth;
-  const rows = computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
+  const rows =
+    options.rows ?? computeVisualRows(value, innerWidth, options.firstLinePrefixCols ?? 0, charWidth);
   const { rowIdx, visualCol } = locateCursor(value, cursor, rows, charWidth);
   const targetRowIdx = rowIdx + direction;
   if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
