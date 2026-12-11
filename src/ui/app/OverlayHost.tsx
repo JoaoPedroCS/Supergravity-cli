@@ -25,6 +25,9 @@ import {
 } from "../new-session.js";
 import type { Overlay } from "./overlay.js";
 
+const LazyHelpOverlay = React.lazy(() =>
+  import("../HelpOverlay.js").then(({ HelpOverlay }) => ({ default: HelpOverlay })),
+);
 const LazyConfigPicker = React.lazy(() =>
   import("../ConfigPicker.js").then(({ ConfigPicker }) => ({
     default: ConfigPicker,
@@ -332,6 +335,16 @@ function OverlayHostContent({
           launchAutoCompact={launchAutoCompact}
           maxHeightRows={overlayBudgetRows}
           columns={columns}
+          onClose={handlers.onClose}
+        />
+      );
+    case "help":
+      return (
+        <LazyHelpOverlay
+          key="help"
+          availableCommands={session?.availableCommands ?? []}
+          columns={columns}
+          maxHeightRows={overlayBudgetRows}
           onClose={handlers.onClose}
         />
       );

@@ -282,8 +282,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("lavender");
     await typeAndSubmit(instance, "/color coral");
     expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral");
+    const entriesBeforeHelp = store.getSession(sessionId!)?.entries.length;
     await typeAndSubmit(instance, "/help");
-    expect(instance.lastFrame() ?? "").toContain("/compact");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await pressEsc(instance.stdin);
+    expect(store.getSession(sessionId!)?.entries.length).toBe(entriesBeforeHelp);
     for (const overlay of ["/usage", "/context"]) {
       await typeAndSubmit(instance, overlay);
       await pressEsc(instance.stdin);
@@ -999,25 +1002,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("renders statusNotice from sessionless /help on both no-session and Agents screens", async () => {
+  it("opens the help overlay without a session from /help and from ?", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
     await vi.waitFor(() =>
       expect(instance.lastFrame() ?? "").toContain("No active session"),
     );
 
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity:");
-    });
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await pressEsc(instance.stdin);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
 
-    // Opening the Agents view should keep the statusNotice visible in the footer.
-    await writeKeys(instance, ["\x1b[D"]);
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity · Agents");
-      expect(frame).toContain("Supergravity:");
-    });
+    await writeKeys(instance, ["?"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await writeKeys(instance, ["q"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
     expect(server.invariantErrors).toEqual([]);
   });
 

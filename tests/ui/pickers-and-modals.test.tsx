@@ -3421,3 +3421,38 @@ describe("W4 ask_question layout and layered Esc", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 });
+
+describe("W4 help overlay", () => {
+  it("scrolls to the end within its height and closes on Esc, ? or q", async () => {
+    const { HelpOverlay } = await import("../../src/ui/HelpOverlay.js");
+    for (const closeKey of ["\u001b", "?", "q"]) {
+      const onClose = vi.fn();
+      const tty = await renderTty(
+        React.createElement(HelpOverlay, {
+          availableCommands: [{ name: "compact", description: "Compact context" }],
+          columns: 80,
+          maxHeightRows: 12,
+          onClose,
+        }),
+        { columns: 80, rows: 24 },
+      );
+      let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+      expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
+      expect(frame).toMatch(/↓ \d+ more/);
+      await act(async () => {
+        tty.stdin.write("\u001b[F");
+      });
+      frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Tips:"));
+      expect(frame).toMatch(/↑ \d+ more/);
+      if (closeKey === "\u001b") {
+        await pressEsc(tty.stdin);
+      } else {
+        await act(async () => {
+          tty.stdin.write(closeKey);
+        });
+      }
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await tty.unmount();
+    }
+  });
+});
