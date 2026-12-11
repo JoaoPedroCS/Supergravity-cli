@@ -4476,4 +4476,14 @@ describe("code block language header", () => {
       }
     }
   });
+
+  it("keeps escape sequences from the fence language and body out of the copy picker labels", () => {
+    const text = "```ts\u001b[31m\u0007\nconst a = 1;\u001b]0;title\u0007\n```";
+    const targets = extractCopyTargets([assistantEntry({ id: "esc", text, toolCalls: [] })]);
+    const code = targets.find((t) => t.kind === "code")!;
+    expect(code.label).toBe("Code block #1 (ts)");
+    for (const target of targets) {
+      expect(target.label + target.preview).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    }
+  });
 });
