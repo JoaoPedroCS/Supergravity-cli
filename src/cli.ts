@@ -145,6 +145,7 @@ const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 const NOT_A_TTY_ERROR = [
   "sgy: needs an interactive terminal (stdin and stdout must be a TTY).",
   "Run sgy directly in a terminal; piping into or out of it is not supported.",
+  ...(process.platform === "win32" ? ["In Git Bash or mintty, run it as `winpty sgy`."] : []),
 ].join("\n");
 
 /** Usage text printed for `-h` / `--help`. */
@@ -169,10 +170,12 @@ export function formatCliHelp(stateDir: string): string {
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
     "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
+    "                                     (%LOCALAPPDATA% on Windows)",
     "",
     "Files:",
     `  ${stateDir}`,
-    "    config.json, sessions.json, history.json, stats.jsonl and debug logs",
+    "    config.json, sessions.json, open-sessions.json, history.json, stats.jsonl,",
+    "    quota-cache.json and debug logs",
     "",
     "In the app:",
     "  ? shortcuts · / commands · Shift+drag selects text · Ctrl+C twice quits",

@@ -730,7 +730,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const piped = spawnCli([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
       expect((await piped.exited).code).toBe(2);
       expect(piped.getStderr()).toContain("interactive terminal");
-      expect(piped.getStderr().trim().split("\n").length).toBeLessThanOrEqual(2);
+      expect(piped.getStderr().trim().split("\n").length).toBeLessThanOrEqual(3);
       expect(piped.getStdout()).not.toContain("\x1b[");
       expect(fs.existsSync(recordFile)).toBe(false);
     });
