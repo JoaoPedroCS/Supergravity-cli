@@ -4,7 +4,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk/unstable";
 import type { SessionStore } from "../store/session-store.js";
-import type { PermissionOption } from "../types/acp.js";
+import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
 import { normalizePermissionContent } from "./session-config.js";
 
@@ -85,7 +85,14 @@ export class PermissionBroker {
     });
   }
 
-  resolve(sessionId: string, outcome: RequestPermissionOutcome): void {
+  /**
+   * Answer the session's pending request. With `shown`, the answer is dropped
+   * unless that exact request is still pending, so it never lands on a newer one.
+   */
+  resolve(sessionId: string, outcome: RequestPermissionOutcome, shown?: PendingPermission): void {
+    if (shown && this.store.getSession(sessionId)?.pendingPermission !== shown) {
+      return;
+    }
     const entry = this.pending.get(sessionId);
     if (entry) {
       this.pending.delete(sessionId);

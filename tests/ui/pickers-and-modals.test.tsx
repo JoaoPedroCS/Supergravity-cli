@@ -36,7 +36,7 @@ import { EffortPicker } from "../../src/ui/EffortPicker.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
-import { PermissionModal } from "../../src/ui/PermissionModal.js";
+import { PERMISSION_ENTER_GUARD_MS, PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
 import {
   SettingsModal,
@@ -3156,11 +3156,22 @@ describe("lazy overlay loading", () => {
   });
 });
 
-describe("W4 overlays: keys coalesced into one stdin chunk", () => {
+const realPerformanceNow = performance.now.bind(performance);
+let enterGuardOffset = 0;
+
+/** Moves the modal's clock past its Enter guard instead of sleeping through it. */
+function pastEnterGuard(): void {
+  enterGuardOffset += PERMISSION_ENTER_GUARD_MS;
+  vi.spyOn(performance, "now").mockImplementation(() => realPerformanceNow() + enterGuardOffset);
+}
+
+describe("keys coalesced into one stdin chunk", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
     });
+    vi.restoreAllMocks();
+    enterGuardOffset = 0;
   });
 
   it("permission modal confirms the option moved to in the same chunk", async () => {
@@ -3175,14 +3186,12 @@ describe("W4 overlays: keys coalesced into one stdin chunk", () => {
         }),
       );
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\u001b[B\r");
     });
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("allow_always");
+    expect(onSelect).toHaveBeenCalledWith("allow_always", expect.anything());
   });
 
   it("list pickers select the row moved to in the same chunk", async () => {
@@ -3228,18 +3237,14 @@ describe("W4 overlays: keys coalesced into one stdin chunk", () => {
   });
 });
 
-describe("W4 permission modal decisions", () => {
+describe("permission modal decisions", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
     });
+    vi.restoreAllMocks();
+    enterGuardOffset = 0;
   });
-
-  const pastEnterGuard = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
-  };
 
   async function renderModal(
     props: Partial<React.ComponentProps<typeof PermissionModal>> = {},
@@ -3323,11 +3328,11 @@ describe("W4 permission modal decisions", () => {
     });
     expect(onSelect).not.toHaveBeenCalled();
 
-    await pastEnterGuard();
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSelect).toHaveBeenCalledWith("allow_once");
+    expect(onSelect).toHaveBeenCalledWith("allow_once", expect.anything());
   });
 
   it("focuses the one-time allow even when agy lists a remembered option first", async () => {
@@ -3342,12 +3347,94 @@ describe("W4 permission modal decisions", () => {
         ],
       }),
     });
-    await pastEnterGuard();
+    pastEnterGuard();
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(onSelect).toHaveBeenCalledWith("once");
+    expect(onSelect).toHaveBeenCalledWith("once", expect.anything());
   });
+  it.each([
+    [[["aa", "allow_always"], ["ra", "reject_always"]], "ra"],
+    [[["ro", "reject_once"]], "ro"],
+    [[["x", "custom"], ["aa", "allow_always"]], "x"],
+  ])("focuses a safe default among %j", async (kinds, expected) => {
+    const onSelect = vi.fn();
+    const instance = await renderModal({
+      onSelect,
+      permission: makePermission({
+        options: kinds.map(([optionId, kind]) => ({ optionId, name: optionId, kind })),
+      }),
+    });
+    pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledWith(expected, expect.anything());
+  });
+
+  it("treats Enter as a no-op without options while Esc still cancels", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const instance = await renderModal({
+      onSelect,
+      onCancel,
+      permission: makePermission({ options: [] }),
+    });
+    pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    await act(async () => {
+      instance.stdin.write("\u001b");
+    });
+    await vi.waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(["tc-1", "tc-2"])(
+    "re-arms the guard and focus for each new request (next toolCallId %s)",
+    async (nextToolCallId) => {
+      const onSelect = vi.fn();
+      const first = makePermission({
+        toolCallId: "tc-1",
+        options: [
+          { optionId: "A_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "A_reject", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      const second = makePermission({
+        toolCallId: nextToolCallId,
+        options: [
+          { optionId: "B_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "B_always", name: "Always allow", kind: "allow_always" },
+          { optionId: "B_reject", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      const modal = (permission: PendingPermission) =>
+        React.createElement(PermissionModal, { permission, onSelect, onCancel: vi.fn() });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(modal(first));
+      });
+      pastEnterGuard();
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        instance.rerender(modal(second));
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSelect).not.toHaveBeenCalled();
+
+      pastEnterGuard();
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("B_once", second);
+    },
+  );
 });
 
 describe("W4 ask_question layout and layered Esc", () => {
