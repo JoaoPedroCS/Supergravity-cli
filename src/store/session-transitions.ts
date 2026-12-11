@@ -13,6 +13,7 @@ import {
   deriveInFlightStatus,
   flushActiveTurn,
   hasTurnContent,
+  releaseHeldEscape,
   updateLatestEntry,
 } from "./session-updates.js";
 import { freezeTaskSteps } from "./task-steps.js";
@@ -135,7 +136,7 @@ export function applyFinishLoad(
   metadata: SessionMetadata,
   options: { replayed: boolean },
 ): SessionState {
-  const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
+  const next: SessionState = { ...freezeTaskSteps(releaseHeldEscape(session)), ...metadata };
   if (!options.replayed) {
     // A finished replay leaves nothing running: any call it left open was cut off earlier.
     next.entries = flushActiveTurn(next.entries, next.activeTurn).map(interruptToolCalls);
@@ -157,7 +158,7 @@ export function applyBeginTurn(
   now = Date.now(),
   options?: { hidden?: boolean },
 ): SessionState {
-  const session = freezeTaskSteps(current);
+  const session = freezeTaskSteps(releaseHeldEscape(current));
   const baseEntries = flushActiveTurn(session.entries, session.activeTurn);
   const hidden = options?.hidden === true;
   return {
@@ -177,7 +178,7 @@ export function applyCompleteTurn(
   now: number,
   nextEntryId: () => string,
 ): SessionState {
-  const session = freezeTaskSteps(current);
+  const session = freezeTaskSteps(releaseHeldEscape(current));
   const activeTurn = session.activeTurn;
   const normalizedStopReason = normalizeStopReason(stopReason);
   const isCancelled = normalizedStopReason === "cancelled";
@@ -291,7 +292,7 @@ export function applyInterruptTurn(
   now = Date.now(),
   tone?: "error",
 ): SessionState {
-  const frozen = freezeTaskSteps(session);
+  const frozen = freezeTaskSteps(releaseHeldEscape(session));
   const notice = makeEntry(noticeId, "system", reason);
   const flushed = flushActiveTurn(
     frozen.entries,
@@ -322,7 +323,7 @@ export function applySessionError(
   now = Date.now(),
 ): SessionState {
   const safeMessage = stripTerminalControls(message);
-  const frozen = freezeTaskSteps(session);
+  const frozen = freezeTaskSteps(releaseHeldEscape(session));
   const turn = frozen.activeTurn;
   const entries = turn
     ? [

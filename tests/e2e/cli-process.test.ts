@@ -866,5 +866,44 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       },
       15_000,
     );
+
+    it("stops the client when setup fails after it was created", async () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-abort-"));
+      tempDirs.push(stateDir);
+      const server = new FakeAgyServer();
+      const stopSync = vi.fn();
+      const quotaDispose = vi.fn();
+      const errors: string[] = [];
+      await main(
+        [],
+        { XDG_STATE_HOME: stateDir },
+        {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          createClient: (options) => {
+            const client = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+            client.stopSync = stopSync;
+            return client;
+          },
+          quotaManager: {
+            start: () => {
+              throw new Error("probe setup failed");
+            },
+            dispose: quotaDispose,
+          } as unknown as QuotaManager,
+          stderr: (text: string) => errors.push(text),
+          stdin: { isTTY: true },
+          stdout: { write: () => true, isTTY: true, columns: 80, rows: 24 } as unknown as NodeJS.WriteStream,
+          render: () => {
+            throw new Error("render must not be reached");
+          },
+        },
+      );
+      expect(errors.join("")).toContain("probe setup failed");
+      expect(process.exitCode).toBe(1);
+      expect(stopSync).toHaveBeenCalled();
+      expect(quotaDispose).toHaveBeenCalled();
+      process.exitCode = 0;
+    });
   });
 });

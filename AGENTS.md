@@ -73,7 +73,7 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
 ## Invariants (never break)
 - **No added capabilities:** `clientCapabilities: {}`.
 - **No prompt overhead:** never add wrapper text to prompts, `ask_question` answers or picker changes. Pickers use `session/set_model` and `session/set_config_option`.
-- **Slash commands:** text starting with `/` reaches agy only if agy advertised that command. Anything else is handled locally or shown as "Unknown command".
+- **Slash commands:** text starting with `/` reaches agy only if agy advertised that command. Anything else is handled locally or shown as "Unknown command", except a path: a first word with a second `/` (`/etc/hosts …`) is sent as a normal prompt.
 - **Parallel sessions:** never serialize sessions behind a global lock.
 - **History:** never delete agy's disk history. Crash recovery never reloads closed sessions.
 - **Policy-safe agy access:**
