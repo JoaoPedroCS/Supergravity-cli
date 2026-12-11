@@ -21,6 +21,8 @@ export interface HistorySearchController {
   matchCount: number;
   open: (draft: SavedHistoryDraft) => void;
   close: () => void;
+  /** Accepts the current match (or restores the saved draft when nothing matches). */
+  accept: () => void;
   handleKey: (input: string, key: Key) => boolean;
 }
 
@@ -204,6 +206,7 @@ export function useHistorySearch({
     matchCount: matches.length,
     open,
     close,
+    accept: () => acceptAt("end"),
     handleKey,
   };
 }

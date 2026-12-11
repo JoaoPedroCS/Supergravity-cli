@@ -2865,6 +2865,29 @@ describe("Ctrl+R search with keys batched in one chunk", () => {
     expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
     expect(instance.lastFrame() ?? "").toContain("> fix bug");
   });
+
+  it("accepts the match on xterm Ctrl+Enter instead of force-sending the hidden draft", async () => {
+    const onForceSend = vi.fn();
+    const { type, instance } = await renderInput({ historyEntries: ["alpha"], onForceSend });
+    await type("dr");
+    await type("\x12");
+    await type("\u001b[27;5;13~");
+    expect(onForceSend).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").not.toContain("reverse-i-search");
+    expect(instance.lastFrame() ?? "").toContain("> alpha");
+  });
+
+  it("does not put xterm Shift+Enter into the hidden draft", async () => {
+    const { type, submit } = await renderInput({ historyEntries: ["alpha"] });
+    await type("dr");
+    await type("\x12");
+    await type("\u001b[27;2;13~");
+    await type("\u001b");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(await submit()).toBe("dr");
+  });
 });
 
 describe("Enter batched with other input", () => {
