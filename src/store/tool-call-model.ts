@@ -100,6 +100,25 @@ function parseExitCode(rawOutput: unknown): number | undefined {
 const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
+const MAX_RESULT_TEXT_CHARS = 4096;
+// CSI and OSC sequences, then any other C0 control but tab and newline.
+const CONTROL_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u0008\u000b-\u001f\u007f]/g;
+
+function parseResultText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const texts = content.flatMap((item) =>
+    isRecord(item) &&
+    item.type === "content" &&
+    isRecord(item.content) &&
+    item.content.type === "text" &&
+    typeof item.content.text === "string"
+      ? [item.content.text]
+      : [],
+  );
+  if (texts.length === 0) return undefined;
+  return texts.join("\n").replace(CONTROL_RE, "").slice(0, MAX_RESULT_TEXT_CHARS);
+}
+
 function parseToolDiffs(content: unknown): {
   diffPaths?: string[];
   diffs?: ToolCallDiff[];
@@ -215,6 +234,7 @@ export function parseToolCall(
   const parsedDiffs = parseToolDiffs(update.content);
   const diffPaths = parsedDiffs.diffPaths ?? existing?.diffPaths;
   const diffs = parsedDiffs.diffs ?? existing?.diffs;
+  const resultText = parseResultText(update.content) ?? existing?.resultText;
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
   const hasValidSteps =
@@ -243,6 +263,7 @@ export function parseToolCall(
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
+    ...(resultText !== undefined ? { resultText } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
   };

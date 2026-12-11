@@ -3694,6 +3694,7 @@ describe("W2 tool header", () => {
         kind: "execute",
         status: "completed",
         exitCode: 1,
+        resultText: "2 tests failed\nsee the log above",
         rawInput: { CommandLine: "npm test -- --reporter verbose" },
         locations: [],
       },
@@ -3807,4 +3808,36 @@ describe("W2 thinking labels", () => {
     expect(writing).toContain("Here is");
     expect(writing).not.toMatch(/Thinking|Working/);
   });
+});
+
+describe("W2 failure reasons", () => {
+  const failedRead = {
+    toolCallId: "f",
+    name: "view_file",
+    title: "Read file",
+    kind: "read" as const,
+    status: "failed" as const,
+    resultText: "Error: file not found\nsecond line\nthird line\nfourth line",
+    locations: [],
+  };
+
+  it.each(["minimal", "balanced", "detailed"] as const)(
+    "shows the first lines of a failed call's result in %s mode",
+    (chatDetail) => {
+      const frame =
+        render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+            <ChatStream
+              entries={[assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })]}
+              activeTurn={null}
+              hideTrailingChoices={false}
+              chatDetail={chatDetail}
+            />
+          </ThemeProvider>,
+        ).lastFrame() ?? "";
+      expect(frame).toContain("Error: file not found");
+      expect(frame).toContain("third line");
+      expect(frame).not.toContain("fourth line");
+    },
+  );
 });

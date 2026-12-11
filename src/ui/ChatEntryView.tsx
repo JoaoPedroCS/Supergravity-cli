@@ -16,7 +16,7 @@ import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
 import { TaskChecklist } from "./TaskChecklist.js";
 import { useTheme } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
-import { CODE_RAIL_BORDER, ToolCallPill } from "./ToolCallRow.js";
+import { CODE_RAIL_BORDER, ToolCallPill, toolResultLines } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 export {
@@ -244,6 +244,14 @@ export function toolActivityMark(toolCalls: readonly ToolCallRecord[]): ToolActi
     if (outcome !== "succeeded") mark = "⊘";
   }
   return mark;
+}
+
+/** Why the first failed visible call failed, shown under the `minimal` summary. */
+export function minimalFailureLines(toolCalls: readonly ToolCallRecord[]): string[] {
+  const failed = toolCalls.find(
+    (tc) => !isHiddenToolCall(tc) && toolCallOutcome(tc) === "failed",
+  );
+  return failed ? toolResultLines(failed, false, false) : [];
 }
 
 /** A one-line summary of the visible tool calls that ran to an end, for `minimal` mode. */
@@ -507,10 +515,19 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
           key: "blk-tool-summary",
           kind: "tool-summary",
           node: (
-            <Text dimColor={mark !== "✗"}>
-              <Text color={markColor}>{mark}</Text>
-              {` ${summary}`}
-            </Text>
+            <Box flexDirection="column">
+              <Text dimColor={mark !== "✗"}>
+                <Text color={markColor}>{mark}</Text>
+                {` ${summary}`}
+              </Text>
+              {minimalFailureLines(visibleToolCalls).map((line, i) => (
+                <Box key={i} paddingLeft={2}>
+                  <Text dimColor wrap="truncate-end">
+                    {line}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
           ),
         });
       }

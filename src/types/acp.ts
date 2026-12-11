@@ -105,6 +105,8 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
+  /** Text content blocks of the call (errors, results), control codes stripped, capped at 4 KB. */
+  resultText?: string;
   /** Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished. */
   interrupted?: boolean;
 }

@@ -216,16 +216,42 @@ export function relativeToolPath(p: string, workspaceRoot?: string): string {
 const OUTPUT_PREVIEW_LINES = 3;
 const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
 
+const EXPANDED_OUTPUT_LINES = 200;
+
+function previewLines(text: string, maxLines: number): string[] {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(0, maxLines);
+}
+
 /** First lines of `rawOutput.output`, defensively: anything but a string yields nothing. */
 export function outputPreviewLines(rawOutput: unknown, maxLines = OUTPUT_PREVIEW_LINES): string[] {
   if (typeof rawOutput !== "object" || rawOutput === null) return [];
   const output = (rawOutput as { output?: unknown }).output;
   if (typeof output !== "string") return [];
-  return output
-    .replace(OUTPUT_PREAMBLE_RE, "")
-    .split(/\r?\n/)
-    .filter((line) => line.trim().length > 0)
-    .slice(0, maxLines);
+  return previewLines(output.replace(OUTPUT_PREAMBLE_RE, ""), maxLines);
+}
+
+/**
+ * Lines shown under a tool row: command output in detailed views, and at every detail level
+ * the first lines saying why a failed call failed.
+ */
+export function toolResultLines(
+  toolCall: ToolCallRecord,
+  detailed: boolean,
+  expanded: boolean,
+): string[] {
+  if (detailed) {
+    const output = outputPreviewLines(
+      toolCall.rawOutput,
+      expanded ? EXPANDED_OUTPUT_LINES : OUTPUT_PREVIEW_LINES,
+    );
+    if (output.length > 0) return output;
+  }
+  if (toolCallOutcome(toolCall) !== "failed") return [];
+  const output = outputPreviewLines(toolCall.rawOutput);
+  return output.length > 0 ? output : previewLines(toolCall.resultText ?? "", OUTPUT_PREVIEW_LINES);
 }
 
 function rawCommand(toolCall: ToolCallRecord): string {
@@ -353,9 +379,7 @@ export const ToolCallPill = memo(function ToolCallPill({
     header.pathLabel && rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
   const exitFailed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
   const statusWord = toolCallStatusWord(toolCall);
-  const outputLines = detailed
-    ? outputPreviewLines(toolCall.rawOutput, transcriptExpanded ? 200 : undefined)
-    : [];
+  const outputLines = toolResultLines(toolCall, detailed, transcriptExpanded);
   const diffPreview =
     toolCall.diffs && toolCall.diffs.length > 0
       ? buildCompactDiffPreview(toolCall.diffs, {

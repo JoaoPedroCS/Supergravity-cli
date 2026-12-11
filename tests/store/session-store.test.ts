@@ -1700,3 +1700,30 @@ describe("W2 turn end state", () => {
     expect(entries.at(-1)!.toolCalls[0]!.interrupted).toBeUndefined();
   });
 });
+
+describe("W2 tool result text", () => {
+  it("keeps the text content of a tool call update, stripped of control codes and capped", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-res"));
+    store.beginTurn("s-res", "read");
+    store.applySessionUpdate("s-res", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-view",
+      name: "view_file",
+      title: "Read file",
+      status: "in_progress",
+    });
+    store.applySessionUpdate("s-res", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-view",
+      status: "failed",
+      content: [
+        { type: "content", content: { type: "text", text: "\u001b[31mError: file not found\u001b[0m\nsrc/x.ts" } },
+        { type: "content", content: { type: "text", text: "x".repeat(10_000) } },
+      ],
+    });
+    const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
+    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+  });
+});
