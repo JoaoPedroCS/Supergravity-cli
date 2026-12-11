@@ -5,6 +5,7 @@ import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { toolCallOutcome, type ToolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { workspaceRelativePath } from "../util/workspace-path.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
@@ -210,7 +211,7 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   const baseLabel = oneLine(toolCall.title || toolCall.name);
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => relativeToolPath(p, workspaceRoot));
+  const paths = rawPaths.map((p) => workspaceRelativePath(p, workspaceRoot));
   const fullPath =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathLabel =
@@ -227,12 +228,6 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
       ? command
       : undefined;
   return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
-}
-
-export function relativeToolPath(p: string, workspaceRoot?: string): string {
-  if (!workspaceRoot) return p;
-  const rel = path.relative(workspaceRoot, p);
-  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : p;
 }
 
 const OUTPUT_PREVIEW_LINES = 3;
