@@ -38,6 +38,7 @@ import {
   createLocalStatsStore,
   type LocalStatsStore,
 } from "./store/local-stats.js";
+import { preloadProductionReact } from "./react-runtime.js";
 import { parseAutoCompactOverride } from "./store/auto-compact.js";
 import type { AcpClientLike } from "./ui/App.js";
 import {
@@ -167,6 +168,7 @@ export function formatCliHelp(stateDir: string): string {
     "",
     "Environment:",
     "  NO_COLOR=1                         Disable colors",
+    "  NODE_ENV=development               Run React's development build (slower)",
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
     "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
@@ -313,6 +315,10 @@ async function runMain(
     removeEarlySignalHandlers();
     fail(formatCliStartupError(error), 1);
   };
+
+  // Before the first import of React or Ink: it picks their production builds, and unsets
+  // NODE_ENV again before anything spawns (see react-runtime.ts).
+  preloadProductionReact();
 
   const [
     availability,

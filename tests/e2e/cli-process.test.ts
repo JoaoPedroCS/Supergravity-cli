@@ -1,13 +1,15 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
+import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
@@ -26,6 +28,13 @@ import { hasCommand, isPosix } from "../helpers/env.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
+// The React build owner test runs against dist/cli.js when CI sets SGY_CLI_ENTRY=dist.
+const REACT_BUILD_ENTRY =
+  process.env.SGY_CLI_ENTRY === "dist" ? path.resolve(__dirname, "../../dist/cli.js") : CLI_ENTRY;
+const REACT_ROLLBACK_HELPER = path.resolve(__dirname, "../helpers/react-rollback.mjs");
+const TSX_LOADER = pathToFileURL(
+  path.resolve(__dirname, "../../node_modules/tsx/dist/loader.mjs"),
+).href;
 // A file URL, because `node --import C:\\...` fails on Windows.
 const IMPORT_TRACE = pathToFileURL(path.resolve(__dirname, "../helpers/import-trace.mjs")).href;
 // Absolute, because some tests put only a temp dir on PATH.
@@ -214,10 +223,23 @@ rc = proc.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 `;
 
-  function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv, nodeArgs: string[] = []) {
+  function spawnCliTty(
+    argv: string[],
+    env: NodeJS.ProcessEnv,
+    nodeArgs: string[] = [],
+    entry = CLI_ENTRY,
+  ) {
     const child = spawn(
       PYTHON3,
-      ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", ...nodeArgs, CLI_ENTRY, ...argv],
+      [
+        "-c",
+        PTY_WRAPPER,
+        process.execPath,
+        ...(entry.endsWith(".ts") ? ["--import", "tsx"] : []),
+        ...nodeArgs,
+        entry,
+        ...argv,
+      ],
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
     children.push(child);
@@ -361,6 +383,74 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it.each([
+      { nodeEnv: undefined, build: "production" },
+      { nodeEnv: "", build: "development" },
+      { nodeEnv: "development", build: "development" },
+      { nodeEnv: "production", build: "production" },
+    ])(
+      "NODE_ENV=$nodeEnv runs React's $build build and reaches agy, its probes and git unchanged",
+      { timeout: 20_000 },
+      async ({ nodeEnv, build }) => {
+        const { binDir, recordFile, env } = makeEnv({ SGY_TEST_SENTINEL: "kept" });
+        // A fake `git` on PATH records its env and fails, so `@` falls back to reading the folder.
+        fs.symlinkSync(FAKE_AGY_BIN, path.join(binDir, "git"));
+        if (nodeEnv === undefined) delete env.NODE_ENV;
+        else env.NODE_ENV = nodeEnv;
+        const proc = spawnCliTty(
+          [],
+          { ...env, FAKE_AGY_RECORD_FILE: recordFile },
+          ["--import", IMPORT_TRACE],
+          REACT_BUILD_ENTRY,
+        );
+        const typeKeys = (bytes: string) =>
+          proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+        const records = () =>
+          (fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "")
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as { event: string; env?: Record<string, unknown> });
+        // Ink enters the alternate screen before its first frame: wait for the prompt's own text.
+        await vi.waitFor(
+          () => {
+            const out = proc.getStdout();
+            expect(out.slice(out.indexOf("\u001b[?1049h"))).toMatch(/for help|commands/);
+            expect(records().map((r) => r.event)).toEqual(
+              expect.arrayContaining(["help", "usage", "spawn", "rpc"]),
+            );
+          },
+          { timeout: 10_000 },
+        );
+        typeKeys("@");
+        await vi.waitFor(() => expect(records().map((r) => r.event)).toContain("git"), {
+          timeout: 5000,
+        });
+        proc.child.kill("SIGTERM");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+
+        const policy = { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" };
+        const user = { NODE_ENV: nodeEnv ?? null, SGY_TEST_SENTINEL: "kept" };
+        for (const event of ["help", "usage", "spawn"]) {
+          expect(records().find((r) => r.event === event)?.env).toEqual({ ...user, ...policy });
+        }
+        expect(records().find((r) => r.event === "git")?.env).toMatchObject(user);
+
+        const line = proc.getStderr().split("\n").find((l) => l.startsWith("REACT_BUILD "));
+        expect(JSON.parse(line?.slice("REACT_BUILD ".length) ?? "null")).toEqual({
+          react: build,
+          "react/jsx-runtime": build,
+          "react-reconciler": build,
+          "react-reconciler/constants": build,
+          scheduler: build,
+        });
+        const out = proc.getStdout();
+        const tail = out.slice(out.lastIndexOf(ENABLE_SGR_MOUSE));
+        for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+          expect(tail).toContain(restore);
+        }
+      },
+    );
+
     it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
       const { env } = makeEnv();
       const run = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, ["--import", IMPORT_TRACE]);
@@ -933,6 +1023,68 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
   });
 
   describe("startup checks, help and colors", () => {
+    it.each([
+      { nodeEnv: "test", result: "skipped" },
+      { nodeEnv: "", result: "skipped" },
+      // The test worker has already imported Ink and development React.
+      { nodeEnv: undefined, result: "already-loaded" },
+    ])(
+      "the production React preload with NODE_ENV=$nodeEnv returns $result and leaves the env and module cache alone",
+      ({ nodeEnv, result }) => {
+        const saved = process.env.NODE_ENV;
+        const cacheKeys = Object.keys(createRequire(import.meta.url).cache).length;
+        try {
+          if (nodeEnv === undefined) delete process.env.NODE_ENV;
+          else process.env.NODE_ENV = nodeEnv;
+          expect(preloadProductionReact()).toBe(result);
+          expect(Object.hasOwn(process.env, "NODE_ENV")).toBe(nodeEnv !== undefined);
+          expect(process.env.NODE_ENV).toBe(nodeEnv);
+          expect(Object.keys(createRequire(import.meta.url).cache)).toHaveLength(cacheKeys);
+        } finally {
+          if (saved === undefined) delete process.env.NODE_ENV;
+          else process.env.NODE_ENV = saved;
+        }
+      },
+    );
+
+    it("a load failure rolls back, so no mixed React build is left and NODE_ENV is gone", { timeout: 30_000 }, () => {
+      const env = { ...process.env };
+      delete env.NODE_ENV;
+      const run = spawnSync(
+        process.execPath,
+        ["--import", TSX_LOADER, "--import", IMPORT_TRACE, REACT_ROLLBACK_HELPER],
+        { env, encoding: "utf8" },
+      );
+      expect(run.status, run.stderr).toBe(0);
+      const field = (text: string, tag: string) =>
+        JSON.parse(text.split("\n").find((l) => l.startsWith(`${tag} `))?.slice(tag.length + 1) ?? "null");
+      expect(field(run.stdout, "PRELOAD")).toEqual({ result: "failed", nodeEnv: null });
+      expect(field(run.stderr, "REACT_BUILD")).toEqual({
+        react: "development",
+        "react/jsx-runtime": "development",
+        "react-reconciler": "development",
+        "react-reconciler/constants": "development",
+        scheduler: "development",
+      });
+    });
+
+    it.runIf(!isPosix)(
+      "Windows: a differently spelled Node_Env counts as set, so the preload is skipped",
+      () => {
+        const saved = process.env.NODE_ENV;
+        try {
+          delete process.env.NODE_ENV;
+          process.env.Node_Env = "development";
+          expect(preloadProductionReact()).toBe("skipped");
+          expect(Object.keys(process.env)).toContain("Node_Env");
+          expect(process.env.NODE_ENV).toBe("development");
+        } finally {
+          delete process.env.Node_Env;
+          if (saved !== undefined) process.env.NODE_ENV = saved;
+        }
+      },
+    );
+
     it("refuses to start without a TTY, before writing any escape sequence", async () => {
       const { recordFile, env } = makeEnv();
       const piped = spawnCli([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });

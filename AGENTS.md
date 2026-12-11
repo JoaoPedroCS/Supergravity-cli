@@ -19,7 +19,7 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - `npm test`: runs the vitest suite.
 - `npm run typecheck`: typechecks `src/` and `tests/`. Keep it at 0 errors. `npx tsc --noEmit` checks `src/` only.
 - `npm run build`: compiles `src/` to `dist/`.
-- `npm run dev`: runs from source. `npm start` runs `dist/cli.js`.
+- `npm run dev`: runs from source. `npm start` runs `dist/cli.js`. Both run React's production build unless `NODE_ENV` is set (`src/react-runtime.ts`).
   - Flags: `--isolated` (alias `--process-per-session`), `--debug`, `--no-mouse`.
 - `npm run generate:mascot`: regenerates `src/mascot/model-art.generated.ts`.
 

@@ -5,13 +5,35 @@ import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 
+const recordFile = process.env.FAKE_AGY_RECORD_FILE;
+const record = (entry) => {
+  if (recordFile) {
+    fs.appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
+  }
+};
+// The env a child sees from sgy: the React build switch, the agy policy variables and a test sentinel.
+const seenEnv = () => ({
+  NODE_ENV: process.env.NODE_ENV ?? null,
+  AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
+  BROWSER: process.env.BROWSER ?? null,
+  SGY_TEST_SENTINEL: process.env.SGY_TEST_SENTINEL ?? null,
+});
+
+// Linked as `git` on PATH: record the call and fail, so `git ls-files` falls back to readdir.
+if (path.basename(process.argv[1]) === "git") {
+  record({ event: "git", args, env: seenEnv() });
+  process.exit(1);
+}
+
 if (args[0] === "acp" && args.includes("--help")) {
+  record({ event: "help", env: seenEnv() });
   const helpText = process.env.FAKE_AGY_HELP ?? "agy 1.5.25\nUsage: agy acp\n";
   process.stdout.write(helpText);
   process.exit(Number(process.env.FAKE_AGY_HELP_EXIT ?? "0"));
 }
 
 if (args[0] === "usage" && args.includes("--json")) {
+  record({ event: "usage", env: seenEnv() });
   // Answer with the recorded shape of real `agy usage --json` output.
   const fixture = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -26,18 +48,12 @@ if (args[0] !== "acp") {
   process.exit(1);
 }
 
-const recordFile = process.env.FAKE_AGY_RECORD_FILE;
-const record = (entry) => {
-  if (recordFile) {
-    fs.appendFileSync(recordFile, `${JSON.stringify(entry)}\n`);
-  }
-};
-
 record({
   event: "spawn",
   pid: process.pid,
   args,
   autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null,
+  env: seenEnv(),
 });
 
 if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {

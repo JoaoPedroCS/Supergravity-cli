@@ -65,6 +65,7 @@ sgy --version
 
 | Variable | Effect |
 |---|---|
+| `NODE_ENV` | Unset: sgy runs React's production build and gives agy, git and every other child exactly your environment. Any value, even empty, is kept and React applies its own rule; `NODE_ENV=development` runs the slower development build |
 | `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
 | `SUPERGRAVITY_DEBUG=1` | Same as `--debug` |
