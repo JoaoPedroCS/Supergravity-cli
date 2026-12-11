@@ -266,12 +266,8 @@ export const PromptInput = React.memo(function PromptInput({
 
   const historySearch = useHistorySearch({
     entries: historyEntries,
-    onAccept: (text) => {
-      resetInput({
-        ...EMPTY_STATE,
-        value: text,
-        cursor: text.length,
-      });
+    onAccept: (text, cursor) => {
+      resetInput({ ...EMPTY_STATE, value: text, cursor });
     },
     onCancel: (draft) => {
       historyNavRef.current = IDLE_HISTORY_NAV;
@@ -738,7 +734,9 @@ export const PromptInput = React.memo(function PromptInput({
               {historySearchBar.head}
             </Text>
             <Text color={historySearch.match !== null ? undefined : semantic.textMuted}>
-              {historySearchBar.rest}
+              {historySearchBar.before}
+              <Text bold>{historySearchBar.matched}</Text>
+              {historySearchBar.after}
             </Text>
           </Text>
         </Box>
