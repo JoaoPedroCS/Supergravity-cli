@@ -6,13 +6,14 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | File | Read when |
 |---|---|
 | `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. It also lists the commands and features excluded by ACP or by policy (read it when someone asks for one). |
-| `ROADMAP.md` | You pick up or plan work: open bugs, unscheduled future ideas (when you pick one up, move it into a shipped batch), shipped batches and the agy watch list. |
+| `ROADMAP.md` | You need the history of what was built: the shipped batches. When an item ships, add it to a batch here. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
-| `future-plans/*.md` | Plans not yet carried out, and `PENDING.md`, the short list of leftover items from plans that were deleted. A plan's `.md` file is deleted once it is fully carried out. |
+| `future-plans/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
+| `future-plans/*.md` | Specific plans not yet carried out, each in its own file. A plan's `.md` file is deleted once it is fully carried out. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
 | `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
-When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
+When you fix a bug, remove it from `future-plans/PENDING.md` and record it in `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
 ## Commands
 - `npm test`: runs the vitest suite.
@@ -105,4 +106,4 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
-- Plans: plans not yet carried out live in `docs/future-plans/` (flat, no deeper subfolders). Once a plan is fully carried out, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan's `.md` file from `docs/future-plans/`. If a plan is mostly done, delete it too and move its few remaining items into `docs/future-plans/PENDING.md`, each with enough context to act on later; remove an item from `PENDING.md` when it is done.
+- Plans: plans not yet carried out live in `docs/future-plans/` (flat, no deeper subfolders). Once a plan is fully carried out, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan's `.md` file from `docs/future-plans/`. If a plan is mostly done, delete it too and move its few remaining items into `docs/future-plans/PENDING.md`, each with enough context to act on later. `PENDING.md` holds every open item; remove an item from it when it is done and add it to a shipped batch in `ROADMAP.md`.

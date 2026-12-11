@@ -1,17 +1,167 @@
 # Pending
 
-Leftover items from plans that were mostly carried out and then deleted. Each item has enough context to act on later. Delete an item when it is done, and record the behavior in `PROJECT_SCOPE.md` (and a fix in `BUGS_FIXED.md`). Larger plans stay in their own file in this folder.
+Everything still to do on Supergravity, in one place: open bugs, decisions waiting on the owner, improvements, polish, manual checks, items blocked on `agy`, and ideas. `docs/ROADMAP.md` only records what was built.
 
-## From the test redesign (plan deleted; recover it with `git show 34901f3:docs/future-plans/TEST_REDESIGN_PLAN.md`)
+How to use this file:
 
-The rewrite shipped (PR #4). These findings were left undecided. Each is a place where the code and the docs disagree, or where the code looks wrong; decide which side is right, then write the owner test (see `TEST_FEATURE_MAP.md`).
+- Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
+- A specific plan (for example a version plan such as `v0.2.0-plan.md`) lives in its own file in this folder and may take items from here. Leave an item here until it ships.
+- When an item ships, delete it here, add it to a shipped batch in `ROADMAP.md`, record the behavior in `PROJECT_SCOPE.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
+- Every item must keep the invariants in `AGENTS.md`.
+- Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
 
-- **Ctrl+Backspace as `^H`:** VTE-style terminals send `\x08` for Ctrl+Backspace, and `PromptInput` deletes one character instead of a word. `FEATURES.md` promises word delete. Treat `\x08` as word delete, or document the limit. (No `\x08` handling was found in `src/ui/prompt-keys.ts` on 11 December 2026; reproduce first.)
-- **OSC 52 under tmux:** `src/input/clipboard.ts` (~line 394) wraps OSC 52 in a DCS `tmux;` passthrough under `$TMUX`. tmux 3.3+ defaults drop the wrapped form but accept the raw one (verified in tmux 3.4). Emit raw OSC 52, or both. Check by hand with `set-clipboard` and `allow-passthrough` on and off (see `TEST_WATCHLIST.md`).
-- **`TERM=dumb`:** `sgy` still enters the alternate screen and turns on mouse reporting (verified in tmux). Only color and hyperlink detection look at `TERM=dumb` (`theme.ts`, `terminal.ts`). Skip the alt screen and mouse for `TERM=dumb`, keeping the terminal-restore invariant.
+## 1. Bugs
+
+- **Orchestrator Planner spawns native `invoke_subagent`:** in Custom Orchestrator mode (`Orchestrator · Planner → Builder`), the Planner can still call native `invoke_subagent` (shown as `◇ ... · working` next to `● Builder ...` in `<SubagentStrip />`) instead of staying on the `delegate_task` workflow and the configured builder model and effort. Make the orchestrator instructions and routing keep the Planner on `delegate_task` only, unless native subagents are explicitly requested. Its test (`X-020` in `docs/TEST_FEATURE_MAP.md`, doc row D-504) comes with the fix.
+- **The shipped CLI runs React's development build:** there is no `NODE_ENV` anywhere in `src/`. It can't simply be set in the CLI, because `agy` and the commands it runs inherit the environment. Set it only around the React and Ink imports, or remove it from the environment passed to `agy`.
+- **Concurrent writers can still lose updates:** `sessions.json` and `history.json` re-read before writing, but two processes writing at the same instant can still collide (the test redesign measured about 61–64% lost entries before the re-read fix). A lock file, or an append-only `.jsonl` like `stats.jsonl`, would close it. Related: `history.json` is still rewritten synchronously on submit (now capped); making the write asynchronous was left as an owner decision.
+- **Ctrl+Backspace sent as `^H`:** VTE-style terminals send `\x08` for Ctrl+Backspace, and `PromptInput` deletes one character instead of a word, while `FEATURES.md` promises word delete. No `\x08` handling was found in `src/ui/prompt-keys.ts` on 11 December 2026; reproduce first. Treat `\x08` as word delete, or document the limit.
+- **OSC 52 under tmux:** `src/input/clipboard.ts` (about line 394) wraps OSC 52 in a DCS `tmux;` passthrough under `$TMUX`. tmux 3.3+ defaults drop the wrapped form but accept the raw one (verified in tmux 3.4). Emit raw OSC 52, or both. Check by hand with `set-clipboard` and `allow-passthrough` on and off (see `docs/TEST_WATCHLIST.md`).
+- **`TERM=dumb` still gets the alternate screen and mouse reporting** (verified in tmux). Only color and hyperlink detection look at `TERM=dumb` (`theme.ts`, `terminal.ts`). Skip the alt screen and mouse for `TERM=dumb`, keeping the terminal-restore invariant.
+
+## 2. Code and docs disagree
+
+Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/future-plans/TEST_REDESIGN_PLAN.md`). Decide which side is right, fix the other, then write the owner test (see `docs/TEST_FEATURE_MAP.md`).
+
 - **Balanced-view collapse:** it also collapses a leading run and counts thoughts as "actions" (`transcript-groups.ts`). Confirm the intent, then fix the code or the docs.
-- **`delegate_task` effort doc:** `FEATURES.md` line 76 says `effort` is capped `low|medium|high`, but `DELEGATE_TASK_EFFORTS` in `mcp-server.ts` also accepts `xhigh`. Fix the doc (or the code, if `xhigh` is a mistake).
-- **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
+- **`delegate_task` effort:** `FEATURES.md` (section 10) says `effort` is capped `low|medium|high`, but `DELEGATE_TASK_EFFORTS` in `src/acp/mcp-server.ts` also accepts `xhigh`. Fix the doc, or the code if `xhigh` is a mistake.
+- **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
 - **Dead code:** `SessionStore.flushActive` and `isUnderRoot` are only called from tests; `computeToolDiffStats` (`permission-details.ts`) has no callers. Delete them with their tests, or find a use.
-- **Concurrent writers can still lose updates:** `sessions.json` and `history.json` now re-read before writing, but two processes writing at the same instant can still collide (the review measured about 61–64% lost entries before the re-read fix). A lock file, or an append-only `.jsonl` like `stats.jsonl`, would close it. `ROADMAP.md` already lists asynchronous history writes as an open decision.
-- **Test for the orchestrator bug D-504:** the Planner can still call native `invoke_subagent`. The bug is tracked in `ROADMAP.md` (Open Bugs); its test (`X-020` in `TEST_FEATURE_MAP.md`) comes with the fix.
+
+## 3. Decisions waiting on the owner
+
+Left out of the TUI UX overhaul on purpose. Each needs an owner decision before anyone builds it. Items that also need real work are in section 4 and marked "decision first".
+
+- **Key remaps:** move force-send off `Ctrl+G`, make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E` / `Ctrl+X Ctrl+S` fallbacks. Today `Ctrl+G` and `Ctrl+C` keep their meaning. Freeing `Ctrl+G` unblocks the external editor (section 4.4).
+- **Esc Esc on the prompt:** clear the draft, or offer a rewind-style menu.
+- **`Ctrl+D` on an empty prompt exits, `Ctrl+Z` suspends:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt; `Ctrl+Z` needs a SIGTSTP/SIGCONT handler that keeps the restore invariant.
+- **`←` on an empty prompt opens the Agents view,** and `←` means different things across overlays: keep it, or move it behind another key.
+- **`Ctrl+W`** deletes a word like `Alt+Backspace` instead of readline's whitespace rubout.
+- **`Ctrl+C` inside an overlay** arms exit instead of closing the overlay.
+- **Agents draft bar parity** with the main prompt editor (history, readline keys, selection).
+- **Booting phase:** a startup screen beyond the `Starting agy acp…` line.
+- **ASCII / no-Unicode fallback** independent of `NO_COLOR`.
+- **Width caps** for chrome and prose on very wide terminals.
+- **File icons default:** `unicode` today; icons can read as cryptic at narrow widths.
+- **Timestamp format:** `HH:MM`, one row per assistant turn.
+- **A persistent mouse config key:** only `--no-mouse` exists today.
+- **`!` shell mode,** run locally and never sent to agy. Injecting shell output into the context, and a rewind command, are rejected (prompt overhead, and no ACP RPC).
+- **Exit code 1 always shows as failed:** any non-zero exit marks the call failed, so `grep` with no match reads as a failure. Kept on purpose; a per-command exception is open.
+- **Collapsing runs of spaces in prose** so wrapped rows start flush: kept, but it also collapses spaces someone wrote on purpose outside code.
+
+## 4. Improvements
+
+### 4.1 Install and launch
+
+- **Support Node 22** (P1 · S, reproduced): `package.json` requires Node `>=24` and CI runs only Node 24, but Ink 8 only needs 22. The built app started normally on Node 22.23.5. Set `engines` to `>=22` and add Node 22 to the CI matrix.
+- **Launch options** (P1 · M, reproduced): `parseCliFlags` (`src/cli.ts`) knows only `--isolated`, `--process-per-session`, `--debug`, `--no-mouse`, `--help` and `--version`. Add `-c`/`--continue` (reopen the latest session here; `agy` and OpenTUI have it), `-r`/`--resume <id>` (Rust TUI, OpenTUI; `agy` uses `--conversation`), `--cwd <dir>` (Rust TUI), `--model`/`--effort`/`--mode` for one launch (`agy`), and `sgy "prompt"` to start with a prompt (`agy -i`). Node's built-in `util.parseArgs` needs no new dependency. Keep exit code 2 for unknown flags.
+- **Respect the launch folder** (P1 · M, reproduced): `resolveWorkspaceRoot` (`src/acp/workspace.ts`) maps the launch folder to the git toplevel, and `src/cli.ts` uses that as the session folder, so launching from `packages/api` opens the session at the repo root (a wider scope than chosen in a monorepo). Split the two ideas: the **session folder** is where the user launched, or `--cwd`; the **project root** is the git root, used to group sessions in `/resume` and the Agents view. Let `/new <dir>` open a session elsewhere, and offer a "start at repo root" setting for people used to the current behavior.
+- **README install section is out of date:** `supergravity-cli` 0.1.0 is on npm, but `README.md` still says "recommended until published to npm" and "Once published to npm". Lead with `npm i -g supergravity-cli` and keep "from source" second.
+- **Release process** (S): 0.1.0 was published by hand. The repo still has no git tags or GitHub releases, no `CHANGELOG.md` (the shipped batches in `ROADMAP.md` are most of the content) and only `ci.yml` as a workflow. Publish later versions from a tagged GitHub Actions workflow with npm provenance (`prepublishOnly` already runs typecheck, build and tests). The package also ships declaration and source-map files (`tsconfig.json` sets `declaration` and `sourceMap`, and `files` includes all of `dist`); drop them from the package.
+- **GIF, demo mode and a comparison table** (P1 · M): the README now has screenshots (commit `30a9364`). Still missing: a short GIF at the top (two sessions running, one asks for approval, switch, approve); `sgy --demo`, which replays a scripted session with no login (the Rust TUI has one; `tests/helpers/fake-agy.ts` is a good start, and it can generate the screenshots too); and a short "Why not plain `agy`?" table that is honest that `agy` has rewind, voice and a diff viewer.
+
+### 4.2 Parallel sessions
+
+- **[85/100 | Medium] Talk to parent models while subagents or orchestrator builders run:** let the user chat with a parent or orchestrator model while it waits on delegated subagent or builder tasks, instead of queuing messages until the outer turn ends.
+- **Worktree per session** (P1 · L): parallel sessions and the orchestrator's parallel builders all work in one folder, and file locking is a non-goal, so two agents editing one file can overwrite each other. Nothing in `src/` creates a worktree. The Rust TUI does it only for the workers it spawns, so doing it for ordinary sessions would put Supergravity ahead. First version: `/new --worktree [name]` plus a toggle in the `+ New session` picker; create the worktree in the state folder on a branch such as `sgy/<name>`; show the branch and changed-file count on the session's row; on close offer **keep**, **merge** or **discard**, never discarding uncommitted work without asking. Watch for ignored files (`.env`, `node_modules`) missing in a new worktree: offer an optional setup command and say so in the UI. It creates branches in the user's repo, so it must be opt-in. Cheaper step now: warn when two live sessions edit the same file (edit paths are already parsed). Done when two sessions can edit the same file at once and both results survive.
+- **Git branch in the header** (P2 · S): the header shows only the folder name; the Rust TUI shows the branch. Essential once worktrees exist. Read `.git/HEAD` directly, handle worktrees (where `.git` is a file), and refresh after each turn.
+
+### 4.3 Reviewing changes and turns
+
+- **`/diff` view** (P1 · L): edits show inline previews of up to 8 lines, but there is no place to review everything. Native `agy` has `/diff` for changes, turns and commits; neither agy TUI has a full-screen review. First version: a full-screen list of changed files from `git diff`, with the selected file's diff beside it, reusing `src/util/diff.ts` and the rendering in `permission-details.ts`. Later: filter to the current session, and comment on a line to add it to the prompt. It runs locally, so it keeps the invariants.
+- **[60/100 | Medium] Clearer inline diffs in the unfocused transcript:** consistent file path and change counts on edit summaries; diff previews with aligned line numbers, explicit `+` and `−` markers, and distinct row backgrounds for additions and deletions. Keep wrapped lines aligned with the code column, and make omitted lines and the expand affordance easy to spot.
+- **Per-turn stats** (P2 · S): OpenTUI ends each reply with a line like `Turn 3.2s   first text 420ms   96 out   30 tok/s avg   62.5% cache hit`. Token counts already arrive and are stored in `stats.jsonl`. Show duration and cache hits in `detailed` mode only, and show "n/a" for anything `agy` did not report, never a guess.
+- **Inline images and diagrams** (P3 · L): the Rust TUI draws images, Mermaid, LaTeX and SVG, at the cost of heavy dependencies. Supergravity has five runtime dependencies (the ACP SDK, Ink, React, `string-width`, `wrap-ansi`), which is worth protecting. If you do one piece, make it image previews through the Kitty protocol, so people can check what they pasted.
+
+### 4.4 Everyday comfort
+
+- **Light theme** (P1 · M, decision first): one truecolor palette, tuned for dark backgrounds. On white most colors fall far below WCAG's 4.5:1 for text, measured at review time: `#86EFAC` strings 1.4, `#5EEAD4` paths 1.5, `#4ADE80` added lines 1.7, `#FBBF24` approval box and warnings 1.7, `#F87171` removed lines 2.8, `#E2F1FF` Hydrogen accent 1.2. The approval box matters most for safety. Add a light `SemanticPalette` and light model accents, detect the background with OSC 11 behind a `theme: auto | dark | light` setting, and test the contrast of every text color in both palettes. Skip a big theme catalogue; two correct palettes are worth more. Same owner decision also covers daltonized palettes. Related polish: `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier (section 5).
+- **Alert when work finishes** (P1 · S, decision first): `use-attention.ts` rings the bell and sends OSC 9 only when a *background* session reaches `waiting_approval` or `waiting_input`. Alert when any turn longer than about 30 seconds ends; use focus reporting (`?1004h`) so the visible session alerts only when the window is unfocused; also set the window title with OSC 2. Make the setting three-way: off, needs me, needs me and finished.
+- **Better resume picker** (P1 · S): `/resume` filters as you type but shows only title and folder. `updatedAt` is fetched (`src/acp/session-lifecycle.ts`) and typed in `ResumePicker.tsx`, yet never shown or used. Sort newest first and show relative time; `Tab` switches between this project and all projects; add an error state with `r` to retry when `session/list` fails.
+- **One-key approvals** (P2 · S, decision first): `PermissionModal.tsx` handles only arrows and Enter. Use `y` for allow once, `n` for reject, and number keys for the rest (OpenTUI separates once `a`/`d` from always `A`/`D`). Match on the option's `kind`, not its position, and apply the same 250 ms guard that protects Enter.
+- **External editor** (P2 · S, decision first): open the draft in `$EDITOR`/`$VISUAL`. Native `agy` and the Rust TUI use `Ctrl+G`, which Supergravity uses for "send now", so the key-remap decision (section 3) comes first.
+- **[45/100 | Medium] `/handoff [focus]` command:** distill the session's relevant context (goal, key decisions, touched files, next steps, optionally steered by `[focus]`) and start a fresh session (`session/new`) seeded with it. No hidden prompt overhead; local-only slash handling unless `agy acp` advertises it.
+- **[40/100 | Easy] Setting to hide hints:** a `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
+
+### 4.5 Engineering
+
+- **Release probe for new `agy` versions** (P1 · M): the verified baseline is agy 1.5.25, and one tracker counted 104 releases between 1 June and 3 December 2026, so manual checking won't hold. Turn the watch-list probe (section 7) into `npm run probe` (only `npm run bench` exists): run the steps, save the result as a fixture, and print what changed since the last version. Changes reported by a third-party tracker and not re-checked: 1.5.25 advertises `autoReview` metadata for auto-approved calls (re-check the "undocumented" ruling, then consider marking such calls); 1.5.26's default ACP mode accepts HTTP MCP servers (no action unless MCP servers are passed; the orchestrator passes `mcpServers: []`); 1.5.27 adds audio, video and PDF prompts over ACP (allow PDFs first, once `agy` advertises support).
+
+## 5. Polish and follow-ups
+
+Left from the TUI UX overhaul.
+
+- Prompt undo (`Ctrl+_`) was not started.
+- Prose rows can still start with one space when a word exactly fills the width; a full fix needs pre-wrapped lines in the renderer.
+- Rows copied from virtualized (unmounted) entries copy one row per line, without soft-wrap joining.
+- Drag-copy gives tabs back as spaces at the tab stops, not as tab characters.
+- Copied code keeps the gutter indent.
+- A shared `KeyHints` component; key hints are capitalised differently from one overlay to the next. Also sentence-case overlay titles (`Select Model`, `Resume Past Session`, …).
+- The footer doesn't name the compaction threshold yet; the header title can jump when the model tile appears or hides; session titles are cut at a fixed character count instead of the render width.
+- Agents view: a group heading can disagree with an `[Interrupted]` tag, and blank rows can sit above `+ New session`.
+- One mode vocabulary (`auto` vs `default`) across Settings and the footer.
+- `borderSubtle` contrast of at least 3:1, and an `ansi256` color tier.
+- After the terminal shrinks below the too-small line and grows back, the permission modal's selection returns to its starting point (Allow, or nothing when the prompt holds a draft; the Enter guard still blocks an immediate approval).
+- `ask_question` has no guard against an Enter typed ahead before the picker appeared.
+- The `Ctrl+C` stash is lost after visiting the Agents view, because the prompt unmounts there.
+- Nerd Font and other private-use glyphs are removed from typed text, because image and paste chips use that range.
+- On `Ctrl+O` or a resize, the view keeps the entry and row offset but not the exact line inside a long entry.
+- A Markdown table with only a header row shows nothing at narrow widths.
+- Layout thresholds disagree at a few heights: at 2 chat rows the compact header is chosen but the transcript is hidden, and the queued-prompts line disappears at some heights while it shows at smaller ones.
+- `formatChecklistSummary`, `summarizeToolActivity` and `systemGutter` still live in component files that `chat-virtual.ts` imports.
+
+## 6. Needs a person at a real terminal
+
+These can't be checked in a pty.
+
+- Ctrl+V image paste on X11 (verified on Wayland).
+- `Ctrl+S` in history search with terminal flow control, and `Alt+←`/`Alt+→` across terminals.
+- Copy inside tmux (`load-buffer`, with `set-clipboard` and `allow-passthrough` on and off) and OSC 52 over SSH.
+- The `Terminal too small` screen and header modes while resizing, and reduced motion in a live session.
+- **[70/100 | Easy] macOS and Windows smoke checks** on macOS Terminal.app, macOS iTerm2 and Windows Terminal (PowerShell): `agy.cmd`/`agy.exe` launch, `%LOCALAPPDATA%\supergravity` state files, `WT_SESSION`/`iTerm.app` truecolor and the `Terminal.app` fallback, `Ctrl+V` text and image paste (`pbpaste`/`pngpaste`/`osascript`, PowerShell), `/copy` and drag-selection, drag-drop paths, OSC 8 `file://` links, and `Ctrl+C` twice for a clean exit and restore with no orphaned `agy` processes.
+
+Already verified, so don't redo: on Konsole and Zed (Arch, Wayland), `Ctrl+V` image paste, dragging image files into the prompt (`[Image #N]` chip), the usage gradient in truecolor and 16-color (`COLORTERM= TERM=xterm sgy`), mouse wheel scrolling, clicking model art tiles, the footer at narrow and wide widths, `/resume` keeping model, effort and mode, `/config` default model with `/new`, the Agents view draft bar, the Konsole Kitty keyboard protocol (`Shift+Tab`, `Ctrl+Enter`, `Esc`, double `Ctrl+C`), and Konsole `Shift+Arrow` with `Ctrl+Shift+C` (in Zed, `Ctrl+Shift+C` is taken by Zed's `terminal::Copy`; `Ctrl+C` with a prompt selection copies without clearing the prompt). Startup, resize, Esc, Ctrl+C exit and terminal restore passed a pty smoke test against agy 1.5.25 (L2 in `BUGS_FIXED.md`).
+
+## 7. Blocked on agy
+
+Re-check on every agy update with an ACP probe:
+
+1. Run `initialize`, `session/new` and a short multi-step prompt.
+2. Read `available_commands_update`, `sessionCapabilities` and every `session/update`.
+
+- **External-turn sync:** pick up turns made in another agy window without a restart. A running `agy acp` caches conversations, so load and resume don't see turns made by other processes. A possible path is restarting one session's process in `--isolated` mode; restarting the shared process would disturb every session.
+- **Auto-compact notice:** agy sends no ACP signal when it auto-compacts. If one appears, reuse the `/compact` feedback line.
+- **Post-compaction `usage_update`:** agy 1.5.25 emits `usage_update` for the summarization call during `/compact`, and the reduced count only on the next turn.
+- **ACP `plan` update:** agy sends `update_steps` instead. The checklist already accepts both.
+- **Excluded commands:** re-check the ACP-blocked entries in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#unsupported-commands-and-excluded-features).
+
+## 8. Ideas
+
+Not scheduled, and not decided.
+
+- **[30/100 | Hard] Voice input (speech-to-text):** explore transcription in the TUI, weighing feasibility, startup weight, and local versus external dependencies.
+- **[30/100 | Very Hard] Custom secure web remote-control UI:** our own web interface for remote control, replacing or supplementing `agy`'s, hosted from the user's PC and reachable from phones, with a strong focus on authentication, transport security and safe command exposure.
+- **Later, from the TUI UX overhaul:** screen-reader or linear mode, mouse polish, a native-scrollback escape hatch, rebindable keys, a `Ctrl+S` draft stash, vim mode, a configurable status line, a command palette, `@path#L20-45` line ranges, inline dimmed queued prompts.
+
+## 9. Reference: the other agy TUIs
+
+From a 10 December 2026 review, compared from source and docs without running them or testing against the real `agy`. Not re-checked since.
+
+| Short name | Project | Commit reviewed | Stack | Licence |
+|---|---|---|---|---|
+| **Rust TUI** | [jswysnemc/agy-tui](https://github.com/jswysnemc/agy-tui) | `9aa3d04` | Rust, ratatui | AGPL-3.0 |
+| **OpenTUI** | [Deepanshu-Khokhar/agy-tui](https://github.com/Deepanshu-Khokhar/agy-tui) | `4ec6733` | Bun, Solid, OpenTUI | No licence file |
+
+Where Supergravity leads: parallel live sessions (OpenTUI has one at a time), account quota, fork, extra folders, recovery after `agy` crashes, usage stats over time, `NO_COLOR`, queued approvals, the full command shown before approval, and test depth. Where it trails: worktree isolation, one-key approvals, external editor, resume and folder launch flags, themes, git branch, per-turn stats, inline images and diagrams, other ACP agents, offline demo mode and prebuilt downloads. The Rust TUI also has a prompt "steer" mode next to its queue.
+
+**What not to copy:**
+
+- **WeChat bridge** (Rust TUI): a large area to maintain and secure, and Supergravity already wraps `agy remote-control`.
+- **Third-party proxy on by default** (OpenTUI): its README says the proxy can see model requests and keep local history. The direct connection is a selling point.
+- **Reading `~/.gemini` for subagent progress** (Rust TUI): richer subagent views, but it breaks the privacy invariant.
+- **A custom default agent** (OpenTUI): changes `agy`'s behavior, which the invariants forbid.
+- **Support for every ACP agent** (Rust TUI): Toad and T3 Code already do this with far more reach. Depth on `agy` is the niche.
+
+**Licences:** take ideas, not code. The Rust TUI is AGPL, so copying its code into this MIT project would bring AGPL obligations. OpenTUI has no licence file, so there is no stated permission to reuse it.
+
+**Positioning once worktrees, the diff view and the probe exist:** *the safest way to run several `agy` sessions at once.* Queued approvals, isolated sessions and a direct connection would back that up, and neither agy TUI offers all three.
