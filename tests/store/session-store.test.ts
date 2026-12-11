@@ -884,6 +884,32 @@ describe("SessionStore local config and load helpers", () => {
     expect(s.modelId).toBe("m");
   });
 
+  it("finishLoad settles calls a replayed history left unfinished as interrupted", () => {
+    const store = new SessionStore();
+    const call = (id: string, status: "in_progress" | "completed") => ({
+      toolCallId: id,
+      name: "bash",
+      title: id,
+      kind: "execute" as const,
+      status,
+      locations: [],
+    });
+    store.upsertSession(
+      makeSession("s1", {
+        status: "thinking",
+        entries: [assistantEntry({ id: "old", toolCalls: [call("cancelled", "in_progress"), call("done", "completed")] })],
+        activeTurn: assistantEntry({ id: "t", text: "partial", toolCalls: [call("cut", "in_progress")] }),
+      }),
+    );
+    store.finishLoad("s1", META, { replayed: false });
+    const calls = store.getSession("s1")!.entries.flatMap((e) => e.toolCalls);
+    expect(Object.fromEntries(calls.map((tc) => [tc.toolCallId, tc.interrupted ?? false]))).toEqual({
+      cancelled: true,
+      done: false,
+      cut: true,
+    });
+  });
+
   it("persists settings on applyConfig and mode updates but never on finishLoad", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-settings-"));
     try {
@@ -1367,6 +1393,29 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(bigTc.diffs![0]!.precomputed!.added).toBeGreaterThanOrEqual(1);
   });
 
+  test("keeps the duration of a thought cut off by an error or a crash", () => {
+    let now = 10_000;
+    const store = new SessionStore({ now: () => now });
+    for (const id of ["s-err", "s-crash"]) {
+      store.upsertSession(makeSession(id));
+      store.beginTurn(id, "think");
+      store.applySessionUpdate(id, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "thinking" },
+      });
+    }
+    now = 14_000;
+    store.setSessionError("s-err", "boom");
+    store.markAllInFlightInterrupted("agy exited");
+    for (const id of ["s-err", "s-crash"]) {
+      const thought = store
+        .getSession(id)!
+        .entries.flatMap((e) => e.blocks)
+        .find((b) => b.kind === "thought");
+      expect(thought).toMatchObject({ startedAt: 10_000, endedAt: 14_000 });
+    }
+  });
+
   test("tracks thought duration on live turns and omits it on replayed history", () => {
     let now = 10_000;
     const store = new SessionStore({ now: () => now });
@@ -1642,5 +1691,139 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
       store.dispose();
       setTimeoutSpy.mockRestore();
     }
+  });
+});
+
+describe("turn end state", () => {
+  function storeWithRunningTool(id: string): SessionStore {
+    const store = new SessionStore();
+    store.upsertSession(makeSession(id));
+    store.beginTurn(id, "run");
+    store.applySessionUpdate(id, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-run",
+      name: "bash",
+      title: "Run build",
+      status: "in_progress",
+    });
+    store.applySessionUpdate(id, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-done",
+      name: "bash",
+      title: "Run lint",
+      status: "completed",
+    });
+    return store;
+  }
+
+  it("marks unfinished tool calls interrupted when agy goes away mid-turn", () => {
+    const store = storeWithRunningTool("s-crash");
+    store.markAllInFlightInterrupted("agy exited");
+    const turn = store.getSession("s-crash")!.entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
+  });
+
+  it.each(["max_tokens", "max_turn_requests", "refusal"])(
+    "settles unfinished calls without a marker when the turn stops with %s",
+    (stopReason) => {
+      const store = storeWithRunningTool(`s-${stopReason}`);
+      store.completeTurn(`s-${stopReason}`, stopReason);
+      const entries = store.getSession(`s-${stopReason}`)!.entries;
+      const turn = entries.find((e) => e.role === "assistant")!;
+      expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
+      expect(entries.some((e) => e.role === "system")).toBe(false);
+    },
+  );
+
+  it("marks unfinished tool calls interrupted and appends a notice when the turn is cancelled", () => {
+    const store = storeWithRunningTool("s-cancel");
+    store.completeTurn("s-cancel", "cancelled");
+    const entries = store.getSession("s-cancel")!.entries;
+    const turn = entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls.map((tc) => [tc.status, tc.interrupted])).toEqual([
+      ["in_progress", true],
+      ["completed", undefined],
+    ]);
+    expect(entries.at(-1)).toMatchObject({ role: "system", text: "Interrupted" });
+    expect(entries.at(-1)!.tone).toBeUndefined();
+  });
+
+  it("appends an error marker with the message when a running turn fails", () => {
+    const store = storeWithRunningTool("s-err");
+    store.setSessionError("s-err", "agy went away");
+    const entries = store.getSession("s-err")!.entries;
+    expect(entries.find((e) => e.role === "assistant")!.toolCalls[0]!.interrupted).toBe(true);
+    expect(entries.at(-1)).toMatchObject({
+      role: "system",
+      tone: "error",
+      text: "Turn failed: agy went away",
+    });
+  });
+
+  it("adds no marker for an error outside a turn or a normal end", () => {
+    const store = storeWithRunningTool("s-ok");
+    store.completeTurn("s-ok", "end_turn");
+    store.setSessionError("s-ok", "session/load failed");
+    const entries = store.getSession("s-ok")!.entries;
+    expect(entries.some((e) => e.role === "system")).toBe(false);
+    expect(entries.at(-1)!.toolCalls[0]!.interrupted).toBeUndefined();
+  });
+});
+
+describe("tool result text", () => {
+  it("keeps the text content of a tool call update, stripped of control codes and capped", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-res"));
+    store.beginTurn("s-res", "read");
+    store.applySessionUpdate("s-res", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-view",
+      name: "view_file",
+      title: "Read file",
+      status: "in_progress",
+    });
+    store.applySessionUpdate("s-res", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-view",
+      status: "failed",
+      content: [
+        { type: "content", content: { type: "text", text: "\u001b[31mError: file not found\u001b[0m\nsrc/x.ts" } },
+        { type: "content", content: { type: "text", text: "x".repeat(10_000) } },
+      ],
+    });
+    const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
+    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+  });
+});
+
+describe("turn end state edge cases", () => {
+  it("keeps a call interrupted when a late update still reports it running", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-late-int"));
+    store.beginTurn("s-late-int", "run");
+    store.applySessionUpdate("s-late-int", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc",
+      name: "bash",
+      title: "Run",
+      status: "in_progress",
+    });
+    store.completeTurn("s-late-int", "cancelled");
+    store.applySessionUpdate("s-late-int", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc",
+      status: "in_progress",
+    });
+    const turn = store.getSession("s-late-int")!.entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls[0]!.interrupted).toBe(true);
+  });
+
+  it("adds no marker for a hidden internal turn", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-hidden"));
+    store.beginTurn("s-hidden", "keepalive", { hidden: true });
+    store.completeTurn("s-hidden", "cancelled");
+    expect(store.getSession("s-hidden")!.entries.some((e) => e.role === "system")).toBe(false);
   });
 });

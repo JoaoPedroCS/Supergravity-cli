@@ -187,7 +187,7 @@ describe("ChatStream", () => {
     });
     const lines = (instance.lastFrame() ?? "").split("\n");
 
-    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
+    const headerIdx = lines.findIndex((l) => l.includes("Thought"));
     const thoughtIdx = lines.findIndex((l) => l.includes("let me check the file."));
     const answerIdx = lines.findIndex((l) => l.includes("Here is the fix"));
     expect(headerIdx).toBeGreaterThanOrEqual(0);
@@ -357,7 +357,7 @@ describe("ChatStream", () => {
     expect(restoredFrame).toContain("• [2] Blue");
   });
 
-  it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
+  it("keeps choices hidden and renders the answered pill after ask_question submission", async () => {
     const pendingEntry: TranscriptEntry = assistantEntry({
       id: "e1",
       role: "assistant",
@@ -410,7 +410,7 @@ describe("ChatStream", () => {
     });
     const answeredFrame = instance.lastFrame() ?? "";
     expect(answeredFrame).toContain("Choose a theme:");
-    expect(answeredFrame).toContain("[answered]");
+    expect(answeredFrame).toMatch(/✓ .*Ask/);
     expect(answeredFrame).not.toContain("- [1] Red");
     expect(answeredFrame).not.toContain("- [2] Blue");
   });
@@ -704,7 +704,7 @@ describe("ToolCallPill rich lines", () => {
         exitCode: 2,
       },
     ]);
-    expect(frame).toContain("✗ exit 2");
+    expect(frame).toContain("exit 2");
   });
 
   it("shows edit paths relative to the workspace root", async () => {
@@ -765,8 +765,8 @@ describe("ToolCallPill rich lines", () => {
     });
     const frame = instance.lastFrame() ?? "";
     expect(frame).not.toContain("update_steps");
-    expect(frame).toContain("2/2 steps");
-    expect(frame).toContain("✓ one");
+    expect(frame).toContain("Tasks 2/2");
+    expect(frame).not.toContain("✓ one");
   });
 
   it("differentiates completed tool-call categories and keeps completed rows muted while active/failed states stay crisp", async () => {
@@ -811,10 +811,10 @@ describe("ToolCallPill rich lines", () => {
 
     const accent = "#FF2E4D";
     const semantic = resolveSemanticPalette("truecolor");
-    const editStyle = resolveToolCallPillStyle(editCall, accent, "truecolor");
-    const execStyle = resolveToolCallPillStyle(execToolCall, accent, "truecolor");
-    const readStyle = resolveToolCallPillStyle(readCall, accent, "truecolor");
-    const subStyle = resolveToolCallPillStyle(subagentCall, accent, "truecolor");
+    const editStyle = resolveToolCallPillStyle(editCall, "truecolor");
+    const execStyle = resolveToolCallPillStyle(execToolCall, "truecolor");
+    const readStyle = resolveToolCallPillStyle(readCall, "truecolor");
+    const subStyle = resolveToolCallPillStyle(subagentCall, "truecolor");
 
     // Completed tool calls share muted statusSuccess + neutral dimmed label/badge,
     // while keeping distinct semantic category glyphs and tints.
@@ -849,7 +849,6 @@ describe("ToolCallPill rich lines", () => {
     // Active in_progress uses semantic statusWorking + crisp category glyph + neutral bold label (never model accent).
     const runningStyle = resolveToolCallPillStyle(
       { ...execToolCall, status: "in_progress" },
-      accent,
       "truecolor",
     );
     expect(runningStyle.statusColor).toBe(semantic.statusWorking);
@@ -865,7 +864,6 @@ describe("ToolCallPill rich lines", () => {
 
     const pendingStyle = resolveToolCallPillStyle(
       { ...readCall, status: "pending" },
-      accent,
       "truecolor",
     );
     expect(pendingStyle.statusColor).toBe(semantic.statusWarning);
@@ -875,7 +873,6 @@ describe("ToolCallPill rich lines", () => {
 
     const failedStyle = resolveToolCallPillStyle(
       { ...editCall, status: "failed" },
-      accent,
       "truecolor",
     );
     expect(failedStyle.statusColor).toBe(semantic.statusError);
@@ -884,7 +881,7 @@ describe("ToolCallPill rich lines", () => {
     expect(failedStyle.labelDim).toBe(false);
 
     // NO_COLOR omits color tokens while keeping glyphs and dim hierarchy.
-    const noColorStyle = resolveToolCallPillStyle(editCall, accent, "none");
+    const noColorStyle = resolveToolCallPillStyle(editCall, "none");
     expect(noColorStyle.statusColor).toBeUndefined();
     expect(noColorStyle.glyphColor).toBeUndefined();
     expect(noColorStyle.labelColor).toBeUndefined();
@@ -898,7 +895,6 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✓ $ npm test");
     expect(frame).toContain("✓ ⌕ Read package.json");
     expect(frame).toContain("✓ ◇ Code Reviewer");
-    expect(frame).toContain("[completed]");
   });
 
   it("renders markdown headings, inline code, links, and fenced code with semantic colors rather than model accent", async () => {
@@ -994,7 +990,7 @@ describe("focused / detailed chat view and file icons", () => {
 
   it("focused shows one dim Thinking line while the turn runs", async () => {
     const out = await frame({
-      activeTurn: { ...thoughtEntry, text: "" },
+      activeTurn: { ...thoughtEntry, text: "", blocks: thoughtEntry.blocks.slice(0, 1) },
       chatDetail: "minimal",
     });
     expect(out).toContain("· Thinking…");
@@ -1113,7 +1109,7 @@ describe("focused / detailed chat view and file icons", () => {
       ],
     };
     const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "minimal" });
-    expect(streamingOut).toContain("Thinking…");
+    expect(streamingOut).toContain("Working…");
     expect(streamingOut).toContain("Run tests");
     expect(streamingOut).not.toContain("Read a.ts");
     expect(streamingOut).not.toContain("Read b.ts");
@@ -1473,7 +1469,7 @@ describe("ThinkingIndicator", () => {
       const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
       expect(firstThoughtIdx).toBeGreaterThan(0);
       expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
-      expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
+      expect(lines[firstThoughtIdx - 1]).toContain("Thought");
       expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
       expect(clock.getSubscriberCount()).toBe(1);
     } finally {
@@ -1584,12 +1580,13 @@ describe("TaskChecklist active spinner and styling", () => {
             activeTurn={null}
             hideTrailingChoices={false}
             clock={enabledClock}
+            transcriptExpanded
           />
         </ThemeProvider>,
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(0);
-    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ⠋ Frozen step");
+    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ◌ Frozen step");
     await act(async () => {
       frozenInst.unmount();
     });
@@ -3012,7 +3009,7 @@ describe("ChatStream viewport virtualization", () => {
     const collapsed = (instance.lastFrame() ?? "").replace(/\s+/g, " ");
     expect(collapsed).toContain("(effort moves to prompt border when off)");
     expect(collapsed).toContain(
-      "[system] This is a long system message that wraps cleanly inside a narrow viewport",
+      "· This is a long system message that wraps cleanly inside a narrow viewport",
     );
   });
 
@@ -3226,7 +3223,7 @@ describe("ChatStream viewport virtualization", () => {
   });
 });
 
-describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => {
+describe("syntax highlighting, inline markdown, and GFM tables", () => {
   it("tokenizes multi-language code blocks, threads block comments, and short-circuits on colorMode=none", () => {
     const tsLines = [
       "/* multi-line",
@@ -3368,7 +3365,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
   });
 });
 
-describe("Inline diffs in transcript (Track 3)", () => {
+describe("Inline diffs in transcript", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3435,7 +3432,7 @@ describe("Inline diffs in transcript (Track 3)", () => {
   });
 });
 
-describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
+describe("3-level focus view and Ctrl+O expansion", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3585,5 +3582,394 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
     expect(frame).not.toContain("KEEPALIVE_DOT_SECRET");
     expect(frame).not.toContain("KEEPALIVE_REPLY_SECRET");
     expect(frame).not.toContain("KEEPALIVE_STREAMING_SECRET");
+  });
+});
+
+function renderChat(props: Partial<React.ComponentProps<typeof ChatStream>>): string {
+  return (
+    render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={[]} activeTurn={null} hideTrailingChoices={false} {...props} />
+      </ThemeProvider>,
+    ).lastFrame() ?? ""
+  );
+}
+
+describe("system lines", () => {
+  it("renders an error system entry with a failure mark and a notice without the [system] tag", () => {
+    const entries: TranscriptEntry[] = [
+      { id: "n", role: "system", text: "Interrupted", toolCalls: [], blocks: [] },
+      { id: "e", role: "system", text: "Turn failed: boom", tone: "error", toolCalls: [], blocks: [] },
+    ];
+    const frame = renderChat({ entries });
+    expect(frame).toMatch(/^· Interrupted/m);
+    expect(frame).toMatch(/^✗ Turn failed: boom/m);
+    expect(frame).not.toContain("[system]");
+  });
+
+  it("estimates the height of wrapping system lines", () => {
+    const longText = "Turn failed: the agent backend closed the stream before the turn finished";
+    for (const tone of [undefined, "error"] as const) {
+      const entry: TranscriptEntry = { id: "s", role: "system", text: longText, tone, toolCalls: [], blocks: [] };
+      const inst = render(
+        <Box width={40} flexDirection="column">
+          <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+            <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={40} />
+          </ThemeProvider>
+        </Box>,
+      );
+      const rows = (inst.lastFrame() ?? "").trimEnd().split("\n").length;
+      expect(estimateEntryRows(entry, 40, { chatDetail: "balanced", fileIcons: "unicode", stripChoices: false })).toBe(rows + 1);
+      inst.unmount();
+    }
+  });
+});
+
+describe("tool call outcomes", () => {
+  it("shows a command that exited non-zero as failed, not as a success", () => {
+    const entries = [
+      assistantEntry({
+        id: "exit",
+        text: "Build ran.",
+        toolCalls: [
+          {
+            toolCallId: "tc-exit",
+            name: "bash",
+            title: "npm run build",
+            kind: "execute",
+            status: "completed",
+            exitCode: 2,
+            locations: [],
+          },
+        ],
+      }),
+    ];
+    const row = renderChat({ entries }).split("\n").find((l) => l.includes("npm run build"))!;
+    expect(row).toContain("exit 2");
+    expect(row).not.toContain("✓");
+  });
+});
+
+describe("tool calls settled after an interrupt", () => {
+  it("shows a call that completed after its turn was interrupted as succeeded", () => {
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "late", name: "bash", title: "npm run build", kind: "execute", status: "completed", interrupted: true, locations: [] },
+      ],
+    });
+    const row = renderChat({ entries: [entry], chatDetail: "detailed" })
+      .split("\n")
+      .find((l) => l.includes("npm run build"))!;
+    expect(row).toContain("✓");
+    expect(row).not.toContain("interrupted");
+  });
+});
+
+describe("minimal tool summary", () => {
+  it("counts only settled calls and marks a turn with unfinished calls as interrupted", () => {
+    const entries = [
+      assistantEntry({
+        id: "min",
+        text: "Stopped.",
+        toolCalls: [
+          { toolCallId: "r", name: "view", title: "Read a.ts", kind: "read", status: "completed", locations: [] },
+          { toolCallId: "e", name: "edit", title: "Edit a.ts", kind: "edit", status: "pending", interrupted: true, locations: [] },
+        ],
+      }),
+    ];
+    const frame = renderChat({ entries, chatDetail: "minimal" });
+    expect(frame).toContain("Read 1 file");
+    expect(frame).not.toMatch(/edited|✓/);
+    expect(frame).toContain("⊘");
+  });
+
+  it("still summarizes a turn whose calls were all interrupted", () => {
+    const entry = assistantEntry({
+      id: "cut",
+      text: "",
+      toolCalls: [
+        { toolCallId: "a", name: "bash", title: "npm run build", kind: "execute", status: "in_progress", interrupted: true, locations: [] },
+      ],
+    });
+    const frame = renderChat({ entries: [entry], chatDetail: "minimal" });
+    expect(frame).toMatch(/1 interrupted/);
+    expect(estimateEntryRows(entry, 80, { chatDetail: "minimal", fileIcons: "unicode", stripChoices: false })).toBe(
+      frame.trimEnd().split("\n").length + 1,
+    );
+  });
+});
+
+describe("collapsed command labels", () => {
+  it("never cuts a long command label inside a surrogate pair", () => {
+    const command = `${"a".repeat(30)}😀😀 and more`;
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "x", name: "bash", title: "Run", kind: "execute", status: "completed", rawInput: { CommandLine: command }, locations: [] },
+      ],
+    });
+    const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
+    expect(frame).toContain("Ran 1 command");
+    expect(frame).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\uFFFD/);
+  });
+
+  it("keeps a collapsed command on one row when its title spans lines", () => {
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "x", name: "bash", title: "cat <<EOF\nhello\nEOF", kind: "execute", status: "completed", locations: [] },
+      ],
+    });
+    const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
+    expect(frame.split("\n").filter((l) => l.includes("Ran 1 command"))).toHaveLength(1);
+    expect(frame).not.toMatch(/^\s*(hello|EOF)/m);
+  });
+});
+
+describe("tool row header", () => {
+  const longPath = "/workspace/app/src/ui/very/deep/nested/directory/ComponentWithALongName.tsx";
+  const toolsEntry = assistantEntry({
+    id: "hdr",
+    text: "Done.",
+    toolCalls: [
+      {
+        toolCallId: "t-run",
+        name: "bash",
+        title: "npm test -- --reporter verbose",
+        summary: "Run the whole test suite with the verbose reporter",
+        kind: "execute",
+        status: "completed",
+        exitCode: 1,
+        resultText: "2 tests failed\nsee the log above",
+        rawInput: { CommandLine: "npm test -- --reporter verbose" },
+        locations: [],
+      },
+      { toolCallId: "t-read", name: "view", title: "Read", kind: "read", status: "completed", locations: [longPath] },
+      {
+        toolCallId: "t-heredoc",
+        name: "bash",
+        title: "cat <<EOF\nhello\nEOF",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+      },
+      {
+        toolCallId: "t-script",
+        name: "bash",
+        title: "sh",
+        summary: "Write a config file",
+        kind: "execute",
+        status: "completed",
+        rawInput: { CommandLine: "cat > cfg <<EOF\nkey=1\nEOF" },
+        locations: [],
+      },
+      {
+        toolCallId: "t-edit",
+        name: "edit",
+        title: "Edit ComponentWithALongName.tsx",
+        summary: "Update the component",
+        kind: "edit",
+        status: "pending",
+        locations: [longPath],
+      },
+    ],
+  });
+
+  async function renderAt(width: number, chatDetail: "minimal" | "balanced" | "detailed") {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream
+            entries={[toolsEntry]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            columns={width}
+            chatDetail={chatDetail}
+            workspaceRoot="/workspace/app"
+          />
+        </Box>,
+      );
+    });
+    return (instance.lastFrame() ?? "").trimEnd().split("\n");
+  }
+
+  it("keeps each tool header on one row with its status words and no raw status badge", async () => {
+    const lines = await renderAt(40, "detailed");
+    expect(lines.every((l) => l.length <= 40)).toBe(true);
+    const pending = lines.filter((l) => l.includes("Update") || l.includes("Edit"));
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toContain("awaiting approval");
+    expect(lines.find((l) => l.includes("Run the whole"))).toContain("exit 1");
+    expect(lines.join("\n")).not.toMatch(/\[(completed|pending|failed|in_progress)\]/);
+    expect(lines.filter((l) => l.includes("npm test"))).toHaveLength(1);
+  });
+
+  it("copies off-screen tool rows as they render", async () => {
+    for (const chatDetail of ["minimal", "balanced", "detailed"] as const) {
+      const rows = extractUnmountedVirtualRows(
+        [toolsEntry],
+        {
+          viewportHeight: 40,
+          headerRows: 0,
+          width: 50,
+          chatDetail,
+          fileIcons: "unicode",
+          workspaceRoot: "/workspace/app",
+          holdLastEntry: false,
+          cache: new WeakMap(),
+        },
+        { startIndex: 1, endIndex: 1, virtualized: true },
+        0,
+        100,
+      );
+      const copied = [...rows.values()].map((row) => row.text.trimEnd());
+      const shown = await renderAt(50, chatDetail);
+      expect({ chatDetail, rows: copied }).toEqual({ chatDetail, rows: [...shown.map((l) => l.trimEnd()), ""] });
+      cleanup();
+    }
+  });
+
+  it("estimates the rendered height of tool rows at every width and detail level", async () => {
+    for (const width of [32, 50, 80]) {
+      for (const chatDetail of ["minimal", "balanced", "detailed"] as const) {
+        const estimated = estimateEntryRows(toolsEntry, width, {
+          chatDetail,
+          fileIcons: "unicode",
+          stripChoices: false,
+          workspaceRoot: "/workspace/app",
+        });
+        const lines = await renderAt(width, chatDetail);
+        expect({ width, chatDetail, rows: estimated }).toEqual({
+          width,
+          chatDetail,
+          rows: lines.length + 1,
+        });
+        cleanup();
+      }
+    }
+  });
+});
+
+describe("thinking labels", () => {
+
+  it("labels a finished thought with its duration in detailed mode", () => {
+    const frame = renderChat({
+      chatDetail: "detailed",
+      entries: [
+        assistantEntry({
+          text: "Answer.",
+          blocks: [
+            { kind: "thought", text: "Pondering", startedAt: 1_000, endedAt: 13_000 },
+            { kind: "text", text: "Answer." },
+          ],
+        }),
+      ],
+    });
+    expect(frame).toContain("Thought for 12s");
+    expect(frame).not.toContain("Thinking");
+  });
+
+  it("says Working while a tool runs in minimal mode and hides once text streams", () => {
+    const running = { toolCallId: "t", name: "bash", title: "npm test", kind: "execute" as const, status: "in_progress" as const, locations: [] };
+    const working = renderChat({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({ id: "live", toolCalls: [running] }),
+    });
+    expect(working).toContain("Working…");
+    const awaiting = renderChat({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({ id: "live", toolCalls: [{ ...running, status: "pending" }] }),
+    });
+    expect(awaiting).toContain("awaiting approval");
+    expect(awaiting).not.toContain("Working");
+    const writing = renderChat({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({
+        id: "live",
+        toolCalls: [{ ...running, status: "completed" }],
+        blocks: [
+          { kind: "tool_call", toolCallId: "t" },
+          { kind: "text", text: "Here is" },
+        ],
+      }),
+    });
+    expect(writing).toContain("Here is");
+    expect(writing).not.toMatch(/Thinking|Working/);
+  });
+});
+
+describe("failure reasons under tool rows", () => {
+  const failedRead = {
+    toolCallId: "f",
+    name: "view_file",
+    title: "Read file",
+    kind: "read" as const,
+    status: "failed" as const,
+    resultText: "Error: file not found\nsecond line\nthird line\nfourth line",
+    locations: [],
+  };
+
+  it.each(["minimal", "balanced", "detailed"] as const)(
+    "shows the first lines of a failed call's result in %s mode",
+    (chatDetail) => {
+      const frame = renderChat({
+        entries: [assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })],
+        chatDetail,
+      });
+      expect(frame).toContain("Error: file not found");
+      expect(frame).toContain("third line");
+      expect(frame).not.toContain("fourth line");
+    },
+  );
+
+  it("strips terminal controls from failed command output", () => {
+    const failedRun = {
+      toolCallId: "r",
+      name: "bash",
+      title: "npm test",
+      kind: "execute" as const,
+      status: "completed" as const,
+      exitCode: 1,
+      rawOutput: { output: "\u001b[31mFAIL\u001b[0m\u009b2J src/a.test.ts\n\u001b]8;;http://x\u0007link\u001b]8;;\u0007" },
+      locations: [],
+    };
+    const frame = renderChat({
+      entries: [assistantEntry({ text: "Tests failed.", toolCalls: [failedRun] })],
+      chatDetail: "balanced",
+    });
+    expect(frame).toContain("FAIL");
+    expect(frame).toContain("link");
+    expect(frame).not.toMatch(/[\u001b\u009b]/);
+  });
+});
+
+describe("finished checklists", () => {
+  const entry = assistantEntry({
+    text: "Done.",
+    blocks: [
+      {
+        kind: "steps",
+        steps: [
+          { title: "Write the parser", status: "done" },
+          { title: "Wire the CLI", status: "done" },
+          { title: "Ship the docs", status: "failed" },
+        ],
+      },
+      { kind: "text", text: "Done." },
+    ],
+  });
+  const frameFor = (transcriptExpanded: boolean) =>
+    renderChat({ entries: [entry], chatDetail: "detailed", transcriptExpanded });
+
+  it("collapses to one summary line and expands with the transcript", () => {
+    const collapsed = frameFor(false);
+    expect(collapsed).toContain("Tasks 2/3 · 1 failed");
+    expect(collapsed).not.toContain("Write the parser");
+    expect(frameFor(true)).toContain("Write the parser");
+  });
+
+  it("estimates the collapsed checklist as one row", () => {
+    const options = { chatDetail: "detailed" as const, fileIcons: "unicode" as const, stripChoices: false };
+    const lines = frameFor(false).trimEnd().split("\n");
+    expect(estimateEntryRows(entry, 100, options)).toBe(lines.length + 1);
   });
 });

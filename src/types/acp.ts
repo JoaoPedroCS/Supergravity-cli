@@ -105,6 +105,13 @@ export interface ToolCallRecord {
   diffs?: ToolCallDiff[];
   hasValidSteps?: boolean;
   subagent?: { role: string };
+  /** Text content blocks of the call (errors, results), control codes stripped, capped at 4 KB. */
+  resultText?: string;
+  /**
+   * Local only: the turn ended (cancelled, failed, interrupted) while this call was unfinished.
+   * Kept when a later update settles the call; the settled status then wins.
+   */
+  interrupted?: boolean;
 }
 
 export interface PermissionOption {
@@ -168,6 +175,8 @@ export interface TranscriptEntry {
   timestamp?: number;
   /** When true, omit from the rendered chat transcript (e.g. internal cache keepalive turns). */
   hidden?: boolean;
+  /** System entries only: render as a failure instead of a muted notice. */
+  tone?: "error";
 }
 
 export interface AvailableModel {

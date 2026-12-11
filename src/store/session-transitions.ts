@@ -16,6 +16,7 @@ import {
   updateLatestEntry,
 } from "./session-updates.js";
 import { freezeTaskSteps } from "./task-steps.js";
+import { isUnfinishedToolCall } from "./tool-call-model.js";
 
 /** Return true when a turn is actively running (thinking, working, or awaiting approval). */
 export function isSessionTurnRunning(status: SessionStatus): boolean {
@@ -96,6 +97,31 @@ function makeEntry(
   };
 }
 
+function errorEntry(id: string, text: string): TranscriptEntry {
+  return { ...makeEntry(id, "system", text), tone: "error" };
+}
+
+/** Close a thought still streaming at the turn's end so it keeps its duration. */
+function endOpenThought(turn: TranscriptEntry, now: number): TranscriptEntry {
+  const lastBlock = turn.blocks.at(-1);
+  if (lastBlock?.kind !== "thought" || lastBlock.startedAt === undefined) return turn;
+  if (lastBlock.endedAt !== undefined) return turn;
+  return { ...turn, blocks: [...turn.blocks.slice(0, -1), { ...lastBlock, endedAt: now }] };
+}
+
+function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
+  if (!turn.toolCalls.some(isUnfinishedToolCall)) return turn;
+  return {
+    ...turn,
+    toolCalls: turn.toolCalls.map((tc) =>
+      isUnfinishedToolCall(tc) ? { ...tc, interrupted: true } : tc,
+    ),
+  };
+}
+
+/** Stop reasons besides cancel and error after which no call of the turn can still finish. */
+const CUT_SHORT_STOP_REASONS = new Set(["max_tokens", "max_turn_requests", "refusal"]);
+
 export function applyFinishLoad(
   session: SessionState,
   metadata: SessionMetadata,
@@ -103,7 +129,8 @@ export function applyFinishLoad(
 ): SessionState {
   const next: SessionState = { ...freezeTaskSteps(session), ...metadata };
   if (!options.replayed) {
-    next.entries = flushActiveTurn(next.entries, next.activeTurn);
+    // A finished replay leaves nothing running: any call it left open was cut off earlier.
+    next.entries = flushActiveTurn(next.entries, next.activeTurn).map(interruptToolCalls);
     next.activeTurn = null;
     next.status = "idle";
   } else if (session.status === "error") {
@@ -137,15 +164,18 @@ export function applyBeginTurn(
 
 export function applyCompleteTurn(
   current: SessionState,
-  stopReason?: string | null,
-  usage?: TurnUsage | null,
-  now = Date.now(),
+  stopReason: string | null | undefined,
+  usage: TurnUsage | null | undefined,
+  now: number,
+  nextEntryId: () => string,
 ): SessionState {
   const session = freezeTaskSteps(current);
   const activeTurn = session.activeTurn;
   const normalizedStopReason = normalizeStopReason(stopReason);
   const isCancelled = normalizedStopReason === "cancelled";
   const isError = normalizedStopReason === "error";
+  const cutShort =
+    isCancelled || isError || CUT_SHORT_STOP_REASONS.has(normalizedStopReason);
   const hasPendingAsk =
     normalizedStopReason === "end_turn" &&
     activeTurn !== null &&
@@ -153,25 +183,22 @@ export function applyCompleteTurn(
 
   let nextEntries = session.entries;
   if (activeTurn) {
-    const lastBlock = activeTurn.blocks[activeTurn.blocks.length - 1];
-    const finalizedBlocks =
-      lastBlock &&
-      lastBlock.kind === "thought" &&
-      lastBlock.startedAt !== undefined &&
-      lastBlock.endedAt === undefined
-        ? [
-            ...activeTurn.blocks.slice(0, -1),
-            { ...lastBlock, endedAt: now },
-          ]
-        : activeTurn.blocks;
+    const endedTurn = endOpenThought(activeTurn, now);
     const finalizedTurn: TranscriptEntry = {
-      ...activeTurn,
-      blocks: finalizedBlocks,
+      ...(cutShort ? interruptToolCalls(endedTurn) : endedTurn),
       timestamp: now,
       ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
     };
     if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
       nextEntries = [...session.entries, finalizedTurn];
+    }
+    if (!activeTurn.hidden && (isCancelled || isError)) {
+      nextEntries = [
+        ...nextEntries,
+        isCancelled
+          ? makeEntry(nextEntryId(), "system", "Interrupted")
+          : errorEntry(nextEntryId(), "Turn failed"),
+      ];
     }
   }
 
@@ -249,9 +276,13 @@ export function applyInterruptTurn(
   session: SessionState,
   reason: string,
   noticeId: string,
+  now = Date.now(),
 ): SessionState {
   const frozen = freezeTaskSteps(session);
-  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  const flushed = flushActiveTurn(
+    frozen.entries,
+    frozen.activeTurn && interruptToolCalls(endOpenThought(frozen.activeTurn, now)),
+  );
   return {
     ...session,
     status: "interrupted",
@@ -273,13 +304,21 @@ export function applySystemMessage(
 export function applySessionError(
   session: SessionState,
   message: string,
+  nextEntryId: () => string,
+  now = Date.now(),
 ): SessionState {
   const frozen = freezeTaskSteps(session);
-  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  const turn = frozen.activeTurn;
+  const entries = turn
+    ? [
+        ...flushActiveTurn(frozen.entries, interruptToolCalls(endOpenThought(turn, now))),
+        ...(turn.hidden ? [] : [errorEntry(nextEntryId(), `Turn failed: ${message}`)]),
+      ]
+    : frozen.entries;
   return {
     ...session,
     status: "error",
-    entries: flushed,
+    entries,
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,

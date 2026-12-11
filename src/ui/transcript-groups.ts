@@ -1,7 +1,9 @@
 import path from "node:path";
 import { extractSteps } from "../store/task-steps.js";
-import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import type { TaskStep, ToolCallRecord, TranscriptEntry, TurnBlock } from "../types/acp.js";
 import { stripTrailingNumberedChoices } from "./chat-markdown.js";
+import { truncateCells } from "./text-layout.js";
+import { oneLine } from "./ToolCallRow.js";
 
 export type BalancedRenderItem =
   | { kind: "thought_summary"; key: string; label: string; isLive: boolean }
@@ -60,23 +62,32 @@ function commandLabel(tc: ToolCallRecord): string {
     const cmd = (input as { CommandLine?: unknown; command?: unknown }).CommandLine ??
       (input as { command?: unknown }).command;
     if (typeof cmd === "string" && cmd.trim().length > 0) {
-      const firstLine = cmd.trim().split(/\r?\n/)[0]!;
-      return firstLine.length > 32 ? `${firstLine.slice(0, 31)}…` : firstLine;
+      return truncateCells(oneLine(cmd), 32);
     }
   }
-  const fallback = tc.summary || tc.title || tc.name;
-  return fallback.length > 32 ? `${fallback.slice(0, 31)}…` : fallback;
+  return truncateCells(oneLine(tc.summary || tc.title || tc.name), 32);
 }
 
 function formatThoughtDuration(ms: number | null, isLive: boolean): string {
   if (isLive) return "◦ Thinking…";
-  if (ms === null || ms < 0) return "◦ Thought";
+  if (ms === null) return "◦ Thought";
   const seconds = Math.round(ms / 1000);
   if (seconds < 1) return "◦ Thought for <1s";
   if (seconds < 60) return `◦ Thought for ${seconds}s`;
   const mins = Math.floor(seconds / 60);
   const rem = seconds % 60;
   return rem > 0 ? `◦ Thought for ${mins}m ${rem}s` : `◦ Thought for ${mins}m`;
+}
+
+/** The settled label of one thought block, e.g. `◦ Thought for 12s`. */
+export function finishedThoughtLabel(block: Extract<TurnBlock, { kind: "thought" }>): string {
+  return formatThoughtDuration(thoughtMs(block), false);
+}
+
+function thoughtMs(block: { startedAt?: number; endedAt?: number }): number | null {
+  return block.startedAt !== undefined && block.endedAt !== undefined
+    ? Math.max(0, block.endedAt - block.startedAt)
+    : null;
 }
 
 function formatExploreGroup(calls: readonly ToolCallRecord[]): {
@@ -281,9 +292,8 @@ export function buildBalancedRenderItems(
       let totalMs: number | null = null;
       while (i < events.length && events[i]!.kind === "thought") {
         const t = events[i] as Extract<RawEvent, { kind: "thought" }>;
-        if (t.startedAt !== undefined && t.endedAt !== undefined) {
-          totalMs = (totalMs ?? 0) + Math.max(0, t.endedAt - t.startedAt);
-        }
+        const ms = thoughtMs(t);
+        if (ms !== null) totalMs = (totalMs ?? 0) + ms;
         i += 1;
       }
       const isLive = options.isStreaming && i === events.length;
