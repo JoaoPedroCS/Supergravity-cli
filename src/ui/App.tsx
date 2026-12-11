@@ -429,13 +429,13 @@ export function App({
     onHistoryRecorded: bumpHistoryRevision,
   });
 
-  let queuedPrompts = 0;
-  for (const queue of submission.queues.values()) queuedPrompts += queue.length;
+  let queuedPromptCount = 0;
+  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
     overlayOpen: hasOverlay,
     askOpen: pendingAskQuestions !== null,
-    queuedPrompts,
+    queuedPromptCount,
     promptRef: promptInputRef,
     askRef: askQuestionRef,
   });

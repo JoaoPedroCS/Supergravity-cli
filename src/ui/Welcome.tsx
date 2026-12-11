@@ -1,7 +1,6 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
 import {
-  MODEL_ART_NORMAL_MIN_COLS,
   ModelArt,
   type OrchestratorArtPair,
 } from "../mascot/ModelArt.js";
@@ -58,13 +57,7 @@ export function Welcome({
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
-  const artRows = orchestratorPair
-    ? MODEL_NORMAL_ROWS
-    : effectiveCols >= MODEL_BIG_COLS
-      ? MODEL_BIG_ROWS
-      : effectiveCols >= MODEL_ART_NORMAL_MIN_COLS
-        ? MODEL_NORMAL_ROWS
-        : 1;
+  const artRows = orchestratorPair ? MODEL_NORMAL_ROWS : MODEL_BIG_ROWS;
   // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
   const spriteFits =
     colorMode !== "none" &&

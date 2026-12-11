@@ -3438,7 +3438,7 @@ describe("Ctrl+C exit notice", () => {
         exitWindowMs: 1000,
         overlayOpen: false,
         askOpen: false,
-        queuedPrompts: 2,
+        queuedPromptCount: 2,
         promptRef: { current: null },
         askRef: { current: null },
       });
