@@ -173,6 +173,8 @@ export function SessionSwitcher({
     onCloseSession,
   });
   const [windowStart, setWindowStart] = useState(0);
+  const [hintDismissed, setHintDismissed] = useState(false);
+  const hintShown = Boolean(draftHint) && !hintDismissed;
 
   const isOrchestratorPreview = Boolean(
     hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair,
@@ -226,7 +228,7 @@ export function SessionSwitcher({
     HOME_BORDER_ROWS +
     PINNED_NEW_SESSION_ROWS +
     DRAFT_BOX_ROWS +
-    (draftHint ? 1 : 0) +
+    (hintShown ? 1 : 0) +
     FOOTER_MIN_ROWS;
   let spareRows = effectiveRows - coreRows - minListRows;
   const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
@@ -356,6 +358,8 @@ export function SessionSwitcher({
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
           hint={draftHint}
+          hintDismissed={hintDismissed}
+          onHintDismissedChange={setHintDismissed}
           showDefaults={showDefaults}
           draft={draft}
           onDraftChange={onDraftChange}
