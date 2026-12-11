@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { stripVTControlCharacters } from "node:util";
 import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
@@ -260,6 +261,16 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
+  }
+
+  // The PTY can echo input before Ink enables raw mode. Wait for the prompt itself
+  // before typing, then require the draft to appear inside the rendered prompt.
+  async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
+    await vi.waitFor(() => {
+      const frame = stripVTControlCharacters(proc.getStdout());
+      if (draft) expect(frame).toContain(`> ${draft}`);
+      else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
+    }, { timeout: 10_000 });
   }
 
   function spawnCli(
@@ -567,10 +578,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         // The agy process itself still runs in the shell's folder.
         expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
         const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-        // A drawn prompt is not yet reading keys: typed text that echoes proves it is.
-        await vi.waitFor(() => expect(proc.getStdout()).toContain("\u001b[?1049h"), { timeout: 10_000 });
+        await waitForPrompt(proc);
         typeKeys("zqx");
-        await vi.waitFor(() => expect(proc.getStdout()).toContain("zqx"), { timeout: 10_000 });
+        await waitForPrompt(proc, "zqx");
         typeKeys("\u0003"); // clears the text
         typeKeys("\u0003"); // arms the exit
         await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
@@ -606,11 +616,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
             .split("\n")
             .filter(Boolean)
             .map((line) => JSON.parse(line) as { event: string; env?: Record<string, unknown> });
-        // Ink enters the alternate screen before its first frame: wait for the prompt's own text.
+        await waitForPrompt(proc);
         await vi.waitFor(
           () => {
-            const out = proc.getStdout();
-            expect(out.slice(out.indexOf("\u001b[?1049h"))).toMatch(/for help|commands/);
             expect(records().map((r) => r.event)).toEqual(
               expect.arrayContaining(["help", "usage", "spawn", "rpc"]),
             );
@@ -742,9 +750,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         },
         { timeout: 8000 },
       );
-      // Typed text proves the prompt reads keys; then Ctrl+C clears it, arms exit, and exits.
+      await waitForPrompt(proc);
       typeKeys("zqx");
-      await vi.waitFor(() => expect(proc.getStdout()).toContain("zqx"), { timeout: 5000 });
+      await waitForPrompt(proc, "zqx");
       typeKeys("\u0003");
       typeKeys("\u0003");
       await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), {
