@@ -63,6 +63,8 @@ const STEP_STATUS_GLYPHS: Record<Exclude<TaskStep["status"], "in_progress">, str
   cancelled: "⊘",
   pending: "○",
 };
+/** Shown for an in-progress step once its turn has ended and the list is frozen. */
+const FROZEN_STEP_GLYPH = "◌";
 
 /** One line for a finished checklist: `Tasks 2/3 · 1 failed`. */
 export function formatChecklistSummary(steps: TaskStep[]): string {
@@ -216,7 +218,7 @@ export function TaskChecklist({
   const headerColor =
     resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
   const activeGlyph = !running
-    ? "◌"
+    ? FROZEN_STEP_GLYPH
     : clockEnabled
       ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!
       : "⠋";
