@@ -25,7 +25,7 @@ import {
   recordMeasuredEntryHeight,
   type EntryHeightCache,
 } from "./chat-virtual.js";
-import { useTheme } from "./theme.js";
+import { cellWidth } from "./text-layout.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
 export {
@@ -121,7 +121,6 @@ export const ChatStream = memo(function ChatStream({
   columns,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
-  const { semantic } = useTheme();
   const visibleTranscriptEntries = useMemo(
     () => entries.filter((entry) => !entry.hidden),
     [entries],
@@ -183,6 +182,9 @@ export const ChatStream = memo(function ChatStream({
     setPinnedContentHeight(nextPinnedContentHeight);
   }
   const hasNewOutput = pinnedContentHeight !== null && content.height > pinnedContentHeight;
+  const scrollHint = hasNewOutput
+    ? ` ↓ ${rowsBelow} more lines · new output · Ctrl+End to follow `
+    : ` ↓ ${rowsBelow} more lines · PgDn to scroll, Ctrl+End for latest `;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
@@ -521,22 +523,10 @@ export const ChatStream = memo(function ChatStream({
         ))}
       </Box>
       {rowsBelow > 0 && !tooShort ? (
-        <Box
-          position="absolute"
-          bottom={0}
-          left={0}
-          width="100%"
-          height={1}
-          backgroundColor="black"
-        >
-          <Text
-            color={semantic.statusWarning}
-            backgroundColor="black"
-            wrap="truncate"
-          >
-            {hasNewOutput
-              ? `↓ ${rowsBelow} more lines · new output · Ctrl+End to follow`
-              : `↓ ${rowsBelow} more lines · PgDn to scroll, Ctrl+End for latest`}
+        <Box position="absolute" bottom={0} left={0} width="100%" height={1}>
+          <Text wrap="truncate">
+            <Text inverse>{scrollHint}</Text>
+            {" ".repeat(Math.max(0, contentWidth - cellWidth(scrollHint)))}
           </Text>
         </Box>
       ) : null}
