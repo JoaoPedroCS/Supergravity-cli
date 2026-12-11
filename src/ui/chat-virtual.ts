@@ -21,7 +21,7 @@ import {
   resolveInlineDiffMaxLines,
   toolCallHeader,
 } from "./ToolCallRow.js";
-import { buildBalancedRenderItems } from "./transcript-groups.js";
+import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
 export const VIRTUALIZATION_MIN_ENTRIES = 13;
@@ -259,7 +259,7 @@ export function estimateEntryRows(
       if (block.kind === "thought") {
         const trimmed = block.text.trim();
         if (trimmed.length > 0 && !isMinimal) {
-          let rows = wrapTextInkCompat("· Thinking…", innerWidth).length;
+          let rows = wrapTextInkCompat(finishedThoughtLabel(block), innerWidth).length;
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.length > 0) {
               rows += wrapTextInkCompat(line, thoughtWidth).length;
@@ -724,7 +724,7 @@ function renderEntryPlainLines(
       if (block.kind === "thought") {
         const trimmed = block.text.trim();
         if (trimmed.length > 0 && !isMinimal) {
-          const thoughtLines = [...wrapTextInkCompat("· Thinking…", innerWidth)];
+          const thoughtLines = [...wrapTextInkCompat(finishedThoughtLabel(block), innerWidth)];
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.length > 0) {
               thoughtLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));

@@ -187,7 +187,7 @@ describe("ChatStream", () => {
     });
     const lines = (instance.lastFrame() ?? "").split("\n");
 
-    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
+    const headerIdx = lines.findIndex((l) => l.includes("Thought"));
     const thoughtIdx = lines.findIndex((l) => l.includes("let me check the file."));
     const answerIdx = lines.findIndex((l) => l.includes("Here is the fix"));
     expect(headerIdx).toBeGreaterThanOrEqual(0);
@@ -994,7 +994,7 @@ describe("focused / detailed chat view and file icons", () => {
 
   it("focused shows one dim Thinking line while the turn runs", async () => {
     const out = await frame({
-      activeTurn: { ...thoughtEntry, text: "" },
+      activeTurn: { ...thoughtEntry, text: "", blocks: thoughtEntry.blocks.slice(0, 1) },
       chatDetail: "minimal",
     });
     expect(out).toContain("· Thinking…");
@@ -1113,7 +1113,7 @@ describe("focused / detailed chat view and file icons", () => {
       ],
     };
     const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "minimal" });
-    expect(streamingOut).toContain("Thinking…");
+    expect(streamingOut).toContain("Working…");
     expect(streamingOut).toContain("Run tests");
     expect(streamingOut).not.toContain("Read a.ts");
     expect(streamingOut).not.toContain("Read b.ts");
@@ -1473,7 +1473,7 @@ describe("ThinkingIndicator", () => {
       const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
       expect(firstThoughtIdx).toBeGreaterThan(0);
       expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
-      expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
+      expect(lines[firstThoughtIdx - 1]).toContain("Thought");
       expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
       expect(clock.getSubscriberCount()).toBe(1);
     } finally {
@@ -3758,5 +3758,53 @@ describe("W2 tool header", () => {
         cleanup();
       }
     }
+  });
+});
+
+describe("W2 thinking labels", () => {
+  const renderStream = (props: Partial<React.ComponentProps<typeof ChatStream>>) =>
+    render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={[]} activeTurn={null} hideTrailingChoices={false} {...props} />
+      </ThemeProvider>,
+    ).lastFrame() ?? "";
+
+  it("labels a finished thought with its duration in detailed mode", () => {
+    const frame = renderStream({
+      chatDetail: "detailed",
+      entries: [
+        assistantEntry({
+          text: "Answer.",
+          blocks: [
+            { kind: "thought", text: "Pondering", startedAt: 1_000, endedAt: 13_000 },
+            { kind: "text", text: "Answer." },
+          ],
+        }),
+      ],
+    });
+    expect(frame).toContain("Thought for 12s");
+    expect(frame).not.toContain("Thinking");
+  });
+
+  it("says Working while a tool runs in minimal mode and hides once text streams", () => {
+    const running = { toolCallId: "t", name: "bash", title: "npm test", kind: "execute" as const, status: "in_progress" as const, locations: [] };
+    const working = renderStream({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({ id: "live", toolCalls: [running] }),
+    });
+    expect(working).toContain("Working…");
+    const writing = renderStream({
+      chatDetail: "minimal",
+      activeTurn: assistantEntry({
+        id: "live",
+        toolCalls: [{ ...running, status: "completed" }],
+        blocks: [
+          { kind: "tool_call", toolCallId: "t" },
+          { kind: "text", text: "Here is" },
+        ],
+      }),
+    });
+    expect(writing).toContain("Here is");
+    expect(writing).not.toMatch(/Thinking|Working/);
   });
 });
