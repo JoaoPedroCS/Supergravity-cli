@@ -4434,6 +4434,37 @@ describe("transcript viewport and markdown", () => {
     expect(topRow()).toContain("marker 3");
     expect(instance.lastFrame() ?? "").not.toContain("new output");
   });
+
+  it("stays scrolled up when the terminal is widened and then narrowed back", async () => {
+    const entries = Array.from({ length: 8 }, (_, i) => [
+      userEntry(`u${i}`, `marker ${i}`),
+      assistantEntry({ id: `a${i}`, text: "word ".repeat(30).trim(), toolCalls: [] }),
+    ]).flat();
+    const view = (width: number) => (
+      <Box width={width} height={10} flexDirection="column">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} columns={width} />
+      </Box>
+    );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(40));
+      await tick();
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[5~");
+        await tick();
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+    for (const width of [120, 40]) {
+      await act(async () => {
+        instance.rerender(view(width));
+        await tick();
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+  });
 });
 
 describe("code block language header", () => {
@@ -4485,5 +4516,69 @@ describe("code block language header", () => {
     for (const target of targets) {
       expect(target.label + target.preview).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     }
+  });
+});
+
+describe("tab-indented text layout", () => {
+  it("estimates tab-indented code at Ink's expanded width", async () => {
+    const text =
+      "```go\nfunc main() {\n\tfor {\n\t\tif err := doSomething(ctx, longArgumentName, other); err != nil {\n\t\t\treturn\n\t\t}\n\t}\n}\n```";
+    const entry = assistantEntry({ text });
+    const est = estimateEntryRows(entry, 80, {
+      chatDetail: "detailed",
+      fileIcons: "unicode",
+      stripChoices: false,
+      hyperlinksEnabled: false,
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <Box width={80} flexDirection="column">
+          <ChatStream
+            entries={[entry]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            columns={80}
+            chatDetail="detailed"
+            hyperlinksEnabled={false}
+          />
+        </Box>,
+      );
+    });
+    expect(est).toBe((inst.lastFrame() ?? "").trimEnd().split("\n").length + 1);
+  });
+
+  it("reads tab-indented rows back as drawn, without blank rows", async () => {
+    let node: DOMElement | null = null;
+    function Probe() {
+      const ref = React.useRef<DOMElement>(null);
+      React.useLayoutEffect(() => {
+        node = ref.current;
+      });
+      return (
+        <Box ref={ref} width={30} flexDirection="column" overflow="hidden">
+          <Text>{"\t\t\tif err != nil { return }\n\t\t\tstep(ctx)"}</Text>
+        </Box>
+      );
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    const frame = (inst.lastFrame() ?? "").split("\n").map((l) => l.trimEnd());
+    const lines = extractVisibleLinesFromViewport(node).map((l) => l.trimEnd());
+    expect(frame.length).toBeGreaterThan(2);
+    expect(lines.slice(0, frame.length)).toEqual(frame);
+  });
+});
+
+describe("code block language header width", () => {
+  it("keeps the header whole when it fits and truncates it to the width otherwise", async () => {
+    const { formatCodeLangHeader } = await import("../../src/ui/chat-markdown.js");
+    expect(formatCodeLangHeader("ts", 8)).toBe("── ts ──");
+    expect(formatCodeLangHeader("ts", 7)).toHaveLength(7);
+    expect(formatCodeLangHeader("ts", 7).endsWith("…")).toBe(true);
+    expect(formatCodeLangHeader("日本", 10)).toBe("── 日本 ──");
+    expect(formatCodeLangHeader("日本", 9).endsWith("…")).toBe(true);
   });
 });

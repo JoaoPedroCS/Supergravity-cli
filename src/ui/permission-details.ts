@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   CollapsedDiffOp,
   PendingPermission,
@@ -8,6 +7,7 @@ import type {
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import {
   langFromFilePath,
@@ -79,12 +79,6 @@ function showControls(text: string): string {
 /** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
 function displayLine(text: string): string {
   return showControls(text.replace(/\t/g, "  "));
-}
-
-function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
-  if (!workspaceRoot || !path.isAbsolute(filePath)) return filePath;
-  const rel = path.relative(workspaceRoot, filePath);
-  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
 }
 
 function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: number } {
@@ -239,7 +233,7 @@ function diffToLines(
   const ops = diffLines(oldText, newText);
   const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
   const header: DetailLine = {
-    text: `${oldText === null ? "New file" : "Diff"}: ${showControls(relativeDiffPath(filePath, workspaceRoot))}`,
+    text: `${oldText === null ? "New file" : "Diff"}: ${showControls(workspaceRelativePath(filePath, workspaceRoot))}`,
     color: semantic.filePath,
     bold: true,
   };
@@ -303,7 +297,7 @@ export function buildCompactDiffPreview(
 
     if (diffs.length > 1) {
       allLines.push({
-        text: showControls(relativeDiffPath(diff.path, options.workspaceRoot)),
+        text: showControls(workspaceRelativePath(diff.path, options.workspaceRoot)),
         color: semantic.filePath,
         bold: true,
       });

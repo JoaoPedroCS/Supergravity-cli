@@ -10,8 +10,9 @@ import {
   type TableAlign,
 } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
-import { truncateCells } from "./text-layout.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { workspaceRelativePath } from "../util/workspace-path.js";
 
 export { supportsHyperlinks };
 
@@ -126,13 +127,8 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
     const parsed = new URL(url);
     const fsPath = fileURLToPath(parsed);
     const fragment = parsed.hash || "";
-    if (workspaceRoot) {
-      const rel = path.relative(workspaceRoot, fsPath);
-      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
-        return `${rel.split(path.sep).join("/")}${fragment}`;
-      }
-    }
-    return `${fsPath}${fragment}`;
+    const rel = workspaceRelativePath(fsPath, workspaceRoot);
+    return rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`;
   } catch {
     return null;
   }
@@ -635,7 +631,9 @@ export function scanFences(text: string): FenceSegment[] {
 export function formatCodeLangHeader(lang: string, width: number): string {
   const label = stripTerminalControls(lang).replace(/\s+/g, " ").trim();
   if (label.length === 0) return "";
-  return truncateCells(`── ${label} ──`, width);
+  const header = `── ${label} ──`;
+  // The rules are non-ASCII, so measure only the label to stay on the ASCII fast path.
+  return cellWidth(label) + 6 <= width ? header : truncateCells(header, width);
 }
 
 /**

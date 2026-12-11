@@ -120,8 +120,15 @@ function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
   };
 }
 
-/** Stop reasons besides cancel and error after which no call of the turn can still finish. */
-const CUT_SHORT_STOP_REASONS = new Set(["max_tokens", "max_turn_requests", "refusal"]);
+/**
+ * Stop reasons besides cancel and error after which no call of the turn can still finish,
+ * with the notice shown under the turn so it does not read as a normal finish.
+ */
+const CUT_SHORT_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["max_tokens", "Reply cut off: output token limit reached"],
+  ["max_turn_requests", "Stopped: turn request limit reached"],
+  ["refusal", "The model declined to continue"],
+]);
 
 export function applyFinishLoad(
   session: SessionState,
@@ -176,7 +183,7 @@ export function applyCompleteTurn(
   const isCancelled = normalizedStopReason === "cancelled";
   const isError = normalizedStopReason === "error";
   const cutShort =
-    isCancelled || isError || CUT_SHORT_STOP_REASONS.has(normalizedStopReason);
+    isCancelled || isError || CUT_SHORT_NOTICES.has(normalizedStopReason);
   const hasPendingAsk =
     normalizedStopReason === "end_turn" &&
     activeTurn !== null &&
@@ -200,6 +207,10 @@ export function applyCompleteTurn(
           ? makeEntry(nextEntryId(), "system", "Interrupted")
           : errorEntry(nextEntryId(), "Turn failed"),
       ];
+    }
+    const cutShortNotice = CUT_SHORT_NOTICES.get(normalizedStopReason);
+    if (!activeTurn.hidden && cutShortNotice !== undefined) {
+      nextEntries = [...nextEntries, makeEntry(nextEntryId(), "system", cutShortNotice)];
     }
   }
 

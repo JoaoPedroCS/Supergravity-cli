@@ -333,7 +333,12 @@ export const ChatStream = memo(function ChatStream({
         ? locateScrollAnchor(contentNode, visibleEntries, firstEntryNodeIndex, anchor)
         : null;
       if (top !== null && top !== pinnedTop) {
-        setPinnedTop(top >= maxScroll ? null : top);
+        // The measured content height still reflects the old width here; bound by the live layout.
+        const liveMaxScroll = Math.max(
+          0,
+          Math.round(contentNode.yogaNode?.getComputedHeight() ?? 0) - viewport.height,
+        );
+        setPinnedTop(top >= liveMaxScroll ? null : top);
         return;
       }
     }
