@@ -73,8 +73,8 @@ export function ConfirmPrompt({
     >
       <Text bold>{title}</Text>
       {detail ? <Text dimColor>{detail}</Text> : null}
-      <Box gap={2}>
-        <Box flexShrink={0} gap={2}>
+      <Box gap={3}>
+        <Box flexShrink={0} gap={1}>
           {button("Cancel", !confirmFocused)}
           {button(confirmLabel, confirmFocused)}
         </Box>
