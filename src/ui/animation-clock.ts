@@ -3,18 +3,6 @@ import { resolveColorMode } from "./theme.js";
 
 export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
-interface CachedAnimationsCheck {
-  reducedMotion: string | undefined;
-  forceColor: string | undefined;
-  noColor: string | undefined;
-  term: string | undefined;
-  colorterm: string | undefined;
-  isTTY: boolean;
-  result: boolean;
-}
-
-let cachedAnimationsCheck: CachedAnimationsCheck | null = null;
-
 /**
  * Determine whether terminal animations should run for the given environment and TTY state.
  */
@@ -23,33 +11,9 @@ export function animationsEnabled(
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
   const reducedMotion = env.SUPERGRAVITY_REDUCED_MOTION;
-  const forceColor = env.FORCE_COLOR;
-  const noColor = env.NO_COLOR;
-  const term = env.TERM;
-  const colorterm = env.COLORTERM;
-  if (
-    cachedAnimationsCheck !== null &&
-    cachedAnimationsCheck.isTTY === isTTY &&
-    cachedAnimationsCheck.reducedMotion === reducedMotion &&
-    cachedAnimationsCheck.forceColor === forceColor &&
-    cachedAnimationsCheck.noColor === noColor &&
-    cachedAnimationsCheck.term === term &&
-    cachedAnimationsCheck.colorterm === colorterm
-  ) {
-    return cachedAnimationsCheck.result;
-  }
-  const result =
-    isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none";
-  cachedAnimationsCheck = {
-    reducedMotion,
-    forceColor,
-    noColor,
-    term,
-    colorterm,
-    isTTY,
-    result,
-  };
-  return result;
+  return (
+    isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none"
+  );
 }
 
 export interface AnimationClockOptions {
