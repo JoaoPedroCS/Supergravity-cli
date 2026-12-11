@@ -19,7 +19,6 @@ import {
   TranscriptEntryView,
 } from "./ChatEntryView.js";
 import {
-  computeAnchoredScrollTop,
   computeVirtualWindow,
   extractUnmountedVirtualRows,
   recordMeasuredEntryHeight,
@@ -260,35 +259,6 @@ export const ChatStream = memo(function ChatStream({
     });
   }, [stdin, scrollKeysActive, mouseScrollActive]);
 
-  // Anchor scroll on the top visible entry when toggling Ctrl+O while scrolled up.
-  const prevExpandedRef = useRef(transcriptExpanded);
-  useEffect(() => {
-    const prevExpanded = prevExpandedRef.current;
-    prevExpandedRef.current = transcriptExpanded;
-    if (prevExpanded === transcriptExpanded || pinnedTop === null) {
-      return;
-    }
-    const anchored = computeAnchoredScrollTop(visibleTranscriptEntries, {
-      viewportHeight,
-      headerRows,
-      width: contentWidth,
-      chatDetail,
-      fileIcons,
-      holdLastEntry:
-        hideTrailingChoices &&
-        visibleActiveTurn === null &&
-        visibleTranscriptEntries.length > 0 &&
-        visibleTranscriptEntries[visibleTranscriptEntries.length - 1]!.role === "assistant",
-      cache: entryHeightCacheRef.current,
-      workspaceRoot,
-      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
-      scrollTop: pinnedTop,
-      prevExpanded,
-      nextExpanded: transcriptExpanded,
-    });
-    setPinnedTop(anchored);
-  }, [transcriptExpanded]);
-
   const lastEntry =
     visibleTranscriptEntries.length > 0
       ? visibleTranscriptEntries[visibleTranscriptEntries.length - 1]
@@ -343,26 +313,29 @@ export const ChatStream = memo(function ChatStream({
       offsetTop,
     ),
   );
-  // Keep the entry at the top of a scrolled-up view in place when a width or detail change
-  // reflows every row above it.
+  // Keep the entry at the top of a scrolled-up view in place when a width, detail or
+  // Ctrl+O change reflows every row above it.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
-  const reanchorRef = useRef(false);
-  useEffect(() => {
-    reanchorRef.current = true;
-  }, [contentWidth, chatDetail]);
+  const layoutKey = `${contentWidth}|${chatDetail}|${transcriptExpanded}`;
+  const anchoredLayoutKeyRef = useRef(layoutKey);
   useEffect(() => {
     const contentNode = contentRef.current;
-    const anchor = scrollAnchorRef.current;
-    const reanchor = reanchorRef.current;
-    reanchorRef.current = false;
     if (pinnedTop === null || !contentNode) {
       scrollAnchorRef.current = null;
+      anchoredLayoutKeyRef.current = layoutKey;
       return;
     }
-    if (reanchor && anchor) {
-      const top = locateScrollAnchor(contentNode, visibleEntries, firstEntryNodeIndex, anchor);
+    const laidOut =
+      Math.round(contentNode.yogaNode?.getComputedWidth() ?? 0) === contentWidth;
+    const anchor = scrollAnchorRef.current;
+    if (anchoredLayoutKeyRef.current !== layoutKey) {
+      if (!laidOut) return;
+      anchoredLayoutKeyRef.current = layoutKey;
+      const top = anchor
+        ? locateScrollAnchor(contentNode, visibleEntries, firstEntryNodeIndex, anchor)
+        : null;
       if (top !== null && top !== pinnedTop) {
-        setPinnedTop(top);
+        setPinnedTop(top >= maxScroll ? null : top);
         return;
       }
     }
