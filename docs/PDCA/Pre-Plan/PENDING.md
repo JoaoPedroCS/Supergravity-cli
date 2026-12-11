@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A specific plan (for example a version plan such as `v0.2.0-plan.md`) lives in its own file in this folder and may take items from here. Leave an item here until it ships.
+- A concrete plan (for example `../Plan/v0.2.0.md`) lives in `docs/PDCA/Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to a shipped batch in `ROADMAP.md`, record the behavior in `PROJECT_SCOPE.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.

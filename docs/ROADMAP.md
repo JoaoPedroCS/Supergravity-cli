@@ -1,6 +1,6 @@
 # Supergravity — Roadmap
 
-**Status:** Batches 1–21, the UI performance/code-size review and the TUI UX overhaul are shipped. This file is the history of what was built. Everything still to do (open bugs, owner decisions, improvements, manual checks, the agy watch list and ideas) is in [future-plans/PENDING.md](./future-plans/PENDING.md). When an item ships, add it to a batch here.
+**Status:** Batches 1–21, the UI performance/code-size review and the TUI UX overhaul are shipped. This file is the history of what was built. Everything still to do (open bugs, owner decisions, improvements, manual checks, the agy watch list and ideas) is in [PDCA/Pre-Plan/PENDING.md](./PDCA/Pre-Plan/PENDING.md). When an item ships, add it to a batch here.
 
 ## Shipped
 Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).

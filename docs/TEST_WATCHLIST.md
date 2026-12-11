@@ -2,7 +2,7 @@
 
 Behaviors that automated tests can't prove, or can prove only on some systems. Every entry here was tried during the test redesign research (on Linux, Node 22, 4 CPUs, no `agy` binary, no display server), not guessed. When you change code in one of these areas, check it by hand as the last column says.
 
-See `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test. The redesign plan is shipped and deleted; leftovers are in `docs/future-plans/PENDING.md`.
+See `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test. The redesign plan is shipped and deleted; leftovers are in `docs/PDCA/Pre-Plan/PENDING.md`.
 
 ## 1. Can't be tested automatically: check by hand
 
