@@ -144,7 +144,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
         )}
       </Box>
       {!hintDismissed && hint ? (
-        <Text color="yellow" wrap="truncate">
+        <Text color={theme.semantic.statusWarning} wrap="truncate">
           {hint}
         </Text>
       ) : null}

@@ -226,6 +226,10 @@ export async function main(
     process.exitCode = 2;
     return;
   }
+  // chalk ignores NO_COLOR; FORCE_COLOR=0 must be set before Ink loads it.
+  if (env.NO_COLOR && env.FORCE_COLOR === undefined) {
+    process.env.FORCE_COLOR = "0";
+  }
 
   const [
     availability,

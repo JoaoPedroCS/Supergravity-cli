@@ -3157,3 +3157,35 @@ describe("lazy overlay loading", () => {
     expect(OverlayHost).toBeDefined();
   });
 });
+
+describe("W6 Settings", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const COLOR_SGR = /\x1b\[(?:[0-9;]*;)?(?:3[0-9]|4[0-9]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
+
+  it.each([
+    ["usage", makeQuotaState({ error: "timeout" })],
+    ["usage", makeQuotaState({ error: "too_old", snapshot: null })],
+    ["stats", makeQuotaState()],
+  ] as const)("emits no color codes on the %s tab when colors are off", async (tab, quotaState) => {
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    try {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+            <SettingsModal {...makeProps({ initialTab: tab, quotaState })} />
+          </ThemeProvider>,
+        );
+      });
+      expect(instance.lastFrame() ?? "").not.toMatch(COLOR_SGR);
+    } finally {
+      chalk.level = prevLevel;
+    }
+  });
+});

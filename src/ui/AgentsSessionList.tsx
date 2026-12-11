@@ -114,13 +114,13 @@ export interface AgentsSessionListProps {
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
   builderTtl?: Readonly<Record<string, string>>;
   effectiveColumns: number;
-  accent: string;
+  accent: string | undefined;
 }
 
 function resolveBadgeColor(
   badge: SessionBadge,
   semantic: SemanticPalette,
-  accent: string,
+  accent: string | undefined,
 ): string | undefined {
   switch (badge) {
     case "Needs Approval":
