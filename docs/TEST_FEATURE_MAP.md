@@ -685,7 +685,7 @@ Owner test files: `tests/ui/chat-stream.test.tsx`. Rows: 59.
 | UIV-083 | Command label truncated at 32 chars; thought duration formatting | src/ui/transcript-groups.ts:57,70 | partial (CS-59) | yes | PU | CS-59 rows |
 | UIV-084 | Hidden transcript entries and hidden active turns are omitted | src/ui/ChatStream.tsx | CS-60 | yes | RC | CS-60 |
 | UIV-085 | Ctrl+O toggles expanded details per session without changing config chatDetail; shows/clears a notice; second press collapses | src/ui/App.tsx:357-380 | none (uncovered); research prototype (transcript) | yes | APP | TRANSCRIPT-SCENARIO |
-| UIV-086 | Kitty-encoded Ctrl+O (`\x1b[111;5u`) behaves like Ctrl+O | src/ui/App.tsx:383-397 | none | yes | APP | TRANSCRIPT-SCENARIO (second toggle via kitty bytes) |
+| UIV-086 | Kitty-encoded Ctrl+O (`\x1b[111;5u`) behaves like Ctrl+O and toggles once (Ink decodes it; no raw-byte match) | src/ui/App.tsx:374-381 | tests/ui/chat-stream.test.tsx › %s Ctrl+O toggles expanded details exactly once (legacy and kitty rows) | yes | APP | done |
 | UIV-087 | Toggling detail while scrolled up keeps the viewport anchored | src/ui/chat-virtual.ts:543; ChatStream.tsx:175 | none | yes | PU + RC | new PU test of computeAnchoredScrollTop (gap) |
 | UIV-088 | Tool pill categories (read/search/edit/execute/subagent/other) distinguished by icon/label; subagent pill shows role | src/ui/ChatEntryView.tsx:93,114,399; file-icons.ts:39 | CS-20, CS-22 | yes (labels), no (muted colors) | RC | CS-20 REWRITE |
 | UIV-089 | Non-zero exit shows failure marker | src/ui/ChatEntryView.tsx:399 | CS-24 | yes | RC | CS-24 (assert marker + exit code text) |
