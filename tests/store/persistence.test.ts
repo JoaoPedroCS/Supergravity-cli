@@ -29,6 +29,7 @@ import {
   createLocalHistoryStore,
   loadPromptHistory,
   MAX_HISTORY_ENTRIES_PER_CWD,
+  MAX_HISTORY_BYTES,
   MAX_HISTORY_ENTRY_LENGTH,
   mergePromptHistory,
 } from "../../src/store/local-history.js";
@@ -1198,6 +1199,26 @@ describe("local-history (history.json)", () => {
   it("skips oversized session prompts so they don't break the seam", () => {
     const long = "x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1);
     expect(mergePromptHistory([entry("a"), entry("b")], ["a", long, "b"])).toEqual(["a", "b"]);
+  });
+
+  it("caps the total bytes of history text, keeping the newest", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-bytes-"));
+    try {
+      const file = path.join(dir, "history.json");
+      const history = createLocalHistoryStore(file);
+      const big = "y".repeat(MAX_HISTORY_ENTRY_LENGTH - 10);
+      const recorded = Math.ceil(MAX_HISTORY_BYTES / big.length) + 10;
+      for (let i = 0; i < recorded; i += 1) {
+        history.record(`${i} ${big}`, `/ws/${i}`);
+      }
+
+      const texts = createLocalHistoryStore(file).list().map((entry) => entry.text);
+      const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+      expect(bytes).toBeLessThanOrEqual(MAX_HISTORY_BYTES);
+      expect(texts.at(-1)?.startsWith(`${recorded - 1} `)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("caps history per workspace and skips oversized prompts", () => {
