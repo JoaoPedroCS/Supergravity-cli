@@ -59,9 +59,11 @@ export function CopyPicker({
             const selected = nav.windowStart + offset === nav.selectedIndex;
             return (
               <Box key={target.id} flexDirection="row" gap={1}>
-                <Text color={selected ? accent : undefined} bold={selected} wrap="truncate">
-                  {selected ? "❯" : " "} {target.label}
-                </Text>
+                <Box flexShrink={0}>
+                  <Text color={selected ? accent : undefined} bold={selected} wrap="truncate">
+                    {selected ? "❯" : " "} {target.label}
+                  </Text>
+                </Box>
                 {target.preview ? (
                   <Text dimColor wrap="truncate">— {target.preview}</Text>
                 ) : null}

@@ -1,5 +1,7 @@
 import type { TranscriptEntry } from "../types/acp.js";
+import { scanFences } from "./chat-markdown.js";
 import { collapseWhitespace } from "./slash-menu-layout.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 export interface CopyTarget {
   id: string;
@@ -10,10 +12,17 @@ export interface CopyTarget {
 }
 
 const DEFAULT_MAX_RECENT_REPLIES = 5;
-const FENCED_CODE_BLOCK_RE = /```([^\n`]*)\r?\n([\s\S]*?)```/g;
+
+/** Clipboard writer: resolves `true` when only OSC 52 was sent, so delivery is unconfirmed. */
+export type ClipboardTextWriter = (text: string) => Promise<boolean | void>;
+
+/** The notice after a copy: OSC 52 alone cannot confirm the terminal took the text. */
+export function copyNotice(osc52Only: boolean | void, copied: string): string {
+  return osc52Only === true ? "Sent to terminal clipboard (OSC 52)" : copied;
+}
 
 function formatPreview(text: string): string {
-  return collapseWhitespace(text).slice(0, 256);
+  return collapseWhitespace(stripTerminalControls(text.slice(0, 4096), { keepLayout: true })).slice(0, 256);
 }
 
 /**
@@ -53,14 +62,17 @@ export function extractCopyTargets(
   ];
 
   let codeIndex = 0;
-  for (const match of newest.text.matchAll(FENCED_CODE_BLOCK_RE)) {
+  for (const segment of scanFences(newest.text)) {
+    if (segment.kind !== "code") continue;
     codeIndex += 1;
-    const lang = (match[1] ?? "").trim();
-    const body = (match[2] ?? "").replace(/\r?\n$/, "");
+    const body = segment.lines.join("\n");
+    const lang = stripTerminalControls(segment.lang).trim();
     targets.push({
       id: `code-${newest.id}-${codeIndex}`,
       kind: "code",
-      label: lang ? `Code block #${codeIndex} (${lang})` : `Code block #${codeIndex}`,
+      label: lang
+        ? `Code block #${codeIndex} (${lang})`
+        : `Code block #${codeIndex}`,
       preview: formatPreview(body),
       text: body,
     });

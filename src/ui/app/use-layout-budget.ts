@@ -1,72 +1,69 @@
-import { computeFullHeaderRows, HEADER_COMPACT_ROWS, MIN_CHAT_ROWS } from "../Header.js";
-import { wrapText } from "../permission-details.js";
+import {
+  computeFullHeaderRows,
+  HEADER_COMPACT_ROWS,
+  HEADER_LINE_ROWS,
+  MIN_CHAT_ROWS,
+  type HeaderMode,
+} from "../Header.js";
+import { permissionTitle, wrapText } from "../permission-details.js";
 import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
-/** PromptInput (3) + Footer (1). */
-const BOTTOM_CHROME_ROWS = 4;
-/** Minimum rows reserved for overlay pickers before falling back to compact header. */
+type LayoutHeaderMode = HeaderMode | "hidden";
+
+/** An empty PromptInput box. */
+export const PROMPT_ROWS = 3;
+export const FOOTER_ROWS = 1;
+/** Content rows every layout keeps, however small. */
+const MIN_CONTENT_ROWS = 1;
+/** A banner that does not fit boxed keeps this many rows. */
+const BANNER_LINE_ROWS = 1;
+/** Welcome rows the full header never takes. */
+const MIN_WELCOME_ROWS = 3;
+/** Content rows the compact header leaves before giving way to the one-line header. */
+const MIN_COMPACT_CONTENT_ROWS = 2;
+/** Detail rows the permission modal gets before the header drops to one line. */
+export const MIN_MODAL_DETAIL_ROWS = 6;
+/** Rows a full header leaves for an open overlay. */
 const MIN_OVERLAY_ROWS = 9;
 /** Chat rows the activity dock never takes. */
 const DOCK_MIN_CHAT_ROWS = 3;
-/** Smallest scrollable details area the full permission modal keeps (shared with PermissionModal). */
+/** Smallest details viewport with separate "above" and "below" rows; the compact modal goes lower. */
 export const MIN_PERMISSION_DETAIL_ROWS = 3;
-/** Compact modal: a single detail line (the title row's hint says it scrolls). */
-export const MIN_COMPACT_PERMISSION_DETAIL_ROWS = 1;
 
-/** The permission modal's title row exactly as rendered: marker, title and queue position. */
-export function permissionTitleText(
-  permission: NonNullable<SessionState["pendingPermission"]>,
-): string {
-  const queueLabel =
-    permission.queueLength !== undefined && permission.queueLength > 1
-      ? ` (${permission.queuePosition ?? 1} of ${permission.queueLength})`
-      : "";
-  return `◆ ${permission.title ?? "Approval Required"}${queueLabel}`;
-}
-
-// The budget runs on every App render and asks for the same request's title
-// several times; wrapping the non-ASCII marker is not free, so remember it.
-const titleRowsCache = new WeakMap<object, Map<number, number>>();
+/**
+ * How much chrome the permission modal keeps: `tight` drops the "Tool:" row, and
+ * `compact` also drops the blank rows and moves the tool and key hints to the title row.
+ */
+export type PermissionForm = "full" | "tight" | "compact";
 
 function permissionTitleRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   columns?: number,
 ): number {
   if (columns === undefined) return 1;
-  let byColumns = titleRowsCache.get(permission);
-  if (!byColumns) {
-    byColumns = new Map();
-    titleRowsCache.set(permission, byColumns);
-  }
-  let titleRows = byColumns.get(columns);
-  if (titleRows === undefined) {
-    titleRows = wrapText(permissionTitleText(permission), Math.max(10, columns - 4)).length;
-    byColumns.set(columns, titleRows);
-  }
-  return titleRows;
+  // An ASCII stand-in for the one-cell "◆" mark keeps wrapText on its fast path.
+  return wrapText(`* ${permissionTitle(permission)}`, Math.max(10, columns - 4)).length;
 }
 
-/**
- * Exact rows the permission modal renders for the given detail viewport.
- * `compact` drops the blank spacer rows between its sections and moves the
- * tool name onto the title row.
- */
+/** Exact rows the permission modal renders for the given detail viewport. */
 export function permissionModalRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   detailLineCount: number,
   detailViewportRows: number,
   columns?: number,
-  compact = false,
+  form: PermissionForm = "full",
 ): number {
-  const gap = compact ? 0 : 1;
+  const gap = form === "compact" ? 0 : 1;
   const titleRows = permissionTitleRows(permission, columns);
+  const toolRows = permission.name && form === "full" ? gap + 1 : 0;
   const details =
-    detailLineCount === 0 ? 0 : gap + Math.min(detailLineCount, detailViewportRows);
+    detailLineCount === 0 || detailViewportRows <= 0
+      ? 0
+      : gap + Math.min(detailLineCount, detailViewportRows);
   const optionRows = gap + Math.max(1, permission.options.length);
-  // Compact moves the tool name onto the title row, so it takes no row of its own.
-  const toolRows = permission.name && !compact ? gap + 1 : 0;
-  return 2 + titleRows + toolRows + details + optionRows;
+  const hintRows = form === "compact" ? 0 : 1;
+  return 2 + titleRows + toolRows + details + optionRows + hintRows;
 }
 
 export interface LayoutBudgetInput {
@@ -84,6 +81,8 @@ export interface LayoutBudgetInput {
   headerScrollsWithChat: boolean;
   /** User preference for full vs compact text-only header. */
   headerSize?: HeaderSize;
+  /** Measured PromptInput height, its dropdown included (an empty box is 3). */
+  promptRows?: number;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
   /**
@@ -94,12 +93,22 @@ export interface LayoutBudgetInput {
 }
 
 export interface LayoutBudget {
-  compactHeader: boolean;
+  /** Fewer rows than the prompt and footer need plus one: show only a notice and the footer. */
+  tooSmall: boolean;
+  headerMode: LayoutHeaderMode;
+  headerRows: number;
+  /** How the banner renders when there is one: boxed, or squeezed onto one line. */
+  bannerForm: "full" | "line";
+  /**
+   * Rows for the prompt box and its dropdown: everything but header, banner and footer.
+   * A tall draft shrinks while the permission modal needs its rows.
+   */
+  promptMaxRows: number;
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
-  /** The permission modal drops its spacer rows to fit the terminal. */
-  permissionCompact: boolean;
+  /** Chrome the permission modal keeps; a short terminal drops it before the details. */
+  permissionForm: PermissionForm;
   /** Rows the activity dock may use; 0 while a picker/overlay is open, leftover rows under the permission modal. */
   dockMaxRows: number;
 }
@@ -107,6 +116,9 @@ export interface LayoutBudget {
 /**
  * Split the terminal rows between header, chat, overlays and the bottom chrome.
  * Pure arithmetic (no React state), so it is safe to call before early returns.
+ *
+ * A banner always keeps one row, so a taller terminal never gets a smaller
+ * header; it is boxed only when that costs the empty-prompt header nothing.
  */
 export function useLayoutBudget({
   rows,
@@ -119,89 +131,141 @@ export function useLayoutBudget({
   bannerRows,
   headerScrollsWithChat,
   headerSize = "full",
+  promptRows = PROMPT_ROWS,
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
-  const wantsHeaderMascot =
-    hasMessages && mascotFitsWidth && pendingPermission === null;
-  const bottomChromeRows = BOTTOM_CHROME_ROWS;
+  const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
-  // Switch to a compact text-only header when requested by headerSize or whenever
-  // the full header would leave fewer than MIN_CHAT_ROWS or squeeze an overlay.
-  const compactHeader =
-    headerSize === "small" ||
-    (headerScrollsWithChat
-      ? rows < fullHeaderRows + bottomChromeRows + bannerRows
-      : (hasMessages &&
-          rows < fullHeaderRows + MIN_CHAT_ROWS + bottomChromeRows + bannerRows) ||
-        (hasOverlay &&
-          rows <
-            fullHeaderRows + bottomChromeRows + bannerRows + MIN_OVERLAY_ROWS));
-  const showHeaderMascot = wantsHeaderMascot && !compactHeader;
-  const headerRows = headerScrollsWithChat
-    ? 0
-    : compactHeader
-      ? HEADER_COMPACT_ROWS
-      : fullHeaderRows;
-  const overlayBudgetRows = Math.max(
-    1,
-    rows - headerRows - bottomChromeRows - bannerRows,
-  );
-  const chatFreeRows = rows - headerRows - bottomChromeRows - bannerRows;
-  // Full modal: every row the chat area leaves after the modal's own chrome and
-  // the spacer above the details goes to the details.
-  const fullPermissionDetailRows =
+  // The modal with its details hidden: title, tool row, options and hint inside the border.
+  const modalFixedRows =
+    pendingPermission !== null ? permissionModalRows(pendingPermission, 0, 0, columns) : 0;
+  const detailLineCount = permissionDetailLineCount ?? 0;
+  const modalRowsWith = (detailRows: number, form: PermissionForm): number =>
     pendingPermission !== null
-      ? Math.max(
-          MIN_PERMISSION_DETAIL_ROWS,
-          chatFreeRows - permissionModalRows(pendingPermission, 0, 0, columns) - 1,
-        )
-      : MIN_PERMISSION_DETAIL_ROWS;
-  // When the full modal would push the prompt and footer off screen, it drops
-  // its spacer rows and gives the details what is left; the details scroll, so
-  // nothing being approved is cut.
-  const permissionCompact =
-    pendingPermission !== null &&
-    permissionDetailLineCount !== undefined &&
-    permissionModalRows(
-      pendingPermission,
-      permissionDetailLineCount,
-      fullPermissionDetailRows,
-      columns,
-    ) > chatFreeRows;
-  const permissionDetailRows = permissionCompact
+      ? permissionModalRows(pendingPermission, detailLineCount, detailRows, columns, form)
+      : 0;
+  // With MIN_PERMISSION_DETAIL_ROWS of details but no "Tool:" row; below that the modal is compact.
+  const modalTightRows = modalRowsWith(MIN_PERMISSION_DETAIL_ROWS, "tight");
+  // The least the modal may show: title, every option and one scrollable detail row.
+  // Below that the too-small screen shows instead.
+  const modalLeastRows = modalRowsWith(1, "compact");
+  // The details area also takes the blank row above it.
+  const detailRowsIn = (contentRows: number) => contentRows - modalFixedRows - 1;
+  const modalShown = pendingPermission !== null && permissionDetailLineCount !== undefined;
+  const rowsForHeaderMode = (headerMode: LayoutHeaderMode): number =>
+    headerScrollsWithChat
+      ? 0
+      : {
+          full: fullHeaderRows,
+          compact: HEADER_COMPACT_ROWS,
+          line: HEADER_LINE_ROWS,
+          hidden: 0,
+        }[headerMode];
+
+  // Room targets assume an empty prompt; a taller draft only has to fit.
+  const pickHeaderMode = (reservedRows: number, extraPromptRows: number): LayoutHeaderMode => {
+    const contentRows = (headerRows: number) =>
+      rows - headerRows - PROMPT_ROWS - FOOTER_ROWS - reservedRows;
+    const promptFits = (headerRows: number) => contentRows(headerRows) >= extraPromptRows;
+    const fitsModal = (headerRows: number) =>
+      pendingPermission === null ||
+      detailRowsIn(contentRows(headerRows)) >=
+        Math.min(MIN_MODAL_DETAIL_ROWS, permissionDetailLineCount ?? MIN_MODAL_DETAIL_ROWS);
+    const leaves = (headerRows: number, minRows: number) =>
+      contentRows(headerRows) >= minRows && promptFits(headerRows) && fitsModal(headerRows);
+    const fullFits = headerScrollsWithChat
+      ? contentRows(fullHeaderRows) >= 0
+      : leaves(fullHeaderRows, hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
+        (!hasOverlay || leaves(fullHeaderRows, MIN_OVERLAY_ROWS));
+    if (headerSize !== "small" && fullFits) return "full";
+    if (headerScrollsWithChat) return "compact";
+    if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS)) return "compact";
+    return contentRows(HEADER_LINE_ROWS) >= Math.max(MIN_CONTENT_ROWS, modalShown ? modalTightRows : 0) &&
+      promptFits(HEADER_LINE_ROWS)
+      ? "line"
+      : "hidden";
+  };
+
+  const bannerLineRows = Math.min(bannerRows, BANNER_LINE_ROWS);
+  // The prompt and its dropdown get the rows the empty-prompt header leaves, so
+  // opening the dropdown never shrinks the header; only a taller draft can.
+  const restingMode = pickHeaderMode(bannerLineRows, 0);
+  const restingHeaderRows = rowsForHeaderMode(restingMode);
+  // The prompt is disabled under the permission modal, so there a tall draft gives up rows instead.
+  const headerMode = modalShown
+    ? restingMode
+    : pickHeaderMode(bannerLineRows, Math.max(0, promptRows - PROMPT_ROWS));
+  const headerRows = rowsForHeaderMode(headerMode);
+  const boxedBannerFits =
+    rows - restingHeaderRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS >= MIN_CONTENT_ROWS;
+  const bannerForm =
+    bannerRows > BANNER_LINE_ROWS &&
+    boxedBannerFits &&
+    pickHeaderMode(bannerRows, 0) === restingMode
+      ? "full"
+      : "line";
+  const visibleBannerRows = bannerForm === "full" ? bannerRows : bannerLineRows;
+  const showHeaderMascot = wantsHeaderMascot && headerMode === "full";
+
+  const promptMaxRows = modalShown
     ? Math.max(
-        MIN_COMPACT_PERMISSION_DETAIL_ROWS,
-        chatFreeRows - permissionModalRows(pendingPermission, 0, 0, columns, true),
+        PROMPT_ROWS,
+        rows -
+          headerRows -
+          visibleBannerRows -
+          FOOTER_ROWS -
+          modalRowsWith(MIN_MODAL_DETAIL_ROWS, "full"),
       )
-    : fullPermissionDetailRows;
+    : rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS;
+  const visiblePromptRows = Math.max(
+    PROMPT_ROWS,
+    modalShown ? Math.min(promptRows, promptMaxRows) : promptRows,
+  );
+  const contentRows =
+    rows - headerRows - visibleBannerRows - visiblePromptRows - FOOTER_ROWS;
+  const overlayBudgetRows = Math.max(1, contentRows);
+  // The details outrank the "Tool:" row and the blank rows, which show only above the
+  // details' minimum.
+  const permissionForm: PermissionForm =
+    contentRows >= modalRowsWith(MIN_PERMISSION_DETAIL_ROWS, "full")
+      ? "full"
+      : contentRows >= modalTightRows
+        ? "tight"
+        : "compact";
+  const permissionDetailRows = Math.max(
+    0,
+    contentRows - modalRowsWith(0, permissionForm) - (permissionForm === "compact" ? 0 : 1),
+  );
+  // Every option of a request and its details (scrolled if needed) stay reachable, or
+  // the modal is not shown: an option or a command cut off by the terminal edge could be
+  // approved unseen.
+  const tooSmall =
+    rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS ||
+    (modalShown && contentRows < modalLeastRows);
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
   const dockMaxRows =
     pendingPermission !== null && permissionDetailLineCount !== undefined
-      ? Math.max(
-          0,
-          Math.min(
-            dockWantedRows,
-            chatFreeRows -
-              permissionModalRows(
-                pendingPermission,
-                permissionDetailLineCount,
-                permissionDetailRows,
-                columns,
-                permissionCompact,
-              ),
-          ),
-        )
+      ? permissionDetailLineCount > permissionDetailRows
+        ? 0
+        : Math.max(
+            0,
+            Math.min(dockWantedRows, contentRows - modalRowsWith(permissionDetailRows, permissionForm)),
+          )
       : hasOverlay
         ? 0
-        : Math.max(0, Math.min(dockWantedRows, chatFreeRows - DOCK_MIN_CHAT_ROWS));
+        : Math.max(0, Math.min(dockWantedRows, contentRows - DOCK_MIN_CHAT_ROWS));
   return {
+    tooSmall,
+    headerMode,
+    headerRows,
+    bannerForm,
+    promptMaxRows,
     dockMaxRows,
-    compactHeader,
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
-    permissionCompact,
+    permissionForm,
   };
 }

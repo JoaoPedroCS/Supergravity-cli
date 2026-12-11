@@ -3,16 +3,6 @@ import { resolveColorMode } from "./theme.js";
 
 export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
-interface CachedAnimationsCheck {
-  noColor: string | undefined;
-  term: string | undefined;
-  colorterm: string | undefined;
-  isTTY: boolean;
-  result: boolean;
-}
-
-let cachedAnimationsCheck: CachedAnimationsCheck | null = null;
-
 /**
  * Determine whether terminal animations should run for the given environment and TTY state.
  */
@@ -20,21 +10,10 @@ export function animationsEnabled(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
-  const noColor = env.NO_COLOR;
-  const term = env.TERM;
-  const colorterm = env.COLORTERM;
-  if (
-    cachedAnimationsCheck !== null &&
-    cachedAnimationsCheck.isTTY === isTTY &&
-    cachedAnimationsCheck.noColor === noColor &&
-    cachedAnimationsCheck.term === term &&
-    cachedAnimationsCheck.colorterm === colorterm
-  ) {
-    return cachedAnimationsCheck.result;
-  }
-  const result = isTTY ? resolveColorMode(env) !== "none" : false;
-  cachedAnimationsCheck = { noColor, term, colorterm, isTTY, result };
-  return result;
+  const reducedMotion = env.SUPERGRAVITY_REDUCED_MOTION;
+  return (
+    isTTY && reducedMotion !== "1" && reducedMotion !== "true" && resolveColorMode(env) !== "none"
+  );
 }
 
 export interface AnimationClockOptions {
@@ -73,6 +52,21 @@ export class AnimationClock {
 
   isRunning(): boolean {
     return this.timer !== null;
+  }
+
+  /** Start or stop the timer after `enabled` changed, and let subscribers re-read the tick. */
+  sync(): void {
+    const wasRunning = this.timer !== null;
+    if (this.listeners.size > 0 && this.isEnabled()) {
+      this.start();
+    } else {
+      this.stop();
+    }
+    if (wasRunning !== (this.timer !== null)) {
+      for (const listener of this.listeners) {
+        listener();
+      }
+    }
   }
 
   subscribe(listener: () => void): () => void {
@@ -116,33 +110,42 @@ export class AnimationClock {
   }
 }
 
+let reducedMotionPreferred = false;
+
 export const sharedAnimationClock = new AnimationClock({
-  enabled: () => animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
+  enabled: () =>
+    !reducedMotionPreferred &&
+    animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
 });
 
+/** Apply the `reducedMotion` setting to the shared clock. */
+export function setReducedMotion(reduced: boolean): void {
+  reducedMotionPreferred = reduced;
+  sharedAnimationClock.sync();
+}
+
 /**
- * Subscribe to the animation clock only while `active` and `clock.isEnabled()`.
+ * Subscribe to the animation clock while `active`. The clock's timer runs only while it is
+ * enabled, so a disabled clock costs nothing, and turning it back on resumes every subscriber.
  * Returns `0` when inactive or disabled.
  */
 export function useAnimationTick(
   active: boolean,
   clock: AnimationClock = sharedAnimationClock,
 ): number {
-  const shouldSubscribe = active && clock.isEnabled();
-
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (!shouldSubscribe) {
+      if (!active) {
         return () => {};
       }
       return clock.subscribe(onStoreChange);
     },
-    [clock, shouldSubscribe],
+    [clock, active],
   );
 
   const getSnapshot = useCallback(
-    () => (shouldSubscribe ? clock.getTick() : 0),
-    [clock, shouldSubscribe],
+    () => (active && clock.isEnabled() ? clock.getTick() : 0),
+    [clock, active],
   );
 
   return useSyncExternalStore(subscribe, getSnapshot, () => 0);

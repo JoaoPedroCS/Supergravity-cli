@@ -142,7 +142,7 @@ describe("runAgyCommand", () => {
       throws: BOOM,
       output: { maxBytes: 4, onOverflow: "tail" },
       act: () => {},
-      expected: { kind: "spawn_error", error: BOOM, sync: true },
+      expected: { kind: "spawn_error", error: BOOM },
       kills: [],
     },
     {
@@ -395,7 +395,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
       platform: "win32",
       spawnImpl,
     }).promise;
-    expect(unsafe).toMatchObject({ kind: "spawn_error", sync: true });
+    expect(unsafe).toMatchObject({ kind: "spawn_error" });
     expect(calls).toHaveLength(1);
     // mergeEnv overrides keys case-insensitively on win32.
     expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
@@ -472,11 +472,11 @@ describe("semver & checkAgyAvailability policy", () => {
     { name: "a non-zero exit reports stderr", act: close("", "boom on stderr", 2), expected: { ok: false, error: expect.stringMatching(/failed \(boom on stderr\)/) } },
     { name: "a signal is reported", act: close("", "", null, "SIGKILL"), expected: { ok: false, error: expect.stringMatching(/failed \(signal SIGKILL\)/) } },
     { name: "a bare exit code is reported", act: close("", "", 3), expected: { ok: false, error: expect.stringMatching(/failed \(exit code 3\)/) } },
-    { name: "spawn throwing cannot launch agy", spawnThrows: true, expected: { ok: false, error: expect.stringMatching(/Unable to launch.*spawn EACCES/) } },
+    { name: "spawn throwing cannot launch agy", spawnThrows: true, expected: { ok: false, error: expect.stringMatching(/could not be started: spawn EACCES/) } },
     {
-      name: "a child error means agy could not be executed",
-      act: (child) => child.emit("error", new Error("spawn agy ENOENT")),
-      expected: { ok: false, error: expect.stringMatching(/could not be executed \(spawn agy ENOENT\)/) },
+      name: "ENOENT means agy is not on PATH",
+      act: (child) => child.emit("error", Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" })),
+      expected: { ok: false, error: expect.stringMatching(/not found on PATH/) },
     },
     { name: "a hang times out after 10 s", hang: true, expected: { ok: false, error: expect.stringMatching(/did not complete/) } },
   ])("checkAgyAvailability: $name", async ({ act, spawnThrows, hang, expected }) => {

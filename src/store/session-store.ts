@@ -30,6 +30,7 @@ import {
   mapStatusToBadge,
 } from "./session-transitions.js";
 import {
+  dropHeldEscapes,
   SESSION_UPDATE_HANDLERS,
   unwrapSessionUpdate,
   type UpdateContext,
@@ -269,7 +270,9 @@ export class SessionStore {
 
   /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
-    this.commitBatch((session) => applySessionError(session, message));
+    this.commitBatch((session) =>
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
+    );
   }
 
   getActiveSessionId(): string | null {
@@ -333,13 +336,13 @@ export class SessionStore {
     }
     if (session.modelId) {
       this.loadingSessions.delete(session.sessionId);
-      if (!prev) {
-        this.persistSettings(session);
-      }
     } else {
       this.loadingSessions.add(session.sessionId);
     }
     this.commitSession(prev, { ...session });
+    if (session.modelId && !prev) {
+      this.persistSettings(session);
+    }
   }
 
   applyConfig(sessionId: string, patch: Partial<SessionMetadata>): void {
@@ -348,8 +351,8 @@ export class SessionStore {
       return;
     }
     const next = { ...session, ...patch };
-    this.persistSettingsChange(session, next);
     this.commitSession(session, next);
+    this.persistSettingsChange(session, next);
   }
 
   /** Mark a session as loading so replayed config updates never overwrite `sessions.json`. */
@@ -373,6 +376,7 @@ export class SessionStore {
 
   /** Clear the transcript (entries and active turn); keeps metadata, title, color and usage. */
   resetTranscript(sessionId: string): void {
+    dropHeldEscapes(sessionId);
     this.transitionSession(sessionId, (session) => ({
       ...session,
       entries: [],
@@ -401,6 +405,7 @@ export class SessionStore {
 
   removeSession(id: string): void {
     this.loadingSessions.delete(id);
+    dropHeldEscapes(id);
     if (!this.sessions.has(id)) {
       return;
     }
@@ -438,10 +443,10 @@ export class SessionStore {
       : { nextEntryId: this.updateCtx.nextEntryId, now: this.now, isReplaying: false };
     const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, ctx);
     if (next) {
+      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
       if (kind === "current_mode_update" || kind === "config_option_update") {
         this.persistSettingsChange(session, next);
       }
-      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
     }
   }
 
@@ -455,7 +460,10 @@ export class SessionStore {
       return;
     }
     const ts = this.now();
-    this.commitSession(session, applyCompleteTurn(session, stopReason, usage, ts));
+    this.commitSession(
+      session,
+      applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
+    );
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
         this.onTurnCompleted({
@@ -483,10 +491,11 @@ export class SessionStore {
     this.transitionSession(sessionId, applyRestoreAskQuestionChoices);
   }
 
-  markAllInFlightInterrupted(reason: string): string[] {
+  /** Interrupt every running turn with a `reason` notice; `tone: "error"` marks a failure. */
+  markAllInFlightInterrupted(reason: string, { tone }: { tone?: "error" } = {}): string[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
-        ? applyInterruptTurn(session, reason, this.nextEntryId())
+        ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now(), tone)
         : null,
     );
   }
@@ -498,7 +507,9 @@ export class SessionStore {
   }
 
   setSessionError(sessionId: string, message: string): void {
-    this.transitionSession(sessionId, (session) => applySessionError(session, message));
+    this.transitionSession(sessionId, (session) =>
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
+    );
   }
 
   /** Synchronously deliver any pending coalesced active-session notification. */

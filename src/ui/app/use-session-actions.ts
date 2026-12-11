@@ -2,7 +2,7 @@ import { useCallback, useRef } from "react";
 import { isValidEffortLevel } from "../../domain/models.js";
 import type { LocalConfigPatch } from "../../store/local-config.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { SessionState } from "../../types/acp.js";
+import type { PendingPermission, SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
@@ -166,13 +166,9 @@ export function useSessionActions({
   }, [client, setBannerError]);
 
   const selectPermission = useCallback(
-    (optionId: string, requestId?: string) => {
-      const sessionId = activeSessionRef.current?.sessionId;
-      if (!sessionId) {
-        return;
-      }
+    (optionId: string, shown: PendingPermission) => {
       setBannerError(null);
-      client.resolvePermission(sessionId, { outcome: "selected", optionId }, requestId);
+      client.resolvePermission(shown.sessionId, { outcome: "selected", optionId }, shown.requestId);
     },
     [client, setBannerError],
   );

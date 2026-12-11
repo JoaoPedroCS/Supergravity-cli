@@ -1,6 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { QueuedPrompt } from "./app/use-prompt-queue.js";
+import { useTheme } from "./theme.js";
+import { cellWidth, useTerminalSize } from "./text-layout.js";
 
 const MAX_VISIBLE_QUEUED = 3;
 
@@ -17,6 +19,22 @@ function firstLine(prompt: QueuedPrompt): string {
   return lines.length > 1 ? `${head} …` : head;
 }
 
+/** The queue's title: as many of its hints as fit in `width` cells, dropped from the end. */
+function queueTitle(count: number, paused: boolean, width: number): string {
+  const [head, ...hints]: [string, ...string[]] = paused
+    ? [`⏸ ${count} queued · paused`, "Enter sends next", "↑ edit"]
+    : [`⏳ ${count} queued`, "↑ edit", "Ctrl+G / Ctrl+Enter send now", "Esc interrupt"];
+  let title = head;
+  for (const hint of hints) {
+    const longer = `${title} · ${hint}`;
+    if (cellWidth(longer) > width) {
+      break;
+    }
+    title = longer;
+  }
+  return title;
+}
+
 /** Prompts waiting for the active session's turn to end, pinned above the prompt. */
 export const QueuedPrompts = React.memo(function QueuedPrompts({
   prompts,
@@ -27,16 +45,16 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   paused: boolean;
   maxRows: number;
 }): React.JSX.Element | null {
+  const { semantic } = useTheme();
+  const { columns } = useTerminalSize();
   if (prompts.length === 0 || maxRows < 1) return null;
-  const title = paused
-    ? `⏸ ${prompts.length} queued · paused · Enter sends next · ↑ edit`
-    : `⏳ ${prompts.length} queued · ↑ edit · Ctrl+G / Ctrl+Enter send now · Esc interrupt`;
+  const title = queueTitle(prompts.length, paused, columns - 2 /* paddingX={1} */);
   const visible = Math.min(prompts.length, MAX_VISIBLE_QUEUED, maxRows - 1);
   const hidden = prompts.length - visible;
   const showOverflow = hidden > 0 && maxRows - 1 > visible;
   return (
     <Box flexDirection="column" flexShrink={0} paddingX={1}>
-      <Text color={paused ? "yellow" : undefined} dimColor={!paused} wrap="truncate-end">
+      <Text color={paused ? semantic.statusWarning : undefined} dimColor={!paused} wrap="truncate-end">
         {title}
       </Text>
       {prompts.slice(0, visible).map((prompt, index) => (

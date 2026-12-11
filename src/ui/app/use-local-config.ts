@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { QuotaManager } from "../../acp/quota.js";
 import {
   createInMemoryConfigStore,
@@ -9,6 +9,7 @@ import {
   type OrchestratorConfig,
 } from "../../store/local-config.js";
 import { errorMessage } from "../../util/guards.js";
+import { setReducedMotion } from "../animation-clock.js";
 
 export interface LocalConfigActions {
   localConfig: LocalConfig;
@@ -40,6 +41,10 @@ export function useLocalConfig({
   }
   const store = localConfigStore ?? fallbackStoreRef.current!;
   const [localConfig, setLocalConfig] = useState<LocalConfig>(() => store.get());
+  useEffect(() => {
+    setReducedMotion(localConfig.reducedMotion === true);
+    return () => setReducedMotion(false);
+  }, [localConfig.reducedMotion]);
 
   const applyUpdate = useCallback(
     (patch: LocalConfigPatch, clearBanner: boolean, errorContext: string) => {

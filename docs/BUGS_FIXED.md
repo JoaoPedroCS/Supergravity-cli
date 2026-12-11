@@ -194,6 +194,80 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 2 | An unavailable configured or requested builder model stops setup before prompting, consistently for fresh and reused builders. | `df03cbd` |
 | 3 | Narrow Markdown table record spacers occupy the same row in the rendered transcript and virtual copy representation. | `cb9f4cb` |
 
+## TUI UX overhaul (`bb14336`..`78203c4`)
+Fixes to the prompt, transcript, overlays, layout and terminal handling of the full-screen UI. New behaviour is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
+
+| # | Fix | Commit |
+|---|---|---|
+| 1 | Keys that arrived in one chunk (`↓` then Enter) acted on the old selection in the permission modal, pickers, `ask_question`, the Agents view and its draft bar. Selection is now updated synchronously. | `4ea27ab`, `82d0244`, `ff6e6e5`, `9ac7d21` |
+| 2 | A bare `/` + Enter or a partial `/clear` ran a command. A partial destructive command now only completes. | `ee1efbf` |
+| 3 | A typed line whose Enter arrived in the same chunk wasn't sent, and raw pastes lost their line breaks. `\`+Enter in one chunk is a line break. | `bc6b6ee`, `085ab5e` |
+| 4 | Backspace, Delete, arrows, wrapping and mouse hits split emoji and combining marks. | `80a743d`, `2afa4eb` |
+| 5 | A long paste grew the prompt without limit and pushed the layout off screen; the slash menu could outgrow its rows. | `fe502bc`, `852430d`, `63ecd9c` |
+| 6 | Short terminals pushed the prompt and footer off screen. Keys could act on views hidden by the too-small screen. | `54a3f47`, `ae8b33d` |
+| 7 | Tool calls kept spinning after a cancel, error, crash, limit or refusal, and after replaying history; late updates revived them. | `791d796`, `f0a0320`, `abd281b`, `5c4c930` |
+| 8 | A command with a non-zero exit showed as completed. | `2f472f2` |
+| 9 | The minimal summary counted unfinished calls and showed nothing when every call was interrupted; `Working…` showed while a call awaited approval. | `308b50f`, `a17d5c5`, `8a41014` |
+| 10 | A thought cut off by an error or crash lost its duration. | `d07ba5b` |
+| 11 | Submitting a prompt while scrolled up didn't show it. | `d6643da` |
+| 12 | Tiny viewports showed slivers of bordered blocks and orphaned bubble borders. | `35efa82`, `691207e` |
+| 13 | A scrolled-up view jumped on resize or detail changes. | `f0ab46c`, `a0fab26` |
+| 14 | The transcript scrolled behind an open overlay. | `67266bc` |
+| 15 | The footer attention badge and bell ignored the active session while an overlay covered it. | `0478cc3` |
+| 16 | Enter typed ahead could approve a permission request the moment it appeared, the diff was below the raw input, and an answer could land on a request that wasn't on screen. Raw input is shown verbatim. | `ad6d59e`, `096fec8`, `87a27af` |
+| 17 | Prompt history repeated session prompts after `/resume`, stored image chips, and grew without a cap. | `fe409b4`, `7143395`, `7a32eff`, `f74dc39`, `2b407f3` |
+| 18 | `Ctrl+R` search stepped twice per key and bolded the wrong span when lower-casing changed the text's length; `Ctrl+B`/`Ctrl+F` kept a selection. | `0ad20a8`, `d8c41fa`, `bbd7b28` |
+| 19 | Terminal control sequences in agy text (titles, commands, tool output, approvals, `/help`, `/resume`, link targets, the exit hint) reached the terminal. | `34d784d`, `af171bd`, `c8406d3`, `c44deed`, `cbc950c`, `5967bee`, `a7c419d`, `9906335` |
+| 20 | Multi-line tool titles and commands broke the row layout; command labels could end in a lone surrogate. | `30b008a`, `77e2b40`, `36f85c0` |
+| 21 | Markdown: `~~~` and longer fences, nested inline spans and escapes were misparsed; setext headings flickered while streaming; narrow tables split words. | `4adad09`, `17289ff`, `6494ced`, `c183e5b`, `fce4fa8`, `dae0e01` |
+| 22 | Row estimates disagreed with rendered rows for empty headings, wrapped system lines and long permission titles. | `264fdf2`, `013041c`, `8595e58` |
+| 23 | Drag-copy split soft-wrapped rows, lost real whitespace and copied masked rows. | `a2cf9ee`, `a2d95ad`, `b025d08`, `31f10f2` |
+| 24 | `NO_COLOR` didn't stop literal colors in Settings and the Agents view. | `7c0b0d8` |
+| 25 | Piped stdin or stdout started the UI and wrote escape sequences. It now exits 2. | `8b39d8c` |
+| 26 | Ctrl+C or SIGTERM during the agy check left the Starting line on screen. | `507a71d` |
+| 27 | Copying inside tmux didn't reach the system clipboard. | `67d9ff3`, `8603c78` |
+| 28 | The header could get smaller when the terminal grew. | `c655c8a` |
+| 29 | A late session load replaced the session the user had just picked. | `a18e44d` |
+| 30 | Tab in Settings dropped the Config search and inline edit text. | `24ea064` |
+| 31 | Ctrl+X on an idle Agents session said its turn was cancelled. | `a5fb71b`, `287c2b4` |
+| 32 | Prompt history identity changed on every streamed update, re-rendering the prompt. | `c2dad39`, `880e2b0` |
+| 33 | `ask_question`: Other kept editing after focus moved, and going back lost the earlier answer. | `c76ccba`, `d6ae2f1` |
+| 34 | CR line breaks of a paste were lost in the Agents draft bar. | `3091cfa` |
+| 35 | Animations didn't resume when reduced motion was turned off at runtime. | `f933a1d` |
+| 36 | The prompt and its slash menu ignored the rows left by the header, banner and footer; without a session, typing `/` in a short terminal pushed the prompt off screen. | `9dd327f`, `5b5fd27` |
+| 37 | A tall `ask_question` overflowed short terminals. The picker now fits its rows and cuts the question short so an option still shows. | `c7eae36`, `d3b6921` |
+| 38 | In Settings › Config, Space after `↓` in the same chunk toggled the wrong row. | `3d25912`, `f277fb0` |
+| 39 | The permission modal spent a row on an empty indicator and showed diff paths as absolute. | `f8b9ab9`, `5c5e29f` |
+| 40 | Copy picker labels and previews kept terminal controls from agent text, and long labels were cut off. | `148d20d`, `7c64d85` |
+| 41 | A copy that only went out by OSC 52 was reported as copied. It now says "Sent to terminal clipboard (OSC 52)". | `3878145` |
+| 42 | A code fence's language took several rows when long. It is now a one-row `── lang ──` header. | `000d7ee`, `e27785a` |
+| 43 | An unexpected agy exit was shown as a plain notice. It is now an error. | `11428ad` |
+| 44 | Escape sequences in a permission request (title, diff lines and path, text blocks, raw input) reached the terminal. Control bytes, lone CR, bidi and zero-width marks are now shown visibly, tabs are expanded, and command arguments show their boundaries. | `18f9deb`, `7dea09b`, `c6b573c` |
+| 45 | Agent text (messages, thoughts, plans, titles, diffs, mode and model names, errors) could carry escape sequences into the header and transcript. It is now cleaned as it enters the store, including sequences split across chunks. | `ed82eb6` |
+| 46 | Stripping terminal controls took quadratic time on an unterminated OSC, and a stray `ESC]` dropped text up to the next BEL. | `e1af463` |
+| 47 | The permission modal could be taller than a short terminal and hide its options. It now always shows every option, or the too-small screen says an approval is pending. | `4d90e25` |
+| 48 | Holding Enter approved the next permission request once the guard ran out. Any early Enter now restarts the guard. | `9a1cf6e` |
+| 49 | On the too-small screen, Ctrl+C cleared the hidden draft and Ctrl+O and scroll keys acted on the hidden chat. | `b3d5b0c` |
+| 50 | A prompt starting with a path (`etc/hosts …`) was taken as an unknown command and not sent; unknown commands were lost from history. | `c8757cc` |
+| 51 | Prompt history repeated prompts when sessions shared a workspace. | `c42ec28` |
+| 52 | `Ctrl+R` search lost keys, Enter, pastes and xterm Ctrl+Enter that arrived in one chunk, or sent them to the hidden draft. | `2eba8be`, `c3d4204`, `8ea6d94`, `4691636` |
+| 53 | Enter batched with text, as CRLF or with another Enter was lost. | `c3d4204` |
+| 54 | Bracketed pastes kept escape and control characters. | `11ba127` |
+| 55 | Tabs counted as zero cells, so row estimates and drag-copy rows disagreed with what Ink drew. | `4d7c759` |
+| 56 | Narrowing the terminal after widening it jumped a scrolled-up view to the end. | `a8083bc` |
+| 57 | A reply cut off by the token limit, the turn request limit or a refusal showed as done with no notice. | `ef7b7b0` |
+| 58 | Tool rows resolved relative paths against the workspace and showed them wrong. | `4ef413f` |
+| 59 | `NO_COLOR` hid the prompt caret. Bold, dim and inverse now stay on. | `15295f2` |
+| 60 | A setup error was printed on the Starting line and left signal handlers behind. It now gets its own `sgy:` line and exit code 1. | `c69811a` |
+| 61 | Settings showed "Reduced motion: off" while the environment forced it on. | `3870b56` |
+| 62 | In a short terminal the permission modal could show its options without the command being approved. It now shows the start of the command or the too-small screen. | `e1926c7` |
+| 63 | An unterminated `ESC ]` in agent text removed the rest of the reply, and a split escape was dropped when another update came between its halves. | `eaf0308`, `9475aad` |
+| 64 | Text like `/compact.` was sent to agy as a prompt. Only a first word with a second `/` counts as a path. | `4a3950f` |
+| 65 | Heavily coloured tool output was cut short of its 4096-character cap. | `ee6394f` |
+| 66 | A setup failure after the client was created left the quota probes running. | `7e27b28` |
+| 67 | A split escape was lost when its first half opened the assistant turn, and a held escape outlived `/clear` or a closed session. | `78203c4` |
+| 68 | Tool output made almost entirely of escapes was stripped in full on every update. The work is now bounded. | `6836a91` |
+
 ### Safety & input defects
 | Item | Fix | Commit |
 |---|---|---|
@@ -219,3 +293,15 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | T8 | Backspace, Delete and ←/→ split emoji into lone surrogates, which could be sent to agy. | `84de407` |
 | T9 | Agents view optional rows appeared and vanished as the terminal grew, and the Ctrl+X confirmation line could be off screen. | `b6d2076`, `05c69d0` |
 | T10 | The Agents view kept a blank row for a draft hint that typing had already hidden. | `62acf24` |
+
+## Batch: merging the TUI UX overhaul (PR #5)
+| # | Fix | Commit |
+|---|---|---|
+| M1 | With a tall draft, a permission request at 80×24 showed `Terminal too small` and the app locked up, because hiding the prompt made the modal fit again and the two kept swapping. The draft now gives up its rows to the modal. | `52b4fe5` |
+| M2 | A failed write of `history.json`, `sessions.json` or `open-sessions.json` (full disk, read-only folder) crashed the app on Enter, and settings were saved before the session changed. Changes now stay in memory with a banner, and the next write retries them. | `19f9a78` |
+| M3 | A prompt sent during `/reload` raced the `session/load` replay. It now waits for the replay to end. | `7e5260e` |
+| M4 | agy's `CommandLine` was shown as raw JSON in the permission modal instead of as the command, and a second command key was dropped from the details. | `2bf8a70` |
+| M5 | The welcome screen lost its `Supergravity` title at about half of the terminal heights. | `21b1907` |
+| M6 | A background alert for a session whose local title held only control characters used a generic label instead of agy's title. | `c9fb0a8` |
+
+The merge also settled two behaviors from the batches above: permission requests queue (A2, A7) instead of the newest one cancelling the others, and the Enter guard (A3) is 250 ms and starts again on every early Enter.

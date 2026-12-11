@@ -26,7 +26,6 @@ export interface SlashMenuWidths {
   availableRowWidth: number;
   nameColWidth: number;
   descColWidth: number;
-  descIndentWidth: number;
 }
 
 /**
@@ -74,13 +73,11 @@ export function computeDropdownWidths(
     MIN_DESC_COL_WIDTH,
     availableRowWidth - ROW_PREFIX_WIDTH - nameColWidth - COLUMN_GAP.length,
   );
-  const descIndentWidth = ROW_PREFIX_WIDTH + nameColWidth + COLUMN_GAP.length;
 
   return {
     availableRowWidth,
     nameColWidth,
     descColWidth,
-    descIndentWidth,
   };
 }
 

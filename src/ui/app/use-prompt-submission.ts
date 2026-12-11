@@ -31,6 +31,7 @@ import {
   type ParsedSlashCommand,
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
+import type { ClipboardTextWriter } from "../copy-targets.js";
 import {
   dispatchSlash,
   type SessionlessSlashContext,
@@ -49,7 +50,7 @@ export interface PromptSubmissionDeps {
   launchAutoCompact: ParsedAutoCompactOverride | null;
   hasLocalConfigStore?: boolean;
   onAutoCompactApplied?: (next: ParsedAutoCompactOverride | null) => void;
-  writeClipboardText?: ((text: string) => Promise<void>) | undefined;
+  writeClipboardText?: ClipboardTextWriter | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
   toggleQuota: (enabled: boolean) => void;
@@ -354,6 +355,12 @@ export function usePromptSubmission({
         }
         if (outcome === "unknown") {
           store.appendSystemMessage(sessionId, `Unknown command: /${slash.name}`);
+          // Keep the text reachable with ↑ so a typo does not lose the prompt.
+          const typed = text.trim();
+          if (typed.length > 1 && localHistoryStore) {
+            localHistoryStore.record(typed, session.cwd || workspaceRoot);
+            onHistoryRecorded?.();
+          }
           return;
         }
       }
@@ -362,7 +369,7 @@ export function usePromptSubmission({
         text,
         ...(attachments ? { attachments } : {}),
       };
-      const historyText = (attachments?.displayText ?? text).trim();
+      const historyText = text.trim();
       if (historyText.length > 0 && localHistoryStore) {
         localHistoryStore.record(historyText, session.cwd || workspaceRoot);
         onHistoryRecorded?.();

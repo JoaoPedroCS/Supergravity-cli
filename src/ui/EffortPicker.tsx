@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo } from "react";
 import { Box, Text, useInput } from "ink";
 import { isValidEffortLevel, resolveModelDisplayName, type EffortLevel } from "../domain/models.js";
 import {
@@ -20,6 +20,7 @@ import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { EffortBar } from "./EffortBar.js";
 import { PickerFrame } from "./use-windowed-list.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface EffortPickerProps {
   session: SessionState;
@@ -127,11 +128,12 @@ export function EffortPicker({
     const defaultIndex = levels.findIndex((level) => level.value === fallback);
     return defaultIndex >= 0 ? defaultIndex : 0;
   }, [levels, session.thoughtLevel, session.modelId]);
-  const [selectedIndex, setSelectedIndex] = useState(initialIndex);
+  const clampIndex = (value: number): number =>
+    levels.length ? Math.max(0, Math.min(value, levels.length - 1)) : 0;
+  const [selectedIndex, readSelectedIndex, setSelectedIndexState] = useChunkSafeState(initialIndex);
+  const setSelectedIndex = (value: number): void => setSelectedIndexState(clampIndex(value));
   useEffect(() => setSelectedIndex(initialIndex), [initialIndex]);
-  const index = levels.length
-    ? Math.max(0, Math.min(selectedIndex, levels.length - 1))
-    : 0;
+  const index = clampIndex(selectedIndex);
   const selected = levels[index];
   const defaultLevel = getDefaultEffortForModel(session.modelId);
   const estimate = useMemo(
@@ -166,6 +168,10 @@ export function EffortPicker({
         ? info.label
         : selected.name || info.label
       : "";
+  const effortTags = [
+    ...(info?.isDefault ? ["default"] : []),
+    ...(selected?.value === session.thoughtLevel ? ["current"] : []),
+  ];
   const selectedColor = selected
     ? getEffortLevelColor(selected.value, session.modelId)
     : undefined;
@@ -179,15 +185,12 @@ export function EffortPicker({
       if (key.return) onClose();
       return;
     }
-    if (key.leftArrow) {
-      setSelectedIndex((value) => Math.max(0, Math.min(value, levels.length - 1) - 1));
+    if (key.leftArrow || key.upArrow || key.rightArrow || key.downArrow) {
+      const step = key.leftArrow || key.upArrow ? -1 : 1;
+      setSelectedIndex(readSelectedIndex() + step);
       return;
     }
-    if (key.rightArrow) {
-      setSelectedIndex((value) => Math.min(levels.length - 1, Math.max(0, value) + 1));
-      return;
-    }
-    const chosen = levels[index];
+    const chosen = levels[readSelectedIndex()];
     if (!chosen) return;
     if (key.return) {
       onSelect(chosen.value, { saveAsDefault: false });
@@ -202,7 +205,7 @@ export function EffortPicker({
       hint={
         levels.length === 0
           ? "Enter / Esc Close"
-          : "←/→ · Enter Apply · s Save default · Esc Close"
+          : "←/→ or ↑/↓ · Enter Apply · s Save default · Esc Close"
       }
       condensed={!layout.showBorder}
       showTitle={layout.showTitle}
@@ -230,10 +233,7 @@ export function EffortPicker({
             <Box marginTop={layout.showSpacers ? 1 : 0}>
               <Text wrap="truncate">
                 <Text bold color={selectedColor}>{selectedLabel}</Text>
-                {info?.isDefault ? <Text dimColor> (default)</Text> : null}
-                {selected.value === session.thoughtLevel ? (
-                  <Text color="green"> (current)</Text>
-                ) : null}
+                {effortTags.length > 0 ? <Text dimColor>{` · ${effortTags.join(", ")}`}</Text> : null}
                 {info?.description
                   ? <Text> — {collapseWhitespace(info.description)}</Text>
                   : null}

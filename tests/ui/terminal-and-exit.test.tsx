@@ -30,6 +30,9 @@ import {
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
+import { main } from "../../src/cli.js";
+import { DEFAULT_ANIMATION_INTERVAL_MS } from "../../src/ui/animation-clock.js";
+import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 
 class FakeStdout extends EventEmitter {
   isTTY = true;
@@ -553,6 +556,28 @@ describe("useAnimationTick", () => {
     expect(clock.getSubscriberCount()).toBe(0);
     expect(clock.isRunning()).toBe(false);
   });
+
+  it("resumes a component that rendered while animations were off", async () => {
+    let reduced = true;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(TickProbe, { active: true, clock }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:0");
+
+    await act(async () => {
+      reduced = false;
+      clock.sync();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:2");
+  });
 });
 
 describe("Ctrl+C: copy, clear, then double press to exit", () => {
@@ -802,6 +827,121 @@ describe("kitty keyboard negotiation", () => {
       expect(tty.written()).not.toContain("\u001b[<u");
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("reduced motion", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["1", "true"])("disables animations when SUPERGRAVITY_REDUCED_MOTION=%s, keeping colors", (value) => {
+    const env = { TERM: "xterm-256color", SUPERGRAVITY_REDUCED_MOTION: value };
+    expect(animationsEnabled(env, true)).toBe(false);
+    expect(resolveColorMode(env)).not.toBe("none");
+  });
+
+  it("freezes a running clock when reduced motion turns on and resumes when it turns off", () => {
+    vi.useFakeTimers();
+    let reduced = false;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    const unsub = clock.subscribe(() => {});
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(1);
+
+    reduced = true;
+    clock.sync();
+    vi.advanceTimersByTime(300);
+    expect(clock.getTick()).toBe(1);
+    expect(clock.isRunning()).toBe(false);
+
+    reduced = false;
+    clock.sync();
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(2);
+    unsub();
+  });
+
+  it("round-trips reducedMotion through config.json", () => {
+    const store = createInMemoryConfigStore();
+    expect(store.get().reducedMotion).toBeUndefined();
+    expect(store.update({ reducedMotion: true }).reducedMotion).toBe(true);
+    expect(store.update({ reducedMotion: false }).reducedMotion).toBe(false);
+  });
+});
+
+describe("color mode from FORCE_COLOR", () => {
+  it("stops animations under FORCE_COLOR=0", () => {
+    expect(animationsEnabled({ TERM: "xterm-256color", FORCE_COLOR: "0" }, true)).toBe(false);
+  });
+});
+
+describe("cli startup", () => {
+  function fakeTtyOut(writes: string[]) {
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    stdout.write = ((chunk: string) => {
+      writes.push(chunk);
+      return true;
+    }) as typeof stdout.write;
+    return stdout;
+  }
+
+  it("keeps chalk's level under NO_COLOR so inverse and bold still render", async () => {
+    const prevNoColor = process.env.NO_COLOR;
+    const prevForce = process.env.FORCE_COLOR;
+    const prevExitCode = process.exitCode;
+    process.env.NO_COLOR = "1";
+    delete process.env.FORCE_COLOR;
+    try {
+      await main([], process.env, {
+        checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }) as never,
+        resolveWorkspaceRoot: async () => "/workspace/app",
+        stdin: { isTTY: true },
+        stdout: fakeTtyOut([]) as never,
+        stderr: () => {},
+      });
+      expect(process.env.FORCE_COLOR).toBeUndefined();
+    } finally {
+      process.exitCode = prevExitCode;
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+      if (prevForce === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = prevForce;
+    }
+  });
+
+  it("reports a setup error on its own line and removes the early signal handlers", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-startup-"));
+    const notADir = path.join(tmp, "file");
+    fs.writeFileSync(notADir, "x");
+    const writes: string[] = [];
+    const errors: string[] = [];
+    const sigintBefore = process.listenerCount("SIGINT");
+    const sigtermBefore = process.listenerCount("SIGTERM");
+    const prevExitCode = process.exitCode;
+    try {
+      await expect(
+        main(["--debug"], { XDG_STATE_HOME: notADir }, {
+          checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }) as never,
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          stdin: { isTTY: true },
+          stdout: fakeTtyOut(writes) as never,
+          stderr: (m) => errors.push(m),
+          render: vi.fn() as never,
+        }),
+      ).resolves.toBeUndefined();
+      expect(writes.join("")).toContain("\r\u001b[2K");
+      expect(errors.at(-1)).toMatch(/^sgy: /);
+      expect(process.exitCode).toBe(1);
+      expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
+      expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+    } finally {
+      process.exitCode = prevExitCode;
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

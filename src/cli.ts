@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type * as React from "react";
 import type { Instance, RenderOptions } from "ink";
 import type { AcpClient } from "./acp/client.js";
-import type { checkAgyAvailability } from "./acp/agy-command.js";
+import { MINIMUM_AGY_VERSION, type checkAgyAvailability } from "./acp/agy-command.js";
 import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
@@ -22,6 +22,7 @@ import {
   resolveStateDir,
 } from "./store/state-dir.js";
 import { SessionStore } from "./store/session-store.js";
+import { resolveSessionDisplayTitle } from "./store/session-title.js";
 import type { QuotaManager } from "./acp/quota.js";
 import type { RemoteControlRunner } from "./acp/remote-control.js";
 import {
@@ -48,6 +49,7 @@ import {
   type SmoothResizeController,
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
+import { stripTerminalControls } from "./util/terminal-text.js";
 
 export interface CliFlags {
   isolated: boolean;
@@ -68,7 +70,11 @@ export interface MainDeps {
     Pick<AcpClient, "start" | "stop"> &
     Partial<Pick<AcpClient, "stopSync">>;
   stderr?: (message: string) => void;
-  stdout?: Pick<NodeJS.WriteStream, "write" | "columns" | "rows" | "prependListener" | "off">;
+  stdin?: Pick<NodeJS.ReadStream, "isTTY">;
+  stdout?: Pick<
+    NodeJS.WriteStream,
+    "write" | "columns" | "rows" | "isTTY" | "prependListener" | "off"
+  >;
   render?: (node: React.ReactElement, options: RenderOptions) => Instance;
   localMetaStore?: LocalSessionMetaStore;
   openSessionsStore?: LocalOpenSessionsStore;
@@ -133,26 +139,77 @@ export function parseCliFlags(argv: string[]): CliFlags {
   };
 }
 
+const ERASE_LINE = "\r\u001b[2K";
+const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
+
+const NOT_A_TTY_ERROR = [
+  "needs an interactive terminal (stdin and stdout must be a TTY).",
+  "Run sgy directly in a terminal; piping into or out of it is not supported.",
+  ...(process.platform === "win32" ? ["In Git Bash or mintty, run it as `winpty sgy`."] : []),
+].join("\n");
+
 /** Usage text printed for `-h` / `--help`. */
-export function formatCliHelp(): string {
+export function formatCliHelp(stateDir: string): string {
   return [
     "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
     "",
     "Usage: sgy [options]",
     "",
+    "Requires:",
+    `  Antigravity CLI (agy) v${MINIMUM_AGY_VERSION} or newer on PATH, signed in with \`agy acp --login\``,
+    "",
     "Options:",
     "  --isolated, --process-per-session  Run each session in its own agy process",
-    "  --debug                            Write a JSON-RPC debug log (also SUPERGRAVITY_DEBUG=1)",
-    "  --no-mouse                         Disable mouse reporting",
+    "  --debug                            Write a JSON-RPC debug log",
+    "  --no-mouse                         Disable mouse reporting (native selection, PgUp/PgDn scroll)",
     "  -h, --help                         Show this help",
     "  -v, --version                      Show the version",
+    "",
+    "Environment:",
+    "  NO_COLOR=1                         Disable colors",
+    "  SUPERGRAVITY_DEBUG=1               Same as --debug",
+    "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
+    "  XDG_STATE_HOME                     Base directory for the state directory below",
+    "                                     (%LOCALAPPDATA% on Windows)",
+    "",
+    "Files:",
+    `  ${stateDir}`,
+    "    config.json, sessions.json, open-sessions.json, history.json, stats.jsonl,",
+    "    quota-cache.json and debug logs",
+    "",
+    "In the app:",
+    "  ? shortcuts · / commands · Shift+drag selects text · Ctrl+C twice quits",
     "",
   ].join("\n");
 }
 
-/** Error text (with usage) for unrecognized arguments. */
+/** Two-line error for unrecognized arguments. */
 export function formatUnknownFlagsError(unknown: readonly string[]): string {
-  return `Unknown option${unknown.length > 1 ? "s" : ""}: ${unknown.join(" ")}\n\n${formatCliHelp()}`;
+  const list = unknown.map((arg) => `'${arg}'`).join(", ");
+  return `unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
+}
+
+const RESUME_HINT_TITLE_MAX_CHARS = 60;
+
+/** Dim line printed on the primary screen after exit when the session has a transcript. */
+function formatResumeHint(store: SessionStore): string | null {
+  const session = store.getActiveSession();
+  if (!session || session.entries.length === 0) {
+    return null;
+  }
+  const { text } = resolveSessionDisplayTitle({
+    sessionId: session.sessionId,
+    title: session.title,
+    firstPrompt: session.firstPrompt,
+    overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
+  });
+  // agy titles are model-generated and unbounded, and this line reaches the shell's own screen.
+  const chars = Array.from(stripTerminalControls(text));
+  const title =
+    chars.length > RESUME_HINT_TITLE_MAX_CHARS
+      ? `${chars.slice(0, RESUME_HINT_TITLE_MAX_CHARS - 1).join("")}…`
+      : chars.join("");
+  return `${dim(`Session "${title}" saved · resume with: sgy, then /resume`)}\n`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
@@ -178,24 +235,84 @@ export async function main(
   env: NodeJS.ProcessEnv = process.env,
   deps: MainDeps = {},
 ): Promise<void> {
+  const startup: StartupGuard = {};
+  try {
+    await runMain(argv, env, deps, startup);
+  } catch (error) {
+    if (!startup.abort) throw error;
+    startup.abort(error);
+  }
+}
+
+/** Reports a setup error thrown while the "Starting agy acp…" line and early handlers are up. */
+interface StartupGuard {
+  abort?: (error: unknown) => void;
+}
+
+async function runMain(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  deps: MainDeps,
+  startup: StartupGuard,
+): Promise<void> {
   const flags = parseCliFlags(argv);
-  const logError = deps.stderr ?? ((msg: string) => console.error(msg));
   const outStream = deps.stdout ?? process.stdout;
+  let startingLineShown = false;
+  const clearStartingLine = (): void => {
+    if (startingLineShown) {
+      startingLineShown = false;
+      outStream.write(ERASE_LINE);
+    }
+  };
+  const writeError = deps.stderr ?? ((msg: string) => console.error(msg));
+  const logError = (message: string): void => {
+    clearStartingLine();
+    writeError(message);
+  };
+  /** Print `sgy: <message>` and set the exit code; the caller returns. */
+  const fail = (message: string, code: 1 | 2): void => {
+    logError(`sgy: ${message}`);
+    process.exitCode = code;
+  };
   const mouseEnabled = !flags.noMouse;
 
   if (flags.unknown.length > 0) {
-    logError(formatUnknownFlagsError(flags.unknown));
-    process.exitCode = 2;
+    fail(formatUnknownFlagsError(flags.unknown), 2);
     return;
   }
   if (flags.help) {
-    outStream.write(formatCliHelp());
+    outStream.write(formatCliHelp(resolveStateDir(env)));
     return;
   }
   if (flags.version) {
     outStream.write(`sgy ${getCliVersion()}\n`);
     return;
   }
+  if (!(deps.stdin ?? process.stdin).isTTY || !outStream.isTTY) {
+    fail(NOT_A_TTY_ERROR, 2);
+    return;
+  }
+  // NO_COLOR is honoured by the theme (colour mode "none"); chalk keeps its level so
+  // bold, dim and inverse (the prompt caret, selection) still render.
+  outStream.write(dim("Starting agy acp…"));
+  startingLineShown = true;
+  // Until the full signal handlers are installed, Ctrl+C only has to erase the Starting line.
+  const removeEarlySignalHandlers = (): void => {
+    process.off("SIGINT", handleEarlySignal);
+    process.off("SIGTERM", handleEarlySignal);
+  };
+  function handleEarlySignal(signal: NodeJS.Signals): void {
+    removeEarlySignalHandlers();
+    clearStartingLine();
+    process.exit(signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM);
+  }
+  process.on("SIGINT", handleEarlySignal);
+  process.on("SIGTERM", handleEarlySignal);
+  startup.abort = (error) => {
+    startup.abort = undefined;
+    removeEarlySignalHandlers();
+    fail(formatCliStartupError(error), 1);
+  };
 
   const [
     availability,
@@ -239,8 +356,9 @@ export async function main(
   const renderApp = deps.render ?? render;
 
   if (!availability.ok) {
-    logError(availability.error);
-    process.exitCode = 1;
+    startup.abort = undefined;
+    removeEarlySignalHandlers();
+    fail(availability.error, 1);
     return;
   }
 
@@ -302,6 +420,16 @@ export async function main(
     ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
   });
 
+  // A setup error from here on must also stop the client and the quota probes.
+  const abortBeforeCleanup = startup.abort;
+  if (abortBeforeCleanup) {
+    startup.abort = (error) => {
+      client.stopSync?.();
+      quotaManager.dispose();
+      abortBeforeCleanup(error);
+    };
+  }
+
   // Probe quota in parallel with `agy acp` boot and session creation.
   quotaManager.start();
 
@@ -314,6 +442,7 @@ export async function main(
   let asyncCleanupDone = false;
   let cleanupPromise: Promise<void> | null = null;
   let signalCode: number | null = null;
+  let resumeHint: string | null = null;
 
   const flushStatsSync = (): void => {
     try {
@@ -409,7 +538,7 @@ export async function main(
 
   const handleFatal = (error: unknown): void => {
     restoreTerminal();
-    logError(`Supergravity crashed: ${formatCliStartupError(error)}`);
+    logError(`sgy: crashed: ${formatCliStartupError(error)}`);
     cleanupSync();
     process.exit(1);
   };
@@ -419,6 +548,8 @@ export async function main(
     cleanupSync();
   };
 
+  startup.abort = undefined;
+  removeEarlySignalHandlers();
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
   process.on("uncaughtException", handleFatal);
@@ -455,6 +586,7 @@ export async function main(
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 
+    clearStartingLine();
     resizeController = createSmoothResizeStdout(outStream);
     inkInstance = renderApp(makeAppElement(), {
       ...INK_RENDER_OPTIONS,
@@ -473,15 +605,18 @@ export async function main(
       if (typeof exitResult === "number") {
         process.exitCode = exitResult;
       }
+      resumeHint = formatResumeHint(store);
     } finally {
       resizeController?.dispose();
       resizeController = null;
     }
   } catch (error) {
-    logError(formatCliStartupError(error));
-    process.exitCode = 1;
+    fail(formatCliStartupError(error), 1);
   } finally {
     restoreTerminal();
+    if (resumeHint) {
+      outStream.write(resumeHint);
+    }
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
     process.off("uncaughtException", handleFatal);
@@ -515,7 +650,7 @@ function isDirectMainModule(): boolean {
 
 function startMain(): void {
   void main().catch((error) => {
-    console.error(formatCliStartupError(error));
+    console.error(`sgy: ${formatCliStartupError(error)}`);
     process.exitCode = 1;
   });
 }

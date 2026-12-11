@@ -28,11 +28,12 @@ import {
 import {
   createLocalHistoryStore,
   loadPromptHistory,
+  MAX_HISTORY_BYTES,
+  MAX_HISTORY_ENTRIES_PER_CWD,
+  MAX_HISTORY_ENTRY_LENGTH,
   MAX_HISTORY_ENTRIES,
-  MAX_TOTAL_HISTORY_ENTRIES,
   mergePromptHistory,
   resolveHistoryPath,
-  savePromptHistory,
 } from "../../src/store/local-history.js";
 import {
   createInMemoryOpenSessionsStore,
@@ -49,6 +50,7 @@ import {
   resolveStateDir,
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
+import { onStateWriteError } from "../../src/store/state-file.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
 
 const roots: string[] = [];
@@ -781,8 +783,8 @@ const HISTORY_CAP_ROWS = [
   },
   {
     row: "more than the overall ceiling across many workspaces",
-    entries: historyRun(MAX_TOTAL_HISTORY_ENTRIES + 120, (i) => `/ws/tmp-${i}`),
-    expected: historyRun(MAX_TOTAL_HISTORY_ENTRIES, (i) => `/ws/tmp-${i}`, 120),
+    entries: historyRun(MAX_HISTORY_ENTRIES + 120, (i) => `/ws/tmp-${i}`),
+    expected: historyRun(MAX_HISTORY_ENTRIES, (i) => `/ws/tmp-${i}`, 120),
   },
 ];
 
@@ -818,17 +820,17 @@ describe("local-history (history.json)", () => {
       ]),
     ).toEqual(["first prompt", "second prompt", "third prompt"]);
 
-    // A busy workspace is capped at MAX_HISTORY_ENTRIES (500) on its own; quieter workspaces
+    // A busy workspace is capped at MAX_HISTORY_ENTRIES_PER_CWD (500) on its own; quieter workspaces
     // keep their entries, and the file stays in chronological order across workspaces.
-    for (let i = 0; i < MAX_HISTORY_ENTRIES + 25; i++) {
+    for (let i = 0; i < MAX_HISTORY_ENTRIES_PER_CWD + 25; i++) {
       reloaded.record(`entry-${i}`, "/ws/cap");
     }
     reloaded.record("third prompt", "/ws/a");
     const capped = loadPromptHistory(file);
     const capEntries = capped.filter((e) => e.cwd === "/ws/cap");
-    expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES);
+    expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
     expect(capEntries[0]?.text).toBe("entry-25");
-    expect(capEntries[capEntries.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
+    expect(capEntries[capEntries.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES_PER_CWD + 24}`);
     expect(capped.filter((e) => e.cwd !== "/ws/cap").map((e) => [e.cwd, e.text])).toEqual([
       ["/ws/a", "first prompt"],
       ["/ws/b", "other workspace"],
@@ -853,12 +855,6 @@ describe("local-history (history.json)", () => {
     const file = path.join(mk(), "history.json");
     fs.writeFileSync(file, JSON.stringify(entries));
     expect(loadPromptHistory(file)).toEqual(expected);
-  });
-
-  it.each(HISTORY_CAP_ROWS)("savePromptHistory writes $row capped to disk", ({ entries, expected }) => {
-    const file = path.join(mk(), "history.json");
-    savePromptHistory(entries, file);
-    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(expected);
   });
 
   it("re-reads and merges history.json on record() so concurrent stores do not clobber each other", () => {
@@ -895,6 +891,67 @@ function writeEveryStore(env: NodeJS.ProcessEnv): void {
   stats.recordTurn({ ts: 1, sessionId: "s-1", modelId: "gemini-4-neon", effort: "low", usage: { inputTokens: 3 } });
   stats.flushSync();
 }
+
+describe("state files that cannot be written", () => {
+  const openSession = (sessionId: string) => ({ sessionId, cwd: "/w" });
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file);
+        return {
+          put: (text: string) => store.record(text, "/w"),
+          held: () => store.list("/w").map((entry) => entry.text),
+          saved: () => loadPromptHistory(file).map((entry) => entry.text),
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return {
+          put: (id: string) => store.setSessionSettings(id, { modelId: "m" }),
+          held: () => Object.keys(store.getAll()),
+          saved: () => Object.keys(loadSessionMeta(file)),
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        const ids = (list: Array<{ sessionId: string }> = []) => list.map((s) => s.sessionId).reverse();
+        return {
+          put: (id: string) => store.upsert("/w", openSession(id)),
+          held: () => ids(store.getForWorkspace("/w")),
+          saved: () => ids(loadOpenSessions(file)["/w"]),
+        };
+      },
+    ],
+  ])("%s keeps changes in memory, reports once, and saves them all when it can", (name, open) => {
+    // A regular file where the state dir should be: every write fails, for root and on Windows too.
+    const dir = path.join(mk(), "state");
+    fs.writeFileSync(dir, "");
+    const messages: string[] = [];
+    const stop = onStateWriteError((message) => messages.push(message));
+    try {
+      const store = open(path.join(dir, name));
+      store.put("one");
+      store.put("two");
+      expect(store.held()).toEqual(["one", "two"]);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain(name);
+
+      fs.rmSync(dir);
+      store.put("three");
+      expect(store.saved()).toEqual(["one", "two", "three"]);
+      expect(messages).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+});
 
 describe("state dir round trip", () => {
   it("migrates the legacy dir, then every store writes there and reloads what was written", () => {
@@ -939,5 +996,77 @@ describe("state dir round trip", () => {
       writeFileAtomic(loose, "new");
       expect(mode(loose)).toBe(0o600);
     });
+  });
+});
+
+describe("local-history (history.json)", () => {
+  const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
+
+  it("does not repeat session prompts that already sit at the persisted tail", () => {
+    expect(mergePromptHistory([entry("old"), entry("A"), entry("B")], ["A", "B"])).toEqual([
+      "old",
+      "A",
+      "B",
+    ]);
+    expect(mergePromptHistory([entry("old"), entry("A")], ["A", "B"])).toEqual(["old", "A", "B"]);
+    expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual(["A", "old", "B"]);
+  });
+
+  it("does not repeat this session's prompts when another session in the workspace recorded in between", () => {
+    expect(mergePromptHistory([entry("a"), entry("c"), entry("b")], ["a", "b"])).toEqual([
+      "a",
+      "c",
+      "b",
+    ]);
+  });
+
+  it("drops image chips from session prompts", () => {
+    expect(mergePromptHistory([entry("describe")], ["[Image #1] describe"])).toEqual(["describe"]);
+  });
+
+  it("skips oversized session prompts so they don't break the seam", () => {
+    const long = "x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1);
+    expect(mergePromptHistory([entry("a"), entry("b")], ["a", long, "b"])).toEqual(["a", "b"]);
+  });
+
+  it("caps the total bytes of history text, keeping the newest", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-bytes-"));
+    try {
+      const file = path.join(dir, "history.json");
+      const history = createLocalHistoryStore(file);
+      const big = "y".repeat(MAX_HISTORY_ENTRY_LENGTH - 10);
+      const recorded = Math.ceil(MAX_HISTORY_BYTES / big.length) + 10;
+      for (let i = 0; i < recorded; i += 1) {
+        history.record(`${i} ${big}`, `/ws/${i}`);
+      }
+
+      const texts = createLocalHistoryStore(file).list().map((entry) => entry.text);
+      const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+      expect(bytes).toBeLessThanOrEqual(MAX_HISTORY_BYTES);
+      expect(texts.at(-1)?.startsWith(`${recorded - 1} `)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps history per workspace and skips oversized prompts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-cap-"));
+    try {
+      const file = path.join(dir, "history.json");
+      const history = createLocalHistoryStore(file);
+      history.record("kept elsewhere", "/b");
+      const recorded = MAX_HISTORY_ENTRIES_PER_CWD + 100;
+      for (let i = 0; i < recorded; i += 1) {
+        history.record(`prompt ${i}`, "/a");
+      }
+      history.record("x".repeat(MAX_HISTORY_ENTRY_LENGTH + 1), "/a");
+
+      const reloaded = createLocalHistoryStore(file);
+      expect(reloaded.list("/a")).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
+      expect(reloaded.list("/a").at(-1)?.text).toBe(`prompt ${recorded - 1}`);
+      expect(reloaded.list("/b").map((entry) => entry.text)).toEqual(["kept elsewhere"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

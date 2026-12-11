@@ -3,24 +3,26 @@ import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import {
   computeUserBubbleMaxWidth,
   formatMessageTime,
-  formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
-  outputPreviewLines,
-  relativeToolPath,
-  resolveInlineDiffMaxLines,
-  resolveToolCallPillStyle,
+  summarizeToolActivity,
+  systemGutter,
+  type ToolActivitySummary,
 } from "./ChatEntryView.js";
 import {
+  formatCodeLangHeader,
   formatInlineLineText,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
-import { iconForPath } from "./file-icons.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
-import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
-import { buildBalancedRenderItems } from "./transcript-groups.js";
+import {
+  TOOL_STATUS_ICONS,
+  toolCallPlainLines,
+} from "./ToolCallRow.js";
+import { formatChecklistSummary } from "./TaskChecklist.js";
+import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
 export const VIRTUALIZATION_MIN_ENTRIES = 13;
@@ -78,9 +80,7 @@ function estimateMarkdownRows(
     if (block.kind === "code") {
       // CODE_RAIL_BORDER: left rail (1) + paddingLeft(1) = 2 cols, 0 top/bottom borders.
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        rows += wrapTextInkCompat(block.lang, codeWidth).length;
-      }
+      if (formatCodeLangHeader(block.lang, codeWidth).length > 0) rows += 1;
       for (const line of block.lines) {
         rows += wrapTextInkCompat(line, codeWidth).length;
       }
@@ -100,84 +100,34 @@ function estimateMarkdownRows(
     }
 
     for (const line of block.lines) {
-      if (line.length === 0) {
-        continue;
-      }
       const visible = formatInlineLineText(line, linkOpts);
-      if (visible.length > 0) {
-        rows += wrapTextInkCompat(visible, innerWidth).length;
-      }
+      rows += visible.length === 0 ? 1 : wrapTextInkCompat(visible, innerWidth).length;
     }
   }
 
   return rows;
 }
 
-function estimateToolCallRows(
+function minimalSummaryLines(summary: ToolActivitySummary, innerWidth: number): string[] {
+  return [
+    ...wrapTextInkCompat(`${TOOL_STATUS_ICONS[summary.outcome]} ${summary.text}`, innerWidth),
+    ...summary.failureLines.map((line) => `  ${line}`),
+  ];
+}
+
+function toolRowLines(
   toolCall: ToolCallRecord,
   innerWidth: number,
   options: Pick<EstimateEntryOptions, "chatDetail" | "fileIcons" | "workspaceRoot"> & {
     transcriptExpanded?: boolean;
   },
-): number {
-  const expanded = Boolean(options.transcriptExpanded);
-  const detailed = options.chatDetail === "detailed" || expanded;
-  const style = resolveToolCallPillStyle(toolCall, undefined, "none");
-  const baseLabel = toolCall.title || toolCall.name;
-  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
-  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => relativeToolPath(p, options.workspaceRoot));
-  const pathLabel =
-    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
-  const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, options.fileIcons) : "";
-  const diffPreview =
-    toolCall.diffs && toolCall.diffs.length > 0
-      ? buildCompactDiffPreview(toolCall.diffs, {
-          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
-          colorMode: "none",
-          workspaceRoot: options.workspaceRoot,
-        })
-      : null;
-
-  const headerParts = [
-    `${style.statusIcon}${style.glyph ? ` ${style.glyph}` : ""} ${label}`,
-  ];
-  if (pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel))) {
-    headerParts.push(pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel);
-  }
-  if (diffPreview && (diffPreview.added > 0 || diffPreview.removed > 0)) {
-    const statParts: string[] = [];
-    if (diffPreview.added > 0) statParts.push(`+${diffPreview.added}`);
-    if (diffPreview.removed > 0) statParts.push(`−${diffPreview.removed}`);
-    headerParts.push(statParts.join(" "));
-  }
-  if (typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0) {
-    headerParts.push(`✗ exit ${toolCall.exitCode}`);
-  }
-  headerParts.push(`[${toolCall.status}]`);
-
-  let rows = wrapTextInkCompat(headerParts.join(" "), innerWidth).length;
-  if (detailed) {
-    if (toolCall.summary !== undefined && baseLabel.length > 0) {
-      rows += 1;
-    }
-  }
-  if (diffPreview && diffPreview.lines.length > 0) {
-    const railWidth = Math.max(1, innerWidth - 2);
-    for (const line of diffPreview.lines) {
-      rows += wrapTextInkCompat(line.text.length > 0 ? line.text : " ", railWidth).length;
-    }
-    if (diffPreview.omittedLines > 0) {
-      rows += wrapTextInkCompat(
-        `… +${diffPreview.omittedLines} more diff lines (ctrl+o to expand)`,
-        railWidth,
-      ).length;
-    }
-  }
-  if (detailed) {
-    rows += outputPreviewLines(toolCall.rawOutput, expanded ? 200 : undefined).length;
-  }
-  return rows;
+): string[] {
+  return toolCallPlainLines(toolCall, innerWidth, {
+    chatDetail: options.chatDetail,
+    fileIcons: options.fileIcons,
+    workspaceRoot: options.workspaceRoot,
+    transcriptExpanded: options.transcriptExpanded,
+  });
 }
 
 /**
@@ -209,7 +159,7 @@ export function estimateEntryRows(
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
-    const innerWidth = Math.max(1, safeWidth - 9);
+    const innerWidth = Math.max(1, safeWidth - 2);
     const textRows =
       displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     return Math.max(1, textRows) + 1;
@@ -252,7 +202,7 @@ export function estimateEntryRows(
       } else if (item.kind === "tool_call") {
         blocks.push({
           kind: "tool_call",
-          rows: estimateToolCallRows(item.toolCall, innerWidth, options),
+          rows: toolRowLines(item.toolCall, innerWidth, options).length,
         });
       } else if (item.kind === "text") {
         blocks.push({
@@ -262,21 +212,15 @@ export function estimateEntryRows(
       } else if (item.kind === "steps") {
         blocks.push({
           kind: "steps",
-          rows:
-            item.steps.length === 0
-              ? 0
-              : Math.min(FROZEN_CHECKLIST_ROWS, item.steps.length + 1),
+          rows: item.steps.length === 0 ? 0 : 1,
         });
       }
     }
   } else {
     if (isMinimal) {
-      const summary = formatToolActivitySummary(entry.toolCalls);
-      if (summary.length > 0) {
-        blocks.push({
-          kind: "tool_call",
-          rows: wrapTextInkCompat(`✓ ${summary}`, innerWidth).length,
-        });
+      const summary = summarizeToolActivity(entry.toolCalls);
+      if (summary) {
+        blocks.push({ kind: "tool_call", rows: minimalSummaryLines(summary, innerWidth).length });
       }
     }
 
@@ -285,7 +229,7 @@ export function estimateEntryRows(
       if (block.kind === "thought") {
         const trimmed = block.text.trim();
         if (trimmed.length > 0 && !isMinimal) {
-          let rows = wrapTextInkCompat("· Thinking…", innerWidth).length;
+          let rows = wrapTextInkCompat(finishedThoughtLabel(block), innerWidth).length;
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.length > 0) {
               rows += wrapTextInkCompat(line, thoughtWidth).length;
@@ -310,14 +254,16 @@ export function estimateEntryRows(
           rows:
             block.steps.length === 0
               ? 0
-              : Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1),
+              : expanded
+                ? Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1)
+                : 1,
         });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {
           blocks.push({
             kind: "tool_call",
-            rows: estimateToolCallRows(tc, innerWidth, options),
+            rows: toolRowLines(tc, innerWidth, options).length,
           });
         }
       }
@@ -331,7 +277,7 @@ export function estimateEntryRows(
         if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
           blocks.push({
             kind: "tool_call",
-            rows: estimateToolCallRows(tc, innerWidth, options),
+            rows: toolRowLines(tc, innerWidth, options).length,
           });
         }
       }
@@ -536,77 +482,6 @@ export function computeVirtualWindow(
   };
 }
 
-/**
- * Recompute `scrollTop` when toggling `transcriptExpanded` while scrolled up so the
- * top visible entry stays anchored at the top of the viewport.
- */
-export function computeAnchoredScrollTop(
-  entries: readonly TranscriptEntry[],
-  params: Omit<VirtualWindowParams, "scrollTop" | "overscanEntries" | "transcriptExpanded"> & {
-    scrollTop: number;
-    prevExpanded: boolean;
-    nextExpanded: boolean;
-  },
-): number {
-  const n = entries.length;
-  if (n === 0) return params.scrollTop;
-  const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
-  const safeHeaderRows =
-    Number.isFinite(params.headerRows) && params.headerRows > 0
-      ? Math.floor(params.headerRows)
-      : 0;
-  const entryViewTop = Math.max(0, Math.floor(params.scrollTop) - safeHeaderRows);
-
-  let prevOffset = 0;
-  let anchorIndex = n - 1;
-  let intraEntryOffset = 0;
-  for (let i = 0; i < n; i += 1) {
-    const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    const rows = getCachedEntryRows(
-      entry,
-      safeWidth,
-      {
-        chatDetail: params.chatDetail,
-        fileIcons: params.fileIcons,
-        stripChoices,
-        workspaceRoot: params.workspaceRoot,
-        hyperlinksEnabled: params.hyperlinksEnabled,
-        transcriptExpanded: params.prevExpanded,
-      },
-      params.cache,
-    );
-    if (prevOffset + rows > entryViewTop) {
-      anchorIndex = i;
-      intraEntryOffset = entryViewTop - prevOffset;
-      break;
-    }
-    prevOffset += rows;
-  }
-
-  let nextOffset = 0;
-  for (let i = 0; i < anchorIndex; i += 1) {
-    const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    nextOffset += getCachedEntryRows(
-      entry,
-      safeWidth,
-      {
-        chatDetail: params.chatDetail,
-        fileIcons: params.fileIcons,
-        stripChoices,
-        workspaceRoot: params.workspaceRoot,
-        hyperlinksEnabled: params.hyperlinksEnabled,
-        transcriptExpanded: params.nextExpanded,
-      },
-      params.cache,
-    );
-  }
-  return safeHeaderRows + nextOffset + intraEntryOffset;
-}
-
 function extractMarkdownPlainLines(
   text: string,
   innerWidth: number,
@@ -622,9 +497,8 @@ function extractMarkdownPlainLines(
   for (const block of mdBlocks) {
     if (block.kind === "code") {
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        lines.push(...wrapTextInkCompat(block.lang, codeWidth).map((line) => `  ${line}`));
-      }
+      const langHeader = formatCodeLangHeader(block.lang, codeWidth);
+      if (langHeader.length > 0) lines.push(`  ${langHeader}`);
       for (const line of block.lines) {
         lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
       }
@@ -653,11 +527,8 @@ function extractMarkdownPlainLines(
     }
 
     for (const line of block.lines) {
-      if (line.length === 0) continue;
       const visible = formatInlineLineText(line, linkOpts);
-      if (visible.length > 0) {
-        lines.push(...wrapTextInkCompat(visible, innerWidth));
-      }
+      lines.push(...(visible.length === 0 ? [""] : wrapTextInkCompat(visible, innerWidth)));
     }
   }
 
@@ -689,9 +560,9 @@ function renderEntryPlainLines(
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
-    const innerWidth = Math.max(1, safeWidth - 9);
+    const innerWidth = Math.max(1, safeWidth - 2);
     const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
-    const lines = wrapped.map((line, i) => (i === 0 ? `[system] ${line}` : `         ${line}`));
+    const lines = wrapped.map((line, i) => `${i === 0 ? systemGutter(entry) : " "} ${line}`);
     lines.push("");
     return lines;
   }
@@ -723,22 +594,18 @@ function renderEntryPlainLines(
       } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
         blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
       } else if (item.kind === "tool_call") {
-        const label =
-          item.toolCall.subagent?.role ??
-          item.toolCall.summary ??
-          (item.toolCall.title || item.toolCall.name);
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+        blocks.push({ kind: "tool_call", lines: toolRowLines(item.toolCall, innerWidth, options) });
       } else if (item.kind === "text") {
         blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
       } else if (item.kind === "steps" && item.steps.length > 0) {
-        blocks.push({ kind: "steps", lines: item.steps.map((s) => s.title) });
+        blocks.push({ kind: "steps", lines: [formatChecklistSummary(item.steps)] });
       }
     }
   } else {
     if (isMinimal) {
-      const summary = formatToolActivitySummary(entry.toolCalls);
-      if (summary.length > 0) {
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(`✓ ${summary}`, innerWidth) });
+      const summary = summarizeToolActivity(entry.toolCalls);
+      if (summary) {
+        blocks.push({ kind: "tool_call", lines: minimalSummaryLines(summary, innerWidth) });
       }
     }
     for (let i = 0; i < entry.blocks.length; i += 1) {
@@ -746,7 +613,7 @@ function renderEntryPlainLines(
       if (block.kind === "thought") {
         const trimmed = block.text.trim();
         if (trimmed.length > 0 && !isMinimal) {
-          const thoughtLines = [...wrapTextInkCompat("· Thinking…", innerWidth)];
+          const thoughtLines = [...wrapTextInkCompat(finishedThoughtLabel(block), innerWidth)];
           for (const line of trimmed.split(/\r?\n/)) {
             if (line.length > 0) {
               thoughtLines.push(...wrapTextInkCompat(line, thoughtWidth).map((l) => `  ${l}`));
@@ -766,12 +633,26 @@ function renderEntryPlainLines(
           });
         }
       } else if (block.kind === "steps" && block.steps.length > 0) {
-        blocks.push({ kind: "steps", lines: block.steps.map((s) => s.title) });
+        blocks.push({
+          kind: "steps",
+          lines: options.transcriptExpanded
+            ? block.steps.map((s) => s.title)
+            : [formatChecklistSummary(block.steps)],
+        });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {
-          const label = tc.subagent?.role ?? tc.summary ?? (tc.title || tc.name);
-          blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
+        }
+      }
+    }
+    if (!isMinimal) {
+      const placedToolCallIds = new Set(
+        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+      );
+      for (const tc of entry.toolCalls) {
+        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
         }
       }
     }

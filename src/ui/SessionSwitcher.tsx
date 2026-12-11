@@ -22,6 +22,7 @@ import {
   type SessionPreviewInfo,
 } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
+import { formatScrollIndicators } from "./use-windowed-list.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -67,6 +68,8 @@ export interface SessionSwitcherProps {
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
   /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
+  /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
+  draftNotice?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
@@ -96,8 +99,11 @@ const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
 const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
-/** List rows given before the divider and footer spacer take any. */
-const MIN_COMFORT_LIST_ROWS = 3;
+/**
+ * List rows given before the divider and footer spacer take any: a group
+ * heading, two sessions and the "n more" row of an overflowing list.
+ */
+const MIN_COMFORT_LIST_ROWS = 4;
 
 /**
  * Render the full-screen Agents view: open sessions grouped by state with live
@@ -126,6 +132,7 @@ export function SessionSwitcher({
   onDraftChange,
   onSubmitPrompt,
   draftHint,
+  draftNotice,
   onSelectSession,
   onNewSession,
   onCancelSession,
@@ -158,7 +165,9 @@ export function SessionSwitcher({
     groups,
     resolvedKey,
     pendingRemoveSessionId,
+    pendingRemoveWasBusy,
     hoveredPreview,
+    getSelectedKey,
     clearConfirm,
     handleDraftEscape,
   } = useAgentsSelection({
@@ -173,8 +182,8 @@ export function SessionSwitcher({
     onCloseSession,
   });
   const [windowStart, setWindowStart] = useState(0);
-  const [hintDismissed, setHintDismissed] = useState(false);
-  const hintShown = Boolean(draftHint) && !hintDismissed;
+  const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
   const isOrchestratorPreview = Boolean(
     hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair,
@@ -190,7 +199,7 @@ export function SessionSwitcher({
       }),
     [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
   );
-  const accent = hoveredTheme.accent ?? "blue";
+  const accent = hoveredTheme.accent;
 
   const lines = useMemo<AgentListLine[]>(() => {
     const openIds = new Set(badges.map((b) => b.sessionId));
@@ -207,12 +216,12 @@ export function SessionSwitcher({
           ...(isBuilder ? { isBuilder: true } : {}),
         });
         if (pendingRemoveSessionId === badge.sessionId) {
-          list.push({ kind: "pending" });
+          list.push({ kind: "pending", badge, wasBusy: pendingRemoveWasBusy });
         }
       }
     }
     return list;
-  }, [badges, groups, localMeta, pendingRemoveSessionId]);
+  }, [badges, groups, localMeta, pendingRemoveSessionId, pendingRemoveWasBusy]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   // Rows that always stay: the selected list row (and its Ctrl+X confirmation
@@ -254,18 +263,20 @@ export function SessionSwitcher({
     1,
     minListRows + pendingRows + reservedList + spareRows,
   );
+  const showMoreRow = lines.length > listBudget && listBudget >= 2 + pendingRows;
+  const windowRows = showMoreRow ? listBudget - 1 : listBudget;
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
-  const maxStart = Math.max(0, lines.length - listBudget);
+  const maxStart = Math.max(0, lines.length - windowRows);
   let start =
     selectedLine >= 0
       ? adjustScrollWindow(
           windowStart,
           pendingLine >= 0 ? pendingLine : selectedLine,
           lines.length,
-          listBudget,
+          windowRows,
         )
       : Math.min(windowStart, maxStart);
   if (selectedLine >= 0 && selectedLine < start) start = selectedLine;
@@ -274,7 +285,11 @@ export function SessionSwitcher({
       setWindowStart(start);
     }
   }, [start, windowStart]);
-  const visible = lines.slice(start, start + listBudget);
+  const visible = lines.slice(start, start + windowRows);
+  const countSessions = (part: AgentListLine[]) =>
+    part.filter((line) => line.kind === "open").length;
+  const above = countSessions(lines.slice(0, start));
+  const below = countSessions(lines.slice(start + windowRows));
 
   return (
     <ThemeProvider
@@ -322,6 +337,11 @@ export function SessionSwitcher({
           effectiveColumns={effectiveColumns}
           accent={accent}
         />
+        {showMoreRow ? (
+          <Text dimColor wrap="truncate">
+            {formatScrollIndicators(above, below)}
+          </Text>
+        ) : null}
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
@@ -336,7 +356,7 @@ export function SessionSwitcher({
           </Text>
           <Text
             bold={resolvedKey === NEW_KEY}
-            color={resolvedKey === NEW_KEY ? "green" : undefined}
+            color={resolvedKey === NEW_KEY ? currentTheme.semantic.statusSuccess : undefined}
           >
             + New session
           </Text>
@@ -357,19 +377,22 @@ export function SessionSwitcher({
         ) : null}
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
+          columns={effectiveColumns}
           hint={draftHint}
-          hintDismissed={hintDismissed}
-          onHintDismissedChange={setHintDismissed}
+          notice={draftNotice}
+          dismissedHint={dismissedHint}
+          onDismissedHintChange={setDismissedHint}
           showDefaults={showDefaults}
           draft={draft}
           onDraftChange={onDraftChange}
           onSubmitPrompt={onSubmitPrompt}
           onActivateSelectedRow={() => {
             clearConfirm();
-            if (resolvedKey === NEW_KEY) {
+            const key = getSelectedKey();
+            if (key === NEW_KEY) {
               onNewSession();
             } else {
-              onSelectSession(resolvedKey);
+              onSelectSession(key);
             }
           }}
           onClose={onClose}

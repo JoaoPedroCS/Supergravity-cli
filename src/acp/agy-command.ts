@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { errorMessage } from "../util/guards.js";
+import { errorMessage, isRecord } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
@@ -10,7 +10,7 @@ const EXIT_DRAIN_IDLE_MS = 250;
 const TASKKILL_TIMEOUT_MS = 3000;
 /** Characters `cmd.exe` interprets even inside quotes; they can never reach a batch shim. */
 const CMD_UNSAFE_ARG_RE = /[&|<>^%!"\r\n\0]/;
-const MINIMUM_AGY_VERSION = "1.5.0";
+export const MINIMUM_AGY_VERSION = "1.5.0";
 const AVAILABILITY_TIMEOUT_MS = 10_000;
 const WINDOWS_AGY_EXTENSIONS = [".exe", ".com", ".cmd", ".bat"] as const;
 const wrappedChildren = new WeakSet<ChildProcess>();
@@ -143,7 +143,7 @@ export type AgyCommandResult =
     }
   | { kind: "timeout" }
   | { kind: "overflow" }
-  | { kind: "spawn_error"; error: unknown; /** `spawn()` itself threw. */ sync?: true };
+  | { kind: "spawn_error"; error: unknown };
 
 export type AgyAvailabilityResult =
   | { ok: true; version?: string }
@@ -302,7 +302,7 @@ export function runAgyCommand(
     });
   } catch (error) {
     return {
-      promise: Promise.resolve({ kind: "spawn_error", error, sync: true }),
+      promise: Promise.resolve({ kind: "spawn_error", error }),
       abort: () => {},
     };
   }
@@ -426,6 +426,17 @@ export function runAgyCommand(
   };
 }
 
+const SPAWN_PROBLEMS: Record<string, string> = {
+  ENOENT: "was not found on PATH. Install it",
+  EACCES: "is not executable. Fix its permissions",
+};
+
+function describeSpawnError(error: unknown): string {
+  const code = isRecord(error) ? String(error.code) : "";
+  const problem = SPAWN_PROBLEMS[code] ?? `could not be started: ${errorMessage(error)}. Reinstall it`;
+  return `Antigravity CLI (agy) ${problem}, check it with \`agy --version\` (v${MINIMUM_AGY_VERSION} or newer), and start sgy again.`;
+}
+
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
@@ -439,16 +450,7 @@ export async function checkAgyAvailability(
   }).promise;
 
   if (result.kind === "spawn_error") {
-    if (result.sync) {
-      return {
-        ok: false,
-        error: `Unable to launch Antigravity CLI ('agy'): ${errorMessage(result.error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
-      };
-    }
-    return {
-      ok: false,
-      error: `Antigravity CLI ('agy') could not be executed (${errorMessage(result.error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
-    };
+    return { ok: false, error: describeSpawnError(result.error) };
   }
   if (result.kind !== "exit") {
     return { ok: false, error: "'agy acp --help' did not complete." };
@@ -470,7 +472,7 @@ export async function checkAgyAvailability(
     if (cmp === null || cmp < 0) {
       return {
         ok: false,
-        error: `Detected 'agy' v${version}, but Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
+        error: `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`,
       };
     }
   }

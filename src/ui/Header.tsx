@@ -14,6 +14,7 @@ import {
 import type { SessionState, SessionStatus } from "../types/acp.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
+import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 
@@ -21,6 +22,10 @@ import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 export const MIN_CHAT_ROWS = 8;
 /** Compact header height (2 text lines + top/bottom border). */
 export const HEADER_COMPACT_ROWS = 4;
+/** One borderless title line for very short terminals. */
+export const HEADER_LINE_ROWS = 1;
+
+export type HeaderMode = "full" | "compact" | "line";
 
 export interface HeaderProps {
   session: SessionState;
@@ -30,9 +35,9 @@ export interface HeaderProps {
   accentColor?: string;
   /** Show the header mascot (hidden on the welcome screen, narrow terminals, and compact mode). */
   showMascot?: boolean;
-  /** Render a compact 2-line text-only header when vertical space is tight. */
-  compact?: boolean;
-  /** Terminal column width, used to hide the small tile in compact mode on narrow terminals. */
+  /** How much of the header fits: compact is two text lines, line is the title row alone. */
+  mode?: HeaderMode;
+  /** Terminal column width: narrow terminals drop the compact tile and the brand. */
   columns?: number;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
@@ -58,7 +63,7 @@ function resolveStatusMeta(
     case "done":
       return { icon: "✓", label: "Done", color: semantic.statusSuccess };
     case "interrupted":
-      return { icon: "○", label: "Interrupted", color: semantic.statusWarning };
+      return { icon: "■", label: "Interrupted", color: semantic.statusWarning };
     case "error":
       return { icon: "✕", label: "Error", color: semantic.statusError };
   }
@@ -69,18 +74,24 @@ function HeaderTitleRow({
   displayTitle,
   accentColor,
   statusMeta,
+  showBrand,
 }: {
   displayTitle: { text: string; isPlaceholder: boolean };
   accentColor: string | undefined;
   statusMeta: { icon: string; label: string; color?: string };
+  showBrand: boolean;
 }): React.JSX.Element {
   const { accent, semantic } = useTheme();
   return (
     <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
       <Box flexShrink={1}>
         <Text wrap="truncate">
-          <Text bold>Supergravity</Text>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          {showBrand ? (
+            <>
+              <Text bold>Supergravity</Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+            </>
+          ) : null}
           <SessionLabel
             text={displayTitle.text}
             color={accentColor}
@@ -128,12 +139,14 @@ export const Header = React.memo(function Header({
   overrideTitle,
   accentColor,
   showMascot = true,
-  compact = false,
+  mode = "full",
   columns,
   mouseEnabled,
   orchestratorPair,
 }: HeaderProps): React.JSX.Element {
-  const { accent, dimAccent, semantic } = useTheme();
+  const { accent, dimAccent, semantic, colorMode } = useTheme();
+  // Tiles are color blocks; without color they read as noise.
+  const tileAllowed = colorMode !== "none";
   const validAccentColor = resolveValidSessionColor(accentColor);
   const modelName =
     session.availableModels.find((m) => m.modelId === session.modelId)?.name ??
@@ -141,6 +154,7 @@ export const Header = React.memo(function Header({
   const folderName = formatWorkspaceFolderName(session.cwd);
 
   const statusMeta = resolveStatusMeta(session.status, semantic);
+  const showBrand = mode === "full" && (columns === undefined || columns >= MASCOT_MIN_COLUMNS);
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
@@ -173,8 +187,22 @@ export const Header = React.memo(function Header({
   const artModelId = orchestratorPair ? "orchestrator" : session.modelId;
   const artEffort = orchestratorPair ? undefined : session.thoughtLevel;
 
-  if (compact) {
-    const showCompactTile = columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS;
+  if (mode === "line") {
+    return (
+      <Box flexDirection="column" flexShrink={0} height={HEADER_LINE_ROWS} paddingX={1}>
+        <HeaderTitleRow
+          displayTitle={displayTitle}
+          accentColor={validAccentColor}
+          statusMeta={statusMeta}
+          showBrand={showBrand}
+        />
+      </Box>
+    );
+  }
+
+  if (mode === "compact") {
+    const showCompactTile =
+      tileAllowed && (columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS);
     return (
       <Box
         flexDirection="row"
@@ -199,6 +227,7 @@ export const Header = React.memo(function Header({
             displayTitle={displayTitle}
             accentColor={validAccentColor}
             statusMeta={statusMeta}
+            showBrand={showBrand}
           />
           {session.errorMessage ? (
             <Text color={semantic.statusError} wrap="truncate">
@@ -216,7 +245,8 @@ export const Header = React.memo(function Header({
     );
   }
 
-  const minHeight = computeFullHeaderRows(showMascot, Boolean(session.errorMessage));
+  const showTile = showMascot && tileAllowed;
+  const minHeight = computeFullHeaderRows(showTile, Boolean(session.errorMessage));
 
   return (
     <Box
@@ -228,7 +258,7 @@ export const Header = React.memo(function Header({
       paddingX={1}
       gap={2}
     >
-      {showMascot ? (
+      {showTile ? (
         <ModelArt
           modelId={artModelId}
           effort={artEffort}
@@ -242,6 +272,7 @@ export const Header = React.memo(function Header({
           displayTitle={displayTitle}
           accentColor={validAccentColor}
           statusMeta={statusMeta}
+          showBrand={showBrand}
         />
 
         <Text wrap="truncate">{modelIdentity}</Text>

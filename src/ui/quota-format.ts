@@ -49,21 +49,12 @@ export function formatQuotaError(error: QuotaErrorKind): string {
   return error === "too_old" ? QUOTA_TOO_OLD_MESSAGE : ERROR_MESSAGES[error];
 }
 
-function shortGroupName(name: string): string {
-  if (/gemini/i.test(name)) return "Gem";
-  if (/claude|gpt|3p/i.test(name)) return "Claude";
-  return name.trim().split(/\s+/)[0] || name;
-}
-
-function pickBucket(group: QuotaGroup): { bucket: QuotaBucket; weekly: boolean } | null {
+function pickBucket(group: QuotaGroup): QuotaBucket | null {
   const fiveHour = group.buckets.find((b) => b.window === "5h");
   const weekly = group.buckets.find((b) => b.window === "weekly");
   const base = fiveHour ?? weekly ?? group.buckets[0];
   if (!base) return null;
-  if (fiveHour && weekly && weekly.usedPercent > fiveHour.usedPercent) {
-    return { bucket: weekly, weekly: true };
-  }
-  return { bucket: base, weekly: base.window === "weekly" };
+  return fiveHour && weekly && weekly.usedPercent > fiveHour.usedPercent ? weekly : base;
 }
 
 /** Usage bar cells for `% used`: any use shows one cell, anything under 100 leaves one empty. */
@@ -97,21 +88,18 @@ export function formatStatusLineQuota(
     target = groups.find((g) => /gemini/i.test(g.name));
   }
   let picked = target ? pickBucket(target) : null;
-  let group = target;
   if (!picked) {
-    group = undefined;
     for (const g of groups) {
       const p = pickBucket(g);
-      if (p && (!picked || p.bucket.usedPercent > picked.bucket.usedPercent)) {
+      if (p && (!picked || p.usedPercent > picked.usedPercent)) {
         picked = p;
-        group = g;
       }
     }
   }
-  if (!picked || !group) return null;
-  const pct = picked.bucket.usedPercent;
+  if (!picked) return null;
+  const pct = picked.usedPercent;
   const result: { text: string; percent: number; dim: boolean } = {
-    text: `${shortGroupName(group.name)} ${pct}%${picked.weekly ? " (wk)" : ""}`,
+    text: `${formatBucketLabel(picked.window, picked.name)} ${pct}% used`,
     percent: pct,
     dim: now - state.snapshot.fetchedAt > QUOTA_STALE_MS,
   };
@@ -135,22 +123,18 @@ export function formatAgentsGeminiQuotaLine(
   const geminiGroup = snapshot?.groups.find((g) => /gemini/i.test(g.name));
   if (!snapshot || !geminiGroup) return null;
 
-  const sessionBucket = geminiGroup.buckets.find((b) => b.window === "5h");
-  const weeklyBucket = geminiGroup.buckets.find((b) => b.window === "weekly");
   const parts: string[] = [];
   const percents: number[] = [];
-  if (sessionBucket) {
-    percents.push(sessionBucket.usedPercent);
-    parts.push(`Session ${sessionBucket.usedPercent}%`);
-  }
-  if (weeklyBucket) {
-    percents.push(weeklyBucket.usedPercent);
-    parts.push(`Weekly ${weeklyBucket.usedPercent}%`);
+  for (const window of ["5h", "weekly"] as const) {
+    const bucket = geminiGroup.buckets.find((b) => b.window === window);
+    if (!bucket) continue;
+    percents.push(bucket.usedPercent);
+    parts.push(`${formatBucketLabel(window)} ${bucket.usedPercent}%`);
   }
   if (parts.length === 0) return null;
 
   const result: AgentsGeminiQuotaLine = {
-    text: `Gemini · ${parts.join(" · ")}`,
+    text: `Gemini · ${parts.join(" · ")} used`,
     percent: Math.max(...percents),
     dim: now - snapshot.fetchedAt > QUOTA_STALE_MS,
   };

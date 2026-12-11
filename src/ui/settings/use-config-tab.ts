@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Key } from "ink";
 import { VALID_EFFORT_LEVELS } from "../../domain/models.js";
 import { parseAutoCompactOverride } from "../../store/auto-compact.js";
@@ -10,6 +10,8 @@ import {
   type LocalConfigPatch,
 } from "../../store/local-config.js";
 import { isSgrMouseSequence } from "../terminal.js";
+import { stripTerminalControls } from "../../util/terminal-text.js";
+import { useChunkSafeState } from "../use-chunk-safe-state.js";
 import { useWindowedList } from "../use-windowed-list.js";
 import {
   buildConfigRows,
@@ -20,10 +22,6 @@ import {
   type ConfigListLayout,
   type ConfigSettingRow,
 } from "./ConfigTab.js";
-
-function sanitizePrintableInput(raw: string): string {
-  return raw.replace(/[\x00-\x1f\x7f]/g, "");
-}
 
 export interface ConfigTabCallbacks {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
@@ -71,23 +69,15 @@ export function useConfigTab({
   catalog: ConfigCatalog;
   isActive?: boolean;
 }): ConfigTabState {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [editingAutoCompact, setEditingAutoCompact] = useState(false);
+  // Chunk-safe so several keys delivered in the same tick (e.g. a double Esc)
+  // each see the transition made by the previous key.
+  const [searchQuery, readSearchQuery, setSearchQuery] = useChunkSafeState("");
+  const [searchFocused, readSearchFocused, setSearchFocused] = useChunkSafeState(false);
+  const [editingAutoCompact, readEditingAutoCompact, setEditingAutoCompact] =
+    useChunkSafeState(false);
   const [resetGeneration, setResetGeneration] = useState(0);
-  const [editBuffer, setEditBuffer] = useState("");
+  const [editBuffer, readEditBuffer, setEditBuffer] = useChunkSafeState("");
   const [editError, setEditError] = useState<string | null>(null);
-
-  // Refs track live values synchronously so several keys delivered in the same
-  // tick (e.g. a double Esc) each see the transition made by the previous key.
-  const searchQueryRef = useRef(searchQuery);
-  searchQueryRef.current = searchQuery;
-  const searchFocusedRef = useRef(searchFocused);
-  searchFocusedRef.current = searchFocused;
-  const editingAutoCompactRef = useRef(editingAutoCompact);
-  editingAutoCompactRef.current = editingAutoCompact;
-  const editBufferRef = useRef(editBuffer);
-  editBufferRef.current = editBuffer;
 
   const allConfigRows = useMemo(
     () => buildConfigRows(localConfig, launchAutoCompact, catalog),
@@ -114,9 +104,6 @@ export function useConfigTab({
   const configWindowCap = listLayout.windowCap;
 
   const reset = (): void => {
-    searchQueryRef.current = "";
-    searchFocusedRef.current = false;
-    editingAutoCompactRef.current = false;
     setResetGeneration((generation) => generation + 1);
     setSearchQuery("");
     setSearchFocused(false);
@@ -125,27 +112,22 @@ export function useConfigTab({
   };
 
   const closeEditor = (): void => {
-    editingAutoCompactRef.current = false;
     setEditingAutoCompact(false);
     setEditError(null);
   };
 
   const setBuffer = (next: string): void => {
-    editBufferRef.current = next;
     setEditBuffer(next);
     setEditError(null);
   };
 
   const handleCancel = (): void => {
-    if (editingAutoCompactRef.current) {
+    if (readEditingAutoCompact()) {
       closeEditor();
-    } else if (searchQueryRef.current.length > 0) {
-      searchQueryRef.current = "";
-      searchFocusedRef.current = false;
+    } else if (readSearchQuery().length > 0) {
       setSearchQuery("");
       setSearchFocused(false);
-    } else if (searchFocusedRef.current) {
-      searchFocusedRef.current = false;
+    } else if (readSearchFocused()) {
       setSearchFocused(false);
     } else {
       onClose();
@@ -159,6 +141,9 @@ export function useConfigTab({
         break;
       case "notifications":
         onUpdateConfig({ notifications: localConfig.notifications === false });
+        break;
+      case "motion":
+        onUpdateConfig({ reducedMotion: localConfig.reducedMotion !== true });
         break;
       case "model": {
         if (onOpenDefaultModelPicker && catalog.models.length > 0) {
@@ -213,7 +198,6 @@ export function useConfigTab({
         break;
       }
       case "autocompact":
-        editingAutoCompactRef.current = true;
         setBuffer(localConfig.autoCompactOverride ?? "");
         setEditingAutoCompact(true);
         break;
@@ -257,13 +241,13 @@ export function useConfigTab({
     { switchTab }: ConfigTabInputContext,
   ): void => {
     // 1. Inline Auto-compact threshold editor precedence
-    if (editingAutoCompactRef.current) {
+    if (readEditingAutoCompact()) {
       if (key.escape) {
         closeEditor();
         return;
       }
       if (key.return) {
-        const trimmed = editBufferRef.current.trim();
+        const trimmed = readEditBuffer().trim();
         if (trimmed === "" || trimmed.toLowerCase() === "default") {
           onUpdateConfig({ autoCompactOverride: undefined });
           closeEditor();
@@ -281,7 +265,7 @@ export function useConfigTab({
         return;
       }
       if (key.backspace) {
-        setBuffer(editBufferRef.current.slice(0, -1));
+        setBuffer(readEditBuffer().slice(0, -1));
         return;
       }
       if (
@@ -299,26 +283,33 @@ export function useConfigTab({
       ) {
         return;
       }
-      const clean = sanitizePrintableInput(input);
+      const clean = stripTerminalControls(input);
       if (clean.length > 0) {
-        setBuffer(editBufferRef.current + clean);
+        setBuffer(readEditBuffer() + clean);
       }
       return;
     }
 
-    // 2. Config tab interaction & search precedence
+    // 2. Config tab interaction & search precedence. Tab leaves the tab only when no
+    // search text would be lost.
+    if (key.tab) {
+      if (readSearchQuery().length === 0 && !readSearchFocused()) {
+        switchTab(key.shift ? -1 : 1);
+      }
+      return;
+    }
     if (key.escape || key.upArrow || key.downArrow || key.return) {
       windowed.handleKey(input, key);
       return;
     }
 
-    if ((key.leftArrow || key.rightArrow) && searchQueryRef.current.length === 0) {
+    if ((key.leftArrow || key.rightArrow) && readSearchQuery().length === 0) {
       switchTab(key.leftArrow ? -1 : 1);
       return;
     }
 
-    if (input === " " && searchQueryRef.current.length === 0) {
-      const selected = filteredConfigRows[windowed.selectedIndex];
+    if (input === " " && readSearchQuery().length === 0) {
+      const selected = filteredConfigRows[windowed.currentIndex()];
       if (selected) {
         activateConfigRow(selected);
       }
@@ -326,11 +317,9 @@ export function useConfigTab({
     }
 
     if (key.backspace) {
-      if (searchQueryRef.current.length > 0) {
-        searchQueryRef.current = searchQueryRef.current.slice(0, -1);
+      if (readSearchQuery().length > 0) {
         setSearchQuery((prev) => prev.slice(0, -1));
       } else {
-        searchFocusedRef.current = false;
         setSearchFocused(false);
       }
       return;
@@ -339,7 +328,6 @@ export function useConfigTab({
     if (
       key.ctrl ||
       key.meta ||
-      key.tab ||
       key.delete ||
       key.leftArrow ||
       key.rightArrow ||
@@ -350,19 +338,16 @@ export function useConfigTab({
       return;
     }
 
-    let clean = sanitizePrintableInput(input);
+    let clean = stripTerminalControls(input);
     if (clean.length === 0) return;
-    if (searchQueryRef.current.length === 0 && !searchFocusedRef.current && clean.startsWith("/")) {
-      searchFocusedRef.current = true;
+    if (readSearchQuery().length === 0 && !readSearchFocused() && clean.startsWith("/")) {
       setSearchFocused(true);
       clean = clean.slice(1);
       if (clean.length === 0) return;
     }
-    if (searchQueryRef.current.length === 0 && clean === " ") {
+    if (readSearchQuery().length === 0 && clean === " ") {
       return;
     }
-    searchFocusedRef.current = true;
-    searchQueryRef.current += clean;
     setSearchFocused(true);
     setSearchQuery((prev) => prev + clean);
   };

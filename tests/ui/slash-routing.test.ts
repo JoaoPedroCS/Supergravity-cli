@@ -24,6 +24,7 @@ import {
   formatHelpText,
 } from "../../src/ui/slash-commands.js";
 import { withPlatform } from "../helpers/env.js";
+import { SHORTCUT_GROUPS } from "../../src/ui/shortcuts.js";
 
 function parse(text: string) {
   const slash = parseSlashCommand(text);
@@ -105,7 +106,7 @@ function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
     setQuotaEnabled: vi.fn(),
     toggleChatDetail: vi.fn((explicit?: string) => explicit ?? "detailed"),
     showStatusNotice: vi.fn(),
-    writeClipboardText: vi.fn(async (_text: string) => {}),
+    writeClipboardText: vi.fn(async (_text: string) => false),
     sendInitPrompt: vi.fn(),
     restartBackend: vi.fn(),
     agentsFileExists: (() => false) as (() => boolean) | undefined,
@@ -155,8 +156,6 @@ interface DispatchRow {
 }
 
 const usage: Overlay = { kind: "settings", tab: "usage" };
-const helpFor = (commands: string[]) =>
-  formatHelpText(commands.map((name) => ({ name, description: name })));
 // os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
 const home = () => {
   vi.stubEnv("HOME", path.join(WS, "home"));
@@ -223,25 +222,11 @@ const DISPATCH: DispatchRow[] = [
     opened: [usage],
   },
   { input: "/quota sometimes", banner: /Usage: \/quota/ },
-  // /help and /commands render the same grouped list (status line when sessionless)
-  {
-    input: "/help",
-    check: (h) => expect(h.store.appendSystemMessage).toHaveBeenCalledWith("s-1", helpFor(["compact"])),
-  },
-  {
-    input: "/commands",
-    check: (h) => expect(h.store.appendSystemMessage).toHaveBeenCalledWith("s-1", helpFor(["compact"])),
-  },
-  {
-    input: "/help",
-    mode: "none",
-    check: (h) => expect(h.ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([])),
-  },
-  {
-    input: "/commands",
-    mode: "none",
-    check: (h) => expect(h.ctx.showStatusNotice).toHaveBeenCalledWith(formatHelpText([])),
-  },
+  // /help and /commands open the help overlay, without writing to the transcript
+  { input: "/help", opened: [{ kind: "help" }] },
+  { input: "/commands", opened: [{ kind: "help" }] },
+  { input: "/help", mode: "none", opened: [{ kind: "help" }] },
+  { input: "/commands", mode: "none", opened: [{ kind: "help" }] },
   // /plan
   {
     input: "/plan",
@@ -297,7 +282,7 @@ const DISPATCH: DispatchRow[] = [
   // /rename
   {
     input: "/rename  Auth\nwork ",
-    system: /Renamed/,
+    notice: /Renamed/,
     check: (h) => expect(h.store.setSessionLocalTitle).toHaveBeenCalledWith("s-1", "Auth work"),
   },
   {
@@ -313,12 +298,12 @@ const DISPATCH: DispatchRow[] = [
   // /color
   {
     input: "/color magenta",
-    system: /lavender/,
+    notice: /lavender/,
     check: (h) => expect(h.store.setSessionLocalColor).toHaveBeenCalledWith("s-1", "lavender"),
   },
   {
     input: "/color default",
-    system: /default/,
+    notice: /default/,
     check: (h) => expect(h.store.setSessionLocalColor).toHaveBeenCalledWith("s-1", undefined),
   },
   {
@@ -411,20 +396,17 @@ const DISPATCH: DispatchRow[] = [
   {
     input: "/focus",
     notice: /detailed/,
-    system: /detailed/,
     check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith(undefined),
   },
   {
     input: "/focus focused",
     notice: /minimal/,
-    system: /minimal/,
     check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith("minimal"),
   },
-  { input: "/focus balanced", notice: /balanced/, system: /balanced/ },
+  { input: "/focus balanced", notice: /balanced/ },
   {
     input: "/focus detailed",
     notice: /detailed/,
-    system: /detailed/,
     check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith("detailed"),
   },
   {
@@ -437,8 +419,16 @@ const DISPATCH: DispatchRow[] = [
   {
     input: "/copy",
     setup: (h) => (h.session!.entries = [reply("e1", "the answer")]),
-    notice: /Copied/,
+    notice: /Copied(?!.*OSC 52)/,
     check: (h) => expect(h.ctx.writeClipboardText).toHaveBeenCalledWith("the answer"),
+  },
+  {
+    input: "/copy",
+    setup: (h) => {
+      h.session!.entries = [reply("e1", "the answer")];
+      h.ctx.writeClipboardText = vi.fn(async () => true); // only OSC 52 was emitted
+    },
+    notice: /OSC 52/,
   },
   {
     input: "/copy",
@@ -514,7 +504,7 @@ describe("dispatchSlash", () => {
     if (!row.banner) {
       expect(h.ctx.setBannerError.mock.calls.filter(([msg]) => msg !== null)).toEqual([]);
     }
-    if (!row.system && !row.check) expect(h.store.appendSystemMessage).not.toHaveBeenCalled();
+    if (!row.system) expect(h.store.appendSystemMessage).not.toHaveBeenCalled();
     if (!row.notice && !row.check) expect(h.ctx.showStatusNotice).not.toHaveBeenCalled();
   });
 });
@@ -698,7 +688,8 @@ describe("classifyAgentCommand and buildSlashSuggestions", () => {
     expect(names("mo", [])).toContain("model");
     expect(names("mo", [])).not.toContain("mode");
     expect(names("mode", [{ name: "mode", description: "agy mode" }])).not.toContain("mode");
-    expect(names("perm", [])).toEqual(expect.arrayContaining(["permissions-mode", "permissions"]));
+    // Aliases find the main command instead of taking a row of their own.
+    expect(names("perm", [])).toEqual(["permissions-mode"]);
   });
 });
 
@@ -878,5 +869,48 @@ describe("/clear session lifecycle", () => {
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "thought_level", "high");
     expect(client.setConfigOption).toHaveBeenCalledWith("s-2", "mode", "plan");
     expect(client.closeSession).not.toHaveBeenCalled();
+  });
+});
+
+// ---- slash-dispatch ----
+describe("formatHelpText content", () => {
+  it("formatHelpText strips terminal controls from agy commands", () => {
+    const help = formatHelpText([{ name: "evil", description: "do \u001b[31mred\u0007" }]);
+    expect(help).toContain("do red");
+    expect(help).not.toContain("\u001b");
+  });
+
+  it("formatHelpText lists every shortcut", () => {
+    const help = formatHelpText([]);
+    for (const { shortcuts } of SHORTCUT_GROUPS) {
+      for (const { keys } of shortcuts) {
+        expect(help).toContain(keys);
+      }
+    }
+  });
+});
+
+describe("slash menu ranking and aliases", () => {
+  const advertised = [
+    { name: "teamwork", description: "Work as a team" },
+    { name: "compact", description: "Compact context" },
+  ];
+
+  it("ranks by match quality across groups", () => {
+    expect(buildSlashSuggestions("te", advertised)[0]?.name).toBe("teamwork");
+    expect(buildSlashSuggestions("res", advertised)[0]?.name).toBe("resume");
+  });
+
+  it("lists one row per command and matches its aliases", () => {
+    const names = buildSlashSuggestions("", advertised).map((s) => s.name);
+    expect(names.filter((name) => name === "effort")).toHaveLength(1);
+    expect(names).not.toContain("thought");
+    expect(names).not.toContain("permissions");
+    expect(buildSlashSuggestions("thought", advertised)[0]?.name).toBe("effort");
+    expect(buildSlashSuggestions("mode", advertised)[0]?.name).toBe("permissions-mode");
+  });
+
+  it("never puts a destructive command in the first row of the full menu", () => {
+    expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
   });
 });

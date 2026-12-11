@@ -198,7 +198,7 @@ describe("per-platform clipboard matrix", () => {
 
     expect(fake.calls).toEqual(calls);
     if (code === undefined) {
-      expect(result).toEqual({ value: kind === "write" ? undefined : value });
+      expect(result).toEqual({ value: kind === "write" ? false : value });
       if (kind === "write") expect(fake.inputs).toEqual([value]);
       return;
     }
@@ -284,7 +284,8 @@ describe("clipboard writes", () => {
       writeStdout: (seq) => tmuxWritten.push(seq),
     });
     const tmuxB64 = Buffer.from("hello tmux").toString("base64");
-    expect(tmuxWritten).toEqual([`\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`]);
+    // Raw for tmux's own set-clipboard, wrapped for allow-passthrough.
+    expect(tmuxWritten).toEqual([`\x1b]52;c;${tmuxB64}\x07\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`]);
 
     // Over the 100 KB OSC 52 cap the write is refused.
     await expect(
@@ -635,5 +636,53 @@ describe("extractCopyTargets", () => {
     const targets = extractCopyTargets(entries);
     expect(targets).toHaveLength(1);
     expect(targets[0]?.text).toBe("real answer");
+  });
+});
+
+function enoent(): Error {
+  return Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+}
+
+function recordingWriteRunner(
+  impl: (cmd: string, args: readonly string[], input: string) => void | Error,
+): { run: WriteCommandRunner; calls: Array<[string, readonly string[], string]> } {
+  const calls: Array<[string, readonly string[], string]> = [];
+  const run: WriteCommandRunner = async (cmd, args, input) => {
+    calls.push([cmd, args, input]);
+    const result = impl(cmd, args, input);
+    if (result instanceof Error) {
+      throw result;
+    }
+  };
+  return { run, calls };
+}
+
+describe("writeClipboardText under tmux", () => {
+  const TMUX_ENV = { TMUX: "/tmp/tmux-1000/default,123,0" };
+
+  it("copies through tmux load-buffer when the native tools are missing", async () => {
+    const { run, calls } = recordingWriteRunner((cmd) => (cmd === "tmux" ? undefined : enoent()));
+    const written: string[] = [];
+    const unconfirmed = await writeClipboardText("over ssh", {
+      env: TMUX_ENV,
+      run,
+      platform: "linux",
+      writeStdout: (seq) => written.push(seq),
+    });
+    expect(calls.at(-1)).toEqual(["tmux", ["load-buffer", "-w", "-"], "over ssh"]);
+    expect(unconfirmed).toBe(false);
+    // Also sent through tmux passthrough, for setups where set-clipboard is off.
+    expect(written.join("")).toContain(Buffer.from("over ssh").toString("base64"));
+  });
+
+  it("reports an OSC 52-only copy as unconfirmed", async () => {
+    const { run } = recordingWriteRunner(() => enoent());
+    const unconfirmed = await writeClipboardText("osc only", {
+      env: TMUX_ENV,
+      run,
+      platform: "linux",
+      writeStdout: () => {},
+    });
+    expect(unconfirmed).toBe(true);
   });
 });

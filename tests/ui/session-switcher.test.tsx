@@ -21,6 +21,8 @@ import {
 } from "../../src/ui/SessionSwitcher.js";
 import { QUOTA_STALE_MS, formatAgentsGeminiQuotaLine } from "../../src/ui/quota-format.js";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
+import { Box } from "ink";
+import { pressEsc } from "../helpers/ui.js";
 
 const DOWN = "\u001b[B";
 const UP = "\u001b[A";
@@ -355,13 +357,13 @@ describe("SessionSwitcher", () => {
       const footer = lines.findIndex((l) => l.includes("↑/↓ navigate"));
       const shown: Record<string, boolean> = {
         header: frame.includes("Supergravity · Agents"),
-        quota: frame.includes("Gemini · Session"),
+        quota: frame.includes("Gemini · 5h"),
         defaults: frame.includes("effort:"),
         divider: lines.some((l) => /^│\s*─{10,}\s*│$/.test(l)),
         spacer: footer > 0 && /^│\s*│$/.test(lines[footer - 1]!),
       };
       const listRows = lines.filter((l) => /Agent \d/.test(l)).length;
-      // Three list rows (the group heading and two sessions) before the divider.
+      // The group heading, two sessions and the "n more" row come before the divider.
       if (shown.divider) expect(listRows, `rows=${rows}`).toBeGreaterThanOrEqual(2);
       if (Object.values(shown).some(Boolean)) expect(shown.header, `rows=${rows}`).toBe(true);
       if (prev) {
@@ -444,11 +446,14 @@ describe("SessionSwitcher", () => {
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
 
-    it("Esc clears the draft first, then closes", async () => {
+    it("Esc twice clears the draft first, then Esc closes", async () => {
       const onClose = vi.fn();
       const instance = await mountHarness({ onClose });
       await write(instance, "abc");
       expect(instance.lastFrame() ?? "").toContain("› abc");
+      await pressEscKey(instance);
+      expect(instance.lastFrame() ?? "").toContain("› abc");
+      expect(instance.lastFrame() ?? "").toContain("Esc again to clear the draft");
       await pressEscKey(instance);
       expect(instance.lastFrame() ?? "").not.toContain("› abc");
       expect(onClose).not.toHaveBeenCalled();
@@ -521,6 +526,7 @@ describe("SessionSwitcher", () => {
     for (const cmd of ["/compact", "/fork"]) {
       expect(await submit(cmd)).toContain(SLASH_DRAFT_HINT);
       await pressEscKey(instance);
+      await pressEscKey(instance);
     }
   });
 
@@ -575,8 +581,8 @@ describe("SessionSwitcher", () => {
         // The quota line sits right above the draft bar's top border, not in the header.
         const draftTop = lines.findIndex((l) => l.includes("New chat with")) - 1;
         expect(draftTop).toBeGreaterThan(AGENTS_HEADER_ROWS);
-        expect(lines[draftTop - 1]).toContain("Gemini · Session 20% · Weekly 50%");
-        expect(lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n")).not.toContain("Session 20%");
+        expect(lines[draftTop - 1]).toContain("Gemini · 5h 20% · Weekly 50% used");
+        expect(lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n")).not.toContain("5h 20%");
       }
     });
   });
@@ -733,12 +739,12 @@ describe("SessionSwitcher", () => {
   });
   const claude: [string, QuotaBucket[]] = ["Claude and GPT models", [qb("5h", 88), qb("weekly", 95)]];
   it.each([
-    ["Gemini only, Session and Weekly", quota([claude, ["Gemini Models", [qb("5h", 20), qb("weekly", 50)]]]), { text: "Gemini · Session 20% · Weekly 50%", percent: 50, dim: false }],
-    ["single 5h bucket", quota([["Gemini Models", [qb("5h", 82)]]]), { text: "Gemini · Session 82%", percent: 82, dim: false }],
+    ["Gemini only, Session and Weekly", quota([claude, ["Gemini Models", [qb("5h", 20), qb("weekly", 50)]]]), { text: "Gemini · 5h 20% · Weekly 50% used", percent: 50, dim: false }],
+    ["single 5h bucket", quota([["Gemini Models", [qb("5h", 82)]]]), { text: "Gemini · 5h 82% used", percent: 82, dim: false }],
     [
       "stale snapshot: max percent, dimmed",
       quota([["Claude and GPT models", [qb("5h", 10)]], ["Gemini Models", [qb("5h", 12), qb("weekly", 96)]]], {}, NOW - QUOTA_STALE_MS - 1),
-      { text: "Gemini · Session 12% · Weekly 96%", percent: 96, dim: true },
+      { text: "Gemini · 5h 12% · Weekly 96% used", percent: 96, dim: true },
     ],
     ["quota disabled", quota([claude], { enabled: false }), { text: "Quota off · /quota on", percent: 0, dim: true }],
     ["empty Gemini group", quota([["Gemini Models", []]]), null],
@@ -768,6 +774,123 @@ describe("SessionSwitcher", () => {
     expect(frame).toContain("Orphan task");
     await sw.press(DOWN, "\r");
     expect(calls).toEqual(["builder-1"]);
+  });
+
+  describe("prompt row", () => {
+    function Harness(props: {
+      onSubmitPrompt: (t: string) => void;
+      onSelectSession?: (id: string) => void;
+      onNewSession?: () => void;
+      onClose?: () => void;
+      hint?: string | null;
+      rows?: number;
+      badges?: BadgeSummary[];
+      initial?: string;
+    }): React.JSX.Element {
+      const [draft, setDraft] = React.useState(props.initial ?? "");
+      return React.createElement(SessionSwitcher, {
+        badges: props.badges ?? makeBadges().slice(0, 2),
+        activeSessionId: "s-working",
+        draft,
+        onDraftChange: setDraft,
+        onSubmitPrompt: props.onSubmitPrompt,
+        draftHint: props.hint ?? null,
+        ...(props.rows ? { rows: props.rows, columns: 80 } : {}),
+        onSelectSession: props.onSelectSession ?? vi.fn(),
+        onNewSession: props.onNewSession ?? vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: props.onClose ?? vi.fn(),
+      });
+    }
+
+    it("Esc twice clears the draft first, then closes", async () => {
+      const onClose = vi.fn();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(Harness, { onSubmitPrompt: vi.fn(), onClose }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("abc");
+      });
+      await pressEsc(instance.stdin);
+      await pressEsc(instance.stdin);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(instance.lastFrame() ?? "").not.toContain("› abc");
+      await pressEsc(instance.stdin);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("compact Gemini quota indicator above draft bar", () => {
+    const now = 1_800_000_000_000;
+
+    const makeMultiGroupQuota = (
+      overrides: Partial<QuotaViewState> = {},
+    ): QuotaViewState => ({
+      enabled: true,
+      loading: false,
+      error: null,
+      snapshot: {
+        fetchedAt: now,
+        groups: [
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                id: "claude-5h",
+                window: "5h",
+                usedPercent: 88,
+                remainingFraction: 0.12,
+                usedFraction: 0.88,
+                resetTime: null,
+              },
+              {
+                id: "claude-weekly",
+                window: "weekly",
+                usedPercent: 95,
+                remainingFraction: 0.05,
+                usedFraction: 0.95,
+                resetTime: null,
+              },
+            ],
+          },
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-5h",
+                window: "5h",
+                usedPercent: 20,
+                remainingFraction: 0.8,
+                usedFraction: 0.2,
+                resetTime: null,
+              },
+              {
+                id: "gemini-weekly",
+                window: "weekly",
+                usedPercent: 50,
+                remainingFraction: 0.5,
+                usedFraction: 0.5,
+                resetTime: null,
+              },
+            ],
+          },
+        ],
+      },
+      ...overrides,
+    });
+
+    it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats the 5h and weekly buckets", () => {
+      const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
+      expect(line).toEqual({
+        text: "Gemini · 5h 20% · Weekly 50% used",
+        percent: 50,
+        dim: false,
+      });
+    });
   });
 });
 
@@ -1033,5 +1156,313 @@ describe("Agents view scenario (real <App /> over the fake agy)", () => {
     expect(requests("session/set_model", "saved-ok").map((r) => r.params?.modelId)).toEqual(["claude-opus-5-5"]);
     const configs = requests("session/set_config_option", "saved-ok").map((r) => [r.params?.configId, r.params?.value]);
     expect(configs).toEqual(expect.arrayContaining([["thought_level", "low"], ["mode", "plan"]]));
+  });
+});
+
+describe("Agents view input, scrolling and loading", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("applies every arrow key and Enter that arrive in one stdin chunk", async () => {
+    const onSelectSession = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: makeBadges().slice(0, 3),
+          activeSessionId: "s-working",
+          onSelectSession,
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Grouped order: s-approval, s-input, s-working, + New session.
+    await act(async () => {
+      instance.stdin.write("\u001b[B\u001b[B\r");
+    });
+
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("s-working");
+  });
+
+  it("asks to close an idle session on Ctrl+X instead of saying its turn was cancelled", async () => {
+    const idle = makeBadges().find((badge) => badge.sessionId === "s-idle")!;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: [idle],
+          activeSessionId: null,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain('Close "Explore repo"?');
+    expect(frame).toContain("Ctrl+X again");
+    expect(frame).not.toContain("Turn cancelled");
+  });
+
+  it("keeps saying the turn was cancelled after the cancelled session turns idle", async () => {
+    const working = makeBadges().find((badge) => badge.sessionId === "s-working")!;
+    const element = (badge: BadgeSummary) =>
+      React.createElement(SessionSwitcher, {
+        draft: "",
+        onDraftChange: vi.fn(),
+        onSubmitPrompt: vi.fn(),
+        badges: [badge],
+        activeSessionId: null,
+        onSelectSession: vi.fn(),
+        onNewSession: vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: vi.fn(),
+      });
+    const instance = await act(async () => render(element(working)));
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.rerender(element({ ...working, status: "idle" }));
+    });
+    expect(instance.lastFrame() ?? "").toContain("Turn cancelled");
+  });
+
+  it("shows how many sessions are above and below the visible list", async () => {
+    const many: BadgeSummary[] = Array.from({ length: 20 }, (_, i) => ({
+      sessionId: `s-${i}`,
+      title: `Session number ${i}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: many,
+          activeSessionId: "s-0",
+          columns: 100,
+          rows: 20,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const top = instance.lastFrame() ?? "";
+    expect(top).toMatch(/↓ \d+ more/);
+    expect(top).not.toMatch(/↑ \d+ more/);
+    expect(top.split("\n").length).toBeLessThanOrEqual(20);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[A\u001b[A");
+    });
+    const bottom = instance.lastFrame() ?? "";
+    expect(bottom).toContain("› Session number 19");
+    expect(bottom).toMatch(/↑ \d+ more/);
+    expect(bottom.split("\n").length).toBeLessThanOrEqual(20);
+  });
+
+  async function renderLoadingOverlay() {
+    let releaseLoad!: () => void;
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        releaseLoad = () => child.respond(msg.id!, {});
+      },
+    });
+    await client.start();
+    const liveId = await client.createSession("/work/repo");
+    store.setActiveSession(liveId);
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionsOverlay, {
+          store,
+          client,
+          workspaceRoot: "/work/repo",
+          activeSessionId: liveId,
+          mascotState: "idle",
+          columns: 110,
+          rows: 24,
+          localMeta: {},
+          persistedSessions: [{ sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" }],
+          onClose,
+          onError: vi.fn(),
+        }),
+      );
+    });
+    const loadRequests = () => server.requests.filter((r) => r.method === "session/load").length;
+    return { server, store, client, liveId, onClose, instance, loadRequests, release: () => releaseLoad() };
+  }
+
+  it('keeps the Agents view open with a Loading "<title>" notice until a saved session loads', async () => {
+    const view = await renderLoadingOverlay();
+    try {
+      await act(async () => {
+        view.instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+        view.instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      // Typing does not dismiss the notice.
+      await act(async () => {
+        view.instance.stdin.write("a");
+      });
+      expect(view.instance.lastFrame() ?? "").toContain('Loading "Saved API work"');
+      expect(view.onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        view.release();
+      });
+      await vi.waitFor(() => {
+        expect(view.onClose).toHaveBeenCalled();
+      });
+      expect(view.loadRequests()).toBe(1);
+      expect(view.store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(view.server.invariantErrors).toEqual([]);
+    } finally {
+      await view.client.stop();
+    }
+  });
+
+  it("stays on the session chosen while another one was still loading", async () => {
+    const view = await renderLoadingOverlay();
+    try {
+      await act(async () => {
+        view.instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      await act(async () => {
+        view.instance.stdin.write("\u001b[A");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await act(async () => {
+        view.release();
+      });
+      // Let the late load and its settings restore finish.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+    } finally {
+      await view.client.stop();
+    }
+  });
+
+  describe("draft bar", () => {
+    function renderDraftBar() {
+      const onSubmitPrompt = vi.fn(() => true);
+      const onClose = vi.fn();
+      const instance = render(
+        React.createElement(AgentsDraftBar, {
+          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+          onSubmitPrompt,
+          onActivateSelectedRow: vi.fn(),
+          onClose,
+          onEscape: () => false,
+          onActivity: vi.fn(),
+        }),
+      );
+      return { instance, onSubmitPrompt, onClose };
+    }
+
+    it("keeps every key of a chunk that types, deletes and types again", async () => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write("ab\u007fc");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("ac");
+    });
+
+    it.each(["\n", "\r", "\r\n"])("keeps the line breaks of a bracketed paste (%j)", async (lineBreak) => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write(`\u001b[200~first line${lineBreak}second line\u001b[201~`);
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("first line\nsecond line");
+    });
+
+    it("clears the draft only on a second Esc", async () => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write("keep me");
+      });
+      await pressEsc(bar.instance.stdin);
+      const armed = bar.instance.lastFrame() ?? "";
+      expect(armed).toContain("keep me");
+      expect(armed).toContain("Esc again");
+      await pressEsc(bar.instance.stdin);
+      expect(bar.instance.lastFrame() ?? "").not.toContain("keep me");
+      expect(bar.onClose).not.toHaveBeenCalled();
+      await pressEsc(bar.instance.stdin);
+      expect(bar.onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("shortens the command hint to fit a narrow terminal instead of cutting it", async () => {
+      const frameAt = (columns: number) => {
+        const instance = render(
+          React.createElement(
+            Box,
+            { width: columns, flexDirection: "column" },
+            React.createElement(AgentsDraftBar, {
+              defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+              columns,
+              onSubmitPrompt: vi.fn(),
+              onActivateSelectedRow: vi.fn(),
+              onClose: vi.fn(),
+              onEscape: () => false,
+              onActivity: vi.fn(),
+            }),
+          ),
+        );
+        const frame = instance.lastFrame() ?? "";
+        instance.unmount();
+        return frame;
+      };
+      expect(frameAt(100)).toContain("/commands to see available commands");
+      const narrowRow = frameAt(48).split("\n").find((line) => line.includes("New chat with")) ?? "";
+      expect(narrowRow).toContain("New chat with agy default");
+      expect(narrowRow).not.toContain("…");
+      expect(narrowRow).toMatch(/\? (for )?help/);
+    });
   });
 });

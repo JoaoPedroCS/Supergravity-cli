@@ -7,7 +7,7 @@ import {
   extractSgrMousePointerEvents,
   extractSgrMouseWheelEventsWithCoords,
 } from "./terminal.js";
-import { cellWidth, truncateCells } from "./text-layout.js";
+import { cellWidth, expandTabsInkCompat, truncateCells } from "./text-layout.js";
 
 export interface SelectionPoint {
   row: number;
@@ -24,6 +24,8 @@ export interface SelectionRange {
 export interface ViewportLine {
   text: string;
   minCol?: number;
+  /** Set when Ink soft-wrapped this row into the next: what joins them when copied. */
+  joinNext?: string;
 }
 
 export type SelectionLine = string | ViewportLine;
@@ -161,8 +163,10 @@ export function extractSelectedText(
   }
 
   const out: string[] = [];
+  let join: string | undefined;
   for (let row = startRow; row <= endRow; row += 1) {
-    const { text: plain, minCol } = resolveSelectionLine(lines[row]);
+    const line = lines[row];
+    const { text: plain, minCol } = resolveSelectionLine(line);
     let slice: string;
     if (startRow === endRow) {
       const from = Math.max(minCol, range.startCol);
@@ -184,7 +188,12 @@ export function extractSelectedText(
     } else {
       slice = sliceLineByCells(plain, minCol, Number.POSITIVE_INFINITY).text;
     }
-    out.push(slice.trimEnd());
+    if (join === undefined) {
+      out.push(slice.trimEnd());
+    } else {
+      out[out.length - 1] += join + slice.trim();
+    }
+    join = typeof line === "object" ? line.joinNext : undefined;
   }
 
   while (out.length > 0 && out[0] === "") {
@@ -260,7 +269,8 @@ export function wrapTextInkCompat(text: string, maxWidth: number): string[] {
   return formatTextLines(text, maxWidth);
 }
 
-function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
+function formatTextLines(source: string, maxWidth: number, textWrap?: string): string[] {
+  const text = expandTabsInkCompat(source);
   const rawLines = text.split("\n");
   if (maxWidth <= 0) {
     return rawLines;
@@ -282,6 +292,29 @@ function formatTextLines(text: string, maxWidth: number, textWrap?: string): str
   return wrapAnsi(text, maxWidth, { trim: false, hard: true }).split("\n");
 }
 
+/**
+ * For each wrapped row of `source` that Ink soft-wrapped into the next row, the whitespace
+ * that rejoins them ("" inside a long word). Rows that end a source line, and rows that
+ * cannot be traced back to `source`, get undefined.
+ */
+function softWrapJoins(source: string, rows: readonly string[]): ViewportLine["joinNext"][] {
+  const joins: ViewportLine["joinNext"][] = [];
+  let pos = 0;
+  let content = rows[0]?.trim() ?? "";
+  for (let i = 0; i < rows.length - 1; i += 1) {
+    const start = source.indexOf(content, pos);
+    if (start === -1) break;
+    pos = start + content.length;
+    const next = rows[i + 1]!.trim();
+    const nextStart = source.indexOf(next, pos);
+    if (nextStart === -1) break;
+    const gap = source.slice(pos, nextStart);
+    if (/^[ \t]*$/.test(gap)) joins[i] = gap;
+    content = next;
+  }
+  return joins;
+}
+
 function paintNodeToGrid(
   node: DOMElement,
   offsetX: number,
@@ -289,6 +322,7 @@ function paintNodeToGrid(
   clip: ClipRect,
   grid: string[][],
   rowMinCols: number[],
+  rowJoins: ViewportLine["joinNext"][],
   rightAligned: boolean,
 ): void {
   const yoga = node.yogaNode;
@@ -313,7 +347,7 @@ function paintNodeToGrid(
   }
 
   if (node.nodeName === "ink-text") {
-    const plain = squashPlainText(node);
+    const plain = expandTabsInkCompat(squashPlainText(node));
     if (plain.length === 0) {
       return;
     }
@@ -322,6 +356,7 @@ function paintNodeToGrid(
     const padRight = Math.round(yoga.getComputedPadding(YOGA_EDGE_RIGHT) || 0);
     const maxWidth = Math.max(1, boxWidth - padLeft - padRight);
     const lines = formatTextLines(plain, maxWidth, node.style?.textWrap);
+    const joins = softWrapJoins(plain, lines);
 
     for (let rowIdx = 0; rowIdx < lines.length; rowIdx += 1) {
       const targetRow = y + padTop + rowIdx;
@@ -330,6 +365,7 @@ function paintNodeToGrid(
       }
       const gridRow = grid[targetRow];
       if (!gridRow) continue;
+      rowJoins[targetRow] = joins[rowIdx];
       const line = lines[rowIdx] ?? "";
       if (line.length > 0) {
         rowMinCols[targetRow] = rightAligned
@@ -393,6 +429,7 @@ function paintNodeToGrid(
         nextClip,
         grid,
         rowMinCols,
+        rowJoins,
         nextRightAligned,
       );
     }
@@ -421,16 +458,19 @@ function paintViewportSlice(
   const childOffsetX = -normalizeOffset(viewportNode.style?.contentOffsetX);
   const childOffsetY = -startContentRow;
 
+  const rowJoins: ViewportLine["joinNext"][] = [];
   for (const child of viewportNode.childNodes) {
     if (child.nodeName !== "#text") {
-      paintNodeToGrid(child, childOffsetX, childOffsetY, clip, grid, rowMinCols, false);
+      paintNodeToGrid(child, childOffsetX, childOffsetY, clip, grid, rowMinCols, rowJoins, false);
     }
   }
 
   return grid.map((row, idx) => {
-    const text = row.join("").trimEnd();
+    const line: ViewportLine = { text: row.join("").trimEnd() };
     const minCol = rowMinCols[idx]!;
-    return Number.isFinite(minCol) && minCol > 0 ? { text, minCol } : { text };
+    if (Number.isFinite(minCol) && minCol > 0) line.minCol = minCol;
+    if (rowJoins[idx] !== undefined) line.joinNext = rowJoins[idx];
+    return line;
   });
 }
 
