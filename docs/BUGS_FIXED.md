@@ -1,6 +1,6 @@
 # Supergravity — Fixed Bugs (history)
 
-This file records one commit per fix. Open bugs are in [future-plans/PENDING.md](./future-plans/PENDING.md#1-bugs), and current behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
+This file records one commit per fix. Open bugs are in [PDCA/Pre-Plan/PENDING.md](./PDCA/Pre-Plan/PENDING.md#1-bugs), and current behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
 
 ## Initial build (`c1e9535`..`68876f8`, review `4dcfaa6`)
 This was the scaffold, the ACP client (parallel turns, crash recovery), the store, the mascot, the layout, the pickers, the permission modal, `ask_question`, the session switcher, and the App and CLI.

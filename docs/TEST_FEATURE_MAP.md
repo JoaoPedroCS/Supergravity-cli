@@ -1,6 +1,6 @@
 # Test feature map
 
-Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign (shipped; the plan file was deleted, see git history, and its leftovers are in `docs/future-plans/PENDING.md`); behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
+Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign (shipped; the plan file was deleted, see git history, and its leftovers are in `docs/PDCA/Pre-Plan/PENDING.md`); behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
 
 
 > **How to read this file.** Line numbers are as of commit `5146ad6` and drift as code changes; the file and the function or component named next to them are the stable reference. The "current tests" column names tests as they were before the rewrite in PR #4; test IDs such as `P #n` or `PI-nn` refer to the plan's appendices and are historical once the plan is deleted. The behavior rows and their testability verdicts are what stays useful.
@@ -1193,8 +1193,8 @@ From PS › What it is (Non-goals), Deferred, Unsupported Commands and Excluded 
 - **Excluded features:** reading `~/.gemini/antigravity*`, OAuth tokens, the keyring or daemon state (#57); `_meta.antigravity.systemPrompt.append`; `_meta.antigravity.autoReview`.
 - **Rejected architecture:** client-spawned N agy processes (2.5× RAM, ~100× slower). Only agy's own `--process-per-session` is used.
 - **Watch list (blocked on agy; no client behavior to test):** external-turn sync without restart; auto-compact notice; post-compaction `usage_update` timing; the ACP `plan` update (already accepted as a checklist, D-row in Activity).
-- **Future Ideas (not implemented; now in `docs/future-plans/PENDING.md`):** macOS/Windows real-terminal verification; talking to the parent while builders run; `/handoff`; a `showHints` setting; voice input; a custom web remote-control UI.
-- **Needs a person at a real terminal (now in `docs/future-plans/PENDING.md`):** Ctrl+V image paste on X11. Also the kitty-less Ctrl+Shift+C limit and the terminal's own Shift+mouse selection (PS › Ctrl+C › Limit).
+- **Future Ideas (not implemented; now in `docs/PDCA/Pre-Plan/PENDING.md`):** macOS/Windows real-terminal verification; talking to the parent while builders run; `/handoff`; a `showHints` setting; voice input; a custom web remote-control UI.
+- **Needs a person at a real terminal (now in `docs/PDCA/Pre-Plan/PENDING.md`):** Ctrl+V image paste on X11. Also the kitty-less Ctrl+Shift+C limit and the terminal's own Shift+mouse selection (PS › Ctrl+C › Limit).
 
 ## Appendix 1. Documented behavior → code rows
 

@@ -8,12 +8,12 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. It also lists the commands and features excluded by ACP or by policy (read it when someone asks for one). |
 | `ROADMAP.md` | You need the history of what was built: the shipped batches. When an item ships, add it to a batch here. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
-| `future-plans/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
-| `future-plans/*.md` | Specific plans not yet carried out, each in its own file. A plan's `.md` file is deleted once it is fully carried out. |
+| `PDCA/Pre-Plan/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
+| `PDCA/` | Work in progress, by stage. See "PDCA workflow" below. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
 | `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
-When you fix a bug, remove it from `future-plans/PENDING.md` and record it in `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
+When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
 ## Commands
 - `npm test`: runs the vitest suite.
@@ -106,4 +106,13 @@ When you fix a bug, remove it from `future-plans/PENDING.md` and record it in `B
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
-- Plans: plans not yet carried out live in `docs/future-plans/` (flat, no deeper subfolders). Once a plan is fully carried out, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan's `.md` file from `docs/future-plans/`. If a plan is mostly done, delete it too and move its few remaining items into `docs/future-plans/PENDING.md`, each with enough context to act on later. `PENDING.md` holds every open item; remove an item from it when it is done and add it to a shipped batch in `ROADMAP.md`.
+- Plans: follow the PDCA workflow below.
+
+## PDCA workflow (`docs/PDCA/`)
+Work moves through five flat stage folders. One plan's files share one name in Plan, Do, Check and Act (for example `v0.2.0.md`).
+- **`Pre-Plan/`:** ideas for features and fixes that aren't structured yet. `PENDING.md` is the backlog; reviews that feed it can sit here too.
+- **`Plan/`:** a concrete plan, with tasks and milestones or checkpoints, usually built from Pre-Plan items.
+- **`Do/`:** implement a plan from `Plan/`, and log anything unforeseen (surprises, deviations, decisions) in `Do/<name>.md` as you go.
+- **`Check/`:** review the implementation against the plan and the Do log, in `Check/<name>.md`.
+- **`Act/`:** fix what Check flagged, note the fixes in `Act/<name>.md`, and send the work as a PR.
+- **After the PR is merged:** update the permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, `BUGS_FIXED.md`), then delete the plan's files in Plan, Do, Check and Act and remove the ideas it came from in Pre-Plan. Move anything left undone into `Pre-Plan/PENDING.md` with enough context to act on later.
