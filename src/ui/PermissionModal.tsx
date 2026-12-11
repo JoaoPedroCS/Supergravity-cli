@@ -11,7 +11,8 @@ import { useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
-  onSelect: (optionId: string) => void;
+  /** Receives the request that was on screen, so a stale answer can be told apart. */
+  onSelect: (optionId: string, shown: PendingPermission) => void;
   onCancel: () => void;
   detailLines?: readonly PermissionDetailLine[];
   /** Rows available for the scrollable detail area (defaults to half the terminal). */
@@ -37,15 +38,22 @@ const DETAIL_RAIL_BORDER = {
 } as const;
 
 /** Enter is ignored this long after a request appears, so type-ahead never approves it. */
-const PERMISSION_ENTER_GUARD_MS = 250;
+export const PERMISSION_ENTER_GUARD_MS = 250;
 
-/** Focus a one-time allow first, else anything that is not remembered. */
+/** Focus a one-time allow, else a rejection, else anything not remembered: never a lone "always allow". */
 function initialPermissionIndex(options: readonly PermissionOption[]): number {
-  const allowOnce = options.findIndex((option) => option.kind === "allow_once");
-  if (allowOnce >= 0) {
-    return allowOnce;
+  const preferences: Array<(kind: string) => boolean> = [
+    (kind) => kind === "allow_once",
+    (kind) => kind.startsWith("reject"),
+    (kind) => !kind.endsWith("_always"),
+  ];
+  for (const prefers of preferences) {
+    const index = options.findIndex((option) => prefers(option.kind));
+    if (index >= 0) {
+      return index;
+    }
   }
-  return Math.max(0, options.findIndex((option) => !option.kind.endsWith("_always")));
+  return 0;
 }
 
 /**
@@ -68,11 +76,11 @@ export function PermissionModal({
     maxVisible: options.length,
     initialIndex: initialPermissionIndex(options),
     listen: false,
-    resetKey: permission.toolCallId,
+    resetKey: permission,
     onSelect: (index) => {
       const chosen = options[index];
       if (chosen) {
-        onSelect(chosen.optionId);
+        onSelect(chosen.optionId, permission);
       }
     },
     onCancel,
@@ -93,11 +101,11 @@ export function PermissionModal({
   const maxScroll = Math.max(0, detailLines.length - visibleRows);
 
   const [scrollTop, setScrollTop] = useState(0);
-  const shownAtRef = useRef(Date.now());
+  const shownAtRef = useRef(performance.now());
   useEffect(() => {
     setScrollTop(0);
-    shownAtRef.current = Date.now();
-  }, [permission.toolCallId]);
+    shownAtRef.current = performance.now();
+  }, [permission]);
   const clampedScroll = Math.min(scrollTop, maxScroll);
 
   useInput((input, key) => {
@@ -113,7 +121,7 @@ export function PermissionModal({
       return;
     }
 
-    if (key.return && Date.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
+    if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
       return;
     }
     nav.handleKey(input, key);
