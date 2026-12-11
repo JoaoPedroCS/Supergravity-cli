@@ -374,6 +374,25 @@ describe("SessionSwitcher", () => {
     }
   });
 
+  it("gives the draft hint's row back to the list once typing hides the hint", async () => {
+    const badges = idleBadges(10, (i) => `Agent ${i}`);
+    const { props } = switcherProps({
+      badges,
+      activeSessionId: "s-0",
+      columns: 100,
+      rows: 12,
+      draftHint: "Slash commands run inside a session",
+    });
+    const sw = await mountSwitcher(props);
+    const listRows = () => sw.frame().split("\n").filter((l) => /Agent \d/.test(l)).length;
+    const before = listRows();
+    expect(sw.frame()).toContain("Slash commands run inside a session");
+    await sw.press("x");
+    expect(sw.frame()).not.toContain("Slash commands run inside a session");
+    expect(sw.frame().split("\n").length).toBeLessThanOrEqual(12);
+    expect(listRows()).toBe(before + 1);
+  });
+
   // The Ctrl+X confirmation line stays on screen together with the selected row.
   it.each([
     ["one session at 100x17", 1, 17, 0],
