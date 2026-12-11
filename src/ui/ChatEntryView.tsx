@@ -1,6 +1,7 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { extractSteps } from "../store/task-steps.js";
+import { toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
@@ -223,14 +224,21 @@ function classifySummaryBucket(tc: ToolCallRecord): ToolSummaryBucket {
   return "other";
 }
 
-function isToolCallFailed(tc: ToolCallRecord): boolean {
-  return tc.status === "failed" || (typeof tc.exitCode === "number" && tc.exitCode !== 0);
+export type ToolActivityMark = "✓" | "✗" | "⊘";
+
+/** The worst outcome among visible calls: any failure, else any unsettled call, else success. */
+export function toolActivityMark(toolCalls: readonly ToolCallRecord[]): ToolActivityMark {
+  let mark: ToolActivityMark = "✓";
+  for (const tc of toolCalls) {
+    if (isHiddenToolCall(tc)) continue;
+    const outcome = toolCallOutcome(tc);
+    if (outcome === "failed") return "✗";
+    if (outcome !== "succeeded") mark = "⊘";
+  }
+  return mark;
 }
 
-/**
- * Format a compact one-line summary of completed/visible tool calls for
- * Claude Code-style `focused` mode.
- */
+/** A one-line summary of the visible tool calls that ran to an end, for `minimal` mode. */
 export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]): string {
   const counts: Record<ToolSummaryBucket, number> = {
     read: 0,
@@ -245,8 +253,10 @@ export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]):
 
   for (const tc of toolCalls) {
     if (isHiddenToolCall(tc)) continue;
+    const outcome = toolCallOutcome(tc);
+    if (outcome !== "succeeded" && outcome !== "failed") continue;
     counts[classifySummaryBucket(tc)] += 1;
-    if (isToolCallFailed(tc)) failed += 1;
+    if (outcome === "failed") failed += 1;
   }
 
   const phrases: string[] = [];
@@ -466,14 +476,19 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     } else if (visibleToolCalls.length > 0) {
       const summary = formatToolActivitySummary(visibleToolCalls);
       if (summary.length > 0) {
-        const hasFailure = visibleToolCalls.some(isToolCallFailed);
-        const markerColor = hasFailure ? semantic.statusError : semantic.statusSuccess;
+        const mark = toolActivityMark(visibleToolCalls);
+        const markColor =
+          mark === "✗"
+            ? semantic.statusError
+            : mark === "✓"
+              ? semantic.statusSuccess
+              : semantic.textMuted;
         renderedBlocks.push({
           key: "blk-tool-summary",
           kind: "tool-summary",
           node: (
-            <Text dimColor={!hasFailure}>
-              <Text color={markerColor}>{hasFailure ? "✗" : "✓"}</Text>
+            <Text dimColor={mark !== "✗"}>
+              <Text color={markColor}>{mark}</Text>
               {` ${summary}`}
             </Text>
           ),
