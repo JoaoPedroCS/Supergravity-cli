@@ -235,8 +235,6 @@ interface LayoutRow {
   setup?: (store: SessionStore, sessionId: string) => void;
   keys?: string[];
   waitFor: string;
-  /** Only fits rows and columns: the modal pushes the prompt and footer off screen today. */
-  fitsOnly?: boolean;
   check?: (lines: string[], frame: string, h: AppHarness) => void | Promise<void>;
 }
 
@@ -389,10 +387,22 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
         rawInput: { CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n") },
       }),
       waitFor: "Allow once",
-      fitsOnly: true,
-      check: (lines, frame) => {
+      check: async (lines, frame, h) => {
         expect(frame).toContain("Reject");
         expect(frame).not.toContain("3/8 steps");
+        // Nothing is cut: PgDn walks the details to the last echo while the
+        // options, the prompt and the footer stay on screen.
+        let shown = frame;
+        let seen = frame;
+        for (let i = 0; i < 10 && !seen.includes("echo 29"); i += 1) {
+          const before = shown;
+          await h.send("\u001b[6~");
+          shown = await waitForFrame(h.getLastFrame, (f) => f !== before);
+          expectChrome(shown, 100, 12);
+          for (const text of ["Allow once", "Reject"]) expect(shown).toContain(text);
+          seen += shown;
+        }
+        expect(seen).toContain("echo 29");
       },
     },
   ],
@@ -464,9 +474,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
     }
     for (const keys of row.keys ?? []) await h.send(keys, 40);
     const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
-    const lines = row.fitsOnly
-      ? expectFits(frame, row.columns, row.rows)
-      : expectChrome(frame, row.columns, row.rows);
+    const lines = expectChrome(frame, row.columns, row.rows);
     await row.check?.(lines, frame, h);
   });
 
@@ -706,7 +714,7 @@ describe("useLayoutBudget", () => {
       const pinnedFull = !b.compactHeader && !input.headerScrollsWithChat;
 
       check(b.overlayBudgetRows >= 1, "overlay budget >= 1", input);
-      check(b.permissionDetailRows >= 3, "permission details >= 3", input);
+      check(b.permissionDetailRows >= (b.permissionCompact ? 2 : 3), "permission details >= 3 (2 compact)", input);
       check(b.dockMaxRows >= 0 && b.dockMaxRows <= input.dockWantedRows, "dock within wanted", input);
       check(input.headerSize !== "small" || b.compactHeader, "small header is compact", input);
       check(
@@ -719,14 +727,19 @@ describe("useLayoutBudget", () => {
       if (input.pendingPermission === null) {
         if (input.hasOverlay) check(b.dockMaxRows === 0, "pickers keep the dock at 0", input);
         else check(b.dockMaxRows === 0 || free - b.dockMaxRows >= 3, "dock leaves 3 chat rows", input);
-      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
+      } else if (input.permissionDetailLineCount !== undefined) {
+        const count = input.permissionDetailLineCount;
         const modal = permissionModalRows(
           input.pendingPermission,
-          input.permissionDetailLineCount,
+          count,
           b.permissionDetailRows,
           input.columns,
+          b.permissionCompact,
         );
-        check(modal + b.dockMaxRows <= free, "dock only gets rows the modal leaves", input);
+        check(b.dockMaxRows === 0 || modal + b.dockMaxRows <= free, "dock only gets rows the modal leaves", input);
+        // Prompt and footer stay on screen whenever the smallest modal (one detail line) fits.
+        const smallest = permissionModalRows(input.pendingPermission, count, 2, input.columns, true);
+        check(smallest > free || modal <= free, "the modal fits whenever its compact form can", input);
       }
       // Rows grow in the outer loop: once full, a taller terminal stays full.
       const key = `${input.columns}|${input.headerSize}|${input.hasMessages}|${input.hasOverlay}|${input.hasError}|${input.headerScrollsWithChat}|${input.pendingPermission?.options.length ?? 0}|${input.dockWantedRows}|${input.bannerRows}|${input.permissionDetailLineCount}`;

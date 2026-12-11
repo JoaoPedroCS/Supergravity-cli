@@ -21,6 +21,8 @@ export interface PermissionModalProps {
   confirmDelayMs?: number;
   /** When true, start with no option selected so stray Enter does not approve until ↑/↓ is pressed. */
   hasPromptDraft?: boolean;
+  /** Drop the blank rows between sections so the modal fits a short terminal (see useLayoutBudget). */
+  compact?: boolean;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
@@ -51,6 +53,7 @@ export function PermissionModal({
   rows: overrideRows,
   confirmDelayMs = DEFAULT_CONFIRM_DELAY_MS,
   hasPromptDraft = false,
+  compact = false,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const requestKey = permission.requestId ?? permission.toolCallId;
@@ -82,10 +85,15 @@ export function PermissionModal({
       buildPermissionDetailLines(permission, detailWidth, colorMode),
     [preparedDetailLines, permission, detailWidth, colorMode],
   );
-  const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
+  const viewportRows = Math.max(2, maxDetailRows ?? Math.floor(rows / 2));
   const overflows = detailLines.length > viewportRows;
-  // Reserve two rows for the "above"/"below" indicators when scrolling.
-  const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
+  // Reserve two rows for the "above"/"below" indicators when scrolling, or one
+  // combined row below when the viewport is too short for both.
+  const splitIndicators = viewportRows >= 3;
+  const visibleRows = overflows
+    ? viewportRows - (splitIndicators ? 2 : 1)
+    : detailLines.length;
+  const gap = compact ? 0 : 1;
   const maxScroll = Math.max(0, detailLines.length - visibleRows);
 
   const [scrollTop, setScrollTop] = useState(0);
@@ -168,7 +176,7 @@ export function PermissionModal({
       </Box>
 
       {permission.name ? (
-        <Box marginTop={1}>
+        <Box marginTop={gap}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
           <Text bold>{permission.name}</Text>
         </Box>
@@ -177,7 +185,7 @@ export function PermissionModal({
       {detailLines.length > 0 ? (
         <Box
           flexDirection="column"
-          marginTop={1}
+          marginTop={gap}
           borderStyle={DETAIL_RAIL_BORDER}
           borderLeft={true}
           borderTop={false}
@@ -186,7 +194,7 @@ export function PermissionModal({
           borderLeftColor={semantic.statusWarning}
           paddingLeft={1}
         >
-          {overflows ? (
+          {overflows && splitIndicators ? (
             <Text color={semantic.statusWarning}>
               {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
             </Text>
@@ -219,23 +227,30 @@ export function PermissionModal({
               </Text>
             ))}
           {overflows ? (
-            <Text color={semantic.statusWarning}>
-              {clampedScroll < maxScroll
-                ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
-                : "— end —"}
+            <Text color={semantic.statusWarning} wrap="truncate-end">
+              {[
+                !splitIndicators && clampedScroll > 0
+                  ? `▲ ${clampedScroll} lines above (PgUp)`
+                  : null,
+                clampedScroll < maxScroll
+                  ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
+                  : "— end —",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </Text>
           ) : null}
         </Box>
       ) : null}
 
       {options.length === 0 ? (
-        <Box marginTop={1}>
+        <Box marginTop={gap}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
             No permission options provided.
           </Text>
         </Box>
       ) : (
-        <Box flexDirection="column" marginTop={1}>
+        <Box flexDirection="column" marginTop={gap}>
           {options.map((opt, index) => {
             const isSelected = index === clampedIndex;
             return (

@@ -570,6 +570,7 @@ export function App({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    permissionCompact,
     dockMaxRows,
   } = useLayoutBudget({
     rows,
@@ -853,6 +854,7 @@ export function App({
               permission={pendingPermission}
               detailLines={permissionDetailLines}
               maxDetailRows={permissionDetailRows}
+              compact={permissionCompact}
               columns={columns}
               rows={rows}
               hasPromptDraft={promptInputRef.current?.hasDraft() ?? false}

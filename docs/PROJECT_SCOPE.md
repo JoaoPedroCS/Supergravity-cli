@@ -257,6 +257,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
 - **`/permissions-mode` (aliases `/permissions`, `/mode`), `/color`:** `<ConfigPicker />`.
 - **Permission modal:**
   - Shows agy's own options and the full command, raw input and `toolCall.content` (text and diffs), wrapped and scrollable.
+  - On a short terminal it drops the blank rows between its sections and, if needed, shows one combined scroll line, so the prompt and footer stay on screen; the details scroll (PgUp/PgDn/Home/End) and are never cut.
   - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. Overlapping permission requests for a session are queued FIFO (`1 of N`) instead of cancelling earlier requests, and turn/session cancellation cancels all queued requests. `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next queued request (and starts unselected when the prompt holds a draft), while `Esc` denies immediately. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
   - Esc, or closing the session, answers `cancelled`.
 - **`ask_question` picker:**

@@ -13,6 +13,8 @@ const MIN_OVERLAY_ROWS = 9;
 const DOCK_MIN_CHAT_ROWS = 3;
 /** Smallest scrollable details area the permission modal keeps. */
 const MIN_PERMISSION_DETAIL_ROWS = 3;
+/** Compact modal: one detail line plus a single combined scroll line. */
+const MIN_COMPACT_PERMISSION_DETAIL_ROWS = 2;
 
 function permissionTitleRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
@@ -23,18 +25,23 @@ function permissionTitleRows(
   return wrapText(title, Math.max(10, columns - 4)).length;
 }
 
-/** Exact rows the permission modal renders for the given detail viewport. */
+/**
+ * Exact rows the permission modal renders for the given detail viewport.
+ * `compact` drops the blank spacer rows between its sections.
+ */
 export function permissionModalRows(
   permission: NonNullable<SessionState["pendingPermission"]>,
   detailLineCount: number,
   detailViewportRows: number,
   columns?: number,
+  compact = false,
 ): number {
+  const gap = compact ? 0 : 1;
   const titleRows = permissionTitleRows(permission, columns);
   const details =
-    detailLineCount === 0 ? 0 : 1 + Math.min(detailLineCount, detailViewportRows);
-  const optionRows = 1 + Math.max(1, permission.options.length);
-  return 2 + titleRows + (permission.name ? 2 : 0) + details + optionRows;
+    detailLineCount === 0 ? 0 : gap + Math.min(detailLineCount, detailViewportRows);
+  const optionRows = gap + Math.max(1, permission.options.length);
+  return 2 + titleRows + (permission.name ? gap + 1 : 0) + details + optionRows;
 }
 
 export interface LayoutBudgetInput {
@@ -66,6 +73,8 @@ export interface LayoutBudget {
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
   permissionDetailRows: number;
+  /** The permission modal drops its spacer rows to fit the terminal. */
+  permissionCompact: boolean;
   /** Rows the activity dock may use; 0 while a picker/overlay is open, leftover rows under the permission modal. */
   dockMaxRows: number;
 }
@@ -117,7 +126,7 @@ export function useLayoutBudget({
     pendingPermission !== null
       ? permissionTitleRows(pendingPermission, columns) - 1
       : 0;
-  const permissionDetailRows = Math.max(
+  const fullPermissionDetailRows = Math.max(
     MIN_PERMISSION_DETAIL_ROWS,
     rows -
       headerRows -
@@ -128,9 +137,27 @@ export function useLayoutBudget({
       (pendingPermission?.options.length ?? 0) -
       1,
   );
+  const chatFreeRows = rows - headerRows - bottomChromeRows - bannerRows;
+  // When the full modal would push the prompt and footer off screen, it drops
+  // its spacer rows and gives the details what is left; the details scroll, so
+  // nothing being approved is cut.
+  const permissionCompact =
+    pendingPermission !== null &&
+    permissionDetailLineCount !== undefined &&
+    permissionModalRows(
+      pendingPermission,
+      permissionDetailLineCount,
+      fullPermissionDetailRows,
+      columns,
+    ) > chatFreeRows;
+  const permissionDetailRows = permissionCompact
+    ? Math.max(
+        MIN_COMPACT_PERMISSION_DETAIL_ROWS,
+        chatFreeRows - permissionModalRows(pendingPermission, 0, 0, columns, true),
+      )
+    : fullPermissionDetailRows;
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
-  const chatFreeRows = rows - headerRows - bottomChromeRows - bannerRows;
   const dockMaxRows =
     pendingPermission !== null && permissionDetailLineCount !== undefined
       ? Math.max(
@@ -143,6 +170,7 @@ export function useLayoutBudget({
                 permissionDetailLineCount,
                 permissionDetailRows,
                 columns,
+                permissionCompact,
               ),
           ),
         )
@@ -155,5 +183,6 @@ export function useLayoutBudget({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
+    permissionCompact,
   };
 }
