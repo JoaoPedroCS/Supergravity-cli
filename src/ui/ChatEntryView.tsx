@@ -411,6 +411,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               fileIcons={linkOptions.fileIcons}
               chatDetail={linkOptions.chatDetail}
               transcriptExpanded={transcriptExpanded}
+              width={Math.max(1, contentWidth - 2)}
             />
           ),
         });
@@ -469,6 +470,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               fileIcons={linkOptions.fileIcons}
               chatDetail={linkOptions.chatDetail}
               transcriptExpanded={transcriptExpanded}
+              width={Math.max(1, contentWidth - 2)}
             />
           ),
         });
@@ -553,6 +555,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
                 fileIcons={linkOptions.fileIcons}
                 chatDetail={linkOptions.chatDetail}
                 transcriptExpanded={transcriptExpanded}
+                width={Math.max(1, contentWidth - 2)}
               />
             ),
           });
@@ -576,6 +579,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
                 fileIcons={linkOptions.fileIcons}
                 chatDetail={linkOptions.chatDetail}
                 transcriptExpanded={transcriptExpanded}
+                width={Math.max(1, contentWidth - 2)}
               />
             ),
           });

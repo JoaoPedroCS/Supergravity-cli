@@ -13,16 +13,13 @@ import {
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
-import { iconForPath } from "./file-icons.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
 import {
   outputPreviewLines,
-  relativeToolPath,
   resolveInlineDiffMaxLines,
-  resolveToolCallPillStyle,
-  toolCallBadge,
+  toolCallHeader,
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
@@ -120,20 +117,12 @@ function estimateMarkdownRows(
 function estimateToolCallRows(
   toolCall: ToolCallRecord,
   innerWidth: number,
-  options: Pick<EstimateEntryOptions, "chatDetail" | "fileIcons" | "workspaceRoot"> & {
+  options: Pick<EstimateEntryOptions, "chatDetail" | "workspaceRoot"> & {
     transcriptExpanded?: boolean;
   },
 ): number {
   const expanded = Boolean(options.transcriptExpanded);
   const detailed = options.chatDetail === "detailed" || expanded;
-  const style = resolveToolCallPillStyle(toolCall, undefined, "none");
-  const baseLabel = toolCall.title || toolCall.name;
-  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
-  const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => relativeToolPath(p, options.workspaceRoot));
-  const pathLabel =
-    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
-  const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, options.fileIcons) : "";
   const diffPreview =
     toolCall.diffs && toolCall.diffs.length > 0
       ? buildCompactDiffPreview(toolCall.diffs, {
@@ -143,28 +132,9 @@ function estimateToolCallRows(
         })
       : null;
 
-  const headerParts = [
-    `${style.statusIcon}${style.glyph ? ` ${style.glyph}` : ""} ${label}`,
-  ];
-  if (pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel))) {
-    headerParts.push(pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel);
-  }
-  if (diffPreview && (diffPreview.added > 0 || diffPreview.removed > 0)) {
-    const statParts: string[] = [];
-    if (diffPreview.added > 0) statParts.push(`+${diffPreview.added}`);
-    if (diffPreview.removed > 0) statParts.push(`−${diffPreview.removed}`);
-    headerParts.push(statParts.join(" "));
-  }
-  if (typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0) {
-    headerParts.push(`exit ${toolCall.exitCode}`);
-  }
-  headerParts.push(`[${toolCallBadge(toolCall)}]`);
-
-  let rows = wrapTextInkCompat(headerParts.join(" "), innerWidth).length;
-  if (detailed) {
-    if (toolCall.summary !== undefined && baseLabel.length > 0) {
-      rows += 1;
-    }
+  let rows = 1;
+  if (detailed && toolCallHeader(toolCall, options.workspaceRoot).commandLine !== undefined) {
+    rows += 1;
   }
   if (diffPreview && diffPreview.lines.length > 0) {
     const railWidth = Math.max(1, innerWidth - 2);
@@ -726,17 +696,13 @@ function renderEntryPlainLines(
       if (item.kind === "thought_summary") {
         blocks.push({ kind: "thought", lines: wrapTextInkCompat(item.label, innerWidth) });
       } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
-        blocks.push({
-          kind: "tool_call",
-          lines: wrapTextInkCompat(item.summary, innerWidth) });
+        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
       } else if (item.kind === "tool_call") {
         const label =
           item.toolCall.subagent?.role ??
           item.toolCall.summary ??
           (item.toolCall.title || item.toolCall.name);
-        blocks.push({
-          kind: "tool_call",
-          lines: wrapTextInkCompat(label, innerWidth) });
+        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
       } else if (item.kind === "text") {
         blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
       } else if (item.kind === "steps" && item.steps.length > 0) {
@@ -783,9 +749,7 @@ function renderEntryPlainLines(
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {
           const label = tc.subagent?.role ?? tc.summary ?? (tc.title || tc.name);
-          blocks.push({
-          kind: "tool_call",
-          lines: wrapTextInkCompat(label, innerWidth) });
+          blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
         }
       }
     }
