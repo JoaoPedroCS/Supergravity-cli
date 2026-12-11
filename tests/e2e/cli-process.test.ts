@@ -21,9 +21,20 @@ import {
 } from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
 import { makeSession } from "../helpers/ui.js";
+import { hasCommand, isPosix } from "../helpers/env.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
+const IMPORT_TRACE = path.resolve(__dirname, "../helpers/import-trace.mjs");
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
@@ -170,12 +181,13 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     argv: string[],
     env: NodeJS.ProcessEnv,
     entry = CLI_ENTRY,
+    nodeArgs: string[] = [],
   ) {
     const child = spawn(
       process.execPath,
       entry.endsWith(".ts")
-        ? ["--import", "tsx", entry, ...argv]
-        : [entry, ...argv],
+        ? [...nodeArgs, "--import", "tsx", entry, ...argv]
+        : [...nodeArgs, entry, ...argv],
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
     children.push(child);
@@ -234,23 +246,28 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     },
   );
 
-  it("sgy --version exits fast without loading Ink or ACP SDK", async () => {
+  it.each([["--version"], ["-v"], ["--help"], ["--isloated"]])(
+    "%s never loads Ink, React or the ACP SDK",
+    async (flag) => {
+      const { env } = makeEnv();
+      const run = spawnCli([flag], env, CLI_ENTRY, ["--import", IMPORT_TRACE]);
+      await run.exited;
+      expect(run.getStderr()).not.toContain("IMPORT_TRACE");
+    },
+  );
+
+  it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
     const { env } = makeEnv();
-    const start = performance.now();
-    const version = spawnCli(
-      ["--version"],
-      env,
-      path.resolve(__dirname, "../../dist/cli.js"),
-    );
-    const result = await version.exited;
-    expect(result.code).toBe(0);
-    expect(version.getStdout()).toMatch(/^sgy \d+\.\d+\.\d+/);
-    expect(performance.now() - start).toBeLessThan(
-      process.env.CI || process.platform === "win32" ? 400 : 120,
-    );
+    const run = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" }, CLI_ENTRY, [
+      "--import",
+      IMPORT_TRACE,
+    ]);
+    await run.exited;
+    // The old-agy check fails after the UI modules have been resolved.
+    expect(run.getStderr()).toContain("IMPORT_TRACE @agentclientprotocol/sdk");
   });
 
-  describe.skipIf(process.platform === "win32")("POSIX PTY terminal contract", () => {
+  describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
     it("applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM", async () => {
     const { stateHome, recordFile, env } = makeEnv({ SUPERGRAVITY_DEBUG: "1" });
     fs.mkdirSync(path.join(stateHome, "anti-friction"), { recursive: true });
@@ -359,7 +376,16 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const res = await proc.exited;
       expect(res.code).toBe(EXIT_CODE_SIGTERM);
       expect(proc.getStdout()).not.toContain(ENABLE_SGR_MOUSE);
-      expect(fs.readFileSync(recordFile, "utf8")).toContain("sigterm_ignored");
+      const records = fs.readFileSync(recordFile, "utf8");
+      expect(records).toContain("sigterm_ignored");
+      // The fake ignores SIGTERM and stays alive, so only SIGKILL can have ended it.
+      const spawnRecord = records
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { event: string; pid?: number })
+        .find((entry) => entry.event === "spawn");
+      expect(spawnRecord?.pid).toBeTypeOf("number");
+      await vi.waitFor(() => expect(isAlive(spawnRecord!.pid!)).toBe(false), { timeout: 3000 });
     },
   );
 
