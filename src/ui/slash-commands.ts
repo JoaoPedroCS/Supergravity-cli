@@ -223,8 +223,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: "Navigation",
     shortcuts: [
       { keys: "Ctrl+A / Ctrl+E", action: "Start / end of the line" },
+      { keys: "Home / End", action: "Start / end of the visual row (Shift selects)" },
       { keys: "Ctrl+B / Ctrl+F", action: "Back / forward one character" },
-      { keys: "Alt+B / Alt+F, Ctrl+← / Ctrl+→", action: "Back / forward one word" },
+      { keys: "Alt+B / Alt+F, Ctrl+← / Ctrl+→, Alt+← / Alt+→", action: "Back / forward one word" },
       { keys: "↑ / ↓", action: "Move between lines, then through prompt history" },
       { keys: "Ctrl+R", action: "Search prompt history" },
       { keys: "← / →", action: "Open the Agents view (← on an empty prompt) / open a session" },

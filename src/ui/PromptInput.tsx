@@ -28,6 +28,7 @@ import {
   isKillKey,
   moveCursor,
   nextGraphemeBoundary,
+  prevGraphemeBoundary,
   promptCharWidth,
   sanitizeInput,
   type InputState,
@@ -45,6 +46,7 @@ import {
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import {
   computeVisualRows,
+  isSoftWrappedRow,
   moveCursorVerticallyVisual,
   visualRowOf,
   type VisualRow,
@@ -593,6 +595,19 @@ export const PromptInput = React.memo(function PromptInput({
         current.value.length === 0
       ) {
         onOpenSwitcher();
+        return;
+      }
+
+      if ((key.home || key.end) && !key.ctrl && !key.meta) {
+        const rows = visualRowsOf(current.value);
+        const rowIndex = visualRowOf(rows, current.cursor);
+        const row = rows[rowIndex]!;
+        const target = key.home
+          ? row.start
+          : isSoftWrappedRow(rows, rowIndex)
+            ? prevGraphemeBoundary(current.value, row.end)
+            : row.end;
+        commitState(moveCursor(current, target, key.shift));
         return;
       }
 
