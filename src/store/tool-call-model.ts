@@ -115,7 +115,9 @@ function parseResultText(content: unknown): string | undefined {
       : [],
   );
   if (texts.length === 0) return undefined;
-  return stripTerminalControls(texts.join("\n"), { keepLayout: true }).slice(0, MAX_RESULT_TEXT_CHARS);
+  // Stripping only shortens text, so a cut well past the cap keeps the result the same.
+  const raw = texts.join("\n").slice(0, MAX_RESULT_TEXT_CHARS * 4);
+  return stripTerminalControls(raw, { keepLayout: true }).slice(0, MAX_RESULT_TEXT_CHARS);
 }
 
 function parseToolDiffs(content: unknown): {

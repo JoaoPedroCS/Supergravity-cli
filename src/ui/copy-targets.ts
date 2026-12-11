@@ -22,7 +22,7 @@ export function copyNotice(osc52Only: boolean | void, copied: string): string {
 }
 
 function formatPreview(text: string): string {
-  return collapseWhitespace(stripTerminalControls(text, { keepLayout: true })).slice(0, 256);
+  return collapseWhitespace(stripTerminalControls(text.slice(0, 4096), { keepLayout: true })).slice(0, 256);
 }
 
 /**
