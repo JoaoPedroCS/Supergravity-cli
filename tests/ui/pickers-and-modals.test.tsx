@@ -623,6 +623,56 @@ describe("PermissionModal", () => {
     expect(onSelect).toHaveBeenCalledWith(optionId);
   });
 
+  // Title near the 46-column wrap width at 50 columns, with and without a queue label.
+  it.each([
+    ["44-char title, no queue", "t".repeat(44), undefined],
+    ["45-char title, no queue", "t".repeat(45), undefined],
+    ["35-char title, 1 of 3", "t".repeat(35), 3],
+    ["40-char title, 2 of 12", "t".repeat(40), 12],
+    ["words that wrap with the queue label", "Run ".repeat(10).trim(), 4],
+  ])("the budget counts the rendered title rows: %s", async (_name, title, queueLength) => {
+    const permission = makePermission({
+      title,
+      rawInput: undefined,
+      ...(queueLength ? { queueLength, queuePosition: 2 } : {}),
+    });
+    for (const compact of [false, true]) {
+      const view = await mount(
+        React.createElement(
+          Box,
+          { width: 50, flexDirection: "column" },
+          React.createElement(PermissionModal, { permission, compact, onSelect: vi.fn(), onCancel: vi.fn() }),
+        ),
+      );
+      expect(view.frame().split("\n").length).toBe(permissionModalRows(permission, 0, 3, 50, compact));
+    }
+  });
+
+  it("a one-row compact detail area still scrolls through every line, the tool name on the title row", async () => {
+    const permission = makePermission();
+    const detailLines = Array.from({ length: 6 }, (_, i) => ({ text: `detail ${i}` }));
+    const view = await mount(
+      React.createElement(
+        Box,
+        { width: 80, flexDirection: "column" },
+        React.createElement(PermissionModal, {
+          permission,
+          detailLines,
+          maxDetailRows: 1,
+          compact: true,
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      ),
+    );
+    await view.run(
+      { sees: ["detail 0", "Tool: run_command", "PgUp/PgDn", "Reject always"] },
+      END,
+      { sees: ["detail 5", "Reject always"] },
+    );
+    expect(view.frame().split("\n").length).toBe(permissionModalRows(permission, detailLines.length, 1, 80, true));
+  });
+
   it("renders exactly the rows the layout budget counts at 50 columns, wrapped titles included", async () => {
     const permission = makePermission({ rawInput: undefined });
     const narrow = await mount(

@@ -406,6 +406,64 @@ const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
       },
     },
   ],
+  ...([
+    [100, 3],
+    [100, 4],
+    [80, 3],
+    [80, 4],
+  ] as const).map(([columns, optionCount]): [string, LayoutRow] => [
+    `${columns}x12 long permission with ${optionCount} options: prompt and footer stay, PgDn reaches the end`,
+    {
+      columns,
+      rows: 12,
+      config: UNPINNED,
+      session: blockedOnPermission({
+        name: "run_command",
+        rawInput: { CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n") },
+        options: Array.from({ length: optionCount }, (_, i) => ({
+          optionId: `o${i}`,
+          name: `Choice ${i}`,
+          kind: "allow_once",
+        })),
+      }),
+      waitFor: "Choice 0",
+      check: async (lines, frame, h) => {
+        expectChrome(frame, columns, 12);
+        expect(frame).toContain(`Choice ${optionCount - 1}`);
+        let shown = frame;
+        let seen = frame;
+        for (let i = 0; i < 40 && !seen.includes("echo 29"); i += 1) {
+          const before = shown;
+          await h.send("\u001b[6~");
+          shown = await waitForFrame(h.getLastFrame, (f) => f !== before);
+          expectChrome(shown, columns, 12);
+          expect(shown).toContain(`Choice ${optionCount - 1}`);
+          seen += shown;
+        }
+        expect(seen).toContain("echo 29");
+      },
+    },
+  ]),
+  [
+    "80x16 queued permission: the queue label in the title is counted",
+    {
+      columns: 80,
+      rows: 16,
+      config: UNPINNED,
+      session: blockedOnPermission({
+        title: "x".repeat(70),
+        queueLength: 3,
+        queuePosition: 1,
+        name: "run_command",
+        rawInput: { CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n") },
+      }),
+      waitFor: "Allow once",
+      check: (lines, frame) => {
+        expectChrome(frame, 80, 16);
+        expect(frame).toContain("Reject");
+      },
+    },
+  ],
   [
     "30x20 Ctrl+C notice: footer stays one row with the notice and Ctx",
     { columns: 30, rows: 20, keys: ["\u0003"], waitFor: "Press Ctrl+C" },
@@ -671,7 +729,7 @@ describe("useLayoutBudget", () => {
             for (const hasOverlay of [false, true])
               for (const hasError of [false, true])
                 for (const headerScrollsWithChat of [false, true])
-                  for (const pendingPermission of [null, permission(2), permission(4, "x ".repeat(120))])
+                  for (const pendingPermission of [null, permission(3), permission(4, "x ".repeat(120))])
                     for (const dockWantedRows of [0, 4, 30])
                       for (const bannerRows of [0, 1])
                         yield {
@@ -714,7 +772,7 @@ describe("useLayoutBudget", () => {
       const pinnedFull = !b.compactHeader && !input.headerScrollsWithChat;
 
       check(b.overlayBudgetRows >= 1, "overlay budget >= 1", input);
-      check(b.permissionDetailRows >= (b.permissionCompact ? 2 : 3), "permission details >= 3 (2 compact)", input);
+      check(b.permissionDetailRows >= (b.permissionCompact ? 1 : 3), "permission details >= 3 (1 compact)", input);
       check(b.dockMaxRows >= 0 && b.dockMaxRows <= input.dockWantedRows, "dock within wanted", input);
       check(input.headerSize !== "small" || b.compactHeader, "small header is compact", input);
       check(
@@ -738,8 +796,11 @@ describe("useLayoutBudget", () => {
         );
         check(b.dockMaxRows === 0 || modal + b.dockMaxRows <= free, "dock only gets rows the modal leaves", input);
         // Prompt and footer stay on screen whenever the smallest modal (one detail line) fits.
-        const smallest = permissionModalRows(input.pendingPermission, count, 2, input.columns, true);
+        const smallest = permissionModalRows(input.pendingPermission, count, 1, input.columns, true);
         check(smallest > free || modal <= free, "the modal fits whenever its compact form can", input);
+        // No row is left unused while the details still have lines to show.
+        if (modal <= free && b.dockMaxRows === 0 && count > b.permissionDetailRows)
+          check(modal === free, "the details take every row the modal leaves", input);
       }
       // Rows grow in the outer loop: once full, a taller terminal stays full.
       const key = `${input.columns}|${input.headerSize}|${input.hasMessages}|${input.hasOverlay}|${input.hasError}|${input.headerScrollsWithChat}|${input.pendingPermission?.options.length ?? 0}|${input.dockWantedRows}|${input.bannerRows}|${input.permissionDetailLineCount}`;
