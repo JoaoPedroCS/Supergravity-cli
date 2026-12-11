@@ -5,16 +5,44 @@ Every intended behavior of Supergravity, where it lives, which tests cover it to
 
 > **How to read this file.** Line numbers are as of commit `5146ad6` and drift as code changes; the file and the function or component named next to them are the stable reference. The "current tests" column names tests as they were before the rewrite in PR #4; test IDs such as `P #n` or `PI-nn` refer to the plan's appendices and are historical once the plan is deleted. The behavior rows and their testability verdicts are what stays useful.
 
+> **How it is grouped.** Rows are grouped by user-facing feature, so a new feature's test is easy to place. IDs keep their old prefixes from the earlier layer-based layout (ACP- for `src/cli.ts` and `src/acp`, ST- store, IN- input, UT- util and domain, UIP- UI input side, UIV- UI output side, X- documented behaviors with no code row, D- the docs), so references in other docs still work. A row that touches two features sits under the category of its owner test.
+
+## Where does a new feature's test go?
+
+Find the feature's category, extend its owner test file (as an `it.each` row where one fits), and add a row to that category with the next free ID of the prefix for the code layer it lives in.
+
+| Category | What belongs here | Owner test file(s) | Section |
+|---|---|---|---|
+| Startup, CLI flags and debug log | `sgy` flags, the agy availability gate, startup wiring and warnings, startup errors, workspace-root resolution, the `--debug` log. | `tests/e2e/cli-process.test.ts`; `tests/acp/protocol.test.ts` (availability and startup errors); `tests/acp/subprocess-policy.test.ts` (debug log); `tests/input/workspace-and-util.test.ts` (workspace root) | [§1](#1-startup-cli-flags-and-debug-log) |
+| agy process and ACP protocol | Spawning agy and its subcommands (policy env, Windows shims, timeouts, kill), the transport, start/stop/restart, crash recovery, remote control, and parsing what agy sends (initialize, config options, model and effort catalog). | `tests/acp/subprocess-policy.test.ts`; `tests/acp/protocol.test.ts`; `tests/acp/wire-parsers.test.ts` | [§2](#2-agy-process-and-acp-protocol) |
+| Sessions: create, load, resume, fork, reload and close | Session lifecycle over ACP: list and load, `/resume` filtering by workspace, fork, reload, extra folders, logout, close, settings restored after load, the session title. | `tests/acp/protocol.test.ts`; `tests/e2e/tui-acp.test.tsx`; `tests/acp/subprocess-policy.test.ts` (session filtering by root); `tests/store/session-store.test.ts` (display title) | [§3](#3-sessions-create-load-resume-fork-reload-and-close) |
+| Turns, tool calls and session state | Sending a prompt and how a turn streams into the store: status badges, transitions, replay, usage and config updates, tool calls, diffs, task steps and subagents. | `tests/store/session-store.test.ts`; `tests/store/acp-fixtures.test.ts`; `tests/acp/protocol.test.ts` (sendPrompt, cancel, stop reasons) | [§4](#4-turns-tool-calls-and-session-state) |
+| Approvals, permission mode and questions | Permission requests and the permission modal, Shift+Tab permission mode, `ask_question` parsing, the picker and its lifecycle. | `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (approvals scenario); `tests/store/session-store.test.ts`; `tests/acp/protocol.test.ts` (PermissionBroker) | [§5](#5-approvals-permission-mode-and-questions) |
+| Prompt editing, history and selection | Keys and editing in the prompt box, vertical navigation, prompt history and Ctrl+R, selecting and copying prompt text with keys or the mouse. | `tests/ui/prompt-input.test.tsx`; `tests/e2e/tui-acp.test.tsx` (editing session) | [§6](#6-prompt-editing-history-and-selection) |
+| Clipboard, images and file mentions | Clipboard read/write backends and OSC 52, pasted image paths and image chips, `@` file and folder mentions and the workspace file listing. | `tests/input/clipboard-images.test.ts`; `tests/input/workspace-and-util.test.ts`; `tests/ui/prompt-input.test.tsx` (paste and chip tables) | [§7](#7-clipboard-images-and-file-mentions) |
+| Running turn, queue and force-send | What keys do while a turn runs: Esc and Ctrl+X cancel, the prompt queue, ↑ recall from the queue, force-send, failed sends. | `tests/ui/prompt-queue.test.tsx`; `tests/ui/prompt-input.test.tsx` (turn-key table) | [§8](#8-running-turn-queue-and-force-send) |
+| Slash commands and the slash menu | The `/` menu, routing local vs advertised commands, and what each local command does. | `tests/ui/slash-routing.test.ts`; `tests/e2e/tui-acp.test.tsx` (slash command matrix); `tests/ui/prompt-input.test.tsx` (slash menu keys) | [§9](#9-slash-commands-and-the-slash-menu) |
+| Pickers and the settings modal | Model, effort, mode, color, resume, copy and confirm pickers, the Orchestrator preset and custom views, and the `/config` settings modal tabs. | `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (pickers through the App) | [§10](#10-pickers-and-the-settings-modal) |
+| Chat transcript, markdown, scrolling and selection | How the transcript renders (timeline, thoughts, tool calls, diffs, chat detail levels, Ctrl+O), markdown, code and tables, scrolling, virtualization, mouse selection and copy. | `tests/ui/chat-stream.test.tsx` | [§11](#11-chat-transcript-markdown-scrolling-and-selection) |
+| Layout, header, footer and activity dock | The row budget, header modes and model art, the welcome screen, footer segments, the checklist and subagent dock. | `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test.tsx` | [§12](#12-layout-header-footer-and-activity-dock) |
+| Agents view | The Agents view (session switcher): groups, navigation, hover preview, draft bar, `+ New session`, closing and lazily restoring sessions. | `tests/ui/session-switcher.test.tsx`; `tests/e2e/tui-acp.test.tsx` | [§13](#13-agents-view) |
+| Orchestrator | Planner and Builder sessions: MCP attachment, `delegate_task`, the MCP bridge and shim, builder reuse and reaping, keepalive, and the Orchestrator footer and builder strip. | `tests/acp/protocol.test.ts`; `tests/ui/chrome-and-layout.test.tsx` (Orchestrator footer and live builders) | [§14](#14-orchestrator) |
+| Quota, usage stats and context window | The `agy usage` quota probe and cache, `stats.jsonl` and its analytics, turn usage, the auto-compact window, and how quota and context show in the footer and context panel. | `tests/acp/quota.test.ts`; `tests/store/local-stats.test.ts`; `tests/ui/chrome-and-layout.test.tsx` (quota, usage and context display); `tests/store/persistence.test.ts` (auto-compact) | [§15](#15-quota-usage-stats-and-context-window) |
+| Persistence, config and state dir | Atomic writes, the state dir and its legacy migration, `config.json`, `sessions.json`, `open-sessions.json` and `history.json`. | `tests/store/persistence.test.ts` | [§16](#16-persistence-config-and-state-dir) |
+| Terminal, Ctrl+C, alerts and exit | Terminal capabilities, input and mouse decoding, resize, alt screen, Ctrl+C to copy, clear and exit, signals and teardown, background bell alerts. | `tests/ui/terminal-and-exit.test.tsx`; `tests/e2e/cli-process.test.ts` (signals and teardown); `tests/ui/chrome-and-layout.test.tsx` (background attention) | [§17](#17-terminal-ctrlc-alerts-and-exit) |
+| Shared helpers and policy checks | Small shared helpers (semver, fuzzy match, line diff, guards) and repo-wide policies checked statically or by the fake-agy spine. | `tests/input/workspace-and-util.test.ts`; `tests/acp/subprocess-policy.test.ts` (policy static checks); `tests/helpers/fake-agy.ts` (wire invariants) | [§18](#18-shared-helpers-and-policy-checks) |
+
 ## How this map was built
 
 - **From the code:** each area of `src/` was read file by file and every behavior it implements got a row (593 rows).
-- **From the docs:** `README.md`, `AGENTS.md`, `docs/PROJECT_SCOPE.md`, `docs/FEATURES.md`, `docs/ROADMAP.md`, `docs/BUGS_FIXED.md` and `sgy --help` were split into 547 atomic documented behaviors (D-rows), then matched by meaning to the code rows. 505 match a code row, 17 need no test (colors, animation frames, exact copy, constants), and 25 had no code row; those are added below as X-rows. Appendix 1 is the full D-row → code-row table.
+- **From the docs:** `README.md`, `AGENTS.md`, `docs/PROJECT_SCOPE.md`, `docs/FEATURES.md`, `docs/ROADMAP.md`, `docs/BUGS_FIXED.md` and `sgy --help` were split into 547 atomic documented behaviors (D-rows), then matched by meaning to the code rows. 505 match a code row, 17 need no test (colors, animation frames, exact copy, constants), and 25 had no code row; those are X-rows, filed under their feature category. Appendix 1 is the full D-row → code-row table.
 - **Current tests:** names are exact. Long names are shortened with `…`. Short test IDs (P #n, S, Q, C, PI-nn, PQ-nn, SR-nn, PM-nn, TA-nn, OT-nn, CS-nn, CL-nn, SS-nn, TE-nn) are defined in Appendix A and B of `TEST_REDESIGN_PLAN.md`.
 - **Owner:** the existing test that should own the behavior after the redesign, or `NEW: <name>`. Names like T-EDIT, T-DISPATCH or TRANSCRIPT-SCENARIO are the tables and scenarios described in the plan (section 4 lists the scenarios as S1–S18).
+- **X-rows:** "Current test" names are exact `file › name` from test-inventory.tsv. "none" means grep over `tests/` found no assertion of this behavior.
 
 ## Test levels
 
-Each area used the same ladder, with its own abbreviations:
+Each original area used the same ladder, with its own abbreviations. A row's ID prefix tells you which column its "Best level" uses: ACP area (ACP-), Store area (ST-, IN-, UT-), UI input (UIP-), UI output (UIV-).
 
 | Level | ACP area | Store area | UI input | UI output |
 |---|---|---|---|---|
@@ -27,9 +55,11 @@ Each area used the same ladder, with its own abbreviations:
 | Subprocess or PTY | sub | — | P | PTY |
 | Only by hand (real agy, real terminal, real OS) | manual | manual | M | MAN |
 
+Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over fake agy, PTY = subprocess in tmux/pty, MAN = manual.
+
 ## Summary
 
-| Area | Rows | Prefix |
+| Code area (by ID prefix) | Rows | Prefix |
 |---|---|---|
 | CLI entry and ACP client, transport, quota, orchestrator | 138 | ACP- |
 | Store, persistence and state dir | 102 | ST- |
@@ -39,11 +69,21 @@ Each area used the same ladder, with its own abbreviations:
 | UI output side (chat, layout, header, footer, Agents view, terminal) | 149 | UIV- |
 | Documented behaviors with no code row | 25 | X- |
 
-## 1. CLI entry and ACP (ACP-)
+- ST-, IN-, UT-: **Behavior count: 147 rows** (ST 102, IN 26, UT 19). That is 145 live behaviors; ST-113 and ST-114 are dead or unreachable code.
+- UIP-: Total: 159 atomic behaviors (UIP-001 … UIP-204; the numbering skips some IDs to leave room for new rows). About 150 are testable in-process (yes), 6 partly, 1 dead code, plus the manual/terminal-side items in TEST_WATCHLIST.md.
+- UIV-: Total: 149 behaviors (IDs UIV-001..UIV-185, numbered by group with gaps between groups).
 
-#### A1. CLI entry (src/cli.ts)
+Rows per feature category are given at the top of each category below.
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+## 1. Startup, CLI flags and debug log
+
+`sgy` flags, the agy availability gate, startup wiring and warnings, startup errors, workspace-root resolution, the `--debug` log.
+
+Owner test files: `tests/e2e/cli-process.test.ts`; `tests/acp/protocol.test.ts` (availability and startup errors); `tests/acp/subprocess-policy.test.ts` (debug log); `tests/input/workspace-and-util.test.ts` (workspace root). Rows: 25.
+
+### Flags and startup wiring
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ACP-001 | Unknown flags print usage to stderr and set exit code 2, even next to --help/--version | src/cli.ts:186 | C › rejects unknown flags with usage and exit code 2 even alongside %j ([], "--help", "--version") | yes | inproc-main (it.each) + 1 sub row | C › rejects unknown flags… (REWRITE in-process it.each) |
 | ACP-002 | `--help`/`-h` prints help and exits 0 without spawning agy | src/cli.ts:191 | C › handles --help and -v without touching agy, and fails fast on old agy or auth error | yes | sub | C › handles --help and -v… |
@@ -58,22 +98,44 @@ Each area used the same ladder, with its own abbreviations:
 | ACP-011 | QuotaManager.start() runs before client.start() (quota probe overlaps agy startup) | src/cli.ts:306 | C › overlaps startup checks… | yes | inproc-main | C › overlaps startup checks… |
 | ACP-012 | Client created with isolated, appVersion, orchestrator config and autoCompactOverride from config | src/cli.ts:296 | C › applies --process-per-session, autoCompactOverride…; P › spawns default vs --isolated… | yes | inproc-main | C › overlaps startup checks… (assert createClient options) |
 | ACP-013 | Startup session uses saved defaults; warnings (missing model, failing effort) joined with " · " into startupWarning | src/cli.ts:430-454 | C › warns at startup when the saved default model is no longer offered; C › overlaps startup checks… | yes | inproc-main | C › overlaps startup checks… (absorb the PTY warning test) |
-| ACP-014 | Render enters alt screen, disables autowrap, enables SGR mouse unless --no-mouse | src/cli.ts:458-469 | C › wires TTY alternate-screen…; C › supports --no-mouse… | yes | inproc-main + sub | C › wires TTY alternate-screen… |
-| ACP-015 | A numeric Ink exit result becomes process.exitCode (double Ctrl+C → 130) | src/cli.ts:473 | C › wires TTY alternate-screen… | yes | inproc-main | C › wires TTY alternate-screen… |
 | ACP-016 | Any startup exception prints formatCliStartupError and exits 1 | src/cli.ts:480, 104 | C › handles --help and -v… (auth row) | yes | inproc-main | NEW: cli signal & fatal teardown table (row "client.start throws") |
 | ACP-017 | formatCliStartupError keeps text that already says `agy acp --login`, otherwise formats via formatStartupError | src/cli.ts:104 | none (subprocess only) | yes | unit | NEW row in P › maps auth errors… table |
-| ACP-018 | SIGINT → exit 130, SIGTERM → exit 143, after restoring the terminal and async cleanup | src/cli.ts:394 | C › applies --process-per-session… (SIGTERM 143, sub) | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
-| ACP-019 | A second signal forces process.exit immediately | src/cli.ts:396-399 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
-| ACP-020 | Teardown deadline: process exits after 5 s even if client.stop() hangs | src/cli.ts:402 | none | yes | inproc-main + fake timers | NEW: cli signal & fatal teardown table (verified) |
-| ACP-021 | uncaughtException/unhandledRejection restore the terminal, print "Supergravity crashed: …", flush sync, exit 1 | src/cli.ts:410 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
-| ACP-022 | process "exit" handler restores terminal (mouse off, autowrap on, Ink unmount) and runs cleanupSync (stats flush, debug log close, stopSync) | src/cli.ts:326, 366, 417 | C › wires TTY alternate-screen… (partially) | partly | inproc-main | C › wires TTY alternate-screen… |
-| ACP-023 | Async cleanup disposes quota and remote-control before client.stop() | src/cli.ts:340 | C › wires TTY alternate-screen… | yes | inproc-main | C › wires TTY alternate-screen… |
-| ACP-024 | All process listeners are removed in `finally` (no leak across main() calls) | src/cli.ts:483-490 | none (found by the experiment: leaked listeners only when a test never lets main() finish) | yes | inproc-main | NEW: cli signal & fatal teardown table (assert listener counts restored) |
 | ACP-025 | Module runs main() only when invoked directly (symlinked bin included) | src/cli.ts:494-525 | C (all sub tests implicitly) | yes | sub | C › handles --help and -v… |
 
-#### A2. Subprocess policy (src/acp/agy-command.ts)
+### agy availability gate and startup errors
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-043 | checkAgyAvailability runs `agy acp --help` with a 10 s timeout and 4 KiB tail | agy-command.ts:432 | S › checkAgyAvailability enforces policy env vars and finite timeout | yes | unit | NEW: checkAgyAvailability contract table |
+| ACP-044 | Availability: ok with version >= 1.5.0; unparseable version → ok without version; < 1.5.0 → fail | agy-command.ts:432 | P › accepts agy >= 1.5.0 with version and rejects failures or older versions | yes | unit | checkAgyAvailability contract table (verified rows) |
+| ACP-045 | Availability failures: "Unable to launch" (sync), "could not be executed" (async), "did not complete", non-zero exit "'agy acp --help' failed (reason)" | agy-command.ts:440-465 | P › accepts agy >= 1.5.0… (partial); non-zero-exit row untested | yes | unit | checkAgyAvailability contract table (verified rows: stderr reason, signal, exit code) |
+| ACP-103 | isAuthError: code -32000 or text match, no false match on designing/signing/author; formatStartupError idempotent and appends stderr | src/acp/startup-errors.ts:11, 18 | P › maps auth errors without false-matching words like designing or signing; Q › does not treat words like author as auth errors | yes | unit | P › maps auth errors… (it.each) |
+
+### Debug log
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-105 | isDebugEnabled: --debug, SUPERGRAVITY_DEBUG=1, legacy ANTI_FRICTION_DEBUG=1 | src/acp/debug-log.ts:24 | S › is disabled by default and writes nothing; S › enables via --debug or ANTI_FRICTION_DEBUG=1… | yes | unit | S › is disabled by default… (it.each) |
+| ACP-106 | Debug log file: dir 0700, file 0600, O_EXCL (no reuse, no symlink), path under XDG state dir, log ignored after close | debug-log.ts:36-120 | S › defaults to the XDG state directory…; S › refuses to reuse an existing file or symlink…; S › enables via --debug…; S › Review Focus #3… | yes | unit | S › defaults to the XDG state directory… |
+| ACP-107 | Debug log batching with setImmediate and synchronous flush on close; write errors suppressed | debug-log.ts:69 | S › flushes the latest frames before synchronous shutdown returns; S › suppresses a write error during synchronous shutdown; S › Review Focus #3… | yes | unit | S › flushes the latest frames… |
+| ACP-108 | Base64 image data redacted only in outgoing session/prompt, input not mutated | debug-log.ts:46, 61 | S › elides base64 image data…; S › Review Focus #3… | yes | unit | S › elides base64 image data… |
+
+### Workspace root
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-109 | resolveWorkspaceRoot: .git dir short-circuits; .git file or GIT_DIR uses bounded git (5 s); falls back to cwd | src/acp/workspace.ts:24 | I › resolves a standard .git directory…; I › uses the bounded git fallback…; S › resolves git toplevel inside repo… | yes | unit | I › uses the bounded git fallback… |
+
+
+## 2. agy process and ACP protocol
+
+Spawning agy and its subcommands (policy env, Windows shims, timeouts, kill), the transport, start/stop/restart, crash recovery, remote control, and parsing what agy sends (initialize, config options, model and effort catalog).
+
+Owner test files: `tests/acp/subprocess-policy.test.ts`; `tests/acp/protocol.test.ts`; `tests/acp/wire-parsers.test.ts`. Rows: 60.
+
+### Subprocesses: policy env, Windows shims, runAgyCommand, termination
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ACP-026 | mergeEnv overrides keys case-insensitively on win32, case-sensitively elsewhere | src/acp/agy-command.ts:37 | S › wires resolveAgySpawn into runAgyCommand and AgyTransport.spawnAndInitialize | yes | unit | S › wires resolveAgySpawn… |
 | ACP-027 | Every agy subprocess gets AGY_CLI_DISABLE_AUTO_UPDATE=true and BROWSER=false | agy-command.ts (policy env) | S › checkAgyAvailability enforces policy env vars and finite timeout; Q › spawns agy usage --json with safe env; S › uses the global env and limits; P › spawns default vs --isolated… | yes | unit | S › checkAgyAvailability enforces policy env vars… (one owner; others keep a one-line assert) |
@@ -92,14 +154,10 @@ Each area used the same ladder, with its own abbreviations:
 | ACP-040 | Abort terminates the child and settles once with spawn_error "aborted" | agy-command.ts:281 | S › abort terminates the child and settles once | yes | unit | runAgyCommand result table |
 | ACP-041 | Multi-byte UTF-8 split across chunks is preserved | agy-command.ts:281 | S › preserves multi-byte UTF-8 characters split across pipe chunks | yes | unit | same |
 | ACP-042 | After exit, remaining output drains until both pipes close or 250 ms idle, within the deadline | agy-command.ts:281 | S › drains both pipes after process exit within the command deadline; S › returns the exit result when inherited pipes stay open (timeout undefined/30000) | yes | unit + fake timers | S › drains both pipes… and S › returns the exit result… (it.each) |
-| ACP-043 | checkAgyAvailability runs `agy acp --help` with a 10 s timeout and 4 KiB tail | agy-command.ts:432 | S › checkAgyAvailability enforces policy env vars and finite timeout | yes | unit | NEW: checkAgyAvailability contract table |
-| ACP-044 | Availability: ok with version >= 1.5.0; unparseable version → ok without version; < 1.5.0 → fail | agy-command.ts:432 | P › accepts agy >= 1.5.0 with version and rejects failures or older versions | yes | unit | checkAgyAvailability contract table (verified rows) |
-| ACP-045 | Availability failures: "Unable to launch" (sync), "could not be executed" (async), "did not complete", non-zero exit "'agy acp --help' failed (reason)" | agy-command.ts:440-465 | P › accepts agy >= 1.5.0… (partial); non-zero-exit row untested | yes | unit | checkAgyAvailability contract table (verified rows: stderr reason, signal, exit code) |
-| ACP-046 | compareSemver returns null for unparseable input (gates fail closed); extractVersion ignores unrelated numbers | src/utils (semver) used by agy-command/quota | S › compareSemver returns null…; S › extractVersion ignores…; I › compares numerically; I › parses and extracts | yes | unit | I › compares numerically / I › parses and extracts (absorb S rows) |
 
-#### A3. Transport (src/acp/transport.ts)
+### Transport
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ACP-047 | Spawn args `acp` or `acp --process-per-session` | src/acp/transport.ts:251 | P › spawns default vs --isolated, sends {}, logs frames, forwards autoCompactOverride, and handles startup auth errors | yes | fake | same (REWRITE as it.each spawn contract) |
 | ACP-048 | Env = process env + policy env + AGY_CLI_AUTO_COMPACT_OVERRIDE only when set | transport.ts:251 | P › spawns default vs --isolated…; P › forwards a custom environment without an auto-compact override | yes | fake | P › spawns default vs --isolated… |
@@ -113,9 +171,9 @@ Each area used the same ladder, with its own abbreviations:
 | ACP-056 | cancelInFlightAndStop sends session/cancel for active turns (500 ms race) then terminates | transport.ts:219 | P › recovers from single and chained crashes… (stop SIGKILL); P › handles permissions, cancelTurn… | yes | fake | P › recovers from single and chained crashes… |
 | ACP-057 | Teardown on Windows with a wrapped child uses `taskkill /PID <pid> /T /F`, falling back to SIGTERM if taskkill throws | transport.ts:122-139 | none | yes (platform override) | unit | NEW: transport teardown uses taskkill on Windows (verified) |
 
-#### A4. AcpClient lifecycle (src/acp/client.ts, session-lifecycle.ts)
+### Start, stop and restart
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ACP-058 | start() waits for an in-flight stop before spawning a fresh child | src/acp/client.ts:152 | P › waits for a concurrent stop before starting a fresh child | yes | fake | start/stop/restart race table |
 | ACP-059 | start() during crash recovery waits for the new transport or receives its initialize failure | client.ts:152-159 | P › reports initialize failure to start callers waiting for crash recovery | yes | fake | start/stop/restart race table (add success row) |
@@ -127,180 +185,108 @@ Each area used the same ladder, with its own abbreviations:
 | ACP-065 | restart() marks in-flight turns interrupted ("Restarting agy acp..."), clears crash count and logged-out state | client.ts:209 | P › restart() cancels in-flight turns, clears logged-out state, restores transcript on load failure, and deduplicates concurrent calls; T › /restart respawns agy acp, confirms y/N when a turn is running, and works without an active session | yes | fake | P › restart() cancels in-flight turns… |
 | ACP-066 | restart() respawns with the new autoCompactOverride and reloads open, non-closed sessions with replay | client.ts:209, 680 | P › restart() respawns agy acp, applies updated autoCompactOverride, reloads open sessions with replay, and skips closed ones | yes | fake | same |
 | ACP-067 | restart() spawn failure puts every session in error | client.ts:261-267 | none | yes | fake | NEW row in P › restart() cancels in-flight turns… |
-| ACP-068 | createSession attaches orchestrator MCP for planner role (or default when enabled) and unbinds the slot on session/new failure | client.ts:293, 309 | P › attaches MCP only to parent sessions…; P › keeps plain sessions non-planner…; failure unbind untested | yes | fake | NEW: MCP attachment by entry point table (+ failure row) |
-| ACP-069 | createBuilderSession always sends mcpServers [] (Depth Cap = 1) | client.ts:325 | P › attaches MCP only to parent sessions (Depth Cap = 1)… | yes | fake | same table |
-| ACP-070 | listSessions follows cursors and stops on a repeated cursor | session-lifecycle.ts:611 | P › multiplexes concurrent sendPrompt turns… (pagination) | yes | fake | P › multiplexes concurrent sendPrompt turns… |
-| ACP-071 | loadSession un-closes, waits for recovery and concurrent loads, suppresses replay if a turn is active; sends additionalDirectories only when advertised; hydrates role/parent from sessions.json; removes a new session on failure | client.ts:344; session-lifecycle.ts:73 | P › multiplexes…; P › a fresh agy process loads a session with the folders saved in sessions.json; P › preserves MCP servers on /add-dir… (hydrate); T › persists non-closed Agents sessions across restart… | yes | fake | P › a fresh agy process loads a session… (owner) + C1 scenario |
-| ACP-072 | reloadSession: "No active session", "A reload is already running", refuses during a turn, restores settings, rolls the transcript back on failure ("Try /reload again.") | client.ts:362; session-lifecycle.ts:160-200 | P › reloads from real fixture with rollback on error, turn guard, and guard release on throw; P › Review Focus #1: failed reloadSession preserves title, usage, commands, model, and mode; T › supports /reload, /fork… | yes | fake | P › reloads from real fixture… (absorb Review Focus failed-reload asserts; add turn-active row, verified) |
-| ACP-073 | forkSession: unsupported → FORK_UNSUPPORTED_MESSAGE; turn guard; load failure closes the copy ("Forked, but loading the copy failed:"); title "<src> (fork)"; restores settings and dirs; planner forks bound, builder forks keep role/parent | client.ts:389; session-lifecycle.ts:204 | P › handles /fork, /add-dir, capability omissions, and idempotent /logout using real agy fixture; P › attaches orchestrator MCP on session/fork…; P › does not persist a planner role when loading its fork fails | yes | fake | P › handles /fork, /add-dir… |
-| ACP-074 | addDirectory: requires capability; duplicate path is a no-op; resumes with the full list; state updated only after agy accepts | session-lifecycle.ts:268-300 | P › handles /fork, /add-dir…; P › preserves MCP servers on /add-dir…; T › adds a folder dropped with escaped shell characters | yes | fake | P › handles /fork, /add-dir… (add duplicate/no-session rows) |
-| ACP-075 | logout: only when advertised; idempotent; every session → error with LOGGED_OUT_MESSAGE; prompts refused | client.ts:433, 472; session-lifecycle.ts:306 | P › handles /fork, /add-dir…, and idempotent /logout…; T › supports /reload, /fork, /add-dir, /logout… | yes | fake | P › handles /fork, /add-dir… |
-| ACP-076 | sendPrompt refuses when logged out, or when a turn is active (checked before and after waiting for recovery) | client.ts:472-490 | P › sendPrompt rejects overlapping re-entrant turns on the same sessionId; P › waits for the session replay before sending a prompt after a crash | yes | fake | P › sendPrompt rejects overlapping… |
-| ACP-077 | Parallel prompts on different sessions are multiplexed and complete out of order | client.ts:472 | P › multiplexes concurrent sendPrompt turns… | yes | fake | same |
-| ACP-078 | Images: refused when promptCapabilities.image is false; imagesFirst ordering; text block omitted when empty; capability refreshed after crash | session-lifecycle.ts:343-380 | P › sends image blocks with zero overhead, imagesFirst ordering, unsupported refusal, and post-crash capability update | yes | fake | same |
-| ACP-079 | Stop reasons: cancelled/error clear the pending permission; -32800 maps to cancelled; other errors set session error and rethrow | session-lifecycle.ts:400-450 | P › handles permissions, cancelTurn, active vs idle closeSession, stopReasons, -32800, and normalizePermissionContent | yes | fake | same |
-| ACP-080 | A prompt racing a close settles when the session closes | session-lifecycle.ts:343 | P › handles permissions, cancelTurn… (active close) | yes | fake | same |
-| ACP-081 | cancelTurn cancels the pending permission, cascades to child builders, sends session/cancel | client.ts:504 | P › handles permissions, cancelTurn…; P › cascades parent cancellation to active child builders and queued delegations | yes | fake | P › handles permissions, cancelTurn… |
-| ACP-082 | closeSession closes child builders first, unbinds, cancels an active turn, sends session/close | client.ts:514; orchestrator.ts:351; session-lifecycle.ts:557 | P › handles permissions, cancelTurn… (close); closeChildrenOf untested | yes | fake | P › cascades parent cancellation… (add close row, verified) |
-| ACP-083 | setModel / setConfigOption update the store from agy's response only (no applySessionUpdate side effects) | client.ts:528, 535; session-lifecycle.ts:320 | P › multiplexes concurrent sendPrompt turns… | yes | fake | same |
-| ACP-084 | Updates for closed sessions are dropped; replay content is dropped while rehydrating | client.ts:615-630 | P › recovers from single and chained crashes… (no duplicate replay); closed drop untested | yes | fake | C1 scenario |
-| ACP-085 | Tolerant decoding of session/update variants (no SDK Zod errors) | client.ts:615; session-config.ts | P › decodes tolerant session/update variants… | yes | fake | same |
+
+### Crash recovery
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
 | ACP-086 | Crash recovery: in-flight turns → interrupted, permissions cleared, respawn + initialize, load each open non-closed session concurrently | client.ts:635-700 | P › recovers from single and chained crashes…; P › Review Focus #1: crash recovery reloads open sessions concurrently without blocking closeSession | yes | fake | P › recovers from single and chained crashes… |
 | ACP-087 | A load failure during recovery marks only that session error | client.ts:680 | P › recovers from single and chained crashes… | yes | fake | same |
 | ACP-088 | closeSession is not blocked by in-progress recovery loads | client.ts:514, 680 | P › Review Focus #1: crash recovery reloads… (wall-clock) | yes | fake | REWRITE with gated loads (verified) |
 | ACP-089 | Crash-loop cap: more than 3 crashes in 5 s stops respawning and errors every session "agy acp crashed repeatedly and could not be recovered." | client.ts:647-655 | none | yes | fake | NEW: crash-loop cap stops respawning (verified) |
 | ACP-090 | Stop during recovery aborts recovery cleanly | client.ts:660, 668, 684 | none | yes | fake | start/stop/restart race table |
-| ACP-091 | Settings capture/restore: model, effort, mode re-applied after restart, crash, reload, fork; falls back to sessions.json when no live model | session-settings.ts:32, 57, 155 | P › restores model, effort, and mode across restart(), crash recovery, /reload, and /fork; P › restores saved model, effort, and mode even when session/load omits catalogs…; T › resume restores the saved model, effort and mode | yes | fake | P › restores model, effort, and mode across… |
-| ACP-092 | Restore skips: missing model (warn), effort for orchestrator presets / unlisted / same level, unlisted mode; effort and mode applied in parallel | session-settings.ts:57-150 | P › restores saved model…; T › resume skips a model agy no longer offers; T › shows every warning when saved session settings fail to restore | yes | unit + fake | NEW: applySessionSettings decision table (unit) |
-| ACP-093 | createDirectSettingsClient refuses when the session is inactive | session-lifecycle.ts:451-465 | none | yes | unit | applySessionSettings decision table (row) |
-| ACP-094 | Rehydrate waits on a pending user load instead of double-loading | session-lifecycle.ts:476-510 | none | yes | fake | C1 scenario |
 
-#### A5. Parsers and small modules
+### Wire parsing
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
+| ACP-085 | Tolerant decoding of session/update variants (no SDK Zod errors) | client.ts:615; session-config.ts | P › decodes tolerant session/update variants… | yes | fake | same |
 | ACP-095 | parseInitializeResponse reads versions, auth methods, capabilities; missing/null/false = not advertised; never throws | src/acp/agent-info.ts:20 | W › parses the recorded agy 1.5.25 initialize response; W › treats missing, null and false capabilities as not advertised; W › never throws on garbage | yes | unit | W › parses the recorded… (+ it.each for the other two) |
 | ACP-096 | parseAccountTier reads name/id, ignores upgradeUri, null for anything else | agent-info.ts:57 | W › reads the tier name and id…; W › reads the recorded session/new tier…; W › returns null for anything without a string name… | yes | unit | W › reads the tier name and id… (it.each) |
 | ACP-097 | parseSessionConfig flattens grouped options; a model option without thought_level clears effort; non-array → {} | session-config.ts:109 | W › flattens grouped options…; W › clears thought level…; W › returns an empty patch for non-array input | yes | unit | W › flattens grouped options… (it.each) |
 | ACP-098 | parseSingleConfigValue maps a set_config_option echo onto one field | session-config.ts:143 | W › maps a set_config_option echo… | yes | unit | same |
 | ACP-099 | parseConfigUpdate accepts aliases modeId/currentModeId/modelId/currentModelId/thoughtLevel; parseModeUpdate fallback | session-config.ts:156, 178 | none | yes | unit | NEW: parseConfigUpdate alias table |
 | ACP-100 | extractSessionMetadata builds metadata from modes, models, configOptions | session-config.ts:184 | W › builds metadata from modes, models and configOptions | yes | unit | same |
-| ACP-101 | normalizePermissionContent keeps text/diff content | session-config.ts:245 | P › handles permissions, cancelTurn… | yes | unit | P › handles permissions… |
-| ACP-102 | PermissionBroker: aborted signal / invalid params → cancelled; invalid options filtered; abort while pending clears the modal. Since PR #2, overlapping requests queue in arrival order. | src/acp/permissions.ts:20-105 | P › cancels an already-aborted permission without creating a pending prompt; P › handles permissions, cancelTurn… | yes | unit | NEW: PermissionBroker table (abort-while-pending verified) |
-| ACP-103 | isAuthError: code -32000 or text match, no false match on designing/signing/author; formatStartupError idempotent and appends stderr | src/acp/startup-errors.ts:11, 18 | P › maps auth errors without false-matching words like designing or signing; Q › does not treat words like author as auth errors | yes | unit | P › maps auth errors… (it.each) |
-| ACP-104 | normalizeTurnUsage / turnTotalTokens / resolveTurnTokens (non-record → null; totalTokens 0 handling differs between the two) | src/acp/usage.ts:14, 32, 40 | indirect (store/stats tests) | yes | unit | NEW: turn usage table (flag the near-duplicate functions to the stats area) |
-| ACP-105 | isDebugEnabled: --debug, SUPERGRAVITY_DEBUG=1, legacy ANTI_FRICTION_DEBUG=1 | src/acp/debug-log.ts:24 | S › is disabled by default and writes nothing; S › enables via --debug or ANTI_FRICTION_DEBUG=1… | yes | unit | S › is disabled by default… (it.each) |
-| ACP-106 | Debug log file: dir 0700, file 0600, O_EXCL (no reuse, no symlink), path under XDG state dir, log ignored after close | debug-log.ts:36-120 | S › defaults to the XDG state directory…; S › refuses to reuse an existing file or symlink…; S › enables via --debug…; S › Review Focus #3… | yes | unit | S › defaults to the XDG state directory… |
-| ACP-107 | Debug log batching with setImmediate and synchronous flush on close; write errors suppressed | debug-log.ts:69 | S › flushes the latest frames before synchronous shutdown returns; S › suppresses a write error during synchronous shutdown; S › Review Focus #3… | yes | unit | S › flushes the latest frames… |
-| ACP-108 | Base64 image data redacted only in outgoing session/prompt, input not mutated | debug-log.ts:46, 61 | S › elides base64 image data…; S › Review Focus #3… | yes | unit | S › elides base64 image data… |
-| ACP-109 | resolveWorkspaceRoot: .git dir short-circuits; .git file or GIT_DIR uses bounded git (5 s); falls back to cwd | src/acp/workspace.ts:24 | I › resolves a standard .git directory…; I › uses the bounded git fallback…; S › resolves git toplevel inside repo… | yes | unit | I › uses the bounded git fallback… |
-| ACP-110 | filterSessionsByRoot: exact/nested/prefix collision, symlinks, trailing slash, Windows drive case-insensitive, memoized realpath | workspace.ts:83, 101 | S › treats a symlinked session cwd…; S › matches exact root and nested paths…; S › handles default cwd, trailing slashes…; S › matches Windows drive letters…; I › resolves the root once and memoizes… | yes | unit | S › matches exact root and nested paths… (it.each) |
-| ACP-111 | isUnderRoot is test-only (no production caller) | workspace.ts:79 | S (workspace tests) | n/a | — | Remove the export or keep untested (dead code) |
 
-#### A6. Quota and remote control
+### Model and effort catalog
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
-| ACP-112 | parseAgyUsageOutput: used = 100 − remaining, epoch resets normalized, overshoot clamped, window from id suffix ("unknown" fallback), malformed groups skipped, invalid payload → null | src/acp/quota.ts:68-120 | Q › inverts remaining into used percent…; Q › rejects invalid payloads; Q › clamps overshoot… | yes | unit | Q › inverts remaining… (it.each) |
-| ACP-113 | probeAgyQuota: `agy usage --json`, policy env, 30 s timeout, 1 MiB cap; classifies too_old (version or stderr), auth, error | quota.ts:121-165 | Q › spawns agy usage --json with safe env; Q › enforces the policy limits…; Q › short-circuits too_old…; Q › classifies unknown-subcommand…; Q › classifies auth errors; Q › does not treat words like author…; Q › returns error on spawn failure… | yes | unit | Q › short-circuits too_old… (classification it.each) + Q › spawns agy usage --json… (spawn contract) |
-| ACP-114 | Quota cache: validated load (null on any invalid shape), atomic save | quota.ts:169-216 | Q › loads null for … (9 tests); Q › survives a corrupt cache file; Q › persists a successful probe snapshot; Q › keeps quota state when the cache cannot be written | yes | unit | Q › loads null for missing file (it.each) |
-| ACP-115 | QuotaManager windows: 5 min auto, 1 min post-turn floor, force; dedup of concurrent refreshes; throttle after error; old snapshot kept | quota.ts:269-330 | Q › deduplicates…; Q › honors the refresh windows and force; Q › tick respects the 1-minute floor…; Q › throttles plain refresh…; Q › keeps the old snapshot on error; Q › start() polls every 5 minutes | yes | unit + fake timers | Q › honors the refresh windows and force |
-| ACP-116 | too_old is sticky (timer stops, force blocked) | quota.ts:269 | Q › too_old is sticky… | yes | unit | same |
-| ACP-117 | setEnabled persists, aborts, clears loading; re-enable probes at once; disabled → no hydrate, no probe; dispose aborts and is idempotent | quota.ts:326-370 | Q › setEnabled(false)…; Q › setEnabled(true)…; Q › dispose() aborts…; Q › does not hydrate…; Q › start() with quota off… | yes | unit | Q › setEnabled(false) persists… |
-| ACP-118 | Cache hydrates state synchronously when enabled | quota.ts:233 | Q › hydrates synchronously from cache when enabled | yes | unit | same |
+| UT-020 | Effort levels are validated. `baseModelId` trims, lowercases and strips one effort suffix. | src/domain/models.ts:3, :424-433 | WP › validates effort levels; WP › baseModelId trims, lowercases and strips one effort suffix | yes | pure-unit | KEEP |
+| UT-021 | Family classification: Claude, orchestrator, quota pool (gpt → third_party). | models.ts:434-460 | WP › classifies model families; WP › quotaPoolForModel maps models to quota pools | yes | pure-unit | KEEP |
+| UT-022 | Thought levels bind to the longest matching base id. Base ids are skipped. Order follows VALID_EFFORT_LEVELS. | models.ts:463-505 | WP › binds effort variants to the longest matching base model id; WP › extracts per-model thought levels ordered by VALID_EFFORT_LEVELS | yes | pure-unit | KEEP |
+| UT-023 | `resolveModelSpec` matches the most specific catalog entry first (orchestrator presets before generic; opus-5-5 before opus). | models.ts:140, :409 | CL › resolveModelSpec resolves fable, haiku, and gemini-4-argon consistently with zero catalog drift | yes | pure-unit | NEW: model spec table (id → family, default effort, useCase) |
+| UT-024 | Default effort per family: opus-5-5 medium, generic opus high, haiku-5-5 medium, haiku high, sonnet high, fable high. | models.ts:140-400 | none | yes | pure-unit | same NEW (gap) |
+| UT-025 | `useCase` is nulled when a matched non-official id differs from `officialModelId`. | models.ts:415 | none | yes | pure-unit | same NEW (gap) |
+| UT-026 | `resolveModelDisplayName`. | models.ts:506 | PM (≈line 547) | yes | pure-unit | row in the same NEW table |
+
+### Remote control
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
 | ACP-119 | parseRemoteControlStatus: inactive, active + name, running/stopped, garbage | src/acp/remote-control.ts:20 | S › parses the inactive sample; S › parses active with an instance name; S › maps running/stopped and garbage | yes | unit | S › parses the inactive sample (it.each) |
 | ACP-120 | createRemoteControl: allowlisted instance names, flags, 30 s/64 KiB fail-on-overflow, busy guard, status after start/stop (unknown on failure), subscribers, refreshIfStale throttle, dispose aborts | remote-control.ts:56-190 | S › createRemoteControl (10 tests); T › supports /reload, /fork, /add-dir, /logout, /remote-control… | yes | unit | S › start passes flags then runs status (+ others listed in B) |
 
-#### A7. Orchestrator (orchestrator.ts, orchestrator-reaper.ts, mcp-server.ts, mcp-shim.ts)
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| ACP-121 | delegate_task tool schema: enum excludes orchestrator presets, fallback names, additionalProperties false | src/acp/mcp-server.ts:76 | P › builds dynamic delegate_task tool schema… | yes | unit | P › builds dynamic delegate_task tool schema… (REWRITE: drop description copy) |
-| ACP-122 | delegate_task args validated: object only, allowed keys, non-empty task/session_id/model, effort enum | mcp-server.ts:130-160 | none (error paths) | yes | unit over raw socket | NEW: MCP raw frame table (verified rows) |
-| ACP-123 | MCP bridge auth: first line `{type:"auth",token,sessionId}`, timing-safe compare, bad auth closes the socket | mcp-server.ts:173, 446 | P › round-trips MCP JSON-RPC over the real stdio shim… (one bad-auth case) | yes | fake / raw socket | MCP raw frame table (4 bad-auth rows, verified) |
-| ACP-124 | Frame limits: 64 KiB unauthenticated, 1 MiB authenticated, oversized incomplete frame closes the socket | mcp-server.ts:12-13, 378 | P › closes authenticated sockets with oversized incomplete frames | yes | raw socket | MCP raw frame table |
-| ACP-125 | JSON-RPC errors: -32700 parse, -32602 unknown tool / bad args, -32601 method not found; handler throw → isError result | mcp-server.ts:485-580 | none | yes | raw socket | MCP raw frame table (verified) |
-| ACP-126 | tools/list_changed pushed on toggle; skipped for sockets whose writable ended | mcp-server.ts:322 | P › round-trips MCP JSON-RPC…; P › skips tool-change notifications… | yes | raw socket | P › skips tool-change notifications… |
-| ACP-127 | Server start deduped; close mid-start rejects; getPort before start throws | mcp-server.ts:216-300 | P › deduplicates concurrent OrchestratorMcpServer.start() calls and rejects if closed mid-start | yes | unit | same |
-| ACP-128 | Stdio shim: invalid env exits 1, auth line first, pipes stdin↔socket with backpressure, exits 0 when drained, 1 on socket error/reset | src/acp/mcp-shim.ts:11 | P › round-trips MCP JSON-RPC over the real stdio shim… (sub); P › exits with failure when the MCP socket resets after connecting | yes | sub + unit | P › round-trips MCP JSON-RPC… |
-| ACP-129 | Delegation: fresh builder with model/effort/mode via ACP, compact payload (summary truncated to 2000 chars, changed files, failure inspection) | orchestrator.ts:75-130, 553 | P › attaches MCP only to parent sessions (Depth Cap = 1), applies model/effort/mode via ACP, and returns compact payload | yes | fake | same (add truncation/failure rows) |
-| ACP-130 | Builder reuse when warm/idle; recycle when unknown, busy, cold or over maxBuilderTurnsBeforeRecycle | orchestrator.ts:532 | P › reuses warm builders and recycles unknown, busy, or max-turn builders; P › marks idle builder cold at 270s… | yes | fake | P › reuses warm builders… |
-| ACP-131 | Setup failure (model unavailable, settings rejected, exception, ACP rejection) returns an error, sends no prompt, cleans up | orchestrator.ts:553-720 | P › returns an error and sends no prompt when a reused builder rejects settings; P › errors before prompting when the configured builder model is unavailable; P › cleans up failed builder setup after exception; P › cleans up failed builder setup after ACP rejection | yes | fake | NEW: builder setup failure table |
-| ACP-132 | Hydrogen effort guard: reject requested xhigh, cap configured xhigh/max at high, reapply previous effort on model switch | orchestrator.ts:147, 517 | P › rejects explicit xhigh on the agy default Hydrogen…; P › accepts explicit xhigh on a warm Neon builder…; P › restores the previous builder effort…; P › guards Hydrogen effort when delegate_task uses the configured builder model | yes | fake | NEW: Hydrogen effort guard table |
-| ACP-133 | maxParallel FIFO queue | orchestrator.ts:475-512 | P › enforces maxParallel concurrency limit with FIFO queueing | yes | fake | same |
-| ACP-134 | Escalate after maxConsecutiveBuilderFailures | orchestrator.ts:553 | P › escalates after maxConsecutiveBuilderFailures consecutive failures | yes | fake | same |
-| ACP-135 | Permission ceiling from parent; cancelled builder creation cleaned up; queue flushed on disable/restart; unbindSession | orchestrator.ts:301-390 | P › enforces permission ceiling, cleans up cancelled builder creation, flushes queue on disable/restart, and handles unbindSession | yes | fake | same |
-| ACP-136 | Reaper: soft cutoff max(30, ttl−30) s marks cold; hard TTL closes and removes; exempts active, approval-pending, focused | orchestrator-reaper.ts:40-160 | P › marks idle builder cold at 270s…; P › hard-reaps idle builder at 300s…; P › never reaps builders that are active… | yes | fake + fake timers | NEW: C3 reaper timeline |
-| ACP-137 | Planner keepalive: off by default, gates (onlyWhileBuildersActive, minContextTokens), interval, maxPings incl. failures, hidden "." entries, waits for idle planner | orchestrator-reaper.ts:111 | P › keeps planner cache keepalive off by default…; P › backs off failed planner keepalives… | yes | fake + fake timers | P › keeps planner cache keepalive off by default… |
-| ACP-138 | Planner cache status warm / expiring (<60 s) / cold; builder warm remaining seconds | orchestrator-reaper.ts:73-110 | T › displays Orch: status in Footer only for planner sessions… (indirect) | yes | unit | NEW rows in C3 reaper timeline |
+| X-001 | D-045 | `start()` after an explicit `stop()` re-enables the Orchestrator bridge (`orchestrator.resume()` after initialize, only when not intentionally stopped) | src/acp/client.ts:608; src/acp/orchestrator.ts:385-391 | none (no test does stop() then start() and checks a new planner session gets the MCP server) | yes / fake agy | acp C2 "start/stop/restart race table": add row "stop → start → createSession(planner) carries mcpServers" |
 
 
----
+## 3. Sessions: create, load, resume, fork, reload and close
 
+Session lifecycle over ACP: list and load, `/resume` filtering by workspace, fork, reload, extra folders, logout, close, settings restored after load, the session title.
 
-## 2. Store, input, util and domain (ST-, IN-, UT-)
+Owner test files: `tests/acp/protocol.test.ts`; `tests/e2e/tui-acp.test.tsx`; `tests/acp/subprocess-policy.test.ts` (session filtering by root); `tests/store/session-store.test.ts` (display title). Rows: 18.
 
-#### A.1 Store: persistence primitives and state dir
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
-| ST-001 | `writeFileAtomic` writes via an O_EXCL temp file and rename. The file is 0600 and the new dir is 0700 (POSIX). | src/store/atomic-file.ts:51 | P › creates a 0600 file in a fresh 0700 dir; P › overwrites an existing file | yes | fs-in-tmpdir | P › creates a 0600 file in a fresh 0700 dir (fold "overwrites" in as a second write) |
-| ST-002 | On write failure the temp file is unlinked and the error rethrown. | atomic-file.ts:66-80 | P › leaves no tmp file when rename fails | yes | fs-in-tmpdir | P › leaves no tmp file when rename fails |
-| ST-003 | A `writeSync` failure closes the open fd before unlinking. | atomic-file.ts:67-69 (uncov) | none | yes (spy `fs.writeSync`, verified, see TEST_WATCHLIST.md) | fs-in-tmpdir | NEW: write failure closes fd and leaves no tmp |
-| ST-004 | A cached dir removed externally is recreated once on ENOENT. | atomic-file.ts:17 | P › recreates a cached directory if removed externally before a subsequent write | yes | fs-in-tmpdir | P › (same) |
-| ST-005 | On win32 only, rename is retried up to 4 attempts on EPERM/EBUSY with no delay. Other codes and other platforms get a single attempt. | atomic-file.ts:32-45 (uncov branches 33, 40) | none | yes (verified, see TEST_WATCHLIST.md) | pure-unit with fs spy and platform override | NEW: win32 rename retry (it.each EPERM/EBUSY, gives up at 4, no retry on linux or EACCES) |
-| ST-006 | An existing directory keeps its mode; only newly created dirs get 0700 (observed: a pre-existing 0755 dir stays 0755). | atomic-file.ts:12 | none | yes | fs-in-tmpdir | NEW row in the state-dir round trip (document the behavior, do not assert a tighten) |
-| ST-007 | `readJsonRecord` returns `{}` for a missing, empty, invalid or array/non-object file. | atomic-file.ts:84 | P › returns {} when file is missing, empty, or malformed JSON (via loadSessionMeta) | yes | fs-in-tmpdir | P › returns {} when file is missing, empty, or malformed JSON (make it it.each incl. `[]`) |
-| ST-008 | State home is an absolute `XDG_STATE_HOME`; otherwise `~/.local/state` (blank or relative XDG ignored). | src/store/state-dir.ts:16-36 | P › resolves under absolute XDG_STATE_HOME; P › falls back to ~/.local/state when unset, blank or relative | yes | pure-unit | NEW: state dir resolution table (it.each over platform × env) |
-| ST-009 | On win32: absolute XDG, then absolute `LOCALAPPDATA`, then HOME/USERPROFILE/homedir + `AppData\Local`, all with `path.win32`. | state-dir.ts:26-32 | P › resolves Windows state dir via XDG_STATE_HOME, LOCALAPPDATA, or USERPROFILE fallback | yes (pure path math); real Windows FS: CI only | pure-unit | same table as ST-008 |
-| ST-010 | `resolveStatsPath` / `resolveQuotaCachePath` / legacy dir are joined under the state dir. | state-dir.ts:48-72 (quota path uncov) | indirectly via LS | yes | pure-unit | row in the ST-008 table |
-| ST-011 | Legacy `anti-friction` is migrated by rename when only it exists. Results: `migrated`, `already_new`, `none`, and `conflict` (touches neither, returns a warning). | state-dir.ts:78-109 | P › migrates old-only directory; P › leaves new-only directory untouched; P › reports conflict when both exist and touches neither; P › creates nothing when neither exists | yes | fs-in-tmpdir | NEW: legacy migration it.each (4 rows) |
+| ACP-070 | listSessions follows cursors and stops on a repeated cursor | session-lifecycle.ts:611 | P › multiplexes concurrent sendPrompt turns… (pagination) | yes | fake | P › multiplexes concurrent sendPrompt turns… |
+| ACP-071 | loadSession un-closes, waits for recovery and concurrent loads, suppresses replay if a turn is active; sends additionalDirectories only when advertised; hydrates role/parent from sessions.json; removes a new session on failure | client.ts:344; session-lifecycle.ts:73 | P › multiplexes…; P › a fresh agy process loads a session with the folders saved in sessions.json; P › preserves MCP servers on /add-dir… (hydrate); T › persists non-closed Agents sessions across restart… | yes | fake | P › a fresh agy process loads a session… (owner) + C1 scenario |
+| ACP-072 | reloadSession: "No active session", "A reload is already running", refuses during a turn, restores settings, rolls the transcript back on failure ("Try /reload again.") | client.ts:362; session-lifecycle.ts:160-200 | P › reloads from real fixture with rollback on error, turn guard, and guard release on throw; P › Review Focus #1: failed reloadSession preserves title, usage, commands, model, and mode; T › supports /reload, /fork… | yes | fake | P › reloads from real fixture… (absorb Review Focus failed-reload asserts; add turn-active row, verified) |
+| ACP-073 | forkSession: unsupported → FORK_UNSUPPORTED_MESSAGE; turn guard; load failure closes the copy ("Forked, but loading the copy failed:"); title "<src> (fork)"; restores settings and dirs; planner forks bound, builder forks keep role/parent | client.ts:389; session-lifecycle.ts:204 | P › handles /fork, /add-dir, capability omissions, and idempotent /logout using real agy fixture; P › attaches orchestrator MCP on session/fork…; P › does not persist a planner role when loading its fork fails | yes | fake | P › handles /fork, /add-dir… |
+| ACP-074 | addDirectory: requires capability; duplicate path is a no-op; resumes with the full list; state updated only after agy accepts | session-lifecycle.ts:268-300 | P › handles /fork, /add-dir…; P › preserves MCP servers on /add-dir…; T › adds a folder dropped with escaped shell characters | yes | fake | P › handles /fork, /add-dir… (add duplicate/no-session rows) |
+| ACP-075 | logout: only when advertised; idempotent; every session → error with LOGGED_OUT_MESSAGE; prompts refused | client.ts:433, 472; session-lifecycle.ts:306 | P › handles /fork, /add-dir…, and idempotent /logout…; T › supports /reload, /fork, /add-dir, /logout… | yes | fake | P › handles /fork, /add-dir… |
+| ACP-082 | closeSession closes child builders first, unbinds, cancels an active turn, sends session/close | client.ts:514; orchestrator.ts:351; session-lifecycle.ts:557 | P › handles permissions, cancelTurn… (close); closeChildrenOf untested | yes | fake | P › cascades parent cancellation… (add close row, verified) |
+| ACP-083 | setModel / setConfigOption update the store from agy's response only (no applySessionUpdate side effects) | client.ts:528, 535; session-lifecycle.ts:320 | P › multiplexes concurrent sendPrompt turns… | yes | fake | same |
+| ACP-084 | Updates for closed sessions are dropped; replay content is dropped while rehydrating | client.ts:615-630 | P › recovers from single and chained crashes… (no duplicate replay); closed drop untested | yes | fake | C1 scenario |
+| ACP-091 | Settings capture/restore: model, effort, mode re-applied after restart, crash, reload, fork; falls back to sessions.json when no live model | session-settings.ts:32, 57, 155 | P › restores model, effort, and mode across restart(), crash recovery, /reload, and /fork; P › restores saved model, effort, and mode even when session/load omits catalogs…; T › resume restores the saved model, effort and mode | yes | fake | P › restores model, effort, and mode across… |
+| ACP-092 | Restore skips: missing model (warn), effort for orchestrator presets / unlisted / same level, unlisted mode; effort and mode applied in parallel | session-settings.ts:57-150 | P › restores saved model…; T › resume skips a model agy no longer offers; T › shows every warning when saved session settings fail to restore | yes | unit + fake | NEW: applySessionSettings decision table (unit) |
+| ACP-093 | createDirectSettingsClient refuses when the session is inactive | session-lifecycle.ts:451-465 | none | yes | unit | applySessionSettings decision table (row) |
+| ACP-094 | Rehydrate waits on a pending user load instead of double-loading | session-lifecycle.ts:476-510 | none | yes | fake | C1 scenario |
+| ACP-110 | filterSessionsByRoot: exact/nested/prefix collision, symlinks, trailing slash, Windows drive case-insensitive, memoized realpath | workspace.ts:83, 101 | S › treats a symlinked session cwd…; S › matches exact root and nested paths…; S › handles default cwd, trailing slashes…; S › matches Windows drive letters…; I › resolves the root once and memoizes… | yes | unit | S › matches exact root and nested paths… (it.each) |
+| ACP-111 | isUnderRoot is test-only (no production caller) | workspace.ts:79 | S (workspace tests) | n/a | — | Remove the export or keep untested (dead code) |
+| ST-133 | Display title: local override, then a real (non-uuid) agent title, then the first visible prompt (collapsed, ≤40 codepoints, emoji-safe), then the placeholder. | src/store/session-title.ts:24-100 (:65 uncov) | SS › prefers the local override, then a real agent title, then the first prompt; SS › collapses whitespace and truncates by codepoint without splitting emoji; SS › resolveSessionDisplayTitle truncates 200KB prompts in O(1) time (<10 ms) | yes | pure-unit | one it.each (drop the constant and timing asserts) |
 
-#### A.2 Store: config.json (local-config)
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| ST-020 | Each config field defaults when missing or invalid. Fields: quotaEnabled true, stickyHeader true, headerSize full, defaultMode (default value is an open decision, see the plan section 8; tests read it instead of pinning it), fileIcons, chatDetail, notifications, autoCompactOverride, defaultEffort, defaultModel, defaultRole. | src/store/local-config.ts:234 FIELDS, :284 | P › defaults to quotaEnabled true and stickyHeader true for missing/invalid content; P › loads invalid fileIcons/chatDetail as defaults and persists setters at 0600; P › defaults headerSize to full, ignores invalid values, and persists setHeaderSize at 0600; P › loads valid defaultEffort values and ignores invalid strings/numbers | yes | fs-in-tmpdir | NEW: config field table (it.each over FIELDS: default / valid / invalid / reset) |
-| ST-021 | Legacy `chatDetail: "focused"` loads as `"minimal"`. | local-config.ts:75 | P › loads invalid fileIcons/chatDetail as defaults and persists setters at 0600 (check) | yes | pure-unit | row in ST-020 table |
-| ST-022 | `notifications` and `defaultRole` (planner only) load and persist. | local-config.ts:253, :298, :301, :430 (uncov) | none | yes | fs-in-tmpdir | row in ST-020 table (gap) |
-| ST-023 | A required field set to `undefined` resets to its default. An optional field set to `undefined` is deleted. An invalid value keeps the base value. | local-config.ts:307-330 (:317 uncov) | P › setDefaultEffort preserves quotaEnabled, setQuotaEnabled preserves defaultEffort, and undefined removes defaultEffort | yes | pure-unit | row in ST-020 table |
-| ST-024 | `update` re-reads the latest file (read-merge-write), so sibling fields written by another instance survive. | local-config.ts:413 | P › store persists across reloads; P › persists stickyHeader and autoCompactOverride, ignores invalid overrides, and preserves all fields across read-merge-write; P › saves defaultModel and defaultMode, defaulting the mode to auto | yes | fs-in-tmpdir | P › store persists across reloads (rewrite as a two-instance RMW check) |
-| ST-025 | A no-op patch skips the write. A commit failure keeps the previous in-memory state. | local-config.ts:413-440 | P › Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes | yes | fs-in-tmpdir | P › Review Focus #3: local-config.update … (KEEP) |
-| ST-026 | Orchestrator config is normalized. Clamps: maxParallel ≥1, maxConsecutiveBuilderFailures ≥1, builderIdleTtlSeconds ≥60, maxBuilderTurnsBeforeRecycle ≥1, intervalSeconds ≥30, maxPings ≥0, minContextTokens ≥0. Role model is trimmed and effort validated. | local-config.ts:48, :90-180 | P › normalizes, clamps, persists orchestrator config and skips no-op writes | yes | pure-unit | same test, REWRITE as it.each of clamps without the `DEFAULT_ORCHESTRATOR_CONFIG` literal |
-| ST-027 | Orchestrator patch `undefined` removes the key. A non-record orchestrator loads as the default. | local-config.ts:164, :348 (uncov) | none | yes | pure-unit | row in ST-026 table (gap) |
-| ST-028 | The in-memory config store applies the same normalization without disk. | local-config.ts:444 | used by tests/e2e/tui-acp.test.tsx | yes | pure-unit | covered by ST-020 table run against both stores (`describe.each`) |
+| X-002 | D-047 | A finished load deletes its `sessionLoads` entry only if it is still its own promise (identity guard) | src/acp/client.ts:379-385 | none specific (concurrent load waiting is asserted only indirectly by P › multiplexes concurrent sendPrompt turns…) | yes / fake agy (hold one load, start a reload/load, release in order) | acp C1 "fake-agy session lifecycle": add a two-overlapping-loads step |
+| X-012 | D-320 | `/fork` of a closed source leaves the source closed (fork loads only the copy) | src/acp/client.ts:389-425 (no `loadSession` on the source; `loadSession` would un-close it at :345) | none | yes / fake agy | acp C1 lifecycle or a row in the fork test (P › handles /fork, /add-dir, capability omissions…): close s1, fork s1, assert s1 not reloaded/still closed |
 
-#### A.3 Store: sessions.json (local-session-meta)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+## 4. Turns, tool calls and session state
+
+Sending a prompt and how a turn streams into the store: status badges, transitions, replay, usage and config updates, tool calls, diffs, task steps and subagents.
+
+Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures.test.ts`; `tests/acp/protocol.test.ts` (sendPrompt, cancel, stop reasons). Rows: 48.
+
+### Prompts and turns over ACP
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
-| ST-030 | Entries are sanitized on load. Title, color and parentSessionId are trimmed. Settings values must be non-empty strings. Directories are filtered. Role must be planner or builder. Invalid entries are dropped. | src/store/local-session-meta.ts:70-106 | P › filters invalid entries and non-string fields while keeping valid title and color; P › round-trips session settings and drops non-string values; P › ignores malformed additionalDirectories entries; P › persists and sanitizes session role and parentSessionId and skips no-op writes | yes | pure-unit | NEW: session-meta sanitize table (it.each) |
-| ST-031 | `__proto__`, `constructor` and `prototype` are never session keys, on load or on set. | local-session-meta.ts:52, :292 | P › never turns __proto__/constructor/prototype keys into session entries; P › guards session meta lookups against Object.prototype keys like toString and valueOf | yes | pure-unit | merge into one it.each "prototype-key guard" |
-| ST-032 | Title/color/dirs/settings/role patches merge into the existing entry. Clearing one field keeps the siblings. An empty entry is deleted. | local-session-meta.ts:192-240 (:200, :222, :230 uncov) | P › persists title and color overrides across reloads without clobbering sibling fields; P › persists additionalDirectories at 0600 and survives color reset and reload | yes | fs-in-tmpdir | P › persists title and color overrides across reloads without clobbering sibling fields (extend with dirs/settings rows) |
-| ST-033 | A blank title or color passed to the setter is ignored. Color `undefined` clears it. | local-session-meta.ts:322-336 (:324, :334 uncov) | none at meta level (store-level SS › stores and persists local session title overrides, notifies listeners, and updates badges (#33) partly) | yes | pure-unit | row in ST-032 |
-| ST-034 | Read-merge-write keeps other instances' entries (same process, sequential). | local-session-meta.ts:287-315 | P › keeps edits from another instance when writing | yes | fs-in-tmpdir | KEEP |
-| ST-035 | A no-op patch refreshes `currentMap` from disk when another instance changed it, without writing. | local-session-meta.ts:296-300 | P › refreshes currentMap from disk when a no-op patch sees concurrent updates from another instance | yes | fs-in-tmpdir | KEEP |
-| ST-036 | `setSessionMeta` with a multi-field patch does exactly one rename. | local-session-meta.ts:287 | P › Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries | yes | fs-in-tmpdir | KEEP |
-| ST-037 | Concurrent writers in separate processes do **not** keep each other's changes under overlapping writes (no lock). See TEST_WATCHLIST.md. | local-session-meta.ts:287 | none | yes (deterministic repro) | fake multi-process | NEW (optional): document as known limitation, or fix with a lock first |
+| ACP-076 | sendPrompt refuses when logged out, or when a turn is active (checked before and after waiting for recovery) | client.ts:472-490 | P › sendPrompt rejects overlapping re-entrant turns on the same sessionId; P › waits for the session replay before sending a prompt after a crash | yes | fake | P › sendPrompt rejects overlapping… |
+| ACP-077 | Parallel prompts on different sessions are multiplexed and complete out of order | client.ts:472 | P › multiplexes concurrent sendPrompt turns… | yes | fake | same |
+| ACP-078 | Images: refused when promptCapabilities.image is false; imagesFirst ordering; text block omitted when empty; capability refreshed after crash | session-lifecycle.ts:343-380 | P › sends image blocks with zero overhead, imagesFirst ordering, unsupported refusal, and post-crash capability update | yes | fake | same |
+| ACP-079 | Stop reasons: cancelled/error clear the pending permission; -32800 maps to cancelled; other errors set session error and rethrow | session-lifecycle.ts:400-450 | P › handles permissions, cancelTurn, active vs idle closeSession, stopReasons, -32800, and normalizePermissionContent | yes | fake | same |
+| ACP-080 | A prompt racing a close settles when the session closes | session-lifecycle.ts:343 | P › handles permissions, cancelTurn… (active close) | yes | fake | same |
+| ACP-081 | cancelTurn cancels the pending permission, cascades to child builders, sends session/cancel | client.ts:504 | P › handles permissions, cancelTurn…; P › cascades parent cancellation to active child builders and queued delegations | yes | fake | P › handles permissions, cancelTurn… |
 
-#### A.4 Store: open-sessions.json, history.json
+### Session status, transitions and updates
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
-|---|---|---|---|---|---|---|
-| ST-040 | Open sessions persist atomically at 0600 per workspace. Workspaces are isolated. Concurrent stores in one process keep each other's workspaces. | src/store/local-open-sessions.ts:134-180 | P › persists atomically at 0600, isolates workspaces, preserves concurrent writes, deduplicates, and handles malformed JSON | yes | fs-in-tmpdir | KEEP (split out the cap) |
-| ST-041 | Upsert moves the entry to the front and dedupes by sessionId. An upsert of an unchanged entry already at the front is a no-op (no write). | local-open-sessions.ts:134-158 (:146-147 uncov) | same mega test (dedupe only) | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op it.each |
-| ST-042 | Cap of 50 per workspace, applied on load and on upsert (oldest dropped). | local-open-sessions.ts:24, :92, :150 (:92 uncov) | none | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op (gap) |
-| ST-043 | Removing the last entry deletes the workspace key. Unsafe workspace keys and invalid entries are ignored. | local-open-sessions.ts:161, :41-48, :136-140 (uncov) | partly in the mega test | yes | pure-unit | row in the NEW test |
-| ST-044 | History records a prompt per cwd, trimmed. A blank prompt is ignored. | src/store/local-history.ts:123 | P › persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts | yes | fs-in-tmpdir | KEEP |
-| ST-045 | Dedup applies only when the **global** last entry has the same text and cwd. Interleaving workspaces defeats it. | local-history.ts:129-132 | same | yes | fs-in-tmpdir | row in KEEP test |
-| ST-046 | The cap of 500 is **global across workspaces**, not per workspace as docs say. Applied on record and on load (load slice at :71 uncov). | local-history.ts:20, :71, :136 | same (record cap only) | yes | fs-in-tmpdir | add a load-over-500 row (gap) |
-| ST-047 | Invalid history entries and non-array JSON load as empty or filtered. | local-history.ts:29-61 (uncov 31, 34, 38, 61) | none | yes | pure-unit | row in KEEP test |
-| ST-048 | `mergePromptHistory` dedupes consecutive duplicates, including at the persisted/session seam. | local-history.ts:90 | P › persists atomically at 0600, … merges session prompts | yes | pure-unit | KEEP |
-| ST-049 | `record` re-reads disk, so two stores in one process don't clobber each other. | local-history.ts:128 | P › re-reads and merges history.json on record() so concurrent stores do not clobber each other | yes | fs-in-tmpdir | KEEP |
-| ST-050 | Across processes, overlapping `record` calls lose entries (see TEST_WATCHLIST.md). | local-history.ts:123 | none | yes | multi-process | document (see TEST_WATCHLIST.md) |
-
-#### A.5 Store: stats.jsonl and analytics
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
-|---|---|---|---|---|---|---|
-| ST-060 | A record is sanitized only when: ts is finite and ≥0, sessionId is non-empty, modelId/effort are strings, at least one token field is present, and all token fields are finite and ≥0. totalTokens defaults to input + output + thought. | src/store/local-stats.ts:42-101 (:54 uncov) | LS › toTurnStatRecord clamps invalid counts and derives total tokens from usage | yes | pure-unit | LS › toTurnStatRecord … (REWRITE as it.each incl. sanitize rejects) |
-| ST-061 | Load skips bad and truncated lines. Missing, empty or all-invalid input returns `[]` and never throws. | local-stats.ts:120, :193 | LS › returns [] without throwing when stats.jsonl is missing, empty, or has only invalid lines; LS › skips a truncated last line and loads the valid lines only | yes | fs-in-tmpdir | LS › returns [] … (it.each incl. truncated row) |
-| ST-062 | Legacy `stats.json` (array or `{turns:[]}`) is imported once, only on ENOENT of stats.jsonl. The new file is 0600 and the legacy file is left byte-identical. | local-stats.ts:149-191 (:162 uncov) | LS › imports a legacy stats.json once, writes stats.jsonl 0o600, and leaves stats.json byte-identical; LS › does not import the legacy stats.json when stats.jsonl fails with a non-ENOENT error | yes | fs-in-tmpdir | KEEP both; add `{turns:[]}` row (gap) |
-| ST-063 | An append after a truncated tail starts on a fresh line. Append mode is 0600 in a 0700 dir. | local-stats.ts:210-235 | LS › appends on a fresh line after a crash-truncated last line; LS › Review Focus #3: recordTurn + flushSync persists valid JSONL lines after truncated tail with mode 0600; LS › appendLocalStat appends one line with 0o700 dir and 0o600 file permissions | yes | fs-in-tmpdir | LS › Review Focus #3: recordTurn + flushSync … |
-| ST-064 | The stats store reads lazily: no read until `getTurns()` or `subscribe()`. | local-stats.ts:247-270 | LS › Review Focus #5: createLocalStatsStore defers reading stats.jsonl until getTurns() or subscribe() | yes | fs-in-tmpdir | KEEP |
-| ST-065 | `recordTurn` before the first lazy load merges pending records with the loaded ones (no loss, no duplicate). | local-stats.ts:261 (uncov) | none | yes | fs-in-tmpdir | NEW: recordTurn before lazy load merges pending (gap) |
-| ST-066 | Flush runs on an unref'd `setTimeout 0`. `flushSync` writes every pending turn. On repeated failure, pending is capped at 500 and the oldest are dropped. | local-stats.ts:244-330 | LS › persists every turn in an oversized batch when the file is writable; LS › caps the pending retry buffer on repeated flushSync failures, dropping oldest | yes | fs-in-tmpdir | KEEP both |
-| ST-067 | Two stores on one file keep every interleaved turn and notify subscribers. The in-memory view does not pick up other processes' appends until reload. | local-stats.ts:247 | LS › two stores on one file keep every interleaved turn and notify subscribers | yes | fs-in-tmpdir | KEEP |
-| ST-068 | Cross-process appends do not lose lines (O_APPEND). Verified 0/5 runs lost, 4 procs × 200 (see TEST_WATCHLIST.md). | local-stats.ts:210 | none | yes | multi-process | optional NEW (cheap, deterministic) |
-| ST-069 | `summarizeStats` covers ranges all/7d/30d, aggregates, 365-day heatmap, perModel tokensPerDay and spanDays. | src/store/stats-analytics.ts:103-260 | LS › filters all / 7d / 30d ranges, computes aggregates, favoriteModelId, heatmap, and perModel tokensPerDay | yes | pure-unit | KEEP |
-| ST-070 | favoriteModelId picks the most turns, then the most tokens, then lexical order. perModel sort uses the same tie-breaks. | stats-analytics.ts:200-246 (:209-211, :245-246 uncov) | LS › tie-breaks favoriteModelId by highest totalTokens when turn counts are equal | yes | pure-unit | same test → it.each with a lexical row (gap) |
-| ST-071 | Current streak ends today or yesterday. Longest streak. Future-dated days are skipped. No turns gives 0/0. | stats-analytics.ts:62-100 (:67, :85 uncov) | LS › computes currentStreakDays (ending today or yesterday) and longestStreakDays accurately | yes | pure-unit | same test + empty and future rows |
-| ST-072 | `computeEffortMultiplier` returns null when the default level is null, target equals default, there are fewer than 5 turns, or default mean ≤0 / target mean 0. | stats-analytics.ts:273-330 | LS › returns null when defaultLevel is null, target equals default, fewer than 5 turns exist, or default mean <= 0; LS › returns null when the selected level averages 0 tokens | yes | pure-unit | merge into one it.each |
-| ST-073 | Uses the ≤20 most recent turns per level on the same base model and stops scanning early once both levels have 20. | stats-analytics.ts:300-318 (:310 uncov) | LS › computes ratio over most recent up to 20 turns per level on matching base model, ignoring other models; LS › computeEffortMultiplier reverse-scans 20,000 turns in <10 ms | yes | pure-unit | KEEP ratio; REWRITE perf as a deterministic read-count check (Proxy) |
-
-#### A.6 Store: SessionStore, transitions, updates
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ST-080 | Status maps to a badge: thinking/working→Working, waiting_approval→Needs Approval, waiting_input→Needs Input, idle/done→Idle, plus interrupted and error. | src/store/session-transitions.ts:31 | indirectly SS › does not emit badges for chunk updates that leave the badge unchanged | yes | pure-unit | NEW: badge mapping it.each (cheap; replaces nothing) |
 | ST-081 | `upsertSession`: the first new session with a modelId sets the agy baseline. An empty modelId marks the session loading. A new session persists its settings. | src/store/session-store.ts:322-344 | SS › persists settings on applyConfig and mode updates but never on finishLoad; PR (createLocalSessionMetaStore cases) | yes | pure-unit | SS › persists settings on applyConfig … (add baseline assert) |
@@ -316,8 +302,6 @@ Each area used the same ladder, with its own abbreviations:
 | ST-091 | `removeSession` falls back to the first remaining session. Removing a missing session is a no-op. | session-store.ts:402-418 (:405 uncov) | SS › maintains snapshot identity stability and handles removeSession fallback | yes | pure-unit | KEEP |
 | ST-092 | `beginTurn` / `completeTurn` stamp timestamps on live turns but not on replayed history. Thought duration is recorded likewise. | session-transitions.ts:118-200 | SS › records timestamps on beginTurn and completeTurn while omitting them on replayed history; SS › tracks thought duration on live turns and omits it on replayed history | yes | pure-unit | merge into it.each (live vs replay) |
 | ST-093 | completeTurn: stopReason cancelled→interrupted, error→error, else done. pendingPermission is cleared on cancel or error. sessionUsage accumulates. | session-transitions.ts:138-200 | PR › handles permissions, cancelTurn, active vs idle closeSession, stopReasons, -32800, and normalizePermissionContent; SS › sums token usage across turns into sessionUsage | yes | pure-unit | NEW: completeTurn stopReason it.each (store level; cheap) |
-| ST-094 | A pending ask_question with valid questions at end_turn → waiting_input with hideNumberedChoices. Invalid questions do not. markAnswered and restoreChoices work. | session-transitions.ts:150-160, :217-246 | SS › handles ask_question lifecycle including restoreAskQuestionChoices and markAskQuestionAnswered; SS › does not enter waiting_input if ask_question has invalid or missing questions | yes | pure-unit | KEEP lifecycle; MERGE invalid into extractQuestions table |
-| ST-095 | Only the latest ask counts. | src/store/ask-question.ts:50-75 | SS › only the latest ask counts: a newer answered ask masks an older pending one | yes | pure-unit | KEEP |
 | ST-096 | `markAllInFlightInterrupted` interrupts thinking/working/approval sessions and leaves idle untouched. | session-transitions.ts:248 | SS › transitions in-flight sessions to interrupted on markAllInFlightInterrupted while leaving idle untouched | yes | pure-unit | KEEP |
 | ST-097 | `onTurnCompleted` receives raw turn facts when usage is present. It is skipped for null usage and for hidden keepalive turns. Callback errors are swallowed. | session-store.ts:450-487 | SS › emits raw turn facts when usage is provided, skips when null/undefined, and catches callback errors; SS › skips onTurnCompleted for hidden keepalive turns | yes | pure-unit | merge (it.each) |
 | ST-098 | A late tool_call_update after completeTurn (or after waiting_input→idle) updates in place and never reopens the active turn or changes the final status. | src/store/session-updates.ts:260-320 | SS › applies late tool_call_update after completeTurn without reopening activeTurn or changing final status; SS › does not reopen phantom activeTurn on late tool_call_update after waiting_input -> idle, while keeping replay intact | yes | pure-unit | merge into it.each over end state |
@@ -338,9 +322,9 @@ Each area used the same ladder, with its own abbreviations:
 | ST-113 | `flushActive` has **no callers in src** (dead code). | session-store.ts:505 | none | n/a | n/a | delete the code, no test |
 | ST-114 | `unwrapSessionUpdate` `{update:{…}}` envelope branch is unreachable: client.ts:632 passes `notification.update`. | session-updates.ts:427-437 | none | n/a | n/a | simplify the code, no test |
 
-#### A.7 Store: tool calls, steps, ask, compact, title
+### Tool calls, diffs, task steps and subagents
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ST-120 | `parseToolCall` reads args/rawInput/record.rawInput, kind, locations, exit code and title fallback to rawInput.toolSummary. | src/store/tool-call-model.ts:32, :165 | AF › parses a successful run_command from the 1.5.25 fixture; AF › keeps a non-zero exit code (agy reports status completed); AF › parses write_file locations, kind and diff paths; AF › parses update_steps as a plain tool record; AF › falls back to rawInput.toolSummary | yes | fixture replay | NEW: AF fixture replay tool-calls-1.5.25 (it.each over fixture updates) |
 | ST-121 | Merge semantics over an existing record. A missing toolCallId reuses the existing id. | tool-call-model.ts:165-200 (:170 uncov) | AF › merges updates over an existing record | yes | pure-unit | KEEP |
@@ -351,81 +335,69 @@ Each area used the same ladder, with its own abbreviations:
 | ST-126 | Step id and description are preserved when non-empty. | task-steps.ts:22-24 (uncov) | none | yes | pure-unit | row in ST-125 (gap) |
 | ST-127 | Plan entries render as steps. Empty steps clear the dock. Other tools are ignored. | task-steps.ts:32-60 | AF › maps plan entries; AF › empty steps clear the dock; plan updates render as done; AF › ignores other tools and malformed payloads | yes | pure-unit | KEEP 2 |
 | ST-128 | The checklist freezes at turn end. Turn 2 starts fresh. resetTranscript clears. Replay keeps each turn's last checklist once. | task-steps.ts:62; session-updates.ts:173 | AF › tracks the real agy fixture and freezes the last checklist at turn end; AF › turn 2 starts fresh and turn 1's frozen block is unchanged; resetTranscript clears; AF › replayed history keeps each turn's last checklist once; AF › restores checklist blocks on session/load replayUpdates; AF › maps every status from task-steps-live.json and freezes them at turn end | yes | fixture replay | NEW: AF fixture replay task-steps-live (live + replay) |
+
+
+## 5. Approvals, permission mode and questions
+
+Permission requests and the permission modal, Shift+Tab permission mode, `ask_question` parsing, the picker and its lifecycle.
+
+Owner test files: `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (approvals scenario); `tests/store/session-store.test.ts`; `tests/acp/protocol.test.ts` (PermissionBroker). Rows: 22.
+
+### Permission requests and the permission modal
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-101 | normalizePermissionContent keeps text/diff content | session-config.ts:245 | P › handles permissions, cancelTurn… | yes | unit | P › handles permissions… |
+| ACP-102 | PermissionBroker: aborted signal / invalid params → cancelled; invalid options filtered; abort while pending clears the modal. Since PR #2, overlapping requests queue in arrival order. | src/acp/permissions.ts:20-105 | P › cancels an already-aborted permission without creating a pending prompt; P › handles permissions, cancelTurn… | yes | unit | NEW: PermissionBroker table (abort-while-pending verified) |
+| UIP-175 | Full command / input / text content wrapped to width, rows concatenate back to the source (wide Unicode, whitespace kept) | permission-details.ts:405-490 | PM-01, PM-02 | yes | U | T-PERMTEXT (it.each: long command, wide Unicode, JSON input) |
+| UIP-176 | Long diff lines with colored spans wrap without losing text or spans | permission-details.ts:371-400, 477-484 | none (sliceSpansForPieces uncovered) | yes | U | T-PERMTEXT row (gap) |
+| UIP-177 | Diffs: minimal line diff, removals before additions, context collapse | permission-details.ts:124-220, diffLines | PM-03, PM-04 | yes | U | T-DIFF |
+| UIP-178 | PgDn/PgUp scroll with above/below indicators; Home/End jump | PermissionModal.tsx:87-96 | PM-04 (PgUp/PgDn only) | yes | C | T-PERMKEYS (gap: Home/End) |
+| UIP-179 | ↑/↓ cycle options (wrap); Enter resolves selected option; Esc → cancelled + session/cancel | PermissionModal.tsx:82-118, use-session-actions.ts:171-191 | TA-12 (Enter on first, Esc) | yes | C + A | T-PERMKEYS (gap: ↑/↓) + C4 |
+| UIP-180 | Modal rows equal the layout budget, title wraps (not truncated) at narrow widths | PermissionModal.tsx, use-layout-budget.ts | PM-06, PM-07, OT (chrome 50x16) | yes | C | T-PERMROWS |
+| UIP-181 | App passes precomputed detail lines | App.tsx (buildPermissionDetailLines) | PM-05 | yes | C | T-PERMKEYS prop row |
+| UIP-182 | `computeToolDiffStats` export | permission-details.ts:222-245 | none | n/a | — | dead code: no caller in src or tests; delete |
+
+### Permission mode
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIP-098 | Shift+Tab cycles the permission mode; overlapping presses ignored; never while an approval is pending | use-session-actions.ts:140-170, PromptInput.tsx:578-581 | TA-12, TA-13 | yes | A | C4 (pending) + C1 (cycle, overlap) |
+
+### ask_question
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-094 | A pending ask_question with valid questions at end_turn → waiting_input with hideNumberedChoices. Invalid questions do not. markAnswered and restoreChoices work. | session-transitions.ts:150-160, :217-246 | SS › handles ask_question lifecycle including restoreAskQuestionChoices and markAskQuestionAnswered; SS › does not enter waiting_input if ask_question has invalid or missing questions | yes | pure-unit | KEEP lifecycle; MERGE invalid into extractQuestions table |
+| ST-095 | Only the latest ask counts. | src/store/ask-question.ts:50-75 | SS › only the latest ask counts: a newer answered ask masks an older pending one | yes | pure-unit | KEEP |
 | ST-129 | `extractQuestions` reads args first, then rawInput. Any malformed item → undefined. `is_multi_select` is kept. Tool detection falls back to the title. | src/store/ask-question.ts:4-40 (:15, :33 uncov) | SS › extractQuestions accepts args or rawInput and rejects malformed options | yes | pure-unit | KEEP as it.each (+ title-only row) |
-| ST-130 | Auto-compact override parse: bare positive integer, K/M with decimals, integer percent 1..100. Rejects others. | src/store/auto-compact.ts:13 | P › parses bare positive integer token counts; P › parses K and M shorthand with optional decimals; P › parses integer percentages 1..100; P › rejects invalid, non-positive, fractional bare/percent, or non-string inputs | yes | pure-unit | NEW: parseAutoCompactOverride it.each (accept+reject) |
-| ST-131 | Window: default 400K clamped to model window. Percent and token overrides are clamped. A non-positive model window uses the raw value. | auto-compact.ts:64 (:76 uncov) | P › uses default 400K clamped to model window when override is absent or invalid; P › resolves percent and token overrides and clamps to model window | yes | pure-unit | merge into it.each |
-| ST-132 | Percent of window. A window ≤0 gives 0. | auto-compact.ts:88 | P › computes percent of the auto-compact window; P › returns 0 when the window is not positive | yes | pure-unit | merge into it.each |
-| ST-133 | Display title: local override, then a real (non-uuid) agent title, then the first visible prompt (collapsed, ≤40 codepoints, emoji-safe), then the placeholder. | src/store/session-title.ts:24-100 (:65 uncov) | SS › prefers the local override, then a real agent title, then the first prompt; SS › collapses whitespace and truncates by codepoint without splitting emoji; SS › resolveSessionDisplayTitle truncates 200KB prompts in O(1) time (<10 ms) | yes | pure-unit | one it.each (drop the constant and timing asserts) |
+| UIP-185 | Hides agy's numbered text; single-select Enter submits the option text only | AskQuestionPicker.tsx:100-117 | PM-08, TA-12 | yes | C + A | T-ASK row + C4 |
+| UIP-186 | Multi-select Space toggles, Enter joins with ", "; multiple questions joined by newline | AskQuestionPicker.tsx:84-99, 154-167 | PM-09 | yes | C | T-ASK rows |
+| UIP-187 | "Other": typing on the Other row starts editing; Enter submits verbatim; Backspace edits; ↑/↓ leave editing | AskQuestionPicker.tsx:104-111, 129-153, 170-178 | PM-10 | yes | C | T-ASK rows |
+| UIP-188 | Multi-select + Other text combined; Enter on empty Other in multi starts editing | AskQuestionPicker.tsx:67-92 | none (lines 70-77, 91-98 uncovered) | yes | C | T-ASK rows (gap) |
+| UIP-189 | Other ignores SGR mouse bytes and control chars | AskQuestionPicker.tsx:139-153 | PM-11 | yes | C | T-ASK row |
+| UIP-190 | Esc dismisses: choices restored in chat, status back to idle | AskQuestionPicker.tsx:285, use-session-actions.ts:208-216 | PM-13, PM-14 (component) | yes | A | C4 row (App path uncovered) |
+| UIP-191 | Options windowed to terminal height | AskQuestionPicker.tsx:64-66 | PM-12 | yes | C | T-ASKWIN |
 
-#### A.8 Input
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| IN-001 | POSIX image read uses wl-paste when WAYLAND_DISPLAY is set, xclip when DISPLAY is set, both if neither. ENOENT falls through to the next candidate. | src/input/clipboard.ts:52-57, :198-245 | CI › reads a PNG with wl-paste on Wayland; CI › reads a PNG with xclip on X11; CI › falls back to xclip when wl-paste is not installed or fails | yes | pure-unit (injected run) | NEW: per-platform clipboard matrix |
-| IN-002 | The discovered backend is cached per env key (not on darwin/win32). | clipboard.ts:207-223 (:209 uncov) | CI › reuses the discovered clipboard backend for later reads in the same environment | yes | pure-unit | KEEP |
-| IN-003 | Read error classes: maxBuffer→too_large, EACCES/EIO/killed/SIGTERM→failed, other→no_content, none found→no_tool. | clipboard.ts:184 | CI › reports typed codes for missing tools and unsupported clipboard content; CI › reports a missing image when the tool runs but the clipboard holds no PNG | yes | pure-unit | matrix rows |
-| IN-004 | Error priority across fallbacks: hard errors beat no_content, and too_large is sticky. | clipboard.ts:262-292 | CI › preserves hard errors like maxBuffer and timeout when fallback does not succeed; CI › preserves %s when the alternate backend has no content | yes | pure-unit | matrix rows |
-| IN-005 | PNG signature is required. The 20 MB cap applies to data and to maxBuffer. | clipboard.ts:48-50, :298-330 | CI › refuses clipboard images over 20 MB, including when the reader hits maxBuffer; CI › enforces MAX_IMAGE_BYTES, rejects non-PNG, and uses macOS-specific no_tool messages; CI › reads PNG image via base64 stdout and enforces PNG signature and size | yes | pure-unit | KEEP the 20 MB test (it.each over platform) |
-| IN-006 | macOS: pngpaste, then osascript (base64). Text via pbpaste/pbcopy. | clipboard.ts:71-78 | CI › reads a PNG image with pngpaste first and falls back to osascript on ENOENT or failure; CI › reads and writes UTF-8 text with pbpaste and pbcopy | yes; real binaries no | pure-unit (+ fake bin) | matrix rows |
-| IN-007 | Windows: powershell.exe, then pwsh. Image is base64. Text is UTF-8. | clipboard.ts:80-98 | CI › reads and writes UTF-8 text with powershell.exe and falls back to pwsh on ENOENT; CI › reads PNG image via base64 stdout and enforces PNG signature and size | yes; real no | pure-unit | matrix rows (stop asserting the PowerShell script text) |
-| IN-008 | Text read on Wayland uses `--no-newline`. xclip fallback on ENOENT. Empty → error. | clipboard.ts:335 | CI › reads UTF-8 text with wl-paste --no-newline on Wayland; CI › reads UTF-8 text with xclip on X11 and falls back from wl-paste on ENOENT; CI › throws ClipboardImageError when clipboard is empty or no tool is installed | yes | pure-unit | matrix rows |
-| IN-009 | `readClipboardContent`: image first, then text. too_large is rethrown. | clipboard.ts:362 | CI › returns { kind: 'image', image } when an image is on the clipboard; CI › falls back to { kind: 'text', text } when image read fails and text is present; CI › throws when both image and text fail or when image exceeds 20 MB | yes | pure-unit | one it.each |
-| IN-010 | Write: wl-copy / xclip -selection clipboard. ENOENT falls through. Both ENOENT → no_tool with an install hint. | clipboard.ts:404-434 | CI › writes text with wl-copy when WAYLAND_DISPLAY is set; CI › writes text with xclip -selection clipboard when only DISPLAY is set; CI › falls back to xclip when wl-copy fails with ENOENT; CI › throws ClipboardWriteError with install hint when both fail with ENOENT | yes | pure-unit | matrix rows |
-| IN-011 | OSC 52 fallback with tmux DCS wrapping. Default writer only when stdout is a TTY. | clipboard.ts:382-400 (:389 uncov) | CI › falls back to OSC 52 (and tmux DCS passthrough) when native tools are unavailable | yes | pure-unit | KEEP |
-| IN-012 | A non-ENOENT write failure with no OSC writer throws `Failed to copy to clipboard: …`. | clipboard.ts:425-432 (uncov) | none | yes (verified with fake xclip, see TEST_WATCHLIST.md) | pure-unit | matrix row (gap) |
-| IN-013 | `defaultWriteRunner` resolves on exit even if a background child holds stdio, rejects on non-zero exit, survives EPIPE, and kills after 5 s. | clipboard.ts:126-170 (:132, :143-148, :161 uncov) | CI › resolves when the command exits even if a background child keeps stdio open (xclip); CI › rejects on a non-zero exit and survives EPIPE on a command that ignores stdin | yes | real subprocess | KEEP both |
-| IN-014 | `defaultRunner` (real execFile, maxBuffer, 5 s timeout) reads stdout as a Buffer. | clipboard.ts:116 (uncov) | none | yes (verified with fake bin, see TEST_WATCHLIST.md) | fake binary on PATH | NEW: real-runner smoke with fake xclip (skipIf win32) |
-| IN-015 | `parsePastedPath` accepts quoted, shell-escaped, `file://`, `~/`, `./`, `../`, Windows drive, UNC, `~\`, `.\` paths. Rejects ordinary text and multi-line input. A malformed `file://` gives null. | src/input/image-path.ts:36-80 (:61, :65, :73 uncov) | CI › accepts absolute, home, relative and file:// paths, quoted or shell-escaped; CI › parses Windows drive, UNC, relative, tilde, and file:// paths without corrupting backslashes; CI › recognizes quoted Windows drive and UNC paths on non-Windows platforms; CI › rejects ordinary text and multi-line pastes | yes | pure-unit | NEW: parsePastedPath it.each (accept + reject tables) |
-| IN-016 | MIME comes from magic bytes (PNG, JPEG, WebP). The extension only marks a candidate. Truncated headers give null. | image-path.ts:13, :127 | CI › identifies PNG, JPEG and WebP by magic bytes; CI › returns null for plain text and truncated headers; CI › uses the detected MIME type instead of the extension; CI › rejects non-image bytes masquerading as an image | yes | pure-unit | detectImageMimeType it.each |
-| IN-017 | Sync and async loading of a pasted path. Missing file, directory or other extension → null. A read error → ClipboardError. | image-path.ts:132-195 (:144, :147, :153, :187 uncov) | CI › loads .png, .jpg/.jpeg and .webp files with the right MIME type; CI › loads pasted image paths asynchronously and returns null for non-image text; CI › returns null for missing files, directories and other extensions | yes | fs-in-tmpdir | NEW: imageFromPastedText sync/async it.each |
-| IN-018 | `imagesSupported === false` → throws without reading the file. | image-path.ts:132 | CI › does not read the file when images are unsupported | yes | fs-in-tmpdir | KEEP |
-| IN-019 | 20 MB cap checked at stat and again after read (TOCTOU). | image-path.ts:91-115 | CI › refuses a pasted image file over 20 MB without reading it; CI › re-verifies buffer length after readFile to guard against TOCTOU growth | yes | fs-in-tmpdir | KEEP both |
-| IN-020 | `findActiveMention`: @ at start or after whitespace, empty query, quoted `@"…"` with spaces. Null for email, mid-word @, or after a closing space. | src/input/workspace-files.ts:45 | WU › finds mention at start of input; WU › finds mention after whitespace; WU › finds empty query right after @; WU › keeps a quoted mention with spaces active for folder drill-down; WU › returns null for email addresses and mid-word @; WU › returns null after a space closes the mention | yes | pure-unit | NEW: findActiveMention it.each |
-| IN-021 | `formatMentionInsertion`: dirs get a trailing slash and no space; files get a trailing space; paths with whitespace are quoted. | workspace-files.ts:81 | WU › formats directories with trailing slash and no space; WU › formats files with trailing space; WU › quotes paths containing whitespace | yes | pure-unit | NEW: formatMentionInsertion it.each |
-| IN-022 | `filterWorkspaceEntries`: a trailing `/` surfaces direct children first; a leading quote is stripped; an empty query with a limit slices. | workspace-files.ts:93-139 (:100 uncov) | WU › surfaces direct children first when query ends with /; WU › strips a leading quote when filtering; WU › filters 10,000 paths in a single fast pass for empty and multi-character queries | yes | pure-unit | it.each + REWRITE perf |
-| IN-023 | Git listing: `ls-files --cached --others --exclude-standard`, so .gitignore is respected. Parent dirs are included. `.git` and node_modules are skipped. | workspace-files.ts:164-222 | WU › respects .gitignore, skips .git and node_modules, and includes parent dirs in a git repo | yes | fs-in-tmpdir + git | KEEP |
-| IN-024 | Readdir fallback in a non-git dir: BFS in batches of 16, skips .git and node_modules, deadline, symlinks not followed. | workspace-files.ts:224-295 (:247, :253, :264, :280 uncov) | WU › falls back to readdir in a non-git dir and still skips .git and node_modules; WU › unrefs readdir timeout timers and skips launching a batch when deadline has expired | yes | fs-in-tmpdir | KEEP fallback; REWRITE the Date.now-count test; add a symlink row |
-| IN-025 | Cache key is resolved root + maxEntries, TTL 5 s. Timed-out partial listings are not cached. A cache hit returns a copy. An empty root gives []. Never throws. | workspace-files.ts:296-340 (:301, :309, :334 uncov) | WU › uses maxEntries as part of the workspace cache key; WU › uses the resolved workspace root as part of the cache key; WU › does not cache a timed-out partial listing | yes | fs-in-tmpdir | merge the 2 cache-key tests; KEEP timed-out; add copy/empty-root rows |
-| IN-026 | maxEntries cap applies to the git listing too. | workspace-files.ts:170, :183 (uncov) | none | yes | fs-in-tmpdir | row in the cache-key it.each |
-
-#### A.9 Util and domain
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
-|---|---|---|---|---|---|---|
-| UT-001 | `isRecord`, `isFiniteNonNegative`, `nonEmptyString`. | src/util/guards.ts:1-12 | indirect everywhere | yes | pure-unit | none needed (indirect) |
-| UT-002 | `errorMessage`: Error.message, `{message}` shape, else `String(x)`. | guards.ts:14-22 (:21 uncov) | indirect | yes | pure-unit | NEW: guards/file-system tiny it.each (optional) |
-| UT-003 | `isDirectorySync` / `fileExistsSync` return false on any error. | src/util/file-system.ts:3-16 (:7 uncov) | indirect only | yes | fs-in-tmpdir | same optional NEW |
-| UT-004 | `parseSemver` allows a leading v and trailing text. `compareSemver` is numeric and returns null if either side is unparseable (fail closed). | src/util/semver.ts:1-26 | WU › compares numerically; SP › compareSemver returns null for unparseable versions so version gates fail closed | yes | pure-unit | WU › compares numerically (absorb SP case) |
-| UT-005 | `extractVersion` takes the labelled agy banner, else a bare first line. Empty text gives null. | semver.ts:28-40 (:34 uncov) | WU › parses and extracts; SP › extractVersion ignores unrelated numbers before the labelled agy version | yes | pure-unit | WU › parses and extracts (+ empty row) |
-| UT-006 | `fuzzyScore`: empty query → 0, case-insensitive subsequence, null on non-match. | src/util/fuzzy.ts:128 | WU › returns 0 for an empty query; WU › matches case-insensitive subsequences and returns null on non-match | yes | pure-unit | merge into it.each |
-| UT-007 | Ranking: exact > prefix > boundary > contiguous > sparse. Boundary is `/ - _ . space` or a camelCase hump. | fuzzy.ts:8, :36 | WU › ranks exact > prefix > boundary > contiguous > sparse subsequence; WU › prefers word/slash/hyphen boundary matches over earlier non-boundary matches | yes | pure-unit | KEEP the ranking test (fold in boundary) |
-| UT-008 | Lowercase expansions (e.g. İ) are sized correctly in scoring rows and ranking. | fuzzy.ts:36-60 | WU › sizes scoring rows for lowercase expansions; WU › ranks lowercase-expanding matches with their full folded length | yes | pure-unit | KEEP both |
-| UT-009 | `fuzzyFilter`: an empty query keeps order; descending score with a stable tie-break; limit is floored; limit 0 → []; top-K heap. | fuzzy.ts:192 | WU › preserves input order on empty query; WU › filters and sorts by descending score with stable tie-breaking; WU › limits ranked results without changing order or empty-query behavior | yes | pure-unit | merge empty-query into limits; KEEP sort |
-| UT-010 | `diffLines` trims common prefix/suffix, uses Myers, and puts removals before additions. Both sides can be rebuilt. | src/util/diff.ts:138 | PM › diffLines computes minimal diffs with removals before additions and reconstructs both sides | yes | pure-unit | NEW: diff edge cases it.each (move ownership to a util test) |
-| UT-011 | Pure removal (m=0). Edit limit over 2000 falls back to full remove-then-add. Leading common-run backtrack. | diff.ts:34-36, :72-75, :105-108 (uncov) | none | yes | pure-unit | same NEW (gap) |
-| UT-012 | `collapseDiffOps` keeps context and elides a run only if it is longer than head + tail + 1. `computeDiffStats`. | diff.ts:165-205 (:199-201 uncov) | SS › captures bounded tool call diffs and precomputes oversized diffs above 64KB (indirect) | yes | pure-unit | same NEW |
-| UT-020 | Effort levels are validated. `baseModelId` trims, lowercases and strips one effort suffix. | src/domain/models.ts:3, :424-433 | WP › validates effort levels; WP › baseModelId trims, lowercases and strips one effort suffix | yes | pure-unit | KEEP |
-| UT-021 | Family classification: Claude, orchestrator, quota pool (gpt → third_party). | models.ts:434-460 | WP › classifies model families; WP › quotaPoolForModel maps models to quota pools | yes | pure-unit | KEEP |
-| UT-022 | Thought levels bind to the longest matching base id. Base ids are skipped. Order follows VALID_EFFORT_LEVELS. | models.ts:463-505 | WP › binds effort variants to the longest matching base model id; WP › extracts per-model thought levels ordered by VALID_EFFORT_LEVELS | yes | pure-unit | KEEP |
-| UT-023 | `resolveModelSpec` matches the most specific catalog entry first (orchestrator presets before generic; opus-5-5 before opus). | models.ts:140, :409 | CL › resolveModelSpec resolves fable, haiku, and gemini-4-argon consistently with zero catalog drift | yes | pure-unit | NEW: model spec table (id → family, default effort, useCase) |
-| UT-024 | Default effort per family: opus-5-5 medium, generic opus high, haiku-5-5 medium, haiku high, sonnet high, fable high. | models.ts:140-400 | none | yes | pure-unit | same NEW (gap) |
-| UT-025 | `useCase` is nulled when a matched non-official id differs from `officialModelId`. | models.ts:415 | none | yes | pure-unit | same NEW (gap) |
-| UT-026 | `resolveModelDisplayName`. | models.ts:506 | PM (≈line 547) | yes | pure-unit | row in the same NEW table |
-
-**Behavior count: 147 rows** (ST 102, IN 26, UT 19). That is 145 live behaviors; ST-113 and ST-114 are dead or unreachable code.
-
----
+| X-015 | D-374 | Render precedence: open overlay > permission modal > ask_question picker (modal outside OverlayHost) | src/ui/App.tsx:861-885 | none | yes / app (pending permission + pending ask; open /model) | uiprompt C4 "approvals and ask_question": add step "permission and ask both pending → permission first, ask after answer" |
 
 
-## 3. UI input side (UIP-)
+## 6. Prompt editing, history and selection
 
-#### A1. Prompt editing (PromptInput, prompt-editing.ts)
+Keys and editing in the prompt box, vertical navigation, prompt history and Ctrl+R, selecting and copying prompt text with keys or the mouse.
+
+Owner test files: `tests/ui/prompt-input.test.tsx`; `tests/e2e/tui-acp.test.tsx` (editing session). Rows: 41.
+
+### Editing keys
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | UIP-001 | Printable keys insert at the cursor; private-use chars stripped from typed/pasted text | src/ui/PromptInput.tsx:740-756, src/ui/prompt-editing.ts:64 | PI-33 (typed `[Image #1]` stays text) | yes | C | T-EDIT row + T-CHIP row |
 | UIP-002 | Enter submits trimmed-non-empty text verbatim; whitespace-only is not sent | PromptInput.tsx:562-576 | PI-03, PI-13, many | yes | C | T-EDIT (every row ends in Enter) |
-| UIP-003 | Enter on a fully empty input calls onSubmitEmpty (queue resume) | PromptInput.tsx:567-570 | PQ-02 | yes | A | C3 |
 | UIP-004 | `\`+Enter replaces the backslash with a newline | PromptInput.tsx:541-559 | PI-14 | yes | C | T-EDIT |
 | UIP-005 | Alt+Enter inserts a newline | PromptInput.tsx:536-539 | PI-14, PI-54 | yes | C | T-EDIT |
 | UIP-006 | Shift+Enter inserts a newline: kitty `CSI 13;2u`, xterm `CSI 27;2;13~` (via raw stdin listener, Ink drops it), raw LF `\n` | PromptInput.tsx:53-63, 457-459, 527-534 | PI-52, PI-50 (LF) | yes | C | T-EDIT rows + T-SEQ |
@@ -451,7 +423,7 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-026 | `clear()` empties draft + images and invalidates in-flight clipboard reads | PromptInput.tsx:299-307 | PI-28, PI-41 | yes | C | T-RACE |
 | UIP-027 | Prompt input disabled (no keys handled) while any overlay is open | App.tsx:902, overlay.ts:20 | PI-70 (disabled), TE draft guard | yes | A | C1 row |
 
-#### A2. Vertical navigation, history, Ctrl+R
+### Vertical navigation, history and Ctrl+R
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
@@ -459,7 +431,6 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-031 | Sticky visual column across shorter lines | prompt-wrap.ts:154-181 | PI-54 | yes | C | T-VNAV |
 | UIP-032 | `[Image #N]` chips count with their visual width; innerWidth clamped ≥1 | PromptInput.tsx:609-616, prompt-wrap.ts:34 | PI-55, PI-56 | yes | U + C | T-WRAP + T-VNAV row |
 | UIP-033 | ↑ on first line jumps to 0; ↓ on last line jumps to end (before history) | PromptInput.tsx:628-631, 688-696 | PI-71 | yes | C | T-VNAV |
-| UIP-034 | ↑ on empty prompt pops the newest queued prompt first (precedence over history) | PromptInput.tsx:593-601 | PI-57, PI-73, PQ-03 | yes | A | C3 |
 | UIP-035 | ↑/↓ at boundary cycle history; ↓ past newest restores the saved draft incl. chips | PromptInput.tsx:632-687 | PI-74, PI-76 | yes | C | T-HIST |
 | UIP-036 | Multi-line text navigates lines before history; Shift+↑/↓ never touch history | PromptInput.tsx:623-627 | PI-75 | yes | C | T-HIST |
 | UIP-037 | History entries come from local history (cwd-filtered) merged with session prompts; submit records the prompt | App.tsx:535, use-prompt-submission.ts:367-370 | none at App level (store-level: persistence tests) | yes | A | C1 (submit, then ↑ recalls it) |
@@ -467,7 +438,7 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-039 | Ctrl+R again cycles matches; Enter accepts; Esc restores the saved draft | use-history-search.ts:89-105 | PI-77 | yes | C | T-CTRLR |
 | UIP-040 | Ctrl+G cancels the search (not force-send); Enter with no match restores the draft; Backspace edits the query | use-history-search.ts:81, 93-98, 106-110 | none (lines 108, 124-141 uncovered) | yes | C | T-CTRLR rows (gap) |
 
-#### A3. Selection copy, mouse
+### Selection and copy
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
@@ -476,12 +447,43 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-047 | Copy failure with the default writer reports via onAttachError | PromptInput.tsx:437-440 | none (uncovered) | yes | C | T-COPY row (inject rejecting writer) |
 | UIP-048 | Mouse: click positions cursor; drag selects (forward/backward/multiline); release auto-copies | prompt-mouse-selection.ts:45-196, prompt-wrap.ts:183-258 | PI-68, PI-69 | yes (SGR bytes) | U + C | T-WRAP + T-MOUSE |
 | UIP-049 | Mouse respects top border offset when a border label is shown, chips atomic, Esc cancels a drag, disabled/mouseEnabled=false ignore | prompt-mouse-selection.ts:82-169 | PI-70 | yes | C | T-MOUSE rows |
-| UIP-050 | Real terminals emit SGR mouse (`?1002h`/`?1006h` enabled) | src/cli.ts (mouse enable) | OT-12 (cli PTY contract) | partly | P + M | other area (terminal) |
 
-#### A4. Images on the input side
+
+## 7. Clipboard, images and file mentions
+
+Clipboard read/write backends and OSC 52, pasted image paths and image chips, `@` file and folder mentions and the workspace file listing.
+
+Owner test files: `tests/input/clipboard-images.test.ts`; `tests/input/workspace-and-util.test.ts`; `tests/ui/prompt-input.test.tsx` (paste and chip tables). Rows: 39.
+
+### Clipboard backends and OSC 52
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
+| IN-001 | POSIX image read uses wl-paste when WAYLAND_DISPLAY is set, xclip when DISPLAY is set, both if neither. ENOENT falls through to the next candidate. | src/input/clipboard.ts:52-57, :198-245 | CI › reads a PNG with wl-paste on Wayland; CI › reads a PNG with xclip on X11; CI › falls back to xclip when wl-paste is not installed or fails | yes | pure-unit (injected run) | NEW: per-platform clipboard matrix |
+| IN-002 | The discovered backend is cached per env key (not on darwin/win32). | clipboard.ts:207-223 (:209 uncov) | CI › reuses the discovered clipboard backend for later reads in the same environment | yes | pure-unit | KEEP |
+| IN-003 | Read error classes: maxBuffer→too_large, EACCES/EIO/killed/SIGTERM→failed, other→no_content, none found→no_tool. | clipboard.ts:184 | CI › reports typed codes for missing tools and unsupported clipboard content; CI › reports a missing image when the tool runs but the clipboard holds no PNG | yes | pure-unit | matrix rows |
+| IN-004 | Error priority across fallbacks: hard errors beat no_content, and too_large is sticky. | clipboard.ts:262-292 | CI › preserves hard errors like maxBuffer and timeout when fallback does not succeed; CI › preserves %s when the alternate backend has no content | yes | pure-unit | matrix rows |
+| IN-005 | PNG signature is required. The 20 MB cap applies to data and to maxBuffer. | clipboard.ts:48-50, :298-330 | CI › refuses clipboard images over 20 MB, including when the reader hits maxBuffer; CI › enforces MAX_IMAGE_BYTES, rejects non-PNG, and uses macOS-specific no_tool messages; CI › reads PNG image via base64 stdout and enforces PNG signature and size | yes | pure-unit | KEEP the 20 MB test (it.each over platform) |
+| IN-006 | macOS: pngpaste, then osascript (base64). Text via pbpaste/pbcopy. | clipboard.ts:71-78 | CI › reads a PNG image with pngpaste first and falls back to osascript on ENOENT or failure; CI › reads and writes UTF-8 text with pbpaste and pbcopy | yes; real binaries no | pure-unit (+ fake bin) | matrix rows |
+| IN-007 | Windows: powershell.exe, then pwsh. Image is base64. Text is UTF-8. | clipboard.ts:80-98 | CI › reads and writes UTF-8 text with powershell.exe and falls back to pwsh on ENOENT; CI › reads PNG image via base64 stdout and enforces PNG signature and size | yes; real no | pure-unit | matrix rows (stop asserting the PowerShell script text) |
+| IN-008 | Text read on Wayland uses `--no-newline`. xclip fallback on ENOENT. Empty → error. | clipboard.ts:335 | CI › reads UTF-8 text with wl-paste --no-newline on Wayland; CI › reads UTF-8 text with xclip on X11 and falls back from wl-paste on ENOENT; CI › throws ClipboardImageError when clipboard is empty or no tool is installed | yes | pure-unit | matrix rows |
+| IN-009 | `readClipboardContent`: image first, then text. too_large is rethrown. | clipboard.ts:362 | CI › returns { kind: 'image', image } when an image is on the clipboard; CI › falls back to { kind: 'text', text } when image read fails and text is present; CI › throws when both image and text fail or when image exceeds 20 MB | yes | pure-unit | one it.each |
+| IN-010 | Write: wl-copy / xclip -selection clipboard. ENOENT falls through. Both ENOENT → no_tool with an install hint. | clipboard.ts:404-434 | CI › writes text with wl-copy when WAYLAND_DISPLAY is set; CI › writes text with xclip -selection clipboard when only DISPLAY is set; CI › falls back to xclip when wl-copy fails with ENOENT; CI › throws ClipboardWriteError with install hint when both fail with ENOENT | yes | pure-unit | matrix rows |
+| IN-011 | OSC 52 fallback with tmux DCS wrapping. Default writer only when stdout is a TTY. | clipboard.ts:382-400 (:389 uncov) | CI › falls back to OSC 52 (and tmux DCS passthrough) when native tools are unavailable | yes | pure-unit | KEEP |
+| IN-012 | A non-ENOENT write failure with no OSC writer throws `Failed to copy to clipboard: …`. | clipboard.ts:425-432 (uncov) | none | yes (verified with fake xclip, see TEST_WATCHLIST.md) | pure-unit | matrix row (gap) |
+| IN-013 | `defaultWriteRunner` resolves on exit even if a background child holds stdio, rejects on non-zero exit, survives EPIPE, and kills after 5 s. | clipboard.ts:126-170 (:132, :143-148, :161 uncov) | CI › resolves when the command exits even if a background child keeps stdio open (xclip); CI › rejects on a non-zero exit and survives EPIPE on a command that ignores stdin | yes | real subprocess | KEEP both |
+| IN-014 | `defaultRunner` (real execFile, maxBuffer, 5 s timeout) reads stdout as a Buffer. | clipboard.ts:116 (uncov) | none | yes (verified with fake bin, see TEST_WATCHLIST.md) | fake binary on PATH | NEW: real-runner smoke with fake xclip (skipIf win32) |
+| UIV-185 | OSC 52 clipboard fallback, DCS-wrapped under tmux (other area: src/input/clipboard.ts:380-397) | src/input/clipboard.ts:380 | tests/input/clipboard-images.test.ts (input area) | sequence yes; real clipboard no | PU | input area (see TEST_WATCHLIST.md, possible bug) |
+
+### Images and pasted paths
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| IN-015 | `parsePastedPath` accepts quoted, shell-escaped, `file://`, `~/`, `./`, `../`, Windows drive, UNC, `~\`, `.\` paths. Rejects ordinary text and multi-line input. A malformed `file://` gives null. | src/input/image-path.ts:36-80 (:61, :65, :73 uncov) | CI › accepts absolute, home, relative and file:// paths, quoted or shell-escaped; CI › parses Windows drive, UNC, relative, tilde, and file:// paths without corrupting backslashes; CI › recognizes quoted Windows drive and UNC paths on non-Windows platforms; CI › rejects ordinary text and multi-line pastes | yes | pure-unit | NEW: parsePastedPath it.each (accept + reject tables) |
+| IN-016 | MIME comes from magic bytes (PNG, JPEG, WebP). The extension only marks a candidate. Truncated headers give null. | image-path.ts:13, :127 | CI › identifies PNG, JPEG and WebP by magic bytes; CI › returns null for plain text and truncated headers; CI › uses the detected MIME type instead of the extension; CI › rejects non-image bytes masquerading as an image | yes | pure-unit | detectImageMimeType it.each |
+| IN-017 | Sync and async loading of a pasted path. Missing file, directory or other extension → null. A read error → ClipboardError. | image-path.ts:132-195 (:144, :147, :153, :187 uncov) | CI › loads .png, .jpg/.jpeg and .webp files with the right MIME type; CI › loads pasted image paths asynchronously and returns null for non-image text; CI › returns null for missing files, directories and other extensions | yes | fs-in-tmpdir | NEW: imageFromPastedText sync/async it.each |
+| IN-018 | `imagesSupported === false` → throws without reading the file. | image-path.ts:132 | CI › does not read the file when images are unsupported | yes | fs-in-tmpdir | KEEP |
+| IN-019 | 20 MB cap checked at stat and again after read (TOCTOU). | image-path.ts:91-115 | CI › refuses a pasted image file over 20 MB without reading it; CI › re-verifies buffer length after readFile to guard against TOCTOU growth | yes | fs-in-tmpdir | KEEP both |
 | UIP-055 | Ctrl+V reads the clipboard: image → chip, text → inserted (with image-path detection), error → onAttachError, input untouched | PromptInput.tsx:322-363, 705-708 | PI-29, PI-35, PI-36, PI-37, PI-38 | yes | C | T-PASTE |
 | UIP-056 | No image support: Ctrl+V does not read the image clipboard and reports "unsupported" | PromptInput.tsx:323-326, 342-346 | PI-34, PI-38 | yes | C | T-PASTE row |
 | UIP-057 | Empty bracketed paste triggers the clipboard image read | PromptInput.tsx:760-764 | PI-44 | yes | C | T-PASTE row |
@@ -490,28 +492,39 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-060 | Chip is atomic: Backspace/Delete remove chip + image; ←/→ jump over it; Ctrl+W/Ctrl+U/selection treat it as a unit | prompt-editing.ts:43-65, 276-330 | PI-31, PI-32, PI-46, PI-60, PI-62, PI-66 | yes | C | T-CHIP |
 | UIP-061 | Sent attachments: text stripped of chips, `displayText` with labels, `imagesFirst` when prompt starts with a chip | prompt-editing.ts:170-193, PromptInput.tsx:398-407 | PI-29, PI-33, PI-56 | yes | C (+A wire order) | T-CHIP + C1 (wire: image block before text) |
 | UIP-062 | Late clipboard/path results are dropped after clear, submit, slash run, Ctrl+C | PromptInput.tsx:247, 301, 336-339, 377 | PI-28, PI-41, PI-42, PI-43 | yes | C | T-RACE |
-| UIP-063 | Images refused on slash commands (incl. image-led advertised command), allowed for `/etc/hosts` | use-prompt-submission.ts:333-341 | TA-01 | yes | A | C2 rows |
 
-#### A5. Slash menu (dropdown) and `@` mentions
+### @ file mentions and the workspace file list
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
-| UIP-070 | `/` opens a grouped menu Supergravity → agy → Skills; local wins over an advertised duplicate; unknown advertised → Skills | slash-commands.ts:52-101, 214-237 | SR-22, SR-23 | yes | U | T-SUGGEST |
-| UIP-071 | Fuzzy match within groups; exact name hoisted to index 0 | slash-commands.ts:214-237 | SR-23, SR-24 | yes | U | T-SUGGEST |
-| UIP-072 | `/mode` hidden from the menu (and an advertised `mode` suppressed) but still runs | slash-commands.ts:123-128, 171 | SR-25, PI-11 | yes | U + C | T-SUGGEST + T-SLASHMENU row |
-| UIP-073 | Enter on a highlighted no-arg or picker command runs it immediately (never the partial text) and clears input | use-prompt-dropdown.ts:179-222 | PI-01, PI-02, PI-04, PI-05, PI-07 | yes | C | T-SLASHMENU |
-| UIP-074 | Enter on a command with an argument hint inserts `/cmd ` and keeps editing | use-prompt-dropdown.ts:194-205 | PI-06 | yes | C | T-SLASHMENU |
-| UIP-075 | Tab completes the highlighted command without submitting | use-prompt-dropdown.ts:224-255 | PI-08, PI-10 | yes | C | T-SLASHMENU |
-| UIP-076 | ↑/↓ move the highlight; Enter/Tab use the arrow-highlighted row even when the input exactly matches another | use-prompt-dropdown.ts:257-322 | PI-09, PI-10, PI-57 | yes | C | T-SLASHMENU |
-| UIP-077 | Esc dismisses the menu without changing text; the next keystroke reopens it; Enter after Esc submits the exact text | use-prompt-dropdown.ts:166-177 | PI-12, PI-21 | yes | C | T-SLASHMENU |
-| UIP-078 | Menu shows at most 8 rows, shrinks with tight height, group headings only for visible groups | slash-menu-layout.ts:5, 108-153; PromptDropdown.tsx | PI-19, PI-20 | yes | C | T-DROPDOWN |
+| IN-020 | `findActiveMention`: @ at start or after whitespace, empty query, quoted `@"…"` with spaces. Null for email, mid-word @, or after a closing space. | src/input/workspace-files.ts:45 | WU › finds mention at start of input; WU › finds mention after whitespace; WU › finds empty query right after @; WU › keeps a quoted mention with spaces active for folder drill-down; WU › returns null for email addresses and mid-word @; WU › returns null after a space closes the mention | yes | pure-unit | NEW: findActiveMention it.each |
+| IN-021 | `formatMentionInsertion`: dirs get a trailing slash and no space; files get a trailing space; paths with whitespace are quoted. | workspace-files.ts:81 | WU › formats directories with trailing slash and no space; WU › formats files with trailing space; WU › quotes paths containing whitespace | yes | pure-unit | NEW: formatMentionInsertion it.each |
+| IN-022 | `filterWorkspaceEntries`: a trailing `/` surfaces direct children first; a leading quote is stripped; an empty query with a limit slices. | workspace-files.ts:93-139 (:100 uncov) | WU › surfaces direct children first when query ends with /; WU › strips a leading quote when filtering; WU › filters 10,000 paths in a single fast pass for empty and multi-character queries | yes | pure-unit | it.each + REWRITE perf |
+| IN-023 | Git listing: `ls-files --cached --others --exclude-standard`, so .gitignore is respected. Parent dirs are included. `.git` and node_modules are skipped. | workspace-files.ts:164-222 | WU › respects .gitignore, skips .git and node_modules, and includes parent dirs in a git repo | yes | fs-in-tmpdir + git | KEEP |
+| IN-024 | Readdir fallback in a non-git dir: BFS in batches of 16, skips .git and node_modules, deadline, symlinks not followed. | workspace-files.ts:224-295 (:247, :253, :264, :280 uncov) | WU › falls back to readdir in a non-git dir and still skips .git and node_modules; WU › unrefs readdir timeout timers and skips launching a batch when deadline has expired | yes | fs-in-tmpdir | KEEP fallback; REWRITE the Date.now-count test; add a symlink row |
+| IN-025 | Cache key is resolved root + maxEntries, TTL 5 s. Timed-out partial listings are not cached. A cache hit returns a copy. An empty root gives []. Never throws. | workspace-files.ts:296-340 (:301, :309, :334 uncov) | WU › uses maxEntries as part of the workspace cache key; WU › uses the resolved workspace root as part of the cache key; WU › does not cache a timed-out partial listing | yes | fs-in-tmpdir | merge the 2 cache-key tests; KEEP timed-out; add copy/empty-root rows |
+| IN-026 | maxEntries cap applies to the git listing too. | workspace-files.ts:170, :183 (uncov) | none | yes | fs-in-tmpdir | row in the cache-key it.each |
 | UIP-079 | `@` opens a fuzzy file/dir dropdown (not for emails); Tab/Enter insert `@path ` (dirs: `@dir/` and stay open filtered); Esc dismisses | use-prompt-dropdown.ts:330-367, src/input/mentions | PI-24, PI-25, PI-26, PI-27 | yes | C | T-MENTION |
 | UIP-080 | Mention with spaces is quoted | input/mentions (formatMentionInsertion) | OT (workspace-and-util) | yes | U | other area (input) |
 
-#### A6. Running turn, queue, force-send (PromptInput + use-prompt-queue + use-prompt-submission)
+### Documented behaviors with no code row (X-)
+
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-009 | D-173 | OSC 52 refused above 100 KB (falls through to ClipboardWriteError) | src/input/clipboard.ts:380, :392 | tests/input/clipboard-images.test.ts › falls back to OSC 52 (and tmux DCS passthrough) when native tools are unavailable | yes / pure | keep (owner of IN-011); add cap to IN-011's row |
+| X-021 | D-507 | Ctrl+V on the no-session screen still gives feedback (attach or "unsupported" banner) | src/ui/App.tsx:806-807 (no-session PromptInput wires `imagesSupported` + `onAttachError`) | none | yes / app | uiprompt C1 "editing session": add no-session Ctrl+V step, or uiview C3 AGENTS-SCENARIO |
+
+
+## 8. Running turn, queue and force-send
+
+What keys do while a turn runs: Esc and Ctrl+X cancel, the prompt queue, ↑ recall from the queue, force-send, failed sends.
+
+Owner test files: `tests/ui/prompt-queue.test.tsx`; `tests/ui/prompt-input.test.tsx` (turn-key table). Rows: 16.
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
+| UIP-003 | Enter on a fully empty input calls onSubmitEmpty (queue resume) | PromptInput.tsx:567-570 | PQ-02 | yes | A | C3 |
+| UIP-034 | ↑ on empty prompt pops the newest queued prompt first (precedence over history) | PromptInput.tsx:593-601 | PI-57, PI-73, PQ-03 | yes | A | C3 |
 | UIP-085 | Esc while running: first closes a dropdown, else cancels the turn (`session/cancel`), shows "Interrupting…", keeps the draft | PromptInput.tsx:497-509, use-prompt-submission.ts:427-441 | PI-16, PQ-07 | yes | C + A | T-TURNKEYS + C3 |
 | UIP-086 | Esc when idle never cancels | PromptInput.tsx:505 | PI-16 | yes | C | T-TURNKEYS row |
 | UIP-087 | Ctrl+X cancels while running even with a dropdown open; no-op idle | PromptInput.tsx:511-516 | PI-48, PQ-08 | yes | C + A | T-TURNKEYS + C3 |
@@ -525,28 +538,36 @@ Each area used the same ladder, with its own abbreviations:
 | UIP-095 | Force-send while busy cancels and waits for the turn to settle (no overlapping turns); a second force-send re-queues the earlier one; Esc/Ctrl+X drop a pending force-send | use-prompt-queue.ts:238-268, use-prompt-submission.ts:434 | PQ-12 | yes | A | C3 |
 | UIP-096 | Pinned queue panel: count, ≤3 prompts, overflow row, "paused" | QueuedPrompts.tsx:8-52 | PQ-01, PQ-05, PQ-06 | yes | U + A | KEEP PQ-06 + C3 (regex only) |
 | UIP-097 | A failed direct send restores draft + chips into the empty input with a banner | use-prompt-submission.ts:219-228, App onRestoreDraft | TA-13 | yes | A | C1 |
-| UIP-098 | Shift+Tab cycles the permission mode; overlapping presses ignored; never while an approval is pending | use-session-actions.ts:140-170, PromptInput.tsx:578-581 | TA-12, TA-13 | yes | A | C4 (pending) + C1 (cycle, overlap) |
 | UIP-099 | Quota refresh is notified after the active session finishes a turn | use-quota-after-turn.ts:1-27 | TA-15 | yes | A | C3 row (spy quotaManager) |
 
-#### A7. Ctrl+C
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
-|---|---|---|---|---|---|---|
-| UIP-105 | First Ctrl+C copies a selection (legacy `\x03` terminals) without clearing | use-ctrl-c-exit.ts:55-57 | OT-04 | yes | C | T-CTRLC row |
-| UIP-106 | Else clears a non-empty draft/images (and in-flight clipboard reads) | use-ctrl-c-exit.ts:57-60 | OT-02, PI-28 | yes | C | T-CTRLC row |
-| UIP-107 | Else arms exit and shows the notice; second press within the window exits 130 | use-ctrl-c-exit.ts:62-72, cli.ts:96 | OT-01, OT-06, OT-11 | yes | C + P | T-CTRLC + cli-process (exit code) |
-| UIP-108 | Second press after the window does not exit (re-arms) | use-ctrl-c-exit.ts:62, 69-71 | none | yes (Date.now spy) | C | T-CTRLC row (gap) |
-| UIP-109 | With an overlay open Ctrl+C never clears the draft (arms instead) | use-ctrl-c-exit.ts:53-54, overlay.ts:20 | OT-01 | yes | C | T-CTRLC row |
-| UIP-110 | With ask_question open, Ctrl+C clears the Other text first; with nothing typed it arms | use-ctrl-c-exit.ts:49-53, AskQuestionPicker clearOther | PM-19 (handle only) | yes | C | T-CTRLC row (lines 51-54 uncovered) |
-| UIP-111 | Ctrl+Shift+C never clears or arms; kitty `CSI 99;5u` acts like `\x03` | use-ctrl-c-exit.ts:46 | OT-03, OT-05, OT-06 | yes | C | T-CTRLC rows |
-| UIP-112 | Exit notice fits the one-line footer at 30 cols | Footer | OT-09 | yes | A | other area (chrome) |
+## 9. Slash commands and the slash menu
 
-#### A8. Slash dispatch and commands (slash-dispatch.ts, use-prompt-submission.ts)
+The `/` menu, routing local vs advertised commands, and what each local command does.
+
+Owner test files: `tests/ui/slash-routing.test.ts`; `tests/e2e/tui-acp.test.tsx` (slash command matrix); `tests/ui/prompt-input.test.tsx` (slash menu keys). Rows: 39.
 
 Routing rule: `/x` reaches agy only if agy advertised `x`. Mid-turn: local commands run at once; forwarded ones queue.
 
+### Slash menu
+
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
+| UIP-070 | `/` opens a grouped menu Supergravity → agy → Skills; local wins over an advertised duplicate; unknown advertised → Skills | slash-commands.ts:52-101, 214-237 | SR-22, SR-23 | yes | U | T-SUGGEST |
+| UIP-071 | Fuzzy match within groups; exact name hoisted to index 0 | slash-commands.ts:214-237 | SR-23, SR-24 | yes | U | T-SUGGEST |
+| UIP-072 | `/mode` hidden from the menu (and an advertised `mode` suppressed) but still runs | slash-commands.ts:123-128, 171 | SR-25, PI-11 | yes | U + C | T-SUGGEST + T-SLASHMENU row |
+| UIP-073 | Enter on a highlighted no-arg or picker command runs it immediately (never the partial text) and clears input | use-prompt-dropdown.ts:179-222 | PI-01, PI-02, PI-04, PI-05, PI-07 | yes | C | T-SLASHMENU |
+| UIP-074 | Enter on a command with an argument hint inserts `/cmd ` and keeps editing | use-prompt-dropdown.ts:194-205 | PI-06 | yes | C | T-SLASHMENU |
+| UIP-075 | Tab completes the highlighted command without submitting | use-prompt-dropdown.ts:224-255 | PI-08, PI-10 | yes | C | T-SLASHMENU |
+| UIP-076 | ↑/↓ move the highlight; Enter/Tab use the arrow-highlighted row even when the input exactly matches another | use-prompt-dropdown.ts:257-322 | PI-09, PI-10, PI-57 | yes | C | T-SLASHMENU |
+| UIP-077 | Esc dismisses the menu without changing text; the next keystroke reopens it; Enter after Esc submits the exact text | use-prompt-dropdown.ts:166-177 | PI-12, PI-21 | yes | C | T-SLASHMENU |
+| UIP-078 | Menu shows at most 8 rows, shrinks with tight height, group headings only for visible groups | slash-menu-layout.ts:5, 108-153; PromptDropdown.tsx | PI-19, PI-20 | yes | C | T-DROPDOWN |
+
+### Routing and commands
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIP-063 | Images refused on slash commands (incl. image-led advertised command), allowed for `/etc/hosts` | use-prompt-submission.ts:333-341 | TA-01 | yes | A | C2 rows |
 | UIP-120 | Unadvertised `/x` (and bare `/`) → "Unknown command", nothing sent | slash-dispatch.ts:690-719, use-prompt-submission.ts:355-358 | SR-04, TA-01 | yes | U + A | T-DISPATCH + C2 |
 | UIP-121 | Advertised `/x args` forwarded verbatim as one text block | use-prompt-submission.ts:361-382 | SR-04, TA-01 | yes | A | C2 |
 | UIP-122 | Object-prototype names are not commands | slash-dispatch.ts:697-703 | SR-05 | yes | U | T-DISPATCH rows |
@@ -576,7 +597,20 @@ Routing rule: `/x` reaches agy only if agy advertised `x`. Mid-turn: local comma
 | UIP-146 | `/compact` forwarded; after `done` appends before→after %, "updates on next turn", or nothing on cancel/error | use-prompt-submission.ts:181-238, slash-commands.ts:191-212 | SR-15, SR-16, SR-17, TA-01, TA-07, TA-25 | yes | U + A | T-COMPACTFB + C2 rows |
 | UIP-147 | Local commands typed mid-turn run immediately; forwarded ones queue | use-prompt-submission.ts:350-378 | PI-07 (component only) | yes | A | C2 "running" column (gap) |
 
-#### A9. Pickers and modals
+### Documented behaviors with no code row (X-)
+
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-013 | D-328 | `/add-dir` on Windows keeps `\` as separator; only `\ ` is an escape; `~\` expands | src/ui/app/slash-dispatch.ts:251, :261 | none (branch reads `process.platform` directly; tests/e2e/tui-acp.test.tsx › adds a folder dropped with escaped shell characters is POSIX-only) | yes / unit, needs `platform` injected (or `vi.spyOn(process, "platform", "get")`) | uiprompt T-DISPATCH: add win32 rows |
+
+
+## 10. Pickers and the settings modal
+
+Model, effort, mode, color, resume, copy and confirm pickers, the Orchestrator preset and custom views, and the `/config` settings modal tabs.
+
+Owner test files: `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (pickers through the App). Rows: 32.
+
+### Pickers and modals
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
@@ -596,36 +630,10 @@ Routing rule: `/x` reaches agy only if agy advertised `x`. Mid-turn: local comma
 | UIP-163 | CopyPicker lists targets with previews, Enter copies full text + notice | CopyPicker.tsx, App.tsx:638-655 | TA-15 | yes | A | C2 row |
 | UIP-164 | ConfirmPrompt: `y`/`Y` (and Enter when confirmOnEnter) confirm; `n`/`N`/Esc (and Enter otherwise) cancel | ConfirmPrompt.tsx:26-43 | PM-16 | yes | C | T-CONFIRM (it.each) |
 | UIP-165 | Windowed lists: ↑/↓ wrap, scroll into view, inactive list ignores keys | use-windowed-list.tsx:60-100 | PM-12, PM-17, PM-18 | yes | C | T-ASKWIN + T-WINLIST |
-| UIP-166 | ContextPanel: occupancy grid + real token numbers, Esc/Enter close | ContextPanel.tsx:238-260 | OT-08 (chrome) | yes | C | other area (chrome) |
 | UIP-167 | New-session settings: wait for model, then thought_level and mode concurrently | new-session.ts | PM-20 | yes | A (fake agy) | KEEP PM-20 |
 | UIP-168 | All pickers fit `maxHeightRows` | ModelPicker, CustomOrchestratorView, OrchestratorPresetView, EffortPicker | PM-31, PM-32 | yes | C | T-PICKERFIT (it.each heights × views) |
 
-#### A10. Permission modal (never truncates)
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
-|---|---|---|---|---|---|---|
-| UIP-175 | Full command / input / text content wrapped to width, rows concatenate back to the source (wide Unicode, whitespace kept) | permission-details.ts:405-490 | PM-01, PM-02 | yes | U | T-PERMTEXT (it.each: long command, wide Unicode, JSON input) |
-| UIP-176 | Long diff lines with colored spans wrap without losing text or spans | permission-details.ts:371-400, 477-484 | none (sliceSpansForPieces uncovered) | yes | U | T-PERMTEXT row (gap) |
-| UIP-177 | Diffs: minimal line diff, removals before additions, context collapse | permission-details.ts:124-220, diffLines | PM-03, PM-04 | yes | U | T-DIFF |
-| UIP-178 | PgDn/PgUp scroll with above/below indicators; Home/End jump | PermissionModal.tsx:87-96 | PM-04 (PgUp/PgDn only) | yes | C | T-PERMKEYS (gap: Home/End) |
-| UIP-179 | ↑/↓ cycle options (wrap); Enter resolves selected option; Esc → cancelled + session/cancel | PermissionModal.tsx:82-118, use-session-actions.ts:171-191 | TA-12 (Enter on first, Esc) | yes | C + A | T-PERMKEYS (gap: ↑/↓) + C4 |
-| UIP-180 | Modal rows equal the layout budget, title wraps (not truncated) at narrow widths | PermissionModal.tsx, use-layout-budget.ts | PM-06, PM-07, OT (chrome 50x16) | yes | C | T-PERMROWS |
-| UIP-181 | App passes precomputed detail lines | App.tsx (buildPermissionDetailLines) | PM-05 | yes | C | T-PERMKEYS prop row |
-| UIP-182 | `computeToolDiffStats` export | permission-details.ts:222-245 | none | n/a | — | dead code: no caller in src or tests; delete |
-
-#### A11. ask_question picker
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
-|---|---|---|---|---|---|---|
-| UIP-185 | Hides agy's numbered text; single-select Enter submits the option text only | AskQuestionPicker.tsx:100-117 | PM-08, TA-12 | yes | C + A | T-ASK row + C4 |
-| UIP-186 | Multi-select Space toggles, Enter joins with ", "; multiple questions joined by newline | AskQuestionPicker.tsx:84-99, 154-167 | PM-09 | yes | C | T-ASK rows |
-| UIP-187 | "Other": typing on the Other row starts editing; Enter submits verbatim; Backspace edits; ↑/↓ leave editing | AskQuestionPicker.tsx:104-111, 129-153, 170-178 | PM-10 | yes | C | T-ASK rows |
-| UIP-188 | Multi-select + Other text combined; Enter on empty Other in multi starts editing | AskQuestionPicker.tsx:67-92 | none (lines 70-77, 91-98 uncovered) | yes | C | T-ASK rows (gap) |
-| UIP-189 | Other ignores SGR mouse bytes and control chars | AskQuestionPicker.tsx:139-153 | PM-11 | yes | C | T-ASK row |
-| UIP-190 | Esc dismisses: choices restored in chat, status back to idle | AskQuestionPicker.tsx:285, use-session-actions.ts:208-216 | PM-13, PM-14 (component) | yes | A | C4 row (App path uncovered) |
-| UIP-191 | Options windowed to terminal height | AskQuestionPicker.tsx:64-66 | PM-12 | yes | C | T-ASKWIN |
-
-#### A12. Settings modal (`/config`, `/usage`, `/quota`)
+### Settings modal (`/config`, `/usage`, `/quota`)
 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
@@ -640,92 +648,27 @@ Routing rule: `/x` reaches agy only if agy advertised `x`. Mid-turn: local comma
 | UIP-203 | NO_COLOR emits no color SGR | ContextPanel / theme | PM-41 | yes | C | T-NOCOLOR (rewrite; may belong to chrome area) |
 | UIP-204 | Local config edits persist and flow to the App (`useLocalConfig`) | use-local-config.ts:24-84 | TA-13, TA-15 | yes | A | C5 |
 
-Total: 159 atomic behaviors (UIP-001 … UIP-204; the numbering skips some IDs to leave room for new rows). About 150 are testable in-process
-(yes), 6 partly, 1 dead code, plus the manual/terminal-side items in TEST_WATCHLIST.md.
+### Documented behaviors with no code row (X-)
 
----
-
-
-## 4. UI output side (UIV-)
-
-Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over fake agy, PTY = subprocess in tmux/pty, MAN = manual.
-
-#### A1. Terminal capabilities, input decoding, resize, animation
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| UIV-001 | Color mode: non-empty NO_COLOR -> none; TERM=dumb -> none (even with COLORTERM); COLORTERM truecolor/24bit -> truecolor; otherwise ansi16 | src/ui/theme.ts:37 | TE-10..TE-15 | yes | PU | TE "terminal capability table" (it.each) |
-| UIV-002 | supportsTruecolor recognizes WT_SESSION, iTerm.app, COLORTERM; Apple_Terminal stays on fallback | src/ui/terminal.ts:158 | CL-85 | yes | PU | TE capability table |
-| UIV-003 | supportsHyperlinks: known terminals on, opt-outs honoured, truecolor alone does not imply OSC 8 | src/ui/terminal.ts:174 | TE-07, TE-08, TE-09 | yes | PU | TE capability table |
-| UIV-004 | Animations only when color is on and stdout is a TTY | src/ui/animation-clock.ts:19 | TE-16..TE-19 | yes | PU | TE capability table |
-| UIV-005 | AnimationClock shares one timer across subscribers, stops at last unsubscribe, never starts when disabled | src/ui/animation-clock.ts:48 | TE-20, TE-21 | yes | PU | TE-20 (absorbs TE-21 as 2nd phase, optional) |
-| UIV-006 | useAnimationTick subscribes only while active; unsubscribes on toggle/unmount | src/ui/animation-clock.ts:127 | TE-22 | yes | RC | TE-22 |
-| UIV-007 | SGR mouse decoding: isSgrMouseSequence; left click (ignores release, wheel, right click, text); pointer press/drag/release; wheel up/down ignoring Shift | src/ui/terminal.ts:37,63,90,104,133 | TE-03, TE-04, TE-05, TE-06 | yes | PU | TE "SGR decode table" (it.each sequence -> event) |
-| UIV-008 | extractPrintableInput drops escapes, SGR reports, control chars, single-char ESC sequences; keeps surrounding text | src/ui/terminal.ts:45 | TE-32, TE-33, TE-34 | yes | PU | TE-32 as it.each |
-| UIV-009 | subscribeSgrMouse: one shared stdin listener; buffers without ESC skipped | src/ui/mouse-events.ts:15 | TE-30, TE-31 | yes | PU | TE-30 (merge TE-31) |
-| UIV-010 | Resize coalescing on a fixed ~34 ms cadence; unsynchronized clears suppressed; repaint inside BSU/ESU (DEC 2026) | src/ui/terminal.ts:26,260 | TE-01, TE-02 | partly (sequence yes, visual no) | PU with fake timers + RC | TE-01, TE-02 |
-| UIV-011 | Final layout after a resize drag is correct (one footer on last row, nothing wider than terminal) | src/ui/terminal.ts:260, src/ui/text-layout.ts:173 | TE-02 (Ink fake stdout) | yes | PTY (verified 9/9 in tmux) | PTY-SMOKE (new) |
-| UIV-012 | Fullscreen session enables alt screen, hides cursor, disables autowrap, enables SGR mouse ?1000/?1002/?1006; all restored on exit, 2x Ctrl+C exits 130 | src/ui/terminal.ts:2-26 (+ cli, other area) | TE-03 (constants only); cli-process (other area) | yes | PTY (verified) | PTY-SMOKE (new) |
-| UIV-013 | Ink incremental rendering on | src/ui/terminal.ts (INK_RENDER_OPTIONS) | TE-29 | no (constant) | none | none (DROP TE-29) |
-| UIV-014 | No color SGR at all under NO_COLOR / TERM=dumb in the real App | src/ui/theme.ts:37, src/ui/semantic-colors.ts:128 | CL-64 (ModelArt only), CL-43 (contextLevel only) | yes | APP (assert no `\x1b[3x`/`38;` in frames) or PTY | new "no-color contract" row in LAYOUT-MATRIX |
-| UIV-015 | Cell width: truncateCells exact width in linear time; wrapCells wraps by cell width incl. wide chars | src/ui/text-layout.ts:16,24,128 | CL-81, CL-82 | yes | PU | CL-81, CL-82 |
-| UIV-016 | Wheel scroll moves 3 rows per notch, other mouse events ignored | src/ui/ChatStream.tsx:42,144-160 | CS-04, CS-27; PTY verified | yes | RC | CS-04 |
+| X-014 | D-363 | With no built-in presets, Enter on the Orchestrator row opens Custom Orchestrator directly | src/ui/ModelPicker.tsx:213-216 | partial: tests/ui/pickers-and-modals.test.tsx › renders gold [OR] badge, custom-only copy when no presets exist, and matches CustomOrchestratorView defaults in customSummary (asserts copy only, never presses Enter) | yes / component | uiprompt T-ORCHPRESET: add "no presets → Enter shows Custom view" row |
+| X-016 | D-388 | No picker/modal writes `[system]` lines (only slash-dispatch and prompt-submission call `appendSystemMessage`) | invariant by construction: src/ui/app/slash-dispatch.ts, src/ui/app/use-prompt-submission.ts are the only callers | none | yes / app (assert transcript has no system entry after picker actions) | uiprompt C5 "pickers through the App": final assert "no system entries added" |
+| X-017 | D-396 | Config tab "Default mode" row: Enter cycles through the session's advertised modes | src/ui/settings/use-config-tab.ts:178-183; src/ui/settings/ConfigTab.tsx:125 | tests/ui/pickers-and-modals.test.tsx › cycles Default model from the session catalog and shows the mode description | yes / component | uiprompt T-SETCONFIG (add row; UIP-199's text omits it though its src range covers it) |
+| X-018 | D-403 | Config tab "Notifications" row toggles `notifications` | src/ui/settings/use-config-tab.ts:160-161; ConfigTab.tsx:183 (consumed at src/ui/App.tsx:459) | none | yes / component | uiprompt T-SETCONFIG (add row); effect owned by uiview C4 ATTENTION-SCENARIO step 6 |
 
-#### A2. Layout budget, header, welcome, model art
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+## 11. Chat transcript, markdown, scrolling and selection
+
+How the transcript renders (timeline, thoughts, tool calls, diffs, chat detail levels, Ctrl+O), markdown, code and tables, scrolling, virtualization, mouse selection and copy.
+
+Owner test files: `tests/ui/chat-stream.test.tsx`. Rows: 59.
+
+### Transcript rendering and detail levels
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
-| UIV-020 | Layout budget never overcommits rows, never starves chat below minimum, never hides permission details (>=3 rows) | src/ui/app/use-layout-budget.ts:77-159 | CL-13, CL-29, CL-30, CL-31 | yes | PU | CL-13 grid (add headerSize dimension) |
-| UIV-021 | Header goes compact (4 rows) when full header would leave chat < 8 rows; never flips back to compact on a taller terminal | src/ui/app/use-layout-budget.ts:96-105; src/ui/Header.tsx:21,23 | CL-13, CL-14 | yes | PU | CL-13 |
-| UIV-022 | headerSize "small" forces compact header on tall terminals | src/ui/app/use-layout-budget.ts:96-105 | CL-31 | yes | PU | CL-13 (headerSize column) |
-| UIV-023 | Dock gets only leftover rows; never steals from permission modal; other overlays -> dock 0 | src/ui/app/use-layout-budget.ts:135-150 | CL-29, CL-30 | yes | PU | CL-13 |
-| UIV-024 | Real App at small sizes keeps header, 3-row prompt box borders and status line on screen for each overlay (/model, /effort, /color, /mode, /context, /config, /usage) | src/ui/App.tsx:824-930 | CL-02..CL-09, CL-15 | yes | APP | LAYOUT-MATRIX (new) |
-| UIV-025 | Sticky header (default) stays pinned while PgUp/PgDn scroll a long chat | src/ui/App.tsx:579,834 | CL-01 | yes | APP | LAYOUT-MATRIX |
-| UIV-026 | stickyHeader=false: header renders as headerNode at top of scrollable chat once messages exist | src/ui/App.tsx:579,824; src/ui/ChatStream.tsx (headerNode) | CS-09, TA-15 (/config stickyHeader) | yes | APP | LAYOUT-MATRIX |
-| UIV-027 | Effort shown once: on prompt border only when header scrolls; in header while fixed | src/ui/App.tsx:630-636 | TA-03 | yes | APP | LAYOUT-MATRIX |
-| UIV-028 | Permission modal at 50x16 and 12 rows: title/prompt untruncated; short request -> one-line dock; long request -> dock hidden | src/ui/App.tsx:887-890; use-layout-budget.ts | CL-17, CL-32, CL-33 | yes | APP | LAYOUT-MATRIX |
-| UIV-029 | Footer stays one row at 30 columns with a notice + Ctx | src/ui/Footer.tsx:171,265 | CL-59 | yes | APP | LAYOUT-MATRIX |
-| UIV-030 | Full header shows Normal tile, title, folder basename, model, effort; computeFullHeaderRows | src/ui/Header.tsx:114,126 | CL-70, CL-71, CL-75 | yes | RC | HEADER-MODES it.each (CL-72 renamed) |
-| UIV-031 | Compact header shows Small tile, model, basename; omits Mode/Thinking; fits 4 rows | src/ui/Header.tsx:23,126 | CL-72, CL-71 | yes | RC | HEADER-MODES |
-| UIV-032 | Unnamed session shows "Current chat" | src/ui/Header.tsx:126; SessionLabel.tsx:18 | CL-74, SS-23 | yes | RC | HEADER-MODES row |
-| UIV-033 | Orchestrator pair header: Orchestrator branding + pair label + Or tile | src/ui/Header.tsx:126 | CL-91 | yes | RC | HEADER-MODES row |
-| UIV-034 | formatWorkspaceFolderName returns basename, handles root/empty/trailing slash | src/ui/Header.tsx:104 | CL-69 | yes | PU | CL-69 |
-| UIV-035 | Header tile follows model switches | src/ui/Header.tsx:126 | CL-73, TA-08 | yes | APP | TA-08 (drop CL-73) |
-| UIV-036 | Welcome screen (empty session) shows Big art at >=64 cols, Normal tile below, regardless of height fitting only Normal | src/ui/Welcome.tsx:41; src/mascot/ModelArt.tsx:115 | CL-76, TA-16 | yes | RC | CL-76 (it.each cols, + orchestrator row) |
-| UIV-037 | Welcome with orchestrator pair renders Planner -> Executor tiles and subtitle | src/ui/Welcome.tsx:41 | CL-92 | yes | RC | CL-76 row |
-| UIV-038 | Welcome updates art on /model switch | src/ui/App.tsx:845 | TA-16 | yes | APP | TA-16 |
-| UIV-039 | ModelArt sizes: big 9 rows at >=64 cols, normal tile at >=40, plain symbol below 40; small 2x5; normal 3x11 with rounded mass | src/mascot/ModelArt.tsx:115,214 | CL-62, CL-63, CL-65 | yes | RC | MODELART-SIZES it.each (CL-65) |
-| UIV-040 | resolveModelArtKey maps all 8 agy model IDs (with/without effort suffix); unknown -> safe fallback | src/mascot/ModelArt.tsx (resolveModelArtKey) | CL-60, CL-66 | yes | PU | CL-60 (add unknown row) |
-| UIV-041 | Every art key has Big art for truecolor and ansi256 | generated art | CL-61 | partly (data) | RC | MODELART-SIZES iterates all keys (replaces CL-61) |
-| UIV-042 | colorMode none: static art, no animation subscription, plain rail | src/mascot/ModelArt.tsx:214 | CL-67, CL-64 | yes | RC | CL-67 |
-| UIV-043 | Working + high/xhigh effort subscribes to the animation clock; click inside triggers flicker burst | src/mascot/ModelArt.tsx:214 | CL-68 | yes (as subscription), no (frame content) | RC | CL-68 REWRITE |
-| UIV-044 | CustomOrchestratorBigArt falls back to small tiles < 29 cols and "OR" < 13 cols | src/mascot/ModelArt.tsx:135 | CL-94 | yes | RC | CL-94 |
-| UIV-045 | Model art file stays small | generated file | CL-80 | no (not behavior) | lint/CI | none |
-
-#### A3. Footer, context, quota, status
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
-|---|---|---|---|---|---|---|
-| UIV-050 | Footer drop order as width shrinks: cycle hint -> remote -> usage -> shortcuts hint; mode and Ctx always kept | src/ui/Footer.tsx:171,214-240 | CL-55, CL-57, CL-50, CL-51 | yes | PU | CL-55 it.each (widths) |
-| UIV-051 | A notice is never dropped: replaces the mode, truncated only if needed | src/ui/Footer.tsx:171 | CL-56, CL-59 | yes | PU | CL-55 row |
-| UIV-052 | Background attention badge outranks hints, remote, usage | src/ui/Footer.tsx:104,171 | CL-58 | yes | PU | CL-58 |
-| UIV-053 | Mode labels/prefixes aligned with agy (default, accept edits, auto, plan, custom) | src/ui/Footer.tsx:44 | CL-77, CL-78 | yes | PU | CL-77 REWRITE (labels only) |
-| UIV-054 | Ctx shown in tokens relative to launchAutoCompact, no % suffix | src/ui/Footer.tsx:82 | CL-53 | yes | PU | CL-53 REWRITE (drop color part) |
-| UIV-055 | "Esc to interrupt" on the left while a turn runs and no notice; no rotating slash hints | src/ui/Footer.tsx:265 | CL-54, CL-52 | yes | RC | CL-51 (Footer render it.each) |
-| UIV-056 | Context level steps at 25/50/90% of auto-compact window; NaN/negative -> calm | src/ui/usage-color.ts:36 | CL-41, CL-42 | yes | PU | CL-41 it.each |
-| UIV-057 | Usage color is monotonic over percent; 4 steps on ansi16; none without color | src/ui/usage-color.ts:15,58 | CL-39, CL-40, CL-43 | partly (colors) | PU | CL-40 (property, no hex) |
-| UIV-058 | Quota bar fills by % used, never full below 100, never empty above 0 | src/ui/quota-format.ts:70 | CL-45 | yes | PU | CL-45 |
-| UIV-059 | Status-line quota: active pool only, highest-used fallback, weekly, percent, staleness, null when unavailable | src/ui/quota-format.ts:82 | CL-46, CL-47, CL-48, CL-49 | yes | PU | CL-48 it.each |
-| UIV-060 | Quota error text formatting | src/ui/quota-format.ts:48 | none | yes | PU | CL-48 row (gap) |
-| UIV-061 | Agents Gemini quota line: Gemini group only, 5h Session + Weekly, max percent, dim stale, null for null/too_old/missing, "Quota off" when disabled, never Claude | src/ui/quota-format.ts:128-153 | CL-44, SS-30, SS-31, SS-32 | yes | PU | SS-31 it.each |
-| UIV-062 | Orch: summary in footer for planner sessions only, live model/effort over static config, single-line when narrow | src/ui/Footer.tsx; src/ui/orchestrator-display.ts | CL-86, CL-89, CL-93, TA-28 | yes | PU + APP | CL-93 (PU), TA-28 (APP) |
-| UIV-063 | Cached-token formatting | src/ui/token-format.ts:31 | none in my files | yes | PU | add row to existing token-format test (owner: commands/usage area) |
 | UIV-064 | Status notice auto-expires | src/ui/App.tsx:286-299 | none (expiry branch 292-294 uncovered) | yes | APP with fake timers or short wait | TRANSCRIPT-SCENARIO (assert Ctrl+O notice disappears) |
-
-#### A4. Transcript rendering (ChatStream, ChatEntryView, transcript-groups)
-
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
-|---|---|---|---|---|---|---|
 | UIV-070 | Thought, tool calls, text render in arrival order | src/ui/ChatEntryView.tsx:637 | CS-01; research prototype (transcript) | yes | APP | TRANSCRIPT-SCENARIO |
 | UIV-071 | Thoughts in a separate Thinking block, never glued to answer | src/ui/ChatEntryView.tsx:526 | CS-02 | yes | APP | TRANSCRIPT-SCENARIO |
 | UIV-072 | Only the trailing ThoughtBlock of a streaming turn animates | src/ui/ChatEntryView.tsx:526 | CS-16 | yes | RC | CS-16 |
@@ -755,10 +698,11 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 | UIV-096 | Trailing numbered choices hidden while an ask is pending, restored on Esc; [answered] pill after submit | src/ui/chat-markdown.tsx:49 | CS-06, CS-07, CS-67, CS-68 | yes | PU + RC | CS-68 it.each, CS-06, CS-07 |
 | UIV-097 | Long assistant/system messages wrap inside viewport without clipping trailing chars | src/ui/ChatStream.tsx | CS-49 | yes | RC | CS-49 |
 
-#### A5. Scroll, virtualization, selection
+### Scrolling, virtualization and selection
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
+| UIV-016 | Wheel scroll moves 3 rows per notch, other mouse events ignored | src/ui/ChatStream.tsx:42,144-160 | CS-04, CS-27; PTY verified | yes | RC | CS-04 |
 | UIV-100 | PgUp/PgDn scroll; tail-follow while streaming when at bottom; "↓ N more lines" when scrolled up | src/ui/ChatStream.tsx:360-364,470 | CS-03; PTY verified | yes | RC | CS-03 |
 | UIV-101 | Scroll indicator on its own full-width row, no bleed-through; selection highlight stays above it | src/ui/ChatStream.tsx:470 | CS-51, CS-52 | yes | RC | CS-51 |
 | UIV-102 | Virtualization only above 12 entries; mounts visible + overscan 2 | src/ui/chat-virtual.ts:26,413 | CS-45, CS-46 | yes | PU | CS-45 it.each (12/13/200) |
@@ -777,9 +721,9 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 | UIV-115 | Content-line extraction from viewport | src/ui/chat-selection.ts:482 (uncovered) | none | yes | PU | CS-29 extra row (gap, low value) |
 | UIV-116 | No redundant re-extract/re-render during drag over unchanged cells or while streaming | src/ui/chat-selection.ts:580 | CS-28, CS-37 | yes | RC | CS-28, CS-37 |
 
-#### A6. Markdown, syntax, tables, links
+### Markdown, code and tables
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | UIV-120 | Headings h1-h6, italic, strike, blockquotes, lists; snake_case not italicized | src/ui/chat-markdown.tsx:195,292,421 | CS-55, CS-23 | yes | PU | CS-55 |
 | UIV-121 | Plain lines fast-path in parseInlineSegments | src/ui/chat-markdown.tsx:195 | CS-66 | yes | PU | CS-66 |
@@ -792,9 +736,69 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 | UIV-128 | Table column shrink with wrapping when grid barely does not fit | src/ui/markdown-table.ts:150,161-189 | none | yes | PU | CS-56 row (gap) |
 | UIV-129 | Tool-call markdown uses semantic palette, not model accent | src/ui/ChatEntryView.tsx:230; semantic-colors.ts:128 | CS-23 | partly (color) | RC | CS-23 REWRITE (structure) |
 
-#### A7. Activity dock, checklist, subagents, orchestrator
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-004 | D-056 | Raw Esc matchers accept kitty CSI-u `\x1b[27u` (and `27;1u`, `27;1:1u`) | src/ui/chat-selection.ts:514; src/ui/prompt-mouse-selection.ts:37 | tests/ui/chat-stream.test.tsx › supports mouse wheel scrolling and drag-to-copy selection while ignoring plain clicks; tests/ui/prompt-input.test.tsx › handles borderLabel (borderTop=false), atomic [Image #N] chips, Esc cancel, disabled, and mouseEnabled=false; tests/ui/pickers-and-modals.test.tsx › advances through searchQuery and searchFocused and closes modal on same-tick double Esc | yes / renderTty | keep inside uiview C6 SELECTION-SCENARIO (Esc row) and uiprompt T-MOUSE; add a map row (UIV/UIP) for it |
+| X-008 | D-165 | C0/C1 control characters stripped from OSC 8 link URLs | src/ui/chat-markdown.tsx:132 | tests/ui/chat-stream.test.tsx › renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46) | yes / pure | keep that test (CS-05, owner of UIV-122); add the behavior to UIV-122's row |
+
+
+## 12. Layout, header, footer and activity dock
+
+The row budget, header modes and model art, the welcome screen, footer segments, the checklist and subagent dock.
+
+Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test.tsx`. Rows: 42.
+
+### Layout budget
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-020 | Layout budget never overcommits rows, never starves chat below minimum, never hides permission details (>=3 rows) | src/ui/app/use-layout-budget.ts:77-159 | CL-13, CL-29, CL-30, CL-31 | yes | PU | CL-13 grid (add headerSize dimension) |
+| UIV-021 | Header goes compact (4 rows) when full header would leave chat < 8 rows; never flips back to compact on a taller terminal | src/ui/app/use-layout-budget.ts:96-105; src/ui/Header.tsx:21,23 | CL-13, CL-14 | yes | PU | CL-13 |
+| UIV-022 | headerSize "small" forces compact header on tall terminals | src/ui/app/use-layout-budget.ts:96-105 | CL-31 | yes | PU | CL-13 (headerSize column) |
+| UIV-023 | Dock gets only leftover rows; never steals from permission modal; other overlays -> dock 0 | src/ui/app/use-layout-budget.ts:135-150 | CL-29, CL-30 | yes | PU | CL-13 |
+| UIV-024 | Real App at small sizes keeps header, 3-row prompt box borders and status line on screen for each overlay (/model, /effort, /color, /mode, /context, /config, /usage) | src/ui/App.tsx:824-930 | CL-02..CL-09, CL-15 | yes | APP | LAYOUT-MATRIX (new) |
+| UIV-025 | Sticky header (default) stays pinned while PgUp/PgDn scroll a long chat | src/ui/App.tsx:579,834 | CL-01 | yes | APP | LAYOUT-MATRIX |
+| UIV-026 | stickyHeader=false: header renders as headerNode at top of scrollable chat once messages exist | src/ui/App.tsx:579,824; src/ui/ChatStream.tsx (headerNode) | CS-09, TA-15 (/config stickyHeader) | yes | APP | LAYOUT-MATRIX |
+| UIV-027 | Effort shown once: on prompt border only when header scrolls; in header while fixed | src/ui/App.tsx:630-636 | TA-03 | yes | APP | LAYOUT-MATRIX |
+| UIV-028 | Permission modal at 50x16 and 12 rows: title/prompt untruncated; short request -> one-line dock; long request -> dock hidden | src/ui/App.tsx:887-890; use-layout-budget.ts | CL-17, CL-32, CL-33 | yes | APP | LAYOUT-MATRIX |
+| UIV-029 | Footer stays one row at 30 columns with a notice + Ctx | src/ui/Footer.tsx:171,265 | CL-59 | yes | APP | LAYOUT-MATRIX |
+
+### Header, welcome screen and model art
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-030 | Full header shows Normal tile, title, folder basename, model, effort; computeFullHeaderRows | src/ui/Header.tsx:114,126 | CL-70, CL-71, CL-75 | yes | RC | HEADER-MODES it.each (CL-72 renamed) |
+| UIV-031 | Compact header shows Small tile, model, basename; omits Mode/Thinking; fits 4 rows | src/ui/Header.tsx:23,126 | CL-72, CL-71 | yes | RC | HEADER-MODES |
+| UIV-032 | Unnamed session shows "Current chat" | src/ui/Header.tsx:126; SessionLabel.tsx:18 | CL-74, SS-23 | yes | RC | HEADER-MODES row |
+| UIV-033 | Orchestrator pair header: Orchestrator branding + pair label + Or tile | src/ui/Header.tsx:126 | CL-91 | yes | RC | HEADER-MODES row |
+| UIV-034 | formatWorkspaceFolderName returns basename, handles root/empty/trailing slash | src/ui/Header.tsx:104 | CL-69 | yes | PU | CL-69 |
+| UIV-035 | Header tile follows model switches | src/ui/Header.tsx:126 | CL-73, TA-08 | yes | APP | TA-08 (drop CL-73) |
+| UIV-036 | Welcome screen (empty session) shows Big art at >=64 cols, Normal tile below, regardless of height fitting only Normal | src/ui/Welcome.tsx:41; src/mascot/ModelArt.tsx:115 | CL-76, TA-16 | yes | RC | CL-76 (it.each cols, + orchestrator row) |
+| UIV-037 | Welcome with orchestrator pair renders Planner -> Executor tiles and subtitle | src/ui/Welcome.tsx:41 | CL-92 | yes | RC | CL-76 row |
+| UIV-038 | Welcome updates art on /model switch | src/ui/App.tsx:845 | TA-16 | yes | APP | TA-16 |
+| UIV-039 | ModelArt sizes: big 9 rows at >=64 cols, normal tile at >=40, plain symbol below 40; small 2x5; normal 3x11 with rounded mass | src/mascot/ModelArt.tsx:115,214 | CL-62, CL-63, CL-65 | yes | RC | MODELART-SIZES it.each (CL-65) |
+| UIV-040 | resolveModelArtKey maps all 8 agy model IDs (with/without effort suffix); unknown -> safe fallback | src/mascot/ModelArt.tsx (resolveModelArtKey) | CL-60, CL-66 | yes | PU | CL-60 (add unknown row) |
+| UIV-041 | Every art key has Big art for truecolor and ansi256 | generated art | CL-61 | partly (data) | RC | MODELART-SIZES iterates all keys (replaces CL-61) |
+| UIV-042 | colorMode none: static art, no animation subscription, plain rail | src/mascot/ModelArt.tsx:214 | CL-67, CL-64 | yes | RC | CL-67 |
+| UIV-043 | Working + high/xhigh effort subscribes to the animation clock; click inside triggers flicker burst | src/mascot/ModelArt.tsx:214 | CL-68 | yes (as subscription), no (frame content) | RC | CL-68 REWRITE |
+| UIV-045 | Model art file stays small | generated file | CL-80 | no (not behavior) | lint/CI | none |
+
+### Footer
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-050 | Footer drop order as width shrinks: cycle hint -> remote -> usage -> shortcuts hint; mode and Ctx always kept | src/ui/Footer.tsx:171,214-240 | CL-55, CL-57, CL-50, CL-51 | yes | PU | CL-55 it.each (widths) |
+| UIV-051 | A notice is never dropped: replaces the mode, truncated only if needed | src/ui/Footer.tsx:171 | CL-56, CL-59 | yes | PU | CL-55 row |
+| UIV-052 | Background attention badge outranks hints, remote, usage | src/ui/Footer.tsx:104,171 | CL-58 | yes | PU | CL-58 |
+| UIV-053 | Mode labels/prefixes aligned with agy (default, accept edits, auto, plan, custom) | src/ui/Footer.tsx:44 | CL-77, CL-78 | yes | PU | CL-77 REWRITE (labels only) |
+| UIV-055 | "Esc to interrupt" on the left while a turn runs and no notice; no rotating slash hints | src/ui/Footer.tsx:265 | CL-54, CL-52 | yes | RC | CL-51 (Footer render it.each) |
+| UIP-112 | Exit notice fits the one-line footer at 30 cols | Footer | OT-09 | yes | A | other area (chrome) |
+
+### Activity dock and checklist
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | UIV-130 | Checklist never exceeds maxRows; degenerate sizes safe; omitted steps indicated; trailing pending collapsed | src/ui/TaskChecklist.tsx:28 | CL-18, CL-20, CL-21, CL-22 | yes | PU/RC | CL-22 it.each |
 | UIV-131 | In-progress step stays visible even when it does not fit | src/ui/TaskChecklist.tsx:28 | CL-19 | yes | RC | CL-19 |
@@ -805,12 +809,22 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 | UIV-136 | Prompt queue rows take dock space first; dock max = budget - queue rows | src/ui/App.tsx:607-608,887-890 | indirect (prompt-queue area) | yes | APP | LAYOUT-MATRIX row (queue + checklist) |
 | UIV-137 | 25 steps at 50x16 stay within dockMaxRows and keep >=3 chat rows | src/ui/app/use-layout-budget.ts:135-150 | CL-27, CL-16 | yes | APP | LAYOUT-MATRIX |
 | UIV-138 | SubagentStrip: one line per running subagent, finished agents kept in swarm checklist, hides when all done | src/ui/SubagentStrip.tsx | CL-23, CL-28 | yes | RC | CL-28 |
-| UIV-139 | Live child Builders: working / waiting approval / warm idle with TTL ("4m left") / cold; respects maxRows | src/ui/SubagentStrip.tsx:16; orchestrator-display.ts:100,137 | CL-87 | yes | PU + RC | CL-87 (add TTL-map rows, gap 113-125,142-146) |
-| UIV-140 | subagentStripRows row accounting | src/ui/SubagentStrip.tsx:38 (uncovered) | none | yes | PU | CL-87 row |
 
-#### A8. Agents view (SessionSwitcher and friends)
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-005 | D-112 | Header shows `+N dirs` when the session has extra directories | src/ui/Header.tsx:251-255 | none | yes / component (ink-testing-library) | NEW: row in uiview HEADER-MODES it.each (session with 2 additionalDirectories → "+2 dirs") |
+| X-006 | D-116 | Compact header hides the small tile below 40 columns (`MODEL_ART_NORMAL_MIN_COLS`) | src/ui/Header.tsx:177; src/mascot/ModelArt.tsx:65 | none (App renders at 30 cols in layout tests never assert the tile) | yes / component | NEW: row in HEADER-MODES (compact, columns 39 vs 40) or a check in uiview C2 LAYOUT-MATRIX 30x12 row |
+
+
+## 13. Agents view
+
+The Agents view (session switcher): groups, navigation, hover preview, draft bar, `+ New session`, closing and lazily restoring sessions.
+
+Owner test files: `tests/ui/session-switcher.test.tsx`; `tests/e2e/tui-acp.test.tsx`. Rows: 23.
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | UIV-150 | Left Arrow opens Agents view; Right Arrow (empty draft) re-enters highlighted session; Right ignored with non-empty draft | src/ui/AgentsDraftBar.tsx:85; SessionSwitcher.tsx:107 | TA-18, SS-25 | yes | APP | AGENTS-SCENARIO |
 | UIV-151 | Arrow navigation; Enter activates session or + New session | src/ui/app/use-agents-selection.ts | SS-03 | yes | RC | SS-03 it.each keys |
@@ -833,56 +847,305 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 | UIV-168 | Typing in draft does not re-render header/list | src/ui/SessionSwitcher.tsx | SS-02 | yes | RC | SS-02 |
 | UIV-169 | SessionsOverlay error paths (load/create failures) | src/ui/app/SessionsOverlay.tsx:127-152,210-232,275-286,448-520 | none | yes | APP | AGENTS-SCENARIO error step (gap) |
 
-#### A9. Alerts and clipboard
+### Documented behaviors with no code row (X-)
 
-| ID | Behavior | src | Current tests | Testable? | Best level | Proposed OWNER |
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-007 | D-138 | No active session shows "No active session. Press ← to open Sessions…" screen | src/ui/App.tsx:144-160, :787 | incidental only: tests/e2e/tui-acp.test.tsx › supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage (its `toContain("No active session")` also matches the banner) | yes / app | uiview C3 AGENTS-SCENARIO: add "close last session → empty screen shown, ← reopens Agents" |
+| X-011 | D-311 | Agents/Resume restore joins every settings-restore warning into one banner (" · ") | src/ui/app/SessionsOverlay.tsx:225-229, :441-445 | none (protocol test only checks `restoreSessionSettings` returns []) | yes / app (session/load ok, set_model and set_config_option fail) | uiview C3 AGENTS-SCENARIO step 9 (error step): two failing settings → one banner with both |
+| X-019 | D-429 | Agents view never calls `session/list` (only `/resume` does) | src/ui/app/use-open-sessions.ts (store + open-sessions only); session/list only at src/ui/app/SessionsOverlay.tsx:142 and slash-dispatch.ts:631 | tests/e2e/tui-acp.test.tsx › multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker; tests/e2e/tui-acp.test.tsx › persists non-closed Agents sessions across restart and lazily restores on select with original model/effort/mode | yes / app | uiview C3 AGENTS-SCENARIO (assert no session/list after step 2) |
+
+
+## 14. Orchestrator
+
+Planner and Builder sessions: MCP attachment, `delegate_task`, the MCP bridge and shim, builder reuse and reaping, keepalive, and the Orchestrator footer and builder strip.
+
+Owner test files: `tests/acp/protocol.test.ts`; `tests/ui/chrome-and-layout.test.tsx` (Orchestrator footer and live builders). Rows: 25.
+
+### MCP attachment and the delegate_task bridge
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-068 | createSession attaches orchestrator MCP for planner role (or default when enabled) and unbinds the slot on session/new failure | client.ts:293, 309 | P › attaches MCP only to parent sessions…; P › keeps plain sessions non-planner…; failure unbind untested | yes | fake | NEW: MCP attachment by entry point table (+ failure row) |
+| ACP-069 | createBuilderSession always sends mcpServers [] (Depth Cap = 1) | client.ts:325 | P › attaches MCP only to parent sessions (Depth Cap = 1)… | yes | fake | same table |
+| ACP-121 | delegate_task tool schema: enum excludes orchestrator presets, fallback names, additionalProperties false | src/acp/mcp-server.ts:76 | P › builds dynamic delegate_task tool schema… | yes | unit | P › builds dynamic delegate_task tool schema… (REWRITE: drop description copy) |
+| ACP-122 | delegate_task args validated: object only, allowed keys, non-empty task/session_id/model, effort enum | mcp-server.ts:130-160 | none (error paths) | yes | unit over raw socket | NEW: MCP raw frame table (verified rows) |
+| ACP-123 | MCP bridge auth: first line `{type:"auth",token,sessionId}`, timing-safe compare, bad auth closes the socket | mcp-server.ts:173, 446 | P › round-trips MCP JSON-RPC over the real stdio shim… (one bad-auth case) | yes | fake / raw socket | MCP raw frame table (4 bad-auth rows, verified) |
+| ACP-124 | Frame limits: 64 KiB unauthenticated, 1 MiB authenticated, oversized incomplete frame closes the socket | mcp-server.ts:12-13, 378 | P › closes authenticated sockets with oversized incomplete frames | yes | raw socket | MCP raw frame table |
+| ACP-125 | JSON-RPC errors: -32700 parse, -32602 unknown tool / bad args, -32601 method not found; handler throw → isError result | mcp-server.ts:485-580 | none | yes | raw socket | MCP raw frame table (verified) |
+| ACP-126 | tools/list_changed pushed on toggle; skipped for sockets whose writable ended | mcp-server.ts:322 | P › round-trips MCP JSON-RPC…; P › skips tool-change notifications… | yes | raw socket | P › skips tool-change notifications… |
+| ACP-127 | Server start deduped; close mid-start rejects; getPort before start throws | mcp-server.ts:216-300 | P › deduplicates concurrent OrchestratorMcpServer.start() calls and rejects if closed mid-start | yes | unit | same |
+| ACP-128 | Stdio shim: invalid env exits 1, auth line first, pipes stdin↔socket with backpressure, exits 0 when drained, 1 on socket error/reset | src/acp/mcp-shim.ts:11 | P › round-trips MCP JSON-RPC over the real stdio shim… (sub); P › exits with failure when the MCP socket resets after connecting | yes | sub + unit | P › round-trips MCP JSON-RPC… |
+
+### Builders: delegation, reuse, reaping and keepalive
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-129 | Delegation: fresh builder with model/effort/mode via ACP, compact payload (summary truncated to 2000 chars, changed files, failure inspection) | orchestrator.ts:75-130, 553 | P › attaches MCP only to parent sessions (Depth Cap = 1), applies model/effort/mode via ACP, and returns compact payload | yes | fake | same (add truncation/failure rows) |
+| ACP-130 | Builder reuse when warm/idle; recycle when unknown, busy, cold or over maxBuilderTurnsBeforeRecycle | orchestrator.ts:532 | P › reuses warm builders and recycles unknown, busy, or max-turn builders; P › marks idle builder cold at 270s… | yes | fake | P › reuses warm builders… |
+| ACP-131 | Setup failure (model unavailable, settings rejected, exception, ACP rejection) returns an error, sends no prompt, cleans up | orchestrator.ts:553-720 | P › returns an error and sends no prompt when a reused builder rejects settings; P › errors before prompting when the configured builder model is unavailable; P › cleans up failed builder setup after exception; P › cleans up failed builder setup after ACP rejection | yes | fake | NEW: builder setup failure table |
+| ACP-132 | Hydrogen effort guard: reject requested xhigh, cap configured xhigh/max at high, reapply previous effort on model switch | orchestrator.ts:147, 517 | P › rejects explicit xhigh on the agy default Hydrogen…; P › accepts explicit xhigh on a warm Neon builder…; P › restores the previous builder effort…; P › guards Hydrogen effort when delegate_task uses the configured builder model | yes | fake | NEW: Hydrogen effort guard table |
+| ACP-133 | maxParallel FIFO queue | orchestrator.ts:475-512 | P › enforces maxParallel concurrency limit with FIFO queueing | yes | fake | same |
+| ACP-134 | Escalate after maxConsecutiveBuilderFailures | orchestrator.ts:553 | P › escalates after maxConsecutiveBuilderFailures consecutive failures | yes | fake | same |
+| ACP-135 | Permission ceiling from parent; cancelled builder creation cleaned up; queue flushed on disable/restart; unbindSession | orchestrator.ts:301-390 | P › enforces permission ceiling, cleans up cancelled builder creation, flushes queue on disable/restart, and handles unbindSession | yes | fake | same |
+| ACP-136 | Reaper: soft cutoff max(30, ttl−30) s marks cold; hard TTL closes and removes; exempts active, approval-pending, focused | orchestrator-reaper.ts:40-160 | P › marks idle builder cold at 270s…; P › hard-reaps idle builder at 300s…; P › never reaps builders that are active… | yes | fake + fake timers | NEW: C3 reaper timeline |
+| ACP-137 | Planner keepalive: off by default, gates (onlyWhileBuildersActive, minContextTokens), interval, maxPings incl. failures, hidden "." entries, waits for idle planner | orchestrator-reaper.ts:111 | P › keeps planner cache keepalive off by default…; P › backs off failed planner keepalives… | yes | fake + fake timers | P › keeps planner cache keepalive off by default… |
+| ACP-138 | Planner cache status warm / expiring (<60 s) / cold; builder warm remaining seconds | orchestrator-reaper.ts:73-110 | T › displays Orch: status in Footer only for planner sessions… (indirect) | yes | unit | NEW rows in C3 reaper timeline |
+
+### Orchestrator in the UI
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-044 | CustomOrchestratorBigArt falls back to small tiles < 29 cols and "OR" < 13 cols | src/mascot/ModelArt.tsx:135 | CL-94 | yes | RC | CL-94 |
+| UIV-062 | Orch: summary in footer for planner sessions only, live model/effort over static config, single-line when narrow | src/ui/Footer.tsx; src/ui/orchestrator-display.ts | CL-86, CL-89, CL-93, TA-28 | yes | PU + APP | CL-93 (PU), TA-28 (APP) |
+| UIV-139 | Live child Builders: working / waiting approval / warm idle with TTL ("4m left") / cold; respects maxRows | src/ui/SubagentStrip.tsx:16; orchestrator-display.ts:100,137 | CL-87 | yes | PU + RC | CL-87 (add TTL-map rows, gap 113-125,142-146) |
+| UIV-140 | subagentStripRows row accounting | src/ui/SubagentStrip.tsx:38 (uncovered) | none | yes | PU | CL-87 row |
+
+### Documented behaviors with no code row (X-)
+
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-020 | D-504 | OPEN BUG: Custom Orchestrator Planner should use only `delegate_task`, not native `invoke_subagent` | not implemented? (no code restricts `invoke_subagent`; it is only recognized for display at src/store/tool-call-model.ts:127-129) | none | not until fixed; behavior depends on agy | doc/code mismatch (documented open bug) |
+
+
+## 15. Quota, usage stats and context window
+
+The `agy usage` quota probe and cache, `stats.jsonl` and its analytics, turn usage, the auto-compact window, and how quota and context show in the footer and context panel.
+
+Owner test files: `tests/acp/quota.test.ts`; `tests/store/local-stats.test.ts`; `tests/ui/chrome-and-layout.test.tsx` (quota, usage and context display); `tests/store/persistence.test.ts` (auto-compact). Rows: 35.
+
+### Quota probe and cache
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-112 | parseAgyUsageOutput: used = 100 − remaining, epoch resets normalized, overshoot clamped, window from id suffix ("unknown" fallback), malformed groups skipped, invalid payload → null | src/acp/quota.ts:68-120 | Q › inverts remaining into used percent…; Q › rejects invalid payloads; Q › clamps overshoot… | yes | unit | Q › inverts remaining… (it.each) |
+| ACP-113 | probeAgyQuota: `agy usage --json`, policy env, 30 s timeout, 1 MiB cap; classifies too_old (version or stderr), auth, error | quota.ts:121-165 | Q › spawns agy usage --json with safe env; Q › enforces the policy limits…; Q › short-circuits too_old…; Q › classifies unknown-subcommand…; Q › classifies auth errors; Q › does not treat words like author…; Q › returns error on spawn failure… | yes | unit | Q › short-circuits too_old… (classification it.each) + Q › spawns agy usage --json… (spawn contract) |
+| ACP-114 | Quota cache: validated load (null on any invalid shape), atomic save | quota.ts:169-216 | Q › loads null for … (9 tests); Q › survives a corrupt cache file; Q › persists a successful probe snapshot; Q › keeps quota state when the cache cannot be written | yes | unit | Q › loads null for missing file (it.each) |
+| ACP-115 | QuotaManager windows: 5 min auto, 1 min post-turn floor, force; dedup of concurrent refreshes; throttle after error; old snapshot kept | quota.ts:269-330 | Q › deduplicates…; Q › honors the refresh windows and force; Q › tick respects the 1-minute floor…; Q › throttles plain refresh…; Q › keeps the old snapshot on error; Q › start() polls every 5 minutes | yes | unit + fake timers | Q › honors the refresh windows and force |
+| ACP-116 | too_old is sticky (timer stops, force blocked) | quota.ts:269 | Q › too_old is sticky… | yes | unit | same |
+| ACP-117 | setEnabled persists, aborts, clears loading; re-enable probes at once; disabled → no hydrate, no probe; dispose aborts and is idempotent | quota.ts:326-370 | Q › setEnabled(false)…; Q › setEnabled(true)…; Q › dispose() aborts…; Q › does not hydrate…; Q › start() with quota off… | yes | unit | Q › setEnabled(false) persists… |
+| ACP-118 | Cache hydrates state synchronously when enabled | quota.ts:233 | Q › hydrates synchronously from cache when enabled | yes | unit | same |
+
+### Turn usage, stats.jsonl and analytics
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-104 | normalizeTurnUsage / turnTotalTokens / resolveTurnTokens (non-record → null; totalTokens 0 handling differs between the two) | src/acp/usage.ts:14, 32, 40 | indirect (store/stats tests) | yes | unit | NEW: turn usage table (flag the near-duplicate functions to the stats area) |
+| ST-060 | A record is sanitized only when: ts is finite and ≥0, sessionId is non-empty, modelId/effort are strings, at least one token field is present, and all token fields are finite and ≥0. totalTokens defaults to input + output + thought. | src/store/local-stats.ts:42-101 (:54 uncov) | LS › toTurnStatRecord clamps invalid counts and derives total tokens from usage | yes | pure-unit | LS › toTurnStatRecord … (REWRITE as it.each incl. sanitize rejects) |
+| ST-061 | Load skips bad and truncated lines. Missing, empty or all-invalid input returns `[]` and never throws. | local-stats.ts:120, :193 | LS › returns [] without throwing when stats.jsonl is missing, empty, or has only invalid lines; LS › skips a truncated last line and loads the valid lines only | yes | fs-in-tmpdir | LS › returns [] … (it.each incl. truncated row) |
+| ST-062 | Legacy `stats.json` (array or `{turns:[]}`) is imported once, only on ENOENT of stats.jsonl. The new file is 0600 and the legacy file is left byte-identical. | local-stats.ts:149-191 (:162 uncov) | LS › imports a legacy stats.json once, writes stats.jsonl 0o600, and leaves stats.json byte-identical; LS › does not import the legacy stats.json when stats.jsonl fails with a non-ENOENT error | yes | fs-in-tmpdir | KEEP both; add `{turns:[]}` row (gap) |
+| ST-063 | An append after a truncated tail starts on a fresh line. Append mode is 0600 in a 0700 dir. | local-stats.ts:210-235 | LS › appends on a fresh line after a crash-truncated last line; LS › Review Focus #3: recordTurn + flushSync persists valid JSONL lines after truncated tail with mode 0600; LS › appendLocalStat appends one line with 0o700 dir and 0o600 file permissions | yes | fs-in-tmpdir | LS › Review Focus #3: recordTurn + flushSync … |
+| ST-064 | The stats store reads lazily: no read until `getTurns()` or `subscribe()`. | local-stats.ts:247-270 | LS › Review Focus #5: createLocalStatsStore defers reading stats.jsonl until getTurns() or subscribe() | yes | fs-in-tmpdir | KEEP |
+| ST-065 | `recordTurn` before the first lazy load merges pending records with the loaded ones (no loss, no duplicate). | local-stats.ts:261 (uncov) | none | yes | fs-in-tmpdir | NEW: recordTurn before lazy load merges pending (gap) |
+| ST-066 | Flush runs on an unref'd `setTimeout 0`. `flushSync` writes every pending turn. On repeated failure, pending is capped at 500 and the oldest are dropped. | local-stats.ts:244-330 | LS › persists every turn in an oversized batch when the file is writable; LS › caps the pending retry buffer on repeated flushSync failures, dropping oldest | yes | fs-in-tmpdir | KEEP both |
+| ST-067 | Two stores on one file keep every interleaved turn and notify subscribers. The in-memory view does not pick up other processes' appends until reload. | local-stats.ts:247 | LS › two stores on one file keep every interleaved turn and notify subscribers | yes | fs-in-tmpdir | KEEP |
+| ST-068 | Cross-process appends do not lose lines (O_APPEND). Verified 0/5 runs lost, 4 procs × 200 (see TEST_WATCHLIST.md). | local-stats.ts:210 | none | yes | multi-process | optional NEW (cheap, deterministic) |
+| ST-069 | `summarizeStats` covers ranges all/7d/30d, aggregates, 365-day heatmap, perModel tokensPerDay and spanDays. | src/store/stats-analytics.ts:103-260 | LS › filters all / 7d / 30d ranges, computes aggregates, favoriteModelId, heatmap, and perModel tokensPerDay | yes | pure-unit | KEEP |
+| ST-070 | favoriteModelId picks the most turns, then the most tokens, then lexical order. perModel sort uses the same tie-breaks. | stats-analytics.ts:200-246 (:209-211, :245-246 uncov) | LS › tie-breaks favoriteModelId by highest totalTokens when turn counts are equal | yes | pure-unit | same test → it.each with a lexical row (gap) |
+| ST-071 | Current streak ends today or yesterday. Longest streak. Future-dated days are skipped. No turns gives 0/0. | stats-analytics.ts:62-100 (:67, :85 uncov) | LS › computes currentStreakDays (ending today or yesterday) and longestStreakDays accurately | yes | pure-unit | same test + empty and future rows |
+| ST-072 | `computeEffortMultiplier` returns null when the default level is null, target equals default, there are fewer than 5 turns, or default mean ≤0 / target mean 0. | stats-analytics.ts:273-330 | LS › returns null when defaultLevel is null, target equals default, fewer than 5 turns exist, or default mean <= 0; LS › returns null when the selected level averages 0 tokens | yes | pure-unit | merge into one it.each |
+| ST-073 | Uses the ≤20 most recent turns per level on the same base model and stops scanning early once both levels have 20. | stats-analytics.ts:300-318 (:310 uncov) | LS › computes ratio over most recent up to 20 turns per level on matching base model, ignoring other models; LS › computeEffortMultiplier reverse-scans 20,000 turns in <10 ms | yes | pure-unit | KEEP ratio; REWRITE perf as a deterministic read-count check (Proxy) |
+
+### Context window and auto-compact
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-130 | Auto-compact override parse: bare positive integer, K/M with decimals, integer percent 1..100. Rejects others. | src/store/auto-compact.ts:13 | P › parses bare positive integer token counts; P › parses K and M shorthand with optional decimals; P › parses integer percentages 1..100; P › rejects invalid, non-positive, fractional bare/percent, or non-string inputs | yes | pure-unit | NEW: parseAutoCompactOverride it.each (accept+reject) |
+| ST-131 | Window: default 400K clamped to model window. Percent and token overrides are clamped. A non-positive model window uses the raw value. | auto-compact.ts:64 (:76 uncov) | P › uses default 400K clamped to model window when override is absent or invalid; P › resolves percent and token overrides and clamps to model window | yes | pure-unit | merge into it.each |
+| ST-132 | Percent of window. A window ≤0 gives 0. | auto-compact.ts:88 | P › computes percent of the auto-compact window; P › returns 0 when the window is not positive | yes | pure-unit | merge into it.each |
+
+### Quota, usage and context display
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-054 | Ctx shown in tokens relative to launchAutoCompact, no % suffix | src/ui/Footer.tsx:82 | CL-53 | yes | PU | CL-53 REWRITE (drop color part) |
+| UIV-056 | Context level steps at 25/50/90% of auto-compact window; NaN/negative -> calm | src/ui/usage-color.ts:36 | CL-41, CL-42 | yes | PU | CL-41 it.each |
+| UIV-057 | Usage color is monotonic over percent; 4 steps on ansi16; none without color | src/ui/usage-color.ts:15,58 | CL-39, CL-40, CL-43 | partly (colors) | PU | CL-40 (property, no hex) |
+| UIV-058 | Quota bar fills by % used, never full below 100, never empty above 0 | src/ui/quota-format.ts:70 | CL-45 | yes | PU | CL-45 |
+| UIV-059 | Status-line quota: active pool only, highest-used fallback, weekly, percent, staleness, null when unavailable | src/ui/quota-format.ts:82 | CL-46, CL-47, CL-48, CL-49 | yes | PU | CL-48 it.each |
+| UIV-060 | Quota error text formatting | src/ui/quota-format.ts:48 | none | yes | PU | CL-48 row (gap) |
+| UIV-061 | Agents Gemini quota line: Gemini group only, 5h Session + Weekly, max percent, dim stale, null for null/too_old/missing, "Quota off" when disabled, never Claude | src/ui/quota-format.ts:128-153 | CL-44, SS-30, SS-31, SS-32 | yes | PU | SS-31 it.each |
+| UIV-063 | Cached-token formatting | src/ui/token-format.ts:31 | none in my files | yes | PU | add row to existing token-format test (owner: commands/usage area) |
+| UIP-166 | ContextPanel: occupancy grid + real token numbers, Esc/Enter close | ContextPanel.tsx:238-260 | OT-08 (chrome) | yes | C | other area (chrome) |
+
+### Documented behaviors with no code row (X-)
+
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
+| X-010 | D-221 | Unused quota bucket (null/epoch reset) shows "not started" instead of a countdown | src/ui/quota-format.ts:20-27 (`formatResetTime`) | tests/ui/pickers-and-modals.test.tsx › renders Usage tab with Gemini & Claude/GPT % used, session tokens, auto-compact %, and refreshes on r | yes / pure | NEW: `formatResetTime` it.each (null, epoch, <1m, m, h m, d h) next to UIV-058 bar test; doc copy "0% used (not started)" differs from code "N% used · not started" |
+
+
+## 16. Persistence, config and state dir
+
+Atomic writes, the state dir and its legacy migration, `config.json`, `sessions.json`, `open-sessions.json` and `history.json`.
+
+Owner test files: `tests/store/persistence.test.ts`. Rows: 39.
+
+### Atomic writes, state dir and legacy migration
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-001 | `writeFileAtomic` writes via an O_EXCL temp file and rename. The file is 0600 and the new dir is 0700 (POSIX). | src/store/atomic-file.ts:51 | P › creates a 0600 file in a fresh 0700 dir; P › overwrites an existing file | yes | fs-in-tmpdir | P › creates a 0600 file in a fresh 0700 dir (fold "overwrites" in as a second write) |
+| ST-002 | On write failure the temp file is unlinked and the error rethrown. | atomic-file.ts:66-80 | P › leaves no tmp file when rename fails | yes | fs-in-tmpdir | P › leaves no tmp file when rename fails |
+| ST-003 | A `writeSync` failure closes the open fd before unlinking. | atomic-file.ts:67-69 (uncov) | none | yes (spy `fs.writeSync`, verified, see TEST_WATCHLIST.md) | fs-in-tmpdir | NEW: write failure closes fd and leaves no tmp |
+| ST-004 | A cached dir removed externally is recreated once on ENOENT. | atomic-file.ts:17 | P › recreates a cached directory if removed externally before a subsequent write | yes | fs-in-tmpdir | P › (same) |
+| ST-005 | On win32 only, rename is retried up to 4 attempts on EPERM/EBUSY with no delay. Other codes and other platforms get a single attempt. | atomic-file.ts:32-45 (uncov branches 33, 40) | none | yes (verified, see TEST_WATCHLIST.md) | pure-unit with fs spy and platform override | NEW: win32 rename retry (it.each EPERM/EBUSY, gives up at 4, no retry on linux or EACCES) |
+| ST-006 | An existing directory keeps its mode; only newly created dirs get 0700 (observed: a pre-existing 0755 dir stays 0755). | atomic-file.ts:12 | none | yes | fs-in-tmpdir | NEW row in the state-dir round trip (document the behavior, do not assert a tighten) |
+| ST-007 | `readJsonRecord` returns `{}` for a missing, empty, invalid or array/non-object file. | atomic-file.ts:84 | P › returns {} when file is missing, empty, or malformed JSON (via loadSessionMeta) | yes | fs-in-tmpdir | P › returns {} when file is missing, empty, or malformed JSON (make it it.each incl. `[]`) |
+| ST-008 | State home is an absolute `XDG_STATE_HOME`; otherwise `~/.local/state` (blank or relative XDG ignored). | src/store/state-dir.ts:16-36 | P › resolves under absolute XDG_STATE_HOME; P › falls back to ~/.local/state when unset, blank or relative | yes | pure-unit | NEW: state dir resolution table (it.each over platform × env) |
+| ST-009 | On win32: absolute XDG, then absolute `LOCALAPPDATA`, then HOME/USERPROFILE/homedir + `AppData\Local`, all with `path.win32`. | state-dir.ts:26-32 | P › resolves Windows state dir via XDG_STATE_HOME, LOCALAPPDATA, or USERPROFILE fallback | yes (pure path math); real Windows FS: CI only | pure-unit | same table as ST-008 |
+| ST-010 | `resolveStatsPath` / `resolveQuotaCachePath` / legacy dir are joined under the state dir. | state-dir.ts:48-72 (quota path uncov) | indirectly via LS | yes | pure-unit | row in the ST-008 table |
+| ST-011 | Legacy `anti-friction` is migrated by rename when only it exists. Results: `migrated`, `already_new`, `none`, and `conflict` (touches neither, returns a warning). | state-dir.ts:78-109 | P › migrates old-only directory; P › leaves new-only directory untouched; P › reports conflict when both exist and touches neither; P › creates nothing when neither exists | yes | fs-in-tmpdir | NEW: legacy migration it.each (4 rows) |
+
+### config.json
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-020 | Each config field defaults when missing or invalid. Fields: quotaEnabled true, stickyHeader true, headerSize full, defaultMode (default value is an open decision, see the plan section 8; tests read it instead of pinning it), fileIcons, chatDetail, notifications, autoCompactOverride, defaultEffort, defaultModel, defaultRole. | src/store/local-config.ts:234 FIELDS, :284 | P › defaults to quotaEnabled true and stickyHeader true for missing/invalid content; P › loads invalid fileIcons/chatDetail as defaults and persists setters at 0600; P › defaults headerSize to full, ignores invalid values, and persists setHeaderSize at 0600; P › loads valid defaultEffort values and ignores invalid strings/numbers | yes | fs-in-tmpdir | NEW: config field table (it.each over FIELDS: default / valid / invalid / reset) |
+| ST-021 | Legacy `chatDetail: "focused"` loads as `"minimal"`. | local-config.ts:75 | P › loads invalid fileIcons/chatDetail as defaults and persists setters at 0600 (check) | yes | pure-unit | row in ST-020 table |
+| ST-022 | `notifications` and `defaultRole` (planner only) load and persist. | local-config.ts:253, :298, :301, :430 (uncov) | none | yes | fs-in-tmpdir | row in ST-020 table (gap) |
+| ST-023 | A required field set to `undefined` resets to its default. An optional field set to `undefined` is deleted. An invalid value keeps the base value. | local-config.ts:307-330 (:317 uncov) | P › setDefaultEffort preserves quotaEnabled, setQuotaEnabled preserves defaultEffort, and undefined removes defaultEffort | yes | pure-unit | row in ST-020 table |
+| ST-024 | `update` re-reads the latest file (read-merge-write), so sibling fields written by another instance survive. | local-config.ts:413 | P › store persists across reloads; P › persists stickyHeader and autoCompactOverride, ignores invalid overrides, and preserves all fields across read-merge-write; P › saves defaultModel and defaultMode, defaulting the mode to auto | yes | fs-in-tmpdir | P › store persists across reloads (rewrite as a two-instance RMW check) |
+| ST-025 | A no-op patch skips the write. A commit failure keeps the previous in-memory state. | local-config.ts:413-440 | P › Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes | yes | fs-in-tmpdir | P › Review Focus #3: local-config.update … (KEEP) |
+| ST-026 | Orchestrator config is normalized. Clamps: maxParallel ≥1, maxConsecutiveBuilderFailures ≥1, builderIdleTtlSeconds ≥60, maxBuilderTurnsBeforeRecycle ≥1, intervalSeconds ≥30, maxPings ≥0, minContextTokens ≥0. Role model is trimmed and effort validated. | local-config.ts:48, :90-180 | P › normalizes, clamps, persists orchestrator config and skips no-op writes | yes | pure-unit | same test, REWRITE as it.each of clamps without the `DEFAULT_ORCHESTRATOR_CONFIG` literal |
+| ST-027 | Orchestrator patch `undefined` removes the key. A non-record orchestrator loads as the default. | local-config.ts:164, :348 (uncov) | none | yes | pure-unit | row in ST-026 table (gap) |
+| ST-028 | The in-memory config store applies the same normalization without disk. | local-config.ts:444 | used by tests/e2e/tui-acp.test.tsx | yes | pure-unit | covered by ST-020 table run against both stores (`describe.each`) |
+
+### sessions.json
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-030 | Entries are sanitized on load. Title, color and parentSessionId are trimmed. Settings values must be non-empty strings. Directories are filtered. Role must be planner or builder. Invalid entries are dropped. | src/store/local-session-meta.ts:70-106 | P › filters invalid entries and non-string fields while keeping valid title and color; P › round-trips session settings and drops non-string values; P › ignores malformed additionalDirectories entries; P › persists and sanitizes session role and parentSessionId and skips no-op writes | yes | pure-unit | NEW: session-meta sanitize table (it.each) |
+| ST-031 | `__proto__`, `constructor` and `prototype` are never session keys, on load or on set. | local-session-meta.ts:52, :292 | P › never turns __proto__/constructor/prototype keys into session entries; P › guards session meta lookups against Object.prototype keys like toString and valueOf | yes | pure-unit | merge into one it.each "prototype-key guard" |
+| ST-032 | Title/color/dirs/settings/role patches merge into the existing entry. Clearing one field keeps the siblings. An empty entry is deleted. | local-session-meta.ts:192-240 (:200, :222, :230 uncov) | P › persists title and color overrides across reloads without clobbering sibling fields; P › persists additionalDirectories at 0600 and survives color reset and reload | yes | fs-in-tmpdir | P › persists title and color overrides across reloads without clobbering sibling fields (extend with dirs/settings rows) |
+| ST-033 | A blank title or color passed to the setter is ignored. Color `undefined` clears it. | local-session-meta.ts:322-336 (:324, :334 uncov) | none at meta level (store-level SS › stores and persists local session title overrides, notifies listeners, and updates badges (#33) partly) | yes | pure-unit | row in ST-032 |
+| ST-034 | Read-merge-write keeps other instances' entries (same process, sequential). | local-session-meta.ts:287-315 | P › keeps edits from another instance when writing | yes | fs-in-tmpdir | KEEP |
+| ST-035 | A no-op patch refreshes `currentMap` from disk when another instance changed it, without writing. | local-session-meta.ts:296-300 | P › refreshes currentMap from disk when a no-op patch sees concurrent updates from another instance | yes | fs-in-tmpdir | KEEP |
+| ST-036 | `setSessionMeta` with a multi-field patch does exactly one rename. | local-session-meta.ts:287 | P › Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries | yes | fs-in-tmpdir | KEEP |
+| ST-037 | Concurrent writers in separate processes do **not** keep each other's changes under overlapping writes (no lock). See TEST_WATCHLIST.md. | local-session-meta.ts:287 | none | yes (deterministic repro) | fake multi-process | NEW (optional): document as known limitation, or fix with a lock first |
+
+### open-sessions.json and history.json
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ST-040 | Open sessions persist atomically at 0600 per workspace. Workspaces are isolated. Concurrent stores in one process keep each other's workspaces. | src/store/local-open-sessions.ts:134-180 | P › persists atomically at 0600, isolates workspaces, preserves concurrent writes, deduplicates, and handles malformed JSON | yes | fs-in-tmpdir | KEEP (split out the cap) |
+| ST-041 | Upsert moves the entry to the front and dedupes by sessionId. An upsert of an unchanged entry already at the front is a no-op (no write). | local-open-sessions.ts:134-158 (:146-147 uncov) | same mega test (dedupe only) | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op it.each |
+| ST-042 | Cap of 50 per workspace, applied on load and on upsert (oldest dropped). | local-open-sessions.ts:24, :92, :150 (:92 uncov) | none | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op (gap) |
+| ST-043 | Removing the last entry deletes the workspace key. Unsafe workspace keys and invalid entries are ignored. | local-open-sessions.ts:161, :41-48, :136-140 (uncov) | partly in the mega test | yes | pure-unit | row in the NEW test |
+| ST-044 | History records a prompt per cwd, trimmed. A blank prompt is ignored. | src/store/local-history.ts:123 | P › persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts | yes | fs-in-tmpdir | KEEP |
+| ST-045 | Dedup applies only when the **global** last entry has the same text and cwd. Interleaving workspaces defeats it. | local-history.ts:129-132 | same | yes | fs-in-tmpdir | row in KEEP test |
+| ST-046 | The cap of 500 is **global across workspaces**, not per workspace as docs say. Applied on record and on load (load slice at :71 uncov). | local-history.ts:20, :71, :136 | same (record cap only) | yes | fs-in-tmpdir | add a load-over-500 row (gap) |
+| ST-047 | Invalid history entries and non-array JSON load as empty or filtered. | local-history.ts:29-61 (uncov 31, 34, 38, 61) | none | yes | pure-unit | row in KEEP test |
+| ST-048 | `mergePromptHistory` dedupes consecutive duplicates, including at the persisted/session seam. | local-history.ts:90 | P › persists atomically at 0600, … merges session prompts | yes | pure-unit | KEEP |
+| ST-049 | `record` re-reads disk, so two stores in one process don't clobber each other. | local-history.ts:128 | P › re-reads and merges history.json on record() so concurrent stores do not clobber each other | yes | fs-in-tmpdir | KEEP |
+| ST-050 | Across processes, overlapping `record` calls lose entries (see TEST_WATCHLIST.md). | local-history.ts:123 | none | yes | multi-process | document (see TEST_WATCHLIST.md) |
+
+
+## 17. Terminal, Ctrl+C, alerts and exit
+
+Terminal capabilities, input and mouse decoding, resize, alt screen, Ctrl+C to copy, clear and exit, signals and teardown, background bell alerts.
+
+Owner test files: `tests/ui/terminal-and-exit.test.tsx`; `tests/e2e/cli-process.test.ts` (signals and teardown); `tests/ui/chrome-and-layout.test.tsx` (background attention). Rows: 38.
+
+### Terminal capabilities, input decoding and resize
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIV-001 | Color mode: non-empty NO_COLOR -> none; TERM=dumb -> none (even with COLORTERM); COLORTERM truecolor/24bit -> truecolor; otherwise ansi16 | src/ui/theme.ts:37 | TE-10..TE-15 | yes | PU | TE "terminal capability table" (it.each) |
+| UIV-002 | supportsTruecolor recognizes WT_SESSION, iTerm.app, COLORTERM; Apple_Terminal stays on fallback | src/ui/terminal.ts:158 | CL-85 | yes | PU | TE capability table |
+| UIV-003 | supportsHyperlinks: known terminals on, opt-outs honoured, truecolor alone does not imply OSC 8 | src/ui/terminal.ts:174 | TE-07, TE-08, TE-09 | yes | PU | TE capability table |
+| UIV-004 | Animations only when color is on and stdout is a TTY | src/ui/animation-clock.ts:19 | TE-16..TE-19 | yes | PU | TE capability table |
+| UIV-005 | AnimationClock shares one timer across subscribers, stops at last unsubscribe, never starts when disabled | src/ui/animation-clock.ts:48 | TE-20, TE-21 | yes | PU | TE-20 (absorbs TE-21 as 2nd phase, optional) |
+| UIV-006 | useAnimationTick subscribes only while active; unsubscribes on toggle/unmount | src/ui/animation-clock.ts:127 | TE-22 | yes | RC | TE-22 |
+| UIV-007 | SGR mouse decoding: isSgrMouseSequence; left click (ignores release, wheel, right click, text); pointer press/drag/release; wheel up/down ignoring Shift | src/ui/terminal.ts:37,63,90,104,133 | TE-03, TE-04, TE-05, TE-06 | yes | PU | TE "SGR decode table" (it.each sequence -> event) |
+| UIV-008 | extractPrintableInput drops escapes, SGR reports, control chars, single-char ESC sequences; keeps surrounding text | src/ui/terminal.ts:45 | TE-32, TE-33, TE-34 | yes | PU | TE-32 as it.each |
+| UIV-009 | subscribeSgrMouse: one shared stdin listener; buffers without ESC skipped | src/ui/mouse-events.ts:15 | TE-30, TE-31 | yes | PU | TE-30 (merge TE-31) |
+| UIV-010 | Resize coalescing on a fixed ~34 ms cadence; unsynchronized clears suppressed; repaint inside BSU/ESU (DEC 2026) | src/ui/terminal.ts:26,260 | TE-01, TE-02 | partly (sequence yes, visual no) | PU with fake timers + RC | TE-01, TE-02 |
+| UIV-011 | Final layout after a resize drag is correct (one footer on last row, nothing wider than terminal) | src/ui/terminal.ts:260, src/ui/text-layout.ts:173 | TE-02 (Ink fake stdout) | yes | PTY (verified 9/9 in tmux) | PTY-SMOKE (new) |
+| UIV-012 | Fullscreen session enables alt screen, hides cursor, disables autowrap, enables SGR mouse ?1000/?1002/?1006; all restored on exit, 2x Ctrl+C exits 130 | src/ui/terminal.ts:2-26 (+ cli, other area) | TE-03 (constants only); cli-process (other area) | yes | PTY (verified) | PTY-SMOKE (new) |
+| UIV-013 | Ink incremental rendering on | src/ui/terminal.ts (INK_RENDER_OPTIONS) | TE-29 | no (constant) | none | none (DROP TE-29) |
+| UIV-014 | No color SGR at all under NO_COLOR / TERM=dumb in the real App | src/ui/theme.ts:37, src/ui/semantic-colors.ts:128 | CL-64 (ModelArt only), CL-43 (contextLevel only) | yes | APP (assert no `\x1b[3x`/`38;` in frames) or PTY | new "no-color contract" row in LAYOUT-MATRIX |
+| UIV-015 | Cell width: truncateCells exact width in linear time; wrapCells wraps by cell width incl. wide chars | src/ui/text-layout.ts:16,24,128 | CL-81, CL-82 | yes | PU | CL-81, CL-82 |
+| UIP-050 | Real terminals emit SGR mouse (`?1002h`/`?1006h` enabled) | src/cli.ts (mouse enable) | OT-12 (cli PTY contract) | partly | P + M | other area (terminal) |
+
+### Alt screen, signals and teardown
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-014 | Render enters alt screen, disables autowrap, enables SGR mouse unless --no-mouse | src/cli.ts:458-469 | C › wires TTY alternate-screen…; C › supports --no-mouse… | yes | inproc-main + sub | C › wires TTY alternate-screen… |
+| ACP-015 | A numeric Ink exit result becomes process.exitCode (double Ctrl+C → 130) | src/cli.ts:473 | C › wires TTY alternate-screen… | yes | inproc-main | C › wires TTY alternate-screen… |
+| ACP-018 | SIGINT → exit 130, SIGTERM → exit 143, after restoring the terminal and async cleanup | src/cli.ts:394 | C › applies --process-per-session… (SIGTERM 143, sub) | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
+| ACP-019 | A second signal forces process.exit immediately | src/cli.ts:396-399 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
+| ACP-020 | Teardown deadline: process exits after 5 s even if client.stop() hangs | src/cli.ts:402 | none | yes | inproc-main + fake timers | NEW: cli signal & fatal teardown table (verified) |
+| ACP-021 | uncaughtException/unhandledRejection restore the terminal, print "Supergravity crashed: …", flush sync, exit 1 | src/cli.ts:410 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
+| ACP-022 | process "exit" handler restores terminal (mouse off, autowrap on, Ink unmount) and runs cleanupSync (stats flush, debug log close, stopSync) | src/cli.ts:326, 366, 417 | C › wires TTY alternate-screen… (partially) | partly | inproc-main | C › wires TTY alternate-screen… |
+| ACP-023 | Async cleanup disposes quota and remote-control before client.stop() | src/cli.ts:340 | C › wires TTY alternate-screen… | yes | inproc-main | C › wires TTY alternate-screen… |
+| ACP-024 | All process listeners are removed in `finally` (no leak across main() calls) | src/cli.ts:483-490 | none (found by the experiment: leaked listeners only when a test never lets main() finish) | yes | inproc-main | NEW: cli signal & fatal teardown table (assert listener counts restored) |
+
+### Ctrl+C
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| UIP-105 | First Ctrl+C copies a selection (legacy `\x03` terminals) without clearing | use-ctrl-c-exit.ts:55-57 | OT-04 | yes | C | T-CTRLC row |
+| UIP-106 | Else clears a non-empty draft/images (and in-flight clipboard reads) | use-ctrl-c-exit.ts:57-60 | OT-02, PI-28 | yes | C | T-CTRLC row |
+| UIP-107 | Else arms exit and shows the notice; second press within the window exits 130 | use-ctrl-c-exit.ts:62-72, cli.ts:96 | OT-01, OT-06, OT-11 | yes | C + P | T-CTRLC + cli-process (exit code) |
+| UIP-108 | Second press after the window does not exit (re-arms) | use-ctrl-c-exit.ts:62, 69-71 | none | yes (Date.now spy) | C | T-CTRLC row (gap) |
+| UIP-109 | With an overlay open Ctrl+C never clears the draft (arms instead) | use-ctrl-c-exit.ts:53-54, overlay.ts:20 | OT-01 | yes | C | T-CTRLC row |
+| UIP-110 | With ask_question open, Ctrl+C clears the Other text first; with nothing typed it arms | use-ctrl-c-exit.ts:49-53, AskQuestionPicker clearOther | PM-19 (handle only) | yes | C | T-CTRLC row (lines 51-54 uncovered) |
+| UIP-111 | Ctrl+Shift+C never clears or arms; kitty `CSI 99;5u` acts like `\x03` | use-ctrl-c-exit.ts:46 | OT-03, OT-05, OT-06 | yes | C | T-CTRLC rows |
+
+### Background alerts
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | UIV-180 | Background session needing input/approval writes one `BEL + OSC 9` alert naming the session with control characters stripped from the title (PR #2) | src/ui/App.tsx:441-469 | none (uncovered); research prototype (bell) | yes (verified) | APP + stdout spy | ATTENTION-SCENARIO (new) |
 | UIV-181 | Bell throttled to once per 5 s | src/ui/App.tsx:462 | none; research prototype (bell) | yes | APP | ATTENTION-SCENARIO |
 | UIV-182 | No bell for the foreground session, when notifications are off, or when stdout is not a TTY | src/ui/App.tsx:458 | none; research prototype (bell) | yes | APP | ATTENTION-SCENARIO |
 | UIV-183 | Background attention counts treat error as needing input | src/ui/App.tsx:430-439 | none | yes | APP | ATTENTION-SCENARIO row |
 | UIV-184 | Footer shows background "needs approval" badge | src/ui/Footer.tsx:104 | CL-58 (pure); research prototype (bell) (APP) | yes | APP | ATTENTION-SCENARIO |
-| UIV-185 | OSC 52 clipboard fallback, DCS-wrapped under tmux (other area: src/input/clipboard.ts:380-397) | src/input/clipboard.ts:380 | tests/input/clipboard-images.test.ts (input area) | sequence yes; real clipboard no | PU | input area (see TEST_WATCHLIST.md, possible bug) |
 
-Total: 149 behaviors (IDs UIV-001..UIV-185, numbered by group with gaps between groups).
-
----
-
-
-## 5. Documented behaviors with no code row (X-)
-
-"Test" names are exact `file › name` from test-inventory.tsv. "none" means grep over `tests/` found no assertion of this behavior.
+### Documented behaviors with no code row (X-)
 
 | X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
-| X-001 | D-045 | `start()` after an explicit `stop()` re-enables the Orchestrator bridge (`orchestrator.resume()` after initialize, only when not intentionally stopped) | src/acp/client.ts:608; src/acp/orchestrator.ts:385-391 | none (no test does stop() then start() and checks a new planner session gets the MCP server) | yes / fake agy | acp C2 "start/stop/restart race table": add row "stop → start → createSession(planner) carries mcpServers" |
-| X-002 | D-047 | A finished load deletes its `sessionLoads` entry only if it is still its own promise (identity guard) | src/acp/client.ts:379-385 | none specific (concurrent load waiting is asserted only indirectly by P › multiplexes concurrent sendPrompt turns…) | yes / fake agy (hold one load, start a reload/load, release in order) | acp C1 "fake-agy session lifecycle": add a two-overlapping-loads step |
 | X-003 | D-055 | Ink kitty keyboard protocol in `auto` mode with `disambiguateEscapeCodes` | src/cli.ts:91 (`INK_RENDER_OPTIONS.kittyKeyboard`) | none | only as a constant check (AGENTS.md forbids) or PTY with a kitty-answering terminal; low value | NO TEST (keep the decoded-key tests T-KITTY instead) |
-| X-004 | D-056 | Raw Esc matchers accept kitty CSI-u `\x1b[27u` (and `27;1u`, `27;1:1u`) | src/ui/chat-selection.ts:514; src/ui/prompt-mouse-selection.ts:37 | tests/ui/chat-stream.test.tsx › supports mouse wheel scrolling and drag-to-copy selection while ignoring plain clicks; tests/ui/prompt-input.test.tsx › handles borderLabel (borderTop=false), atomic [Image #N] chips, Esc cancel, disabled, and mouseEnabled=false; tests/ui/pickers-and-modals.test.tsx › advances through searchQuery and searchFocused and closes modal on same-tick double Esc | yes / renderTty | keep inside uiview C6 SELECTION-SCENARIO (Esc row) and uiprompt T-MOUSE; add a map row (UIV/UIP) for it |
-| X-005 | D-112 | Header shows `+N dirs` when the session has extra directories | src/ui/Header.tsx:251-255 | none | yes / component (ink-testing-library) | NEW: row in uiview HEADER-MODES it.each (session with 2 additionalDirectories → "+2 dirs") |
-| X-006 | D-116 | Compact header hides the small tile below 40 columns (`MODEL_ART_NORMAL_MIN_COLS`) | src/ui/Header.tsx:177; src/mascot/ModelArt.tsx:65 | none (App renders at 30 cols in layout tests never assert the tile) | yes / component | NEW: row in HEADER-MODES (compact, columns 39 vs 40) or a check in uiview C2 LAYOUT-MATRIX 30x12 row |
-| X-007 | D-138 | No active session shows "No active session. Press ← to open Sessions…" screen | src/ui/App.tsx:144-160, :787 | incidental only: tests/e2e/tui-acp.test.tsx › supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage (its `toContain("No active session")` also matches the banner) | yes / app | uiview C3 AGENTS-SCENARIO: add "close last session → empty screen shown, ← reopens Agents" |
-| X-008 | D-165 | C0/C1 control characters stripped from OSC 8 link URLs | src/ui/chat-markdown.tsx:132 | tests/ui/chat-stream.test.tsx › renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46) | yes / pure | keep that test (CS-05, owner of UIV-122); add the behavior to UIV-122's row |
-| X-009 | D-173 | OSC 52 refused above 100 KB (falls through to ClipboardWriteError) | src/input/clipboard.ts:380, :392 | tests/input/clipboard-images.test.ts › falls back to OSC 52 (and tmux DCS passthrough) when native tools are unavailable | yes / pure | keep (owner of IN-011); add cap to IN-011's row |
-| X-010 | D-221 | Unused quota bucket (null/epoch reset) shows "not started" instead of a countdown | src/ui/quota-format.ts:20-27 (`formatResetTime`) | tests/ui/pickers-and-modals.test.tsx › renders Usage tab with Gemini & Claude/GPT % used, session tokens, auto-compact %, and refreshes on r | yes / pure | NEW: `formatResetTime` it.each (null, epoch, <1m, m, h m, d h) next to UIV-058 bar test; doc copy "0% used (not started)" differs from code "N% used · not started" |
-| X-011 | D-311 | Agents/Resume restore joins every settings-restore warning into one banner (" · ") | src/ui/app/SessionsOverlay.tsx:225-229, :441-445 | none (protocol test only checks `restoreSessionSettings` returns []) | yes / app (session/load ok, set_model and set_config_option fail) | uiview C3 AGENTS-SCENARIO step 9 (error step): two failing settings → one banner with both |
-| X-012 | D-320 | `/fork` of a closed source leaves the source closed (fork loads only the copy) | src/acp/client.ts:389-425 (no `loadSession` on the source; `loadSession` would un-close it at :345) | none | yes / fake agy | acp C1 lifecycle or a row in the fork test (P › handles /fork, /add-dir, capability omissions…): close s1, fork s1, assert s1 not reloaded/still closed |
-| X-013 | D-328 | `/add-dir` on Windows keeps `\` as separator; only `\ ` is an escape; `~\` expands | src/ui/app/slash-dispatch.ts:251, :261 | none (branch reads `process.platform` directly; tests/e2e/tui-acp.test.tsx › adds a folder dropped with escaped shell characters is POSIX-only) | yes / unit, needs `platform` injected (or `vi.spyOn(process, "platform", "get")`) | uiprompt T-DISPATCH: add win32 rows |
-| X-014 | D-363 | With no built-in presets, Enter on the Orchestrator row opens Custom Orchestrator directly | src/ui/ModelPicker.tsx:213-216 | partial: tests/ui/pickers-and-modals.test.tsx › renders gold [OR] badge, custom-only copy when no presets exist, and matches CustomOrchestratorView defaults in customSummary (asserts copy only, never presses Enter) | yes / component | uiprompt T-ORCHPRESET: add "no presets → Enter shows Custom view" row |
-| X-015 | D-374 | Render precedence: open overlay > permission modal > ask_question picker (modal outside OverlayHost) | src/ui/App.tsx:861-885 | none | yes / app (pending permission + pending ask; open /model) | uiprompt C4 "approvals and ask_question": add step "permission and ask both pending → permission first, ask after answer" |
-| X-016 | D-388 | No picker/modal writes `[system]` lines (only slash-dispatch and prompt-submission call `appendSystemMessage`) | invariant by construction: src/ui/app/slash-dispatch.ts, src/ui/app/use-prompt-submission.ts are the only callers | none | yes / app (assert transcript has no system entry after picker actions) | uiprompt C5 "pickers through the App": final assert "no system entries added" |
-| X-017 | D-396 | Config tab "Default mode" row: Enter cycles through the session's advertised modes | src/ui/settings/use-config-tab.ts:178-183; src/ui/settings/ConfigTab.tsx:125 | tests/ui/pickers-and-modals.test.tsx › cycles Default model from the session catalog and shows the mode description | yes / component | uiprompt T-SETCONFIG (add row; UIP-199's text omits it though its src range covers it) |
-| X-018 | D-403 | Config tab "Notifications" row toggles `notifications` | src/ui/settings/use-config-tab.ts:160-161; ConfigTab.tsx:183 (consumed at src/ui/App.tsx:459) | none | yes / component | uiprompt T-SETCONFIG (add row); effect owned by uiview C4 ATTENTION-SCENARIO step 6 |
-| X-019 | D-429 | Agents view never calls `session/list` (only `/resume` does) | src/ui/app/use-open-sessions.ts (store + open-sessions only); session/list only at src/ui/app/SessionsOverlay.tsx:142 and slash-dispatch.ts:631 | tests/e2e/tui-acp.test.tsx › multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker; tests/e2e/tui-acp.test.tsx › persists non-closed Agents sessions across restart and lazily restores on select with original model/effort/mode | yes / app | uiview C3 AGENTS-SCENARIO (assert no session/list after step 2) |
-| X-020 | D-504 | OPEN BUG: Custom Orchestrator Planner should use only `delegate_task`, not native `invoke_subagent` | not implemented? (no code restricts `invoke_subagent`; it is only recognized for display at src/store/tool-call-model.ts:127-129) | none | not until fixed; behavior depends on agy | doc/code mismatch (documented open bug) |
-| X-021 | D-507 | Ctrl+V on the no-session screen still gives feedback (attach or "unsupported" banner) | src/ui/App.tsx:806-807 (no-session PromptInput wires `imagesSupported` + `onAttachError`) | none | yes / app | uiprompt C1 "editing session": add no-session Ctrl+V step, or uiview C3 AGENTS-SCENARIO |
+
+
+## 18. Shared helpers and policy checks
+
+Small shared helpers (semver, fuzzy match, line diff, guards) and repo-wide policies checked statically or by the fake-agy spine.
+
+Owner test files: `tests/input/workspace-and-util.test.ts`; `tests/acp/subprocess-policy.test.ts` (policy static checks); `tests/helpers/fake-agy.ts` (wire invariants). Rows: 17.
+
+### Shared helpers
+
+| ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
+|---|---|---|---|---|---|---|
+| ACP-046 | compareSemver returns null for unparseable input (gates fail closed); extractVersion ignores unrelated numbers | src/utils (semver) used by agy-command/quota | S › compareSemver returns null…; S › extractVersion ignores…; I › compares numerically; I › parses and extracts | yes | unit | I › compares numerically / I › parses and extracts (absorb S rows) |
+| UT-001 | `isRecord`, `isFiniteNonNegative`, `nonEmptyString`. | src/util/guards.ts:1-12 | indirect everywhere | yes | pure-unit | none needed (indirect) |
+| UT-002 | `errorMessage`: Error.message, `{message}` shape, else `String(x)`. | guards.ts:14-22 (:21 uncov) | indirect | yes | pure-unit | NEW: guards/file-system tiny it.each (optional) |
+| UT-003 | `isDirectorySync` / `fileExistsSync` return false on any error. | src/util/file-system.ts:3-16 (:7 uncov) | indirect only | yes | fs-in-tmpdir | same optional NEW |
+| UT-004 | `parseSemver` allows a leading v and trailing text. `compareSemver` is numeric and returns null if either side is unparseable (fail closed). | src/util/semver.ts:1-26 | WU › compares numerically; SP › compareSemver returns null for unparseable versions so version gates fail closed | yes | pure-unit | WU › compares numerically (absorb SP case) |
+| UT-005 | `extractVersion` takes the labelled agy banner, else a bare first line. Empty text gives null. | semver.ts:28-40 (:34 uncov) | WU › parses and extracts; SP › extractVersion ignores unrelated numbers before the labelled agy version | yes | pure-unit | WU › parses and extracts (+ empty row) |
+| UT-006 | `fuzzyScore`: empty query → 0, case-insensitive subsequence, null on non-match. | src/util/fuzzy.ts:128 | WU › returns 0 for an empty query; WU › matches case-insensitive subsequences and returns null on non-match | yes | pure-unit | merge into it.each |
+| UT-007 | Ranking: exact > prefix > boundary > contiguous > sparse. Boundary is `/ - _ . space` or a camelCase hump. | fuzzy.ts:8, :36 | WU › ranks exact > prefix > boundary > contiguous > sparse subsequence; WU › prefers word/slash/hyphen boundary matches over earlier non-boundary matches | yes | pure-unit | KEEP the ranking test (fold in boundary) |
+| UT-008 | Lowercase expansions (e.g. İ) are sized correctly in scoring rows and ranking. | fuzzy.ts:36-60 | WU › sizes scoring rows for lowercase expansions; WU › ranks lowercase-expanding matches with their full folded length | yes | pure-unit | KEEP both |
+| UT-009 | `fuzzyFilter`: an empty query keeps order; descending score with a stable tie-break; limit is floored; limit 0 → []; top-K heap. | fuzzy.ts:192 | WU › preserves input order on empty query; WU › filters and sorts by descending score with stable tie-breaking; WU › limits ranked results without changing order or empty-query behavior | yes | pure-unit | merge empty-query into limits; KEEP sort |
+| UT-010 | `diffLines` trims common prefix/suffix, uses Myers, and puts removals before additions. Both sides can be rebuilt. | src/util/diff.ts:138 | PM › diffLines computes minimal diffs with removals before additions and reconstructs both sides | yes | pure-unit | NEW: diff edge cases it.each (move ownership to a util test) |
+| UT-011 | Pure removal (m=0). Edit limit over 2000 falls back to full remove-then-add. Leading common-run backtrack. | diff.ts:34-36, :72-75, :105-108 (uncov) | none | yes | pure-unit | same NEW (gap) |
+| UT-012 | `collapseDiffOps` keeps context and elides a run only if it is longer than head + tail + 1. `computeDiffStats`. | diff.ts:165-205 (:199-201 uncov) | SS › captures bounded tool call diffs and precomputes oversized diffs above 64KB (indirect) | yes | pure-unit | same NEW |
+
+### Policy checks (documented behaviors with no code row, X-)
+
+| X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
+|---|---|---|---|---|---|---|
 | X-022 | D-542 | Never read agy tokens, keyring or `~/.gemini/antigravity*` | none (absence; grep of src finds no `.gemini`/keyring access) | none | yes / static (test that greps `src/` for `.gemini`, `keyring`) | NEW: "policy static checks" (one test: D-542, D-545, D-546) |
 | X-023 | D-543 | Never send `_meta.antigravity.systemPrompt.append` / `autoReview` | none (absence; src never builds `_meta`) | none (fake-agy `checkWireInvariants` does not check `_meta`) | yes / spine | NEW: add a `_meta` rule to `checkWireInvariants` in tests/helpers/fake-agy.ts (then every fake-agy test covers it) |
 | X-024 | D-545 | Layering: lower layers (store/acp/domain/util/input) never import `ui` | none (holds today: grep finds no `../ui` import below ui) | none | yes / static | NEW: "policy static checks" |
 | X-025 | D-546 | Every src file under 1000 lines | none (largest today: src/ui/ChatEntryView.tsx 949, src/ui/App.tsx 947) | none | yes / static | NEW: "policy static checks" |
 
 
-## 6. Where the docs and the code disagree
+## Where the docs and the code disagree
 
 Inside rows that do have a code row:
 
@@ -915,7 +1178,7 @@ Between the docs themselves, or the docs and `sgy --help`:
 16. **BF "Test-suite rethink"** says "20 files and about 410 tests". The baseline now has 828 tests in 20 files. This is historical, not a behavior.
 17. **`/usage` slash description.** `slash-commands.ts:138` says "Show session token totals and context usage". PS says `/usage` opens the settings modal on the Usage tab, which also has quota. These are consistent but differently scoped; nothing to test.
 
-## 7. Out of scope (no tests needed)
+## Out of scope (no tests needed)
 
 From PS › What it is (Non-goals), Deferred, Unsupported Commands and Excluded Features:
 - **Non-goals:** rebuilding agy's agent loop or context manager; LLM-facing commands; fs/terminal services for the agent (hence `clientCapabilities: {}`); file locking between sessions; in-TUI login.

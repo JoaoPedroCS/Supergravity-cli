@@ -191,7 +191,7 @@ These are behaviors where the code and the docs disagree, or where the code look
 | `listWorkspaceEntries` returns the array it caches on a cache miss, so a caller that changes it changes the cache | `workspace-files.ts`; only cache hits return a copy | Return a copy on both paths |
 | h1/h2 markdown headings use the model accent; `PROJECT_SCOPE.md` says headings stay neutral | `chat-markdown.tsx` | Fix the code or the doc. The chat-stream test leaves headings out of the accent check |
 
-Smaller doc drift (stale numbers, `agy-process.ts` listed in `AGENTS.md` but missing, `xsel` in README) is listed in `TEST_FEATURE_MAP.md` section 3.
+Smaller doc drift (stale numbers, `agy-process.ts` listed in `AGENTS.md` but missing, `xsel` in README) is listed in `TEST_FEATURE_MAP.md`, section "Where the docs and the code disagree".
 
 ## Appendix A. Per-test verdicts
 
