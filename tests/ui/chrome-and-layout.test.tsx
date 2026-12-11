@@ -1347,7 +1347,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
     ];
     expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
-      text: "Gemini · Session 82%",
+      text: "Gemini · 5h 82% used",
       percent: 82,
       dim: false,
     });
@@ -1361,7 +1361,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       },
     ];
     expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
-      text: "Gemini · Session 12% · Weekly 96%",
+      text: "Gemini · 5h 12% · Weekly 96% used",
       percent: 96,
       dim: true,
     });
@@ -1399,7 +1399,7 @@ describe("quota-format", () => {
         now: NOW,
       }),
     ).toEqual({
-      text: "Gem 2%",
+      text: "5h 2% used",
       percent: 2,
       dim: false,
     });
@@ -1408,23 +1408,23 @@ describe("quota-format", () => {
         modelId: "gemini-pro-orchestrator-neon",
         now: NOW,
       })?.text,
-    ).toBe("Gem 2%");
+    ).toBe("5h 2% used");
     expect(
       formatStatusLineQuota(makeState(), {
         modelId: "claude-opus-5-5-medium",
         now: NOW,
       }),
-    ).toEqual({ text: "Claude 0%", percent: 0, dim: false });
+    ).toEqual({ text: "5h 0% used", percent: 0, dim: false });
   });
 
   it("formatStatusLineQuota falls back to the highest-used pool", () => {
-    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("Gem 2%");
+    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("5h 2% used");
     expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
-      "Gem 2%",
+      "5h 2% used",
     );
     const s = makeState();
     s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
-    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("Claude 50%");
+    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("5h 50% used");
     expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
   });
 
@@ -1432,7 +1432,7 @@ describe("quota-format", () => {
     const weekly = makeState();
     weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
     expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
-      text: "Gem 85% (wk)",
+      text: "Weekly 85% used",
       percent: 85,
       dim: false,
     });
@@ -1442,7 +1442,7 @@ describe("quota-format", () => {
       now: NOW,
     });
     expect(red?.percent).toBe(95);
-    expect(red?.text).toBe("Claude 95%");
+    expect(red?.text).toBe("5h 95% used");
     expect(
       formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), {
         now: NOW,
@@ -1480,7 +1480,7 @@ describe("Footer narrow width", () => {
     const frame = narrow.lastFrame() ?? "";
     expect(frame).toContain("Ctx: 1k / 2k");
     expect(frame).not.toContain("shortcuts");
-    expect(frame).not.toContain("Gem");
+    expect(frame).not.toContain("% used");
   });
 
   it("drops remote before quota and the hint when narrow", () => {
@@ -1504,9 +1504,9 @@ describe("Footer narrow width", () => {
     expect(wideFrame).toContain("Ctx: 42k / 1.0M");
     expect(wideFrame).toContain("? for shortcuts");
     expect(wideFrame).toContain("⇄ remote");
-    expect(wideFrame).toContain("Gem");
+    expect(wideFrame).toContain("% used");
 
-    Object.defineProperty(wide.stdout, "columns", { value: 55, configurable: true });
+    Object.defineProperty(wide.stdout, "columns", { value: 62, configurable: true });
     act(() => {
       wide.rerender(make());
     });
@@ -1514,7 +1514,7 @@ describe("Footer narrow width", () => {
     expect(tightFrame).toContain("Ctx: 42k / 1.0M");
     expect(tightFrame).toContain("? for shortcuts");
     expect(tightFrame).not.toContain("⇄ remote");
-    expect(tightFrame).toContain("Gem");
+    expect(tightFrame).toContain("% used");
   });
 
   it("does not render rotating slash-command hints", () => {
