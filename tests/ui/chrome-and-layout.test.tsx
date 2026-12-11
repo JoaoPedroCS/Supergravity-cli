@@ -3431,3 +3431,35 @@ describe("W5 Ctrl+L redraw", () => {
     expect(repaint).toContain("Ctx");
   });
 });
+
+describe("W5 Ctrl+C exit notice", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("warns that queued prompts will be lost", async () => {
+    const { useCtrlCExit } = await import("../../src/ui/app/use-ctrl-c-exit.js");
+    const { Text } = await import("ink");
+    function Probe(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: 1000,
+        overlayOpen: false,
+        askOpen: false,
+        queuedPrompts: 2,
+        promptRef: { current: null },
+        askRef: { current: null },
+      });
+      return <Text>{exitNotice ?? "no notice"}</Text>;
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    await act(async () => {
+      inst.stdin.write("\u0003");
+    });
+    expect(inst.lastFrame()).toContain("2 queued");
+  });
+});

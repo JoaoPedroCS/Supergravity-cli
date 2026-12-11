@@ -10,6 +10,8 @@ export interface UseCtrlCExitOptions {
   /** An overlay, permission modal or ask-question picker is open. */
   overlayOpen: boolean;
   askOpen: boolean;
+  /** Prompts waiting in any session's queue; quitting drops them. */
+  queuedPrompts?: number;
   promptRef: RefObject<PromptInputHandle | null>;
   askRef: RefObject<AskQuestionPickerHandle | null>;
 }
@@ -24,6 +26,7 @@ export function useCtrlCExit({
   exitWindowMs,
   overlayOpen,
   askOpen,
+  queuedPrompts = 0,
   promptRef,
   askRef,
 }: UseCtrlCExitOptions): { exitNotice: string | null } {
@@ -71,5 +74,11 @@ export function useCtrlCExit({
     timerRef.current = setTimeout(disarm, exitWindowMs);
     timerRef.current.unref?.();
   });
-  return { exitNotice: noticeVisible ? CTRL_C_EXIT_NOTICE : null };
+  if (!noticeVisible) return { exitNotice: null };
+  return {
+    exitNotice:
+      queuedPrompts > 0
+        ? `${CTRL_C_EXIT_NOTICE} · ${queuedPrompts} queued prompt${queuedPrompts === 1 ? "" : "s"} will be lost`
+        : CTRL_C_EXIT_NOTICE,
+  };
 }
