@@ -25,7 +25,7 @@ import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
-import { SessionStore } from "../../src/store/session-store.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import {
   createConnectedClient,
   defaultSessionNewPayload,
@@ -252,6 +252,238 @@ describe("ACP protocol & AcpClient", () => {
     );
     const first = await Promise.race([response, Promise.resolve("pending")]);
     expect(first).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("queues overlapping permission requests in FIFO order, promotes on resolve, and removes only an aborted entry", async () => {
+    const store = new SessionStore();
+    store.upsertSession({
+      sessionId: "s-q",
+      cwd: "/proj",
+      additionalDirectories: [],
+      status: "working",
+      modelId: "",
+      availableModels: [],
+      modeId: "",
+      availableModes: [],
+      thoughtLevel: "",
+      availableThoughtLevels: [],
+      availableCommands: [],
+      entries: [],
+      activeTurn: null,
+      taskSteps: null,
+      pendingPermission: null,
+      turnUsage: null,
+      contextUsage: null,
+    });
+    const broker = new PermissionBroker(store);
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const ac3 = new AbortController();
+
+    const p1 = broker.handleRequest(
+      {
+        sessionId: "s-q",
+        toolCall: { toolCallId: "tc-1", title: "First" },
+        options: [{ optionId: "allow_1", name: "Allow 1", kind: "allow_once" }],
+      },
+      ac1.signal,
+    );
+    const p2 = broker.handleRequest(
+      {
+        sessionId: "s-q",
+        toolCall: { toolCallId: "tc-2", title: "Second" },
+        options: [{ optionId: "allow_2", name: "Allow 2", kind: "allow_once" }],
+      },
+      ac2.signal,
+    );
+    const p3 = broker.handleRequest(
+      {
+        sessionId: "s-q",
+        toolCall: { toolCallId: "tc-3", title: "Third" },
+        options: [{ optionId: "allow_3", name: "Allow 3", kind: "allow_once" }],
+      },
+      ac3.signal,
+    );
+
+    expect(store.getSession("s-q")?.pendingPermission).toMatchObject({
+      toolCallId: "tc-1",
+      queuePosition: 1,
+      queueLength: 3,
+    });
+    expect(await Promise.race([p1, Promise.resolve("pending")])).toBe("pending");
+    expect(await Promise.race([p2, Promise.resolve("pending")])).toBe("pending");
+    expect(await Promise.race([p3, Promise.resolve("pending")])).toBe("pending");
+
+    // Aborting only the middle request cancels it and updates the head's queueLength.
+    ac2.abort();
+    expect(await p2).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(store.getSession("s-q")?.pendingPermission).toMatchObject({
+      toolCallId: "tc-1",
+      queuePosition: 1,
+      queueLength: 2,
+    });
+
+    // Answering the head promotes the next queued request.
+    broker.resolve("s-q", { outcome: "selected", optionId: "allow_1" });
+    expect(await p1).toEqual({ outcome: { outcome: "selected", optionId: "allow_1" } });
+    expect(store.getSession("s-q")?.pendingPermission).toMatchObject({
+      toolCallId: "tc-3",
+      queuePosition: 1,
+      queueLength: 1,
+    });
+
+    // Answering the last request clears pendingPermission.
+    broker.resolve("s-q", { outcome: "selected", optionId: "allow_3" });
+    expect(await p3).toEqual({ outcome: { outcome: "selected", optionId: "allow_3" } });
+    expect(store.getSession("s-q")?.pendingPermission).toBeNull();
+  });
+
+  it("drops an answer meant for a request that is no longer at the head of the queue", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(createSessionState("s-stale", "/proj"));
+    const broker = new PermissionBroker(store);
+    const ask = (id: string, signal: AbortSignal) =>
+      broker.handleRequest(
+        {
+          sessionId: "s-stale",
+          toolCall: { toolCallId: id, title: id },
+          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+        },
+        signal,
+      );
+    const firstAbort = new AbortController();
+    const first = ask("tc-1", firstAbort.signal);
+    const second = ask("tc-2", new AbortController().signal);
+    const shown = store.getSession("s-stale")!.pendingPermission!.requestId;
+
+    firstAbort.abort();
+    expect(await first).toEqual({ outcome: { outcome: "cancelled" } });
+    broker.resolve("s-stale", { outcome: "selected", optionId: "allow_once" }, shown);
+    expect(await Promise.race([second, Promise.resolve("pending")])).toBe("pending");
+
+    const next = store.getSession("s-stale")!.pendingPermission!;
+    expect(next.toolCallId).toBe("tc-2");
+    broker.resolve("s-stale", { outcome: "selected", optionId: "allow_once" }, next.requestId);
+    expect(await second).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
+  });
+
+  it("strips terminal controls from session/list titles", async () => {
+    const { client, server } = createConnectedClient({
+      onSessionList: (msg, child) =>
+        child.respond(msg.id!, {
+          sessions: [{ sessionId: "s-x", cwd: "/proj", title: "Past\u001b]52;c;aGk=\u0007 \u001b[31mwork" }],
+        }),
+    });
+    track(client, server);
+    await client.start();
+    expect(await client.listSessions()).toEqual([
+      { sessionId: "s-x", cwd: "/proj", title: "Past work" },
+    ]);
+  });
+
+  it("answers overlapping session/request_permission calls independently and cancels all queued requests on cancelTurn", async () => {
+    const promptIds = new Map<string, number | string>();
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sid = msg.params?.sessionId as string;
+        const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
+        promptIds.set(sid, msg.id!);
+        if (text === "two-approve") {
+          child.requestClient("perm-a", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-a", title: "Run A", name: "bash" },
+            options: [{ optionId: "allow_a", name: "Allow A", kind: "allow_once" }],
+          });
+          child.requestClient("perm-b", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-b", title: "Run B", name: "bash" },
+            options: [{ optionId: "reject_b", name: "Reject B", kind: "reject_once" }],
+          });
+        } else if (text === "two-cancel") {
+          child.requestClient("perm-c", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-c", title: "Run C", name: "bash" },
+            options: [{ optionId: "allow_c", name: "Allow C", kind: "allow_once" }],
+          });
+          child.requestClient("perm-d", "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-d", title: "Run D", name: "bash" },
+            options: [{ optionId: "allow_d", name: "Allow D", kind: "allow_once" }],
+          });
+        }
+      },
+      onSessionCancel: (msg, child) => {
+        const sid = msg.params?.sessionId as string;
+        const id = promptIds.get(sid);
+        if (id !== undefined) {
+          promptIds.delete(sid);
+          child.respond(id, { stopReason: "cancelled" });
+        }
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/proj");
+
+    const turn1 = client.sendPrompt(sid, "two-approve");
+    await vi.waitFor(() =>
+      expect(store.getSession(sid)?.pendingPermission).toMatchObject({
+        toolCallId: "tc-a",
+        queuePosition: 1,
+        queueLength: 2,
+      }),
+    );
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "allow_a" });
+    await vi.waitFor(() =>
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-a",
+        result: { outcome: { outcome: "selected", optionId: "allow_a" } },
+      }),
+    );
+    expect(store.getSession(sid)?.pendingPermission).toMatchObject({
+      toolCallId: "tc-b",
+      queuePosition: 1,
+      queueLength: 1,
+    });
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "reject_b" });
+    await vi.waitFor(() =>
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-b",
+        result: { outcome: { outcome: "selected", optionId: "reject_b" } },
+      }),
+    );
+    expect(store.getSession(sid)?.pendingPermission).toBeNull();
+    server.children[0]!.respond(promptIds.get(sid)!, { stopReason: "end_turn" });
+    await turn1;
+
+    // Interrupting cancels ALL queued permission requests for the session.
+    const turn2 = client.sendPrompt(sid, "two-cancel");
+    await vi.waitFor(() =>
+      expect(store.getSession(sid)?.pendingPermission).toMatchObject({
+        toolCallId: "tc-c",
+        queuePosition: 1,
+        queueLength: 2,
+      }),
+    );
+    await client.cancelTurn(sid);
+    await turn2;
+    await vi.waitFor(() => {
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-c",
+        result: { outcome: { outcome: "cancelled" } },
+      });
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-d",
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    });
+    expect(store.getSession(sid)?.pendingPermission).toBeNull();
   });
 
   it("retains the latest override supplied during a restart", async () => {

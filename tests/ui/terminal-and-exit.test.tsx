@@ -750,3 +750,11 @@ test("extractPrintableInput removes single-character ESC sequences and preserves
     ),
   ).toBe("leftmiddlegreenlinkright");
 });
+
+test("extractPrintableInput strips C1 controls and 8-bit CSI/OSC sequences", () => {
+  expect(
+    extractPrintableInput(
+      "ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend",
+    ),
+  ).toBe("okredend");
+});

@@ -193,3 +193,15 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 1 | A reused builder that rejects a requested setting reports an error and receives no follow-up prompt. | `5bab82a` |
 | 2 | An unavailable configured or requested builder model stops setup before prompting, consistently for fresh and reused builders. | `df03cbd` |
 | 3 | Narrow Markdown table record spacers occupy the same row in the rendered transcript and virtual copy representation. | `cb9f4cb` |
+
+### Safety & input defects
+| Item | Fix | Commit |
+|---|---|---|
+| A1 | Session titles strip ANSI/OSC/DCS escape sequences and C0/C1 controls at store ingest and before OSC 9 terminal alerts. | `b90b8c7`, `1f2b4e1` |
+| A2 | Overlapping permission requests for a session queue FIFO (`1 of N`) instead of cancelling earlier requests; turn/session cancellation cancels all queued requests. | `1f2b4e1` |
+| A3 | `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next request and starts unselected when the prompt holds a draft; `Esc` remains instant. | `1f2b4e1` |
+| A4 | Prompt history enforces the 500-entry cap per workspace (`cwd`) with a 5,000-entry global ceiling. | `b56c029` |
+| A5 | Pastes of 10+ lines fold into `[Pasted N lines]` chips expanded verbatim on send/copy; the prompt box caps height with cursor-following scroll. | `12a8358` |
+| A6 | A folded paste survives queue recall, history and a failed send when the prompt also holds an image; the `[Pasted N lines]` label no longer replaces the text. | `ec018b9` |
+| A7 | A permission answer carries the `requestId` the modal showed and is dropped when that request is no longer the head of the queue. | `46d46fe` |
+| A8 | Titles from `session/list` and from `sessions.json` are stripped of terminal controls before the Resume picker shows them. | `d8b4cc9` |

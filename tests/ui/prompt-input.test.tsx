@@ -2413,3 +2413,158 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(props.onSubmit).toHaveBeenCalledWith("add dark theme");
   });
 });
+
+describe("PromptInput long-paste folding and height cap", () => {
+  const makeLines = (count: number, prefix = "line"): string =>
+    Array.from({ length: count }, (_, i) => `${prefix}-${i + 1}`).join("\n");
+
+  it("folds 10+ line bracketed pastes into [Pasted N lines] at 80x24 and submits exact verbatim text", async () => {
+    const pasted = makeLines(120);
+    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+
+    await type(`\u001b[200~${pasted}\u001b[201~`);
+
+    const frame = stripAnsi(instance.lastFrame() ?? "");
+    expect(frame).toContain("[Pasted 120 lines]");
+    expect(frame).not.toContain("line-120");
+    // Prompt stays compact (single text row + 2 border rows = 3 lines).
+    const frameLines = frame.split("\n").filter((l) => l.length > 0);
+    expect(frameLines.length).toBeLessThanOrEqual(4);
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    expect(props.onSubmit).toHaveBeenCalledWith(pasted);
+  });
+
+  it("folds 1000-line clipboard pastes via Ctrl+V and submits exact verbatim text", async () => {
+    const pasted = makeLines(1000, "row");
+    const readClipboardContent = vi.fn(
+      async (): Promise<ClipboardContent> => ({ kind: "text", text: pasted }),
+    );
+    const { instance, props, type } = await renderInput({
+      columns: 80,
+      rows: 24,
+      readClipboardContent,
+    });
+
+    await type("prefix ");
+    await type(CTRL_V);
+    await type(" suffix");
+
+    const frame = stripAnsi(instance.lastFrame() ?? "");
+    expect(frame).toContain("prefix [Pasted 1000 lines] suffix");
+    const frameLines = frame.split("\n").filter((l) => l.length > 0);
+    expect(frameLines.length).toBeLessThanOrEqual(4);
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(`prefix ${pasted} suffix`);
+  });
+
+  it("inserts pastes with fewer than 10 lines inline without folding", async () => {
+    const shortPaste = makeLines(4, "short");
+    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+
+    await type(`\u001b[200~${shortPaste}\u001b[201~`);
+
+    const frame = stripAnsi(instance.lastFrame() ?? "");
+    expect(frame).not.toContain("[Pasted");
+    expect(frame).toContain("short-1");
+    expect(frame).toContain("short-4");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(shortPaste);
+  });
+
+  it("skips across paste chips on Left/Right, deletes the whole chip on Backspace, and round-trips restore()", async () => {
+    const pasted = makeLines(15, "blk");
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({
+      ref,
+      columns: 80,
+      rows: 24,
+    } as Partial<PromptInputProps>);
+
+    await type("a");
+    await type(`\u001b[200~${pasted}\u001b[201~`);
+    // Left skips over the entire chip in one step; typing inserts before the chip.
+    await type("\u001b[D");
+    await type("b");
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("ab[Pasted 15 lines]");
+    // Right skips over the entire chip again; Backspace deletes the whole chip.
+    await type("\u001b[C");
+    await type("\u007f");
+    expect(stripAnsi(instance.lastFrame() ?? "")).not.toContain("[Pasted");
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("ab");
+
+    // Clear and verify restore() round-trips a long draft cleanly.
+    await act(async () => {
+      ref.current!.clear();
+      ref.current!.restore({ text: pasted });
+    });
+    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("[Pasted 15 lines]");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(pasted);
+  });
+
+  it("keeps a folded paste verbatim when a prompt with an image is restored", async () => {
+    const pasted = makeLines(12, "kept");
+    const ref = React.createRef<PromptInputHandle>();
+    const { props, type } = await renderInput({
+      ref,
+      columns: 80,
+      rows: 24,
+      readClipboardImage: vi.fn(async () => PNG_A),
+    } as Partial<PromptInputProps>);
+
+    await type("see ");
+    await type(`\u001b[200~${pasted}\u001b[201~`);
+    await type(" ");
+    await type(CTRL_V);
+    await type("\r");
+    const sent = vi.mocked(props.onSubmit).mock.calls[0]!;
+    expect(sent[0]).toBe(`see ${pasted}`);
+    expect(sent[1]?.displayText).toBe(`see ${pasted} [Image #1] `);
+
+    // Queue recall, history and a failed send all bring back `displayText`.
+    await act(async () => {
+      ref.current!.restore({ text: sent[1]!.displayText!, images: sent[1]!.images! });
+    });
+    await type("\r");
+    expect(vi.mocked(props.onSubmit).mock.calls[1]).toEqual(sent);
+  });
+
+  it("caps visible prompt height for many manually entered lines and keeps cursor row in view", async () => {
+    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+
+    const totalLines = 15;
+    for (let i = 1; i <= totalLines; i++) {
+      await type(`manual-${i}`);
+      if (i < totalLines) {
+        await type("\n");
+      }
+    }
+
+    // At 80x24, prompt box height is capped at ~1/3 of 24 (<= 8 rows total including borders).
+    const bottomFrame = stripAnsi(instance.lastFrame() ?? "");
+    const bottomLines = bottomFrame.split("\n").filter((l) => l.length > 0);
+    expect(bottomLines.length).toBeLessThanOrEqual(8);
+    expect(bottomFrame).toContain("manual-15");
+    expect(bottomFrame).not.toContain("manual-1\n");
+    expect(bottomFrame).toContain("▲");
+
+    // Move cursor up to the top line and verify the viewport scrolls to show manual-1.
+    for (let i = 0; i < totalLines - 1; i++) {
+      await type("\u001b[A");
+    }
+    const topFrame = stripAnsi(instance.lastFrame() ?? "");
+    const topLines = topFrame.split("\n").filter((l) => l.length > 0);
+    expect(topLines.length).toBeLessThanOrEqual(8);
+    expect(topFrame).toContain("manual-1");
+    expect(topFrame).not.toContain("manual-15");
+    expect(topFrame).toContain("▼");
+
+    // Submitting still sends all 15 lines verbatim.
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(makeLines(15, "manual"));
+  });
+});
