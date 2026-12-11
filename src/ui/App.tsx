@@ -310,15 +310,6 @@ export function App({
     });
   }, [showStatusNotice]);
 
-  useInput(
-    (input, key) => {
-      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
-        toggleTranscriptExpanded();
-      }
-    },
-    { isActive: overlay === null && activeSessionId !== null },
-  );
-
   const { stdin } = useStdin();
   useEffect(() => {
     if (!stdin || overlay !== null || !activeSessionId) {
@@ -433,23 +424,6 @@ export function App({
     onHistoryRecorded: bumpHistoryRevision,
   });
 
-  let queuedPromptCount = 0;
-  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
-  const { exitNotice } = useCtrlCExit({
-    exitWindowMs: ctrlCExitWindowMs,
-    overlayOpen: hasOverlay,
-    askOpen: pendingAskQuestions !== null,
-    queuedPromptCount,
-    promptRef: promptInputRef,
-    askRef: askQuestionRef,
-  });
-  const footerNotice = exitNotice ?? statusNotice;
-  const exitNoticeLine = footerNotice ? (
-    <Box flexShrink={0} paddingX={1}>
-      <Text dimColor>{footerNotice}</Text>
-    </Box>
-  ) : null;
-
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
     const cwd = activeSession?.cwd || workspaceRoot;
@@ -536,6 +510,33 @@ export function App({
   });
   // Queued prompts keep their rows first; the activity dock gives up rows before them.
   const queueRows = Math.min(queuedPromptRows(activeQueue.length), dockMaxRows);
+
+  useInput(
+    (input, key) => {
+      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
+        toggleTranscriptExpanded();
+      }
+    },
+    { isActive: !tooSmall && overlay === null && activeSessionId !== null },
+  );
+
+  let queuedPromptCount = 0;
+  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  const { exitNotice } = useCtrlCExit({
+    exitWindowMs: ctrlCExitWindowMs,
+    // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
+    overlayOpen: hasOverlay || tooSmall,
+    askOpen: !tooSmall && pendingAskQuestions !== null,
+    queuedPromptCount,
+    promptRef: promptInputRef,
+    askRef: askQuestionRef,
+  });
+  const footerNotice = exitNotice ?? statusNotice;
+  const exitNoticeLine = footerNotice ? (
+    <Box flexShrink={0} paddingX={1}>
+      <Text dimColor>{footerNotice}</Text>
+    </Box>
+  ) : null;
 
   const activeMascotState = activeSession
     ? mapStatusToMascot(activeSession.status)
@@ -783,7 +784,7 @@ export function App({
               activeTurn={activeSession.activeTurn}
               hideTrailingChoices={pendingAskQuestions !== null}
               headerNode={headerScrollsWithChat ? headerElement : undefined}
-              scrollKeysActive={overlay === null && pendingPermission === null}
+              scrollKeysActive={!tooSmall && overlay === null && pendingPermission === null}
               mouseScrollActive={mouseEnabled && overlay === null}
               workspaceRoot={workspaceRoot}
               fileIcons={localConfig.fileIcons}
