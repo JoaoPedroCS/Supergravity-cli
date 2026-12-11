@@ -68,10 +68,18 @@ export function ErrorBanner({
   );
 }
 
+const NO_SESSION_TEXT = "No active session. Press ← to open Sessions or create a new one.";
+
+/** Rows the no-session banner renders, borders and wordmark included. */
+export function noSessionBannerRows(columns: number): number {
+  return 3 + wrapText(NO_SESSION_TEXT, Math.max(1, columns - BANNER_CHROME_COLUMNS)).length;
+}
+
 export function NoSessionBanner(): React.JSX.Element {
   const { accent, semantic } = useTheme();
   return (
     <Box
+      flexShrink={0}
       flexDirection="column"
       borderStyle="round"
       borderColor={semantic.borderSubtle}
@@ -80,9 +88,7 @@ export function NoSessionBanner(): React.JSX.Element {
       <Text bold color={accent}>
         Supergravity
       </Text>
-      <Text dimColor>
-        No active session. Press ← to open Sessions or create a new one.
-      </Text>
+      <Text dimColor>{NO_SESSION_TEXT}</Text>
     </Box>
   );
 }
