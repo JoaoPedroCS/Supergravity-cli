@@ -32,15 +32,19 @@ export interface ModelPaletteEntry {
 const HEX_COLOR_RE = /^#([0-9a-f]{6})$/i;
 
 /**
- * Determine the active terminal color capability, honoring `NO_COLOR` and `TERM=dumb`.
+ * Determine the active terminal color capability, honoring `NO_COLOR`, `TERM=dumb` and
+ * `FORCE_COLOR` (0 none, 1 ansi16, 2–3 hex palette that chalk downsamples at level 2).
  */
 export function resolveColorMode(
   env: NodeJS.ProcessEnv = process.env,
 ): ColorMode {
-  if (env.NO_COLOR || env.TERM === "dumb") {
+  if (env.NO_COLOR || env.TERM === "dumb" || env.FORCE_COLOR === "0") {
     return "none";
   }
-  if (supportsTruecolor(env)) {
+  if (env.FORCE_COLOR === "1") {
+    return "ansi16";
+  }
+  if (env.FORCE_COLOR === "2" || env.FORCE_COLOR === "3" || supportsTruecolor(env)) {
     return "truecolor";
   }
   return "ansi16";

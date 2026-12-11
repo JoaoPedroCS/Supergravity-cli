@@ -5,6 +5,7 @@ export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
 interface CachedAnimationsCheck {
   reducedMotion: string | undefined;
+  forceColor: string | undefined;
   noColor: string | undefined;
   term: string | undefined;
   colorterm: string | undefined;
@@ -22,6 +23,7 @@ export function animationsEnabled(
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
   const reducedMotion = env.SUPERGRAVITY_REDUCED_MOTION;
+  const forceColor = env.FORCE_COLOR;
   const noColor = env.NO_COLOR;
   const term = env.TERM;
   const colorterm = env.COLORTERM;
@@ -29,6 +31,7 @@ export function animationsEnabled(
     cachedAnimationsCheck !== null &&
     cachedAnimationsCheck.isTTY === isTTY &&
     cachedAnimationsCheck.reducedMotion === reducedMotion &&
+    cachedAnimationsCheck.forceColor === forceColor &&
     cachedAnimationsCheck.noColor === noColor &&
     cachedAnimationsCheck.term === term &&
     cachedAnimationsCheck.colorterm === colorterm
@@ -37,7 +40,15 @@ export function animationsEnabled(
   }
   const result =
     isTTY && reducedMotion !== "1" && resolveColorMode(env) !== "none";
-  cachedAnimationsCheck = { reducedMotion, noColor, term, colorterm, isTTY, result };
+  cachedAnimationsCheck = {
+    reducedMotion,
+    forceColor,
+    noColor,
+    term,
+    colorterm,
+    isTTY,
+    result,
+  };
   return result;
 }
 
