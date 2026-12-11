@@ -230,9 +230,7 @@ export const ChatStream = memo(function ChatStream({
     pinnedTranscript !== null &&
     (pinnedTranscript.entryCount !== visibleTranscriptEntries.length ||
       pinnedTranscript.activeTurn !== visibleActiveTurn);
-  const scrollHint = hasNewOutput
-    ? ` ↓ ${rowsBelow} more lines · new output · Ctrl+End to follow `
-    : ` ↓ ${rowsBelow} more lines · PgDn to scroll, Ctrl+End for latest `;
+  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""} · Ctrl+End for latest `;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
