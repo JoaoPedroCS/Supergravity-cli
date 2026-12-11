@@ -17,6 +17,7 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
+import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 
@@ -642,10 +643,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
     expect(instance.lastFrame() ?? "").toContain("Allow once");
-    // The modal ignores Enter for 250 ms after it appears (type-ahead guard).
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
+    const realNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => realNow() + PERMISSION_ENTER_GUARD_MS);
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
