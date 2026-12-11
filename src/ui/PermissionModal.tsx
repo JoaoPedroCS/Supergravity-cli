@@ -7,6 +7,7 @@ import {
   permissionTitle,
   type PermissionDetailLine,
 } from "./permission-details.js";
+import { MIN_PERMISSION_DETAIL_ROWS } from "./app/use-layout-budget.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
@@ -23,6 +24,8 @@ export interface PermissionModalProps {
   cwd?: string;
   columns?: number;
   rows?: number;
+  /** Show the "Tool:" row (a short terminal drops it to keep every option visible). */
+  showToolName?: boolean;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
@@ -39,7 +42,10 @@ const DETAIL_RAIL_BORDER = {
   left: "▎",
 } as const;
 
-/** Enter is ignored this long after a request appears, so type-ahead never approves it. */
+/**
+ * Enter confirms only after this long with no Enter since the request appeared, so
+ * type-ahead or a held key never approves it.
+ */
 export const PERMISSION_ENTER_GUARD_MS = 250;
 
 /** Focus a one-time allow, else a rejection, else any non-remembered option; never "always allow". */
@@ -70,6 +76,7 @@ export function PermissionModal({
   cwd,
   columns: overrideColumns,
   rows: overrideRows,
+  showToolName = true,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const options = permission.options;
@@ -96,8 +103,10 @@ export function PermissionModal({
       buildPermissionDetailLines(permission, detailWidth, colorMode, cwd),
     [preparedDetailLines, permission, detailWidth, colorMode, cwd],
   );
-  const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
+  const viewportRows = Math.max(0, maxDetailRows ?? Math.max(3, Math.floor(rows / 2)));
   const overflows = detailLines.length > viewportRows;
+  // Too few rows to scroll: one row says how much is hidden.
+  const collapsed = overflows && viewportRows < MIN_PERMISSION_DETAIL_ROWS;
   // Reserve two rows for the "above"/"below" indicators when scrolling.
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
   const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(
@@ -118,6 +127,7 @@ export function PermissionModal({
       return;
     }
     if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
+      shownAtRef.current = performance.now();
       return;
     }
     nav.handleKey(input, key);
@@ -136,14 +146,14 @@ export function PermissionModal({
         {`◆ ${permissionTitle(permission)}`}
       </Text>
 
-      {permission.name ? (
+      {permission.name && showToolName ? (
         <Box marginTop={1}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
           <Text bold>{stripTerminalControls(permission.name)}</Text>
         </Box>
       ) : null}
 
-      {detailLines.length > 0 ? (
+      {detailLines.length > 0 && viewportRows > 0 ? (
         <Box
           flexDirection="column"
           marginTop={1}
@@ -155,11 +165,13 @@ export function PermissionModal({
           borderLeftColor={semantic.statusWarning}
           paddingLeft={1}
         >
-          {overflows && clampedScroll > 0 ? (
+          {collapsed ? (
+            <Text color={semantic.statusWarning}>{`▼ ${detailLines.length} more lines`}</Text>
+          ) : null}
+          {!collapsed && overflows && clampedScroll > 0 ? (
             <Text color={semantic.statusWarning}>{`▲ ${clampedScroll} lines above (PgUp)`}</Text>
           ) : null}
-          {detailLines
-            .slice(clampedScroll, clampedScroll + shownRows)
+          {(collapsed ? [] : detailLines.slice(clampedScroll, clampedScroll + shownRows))
             .map((line, index) => (
               <Text
                 key={clampedScroll + index}
@@ -185,7 +197,7 @@ export function PermissionModal({
                     : " "}
               </Text>
             ))}
-          {overflows ? (
+          {!collapsed && overflows ? (
             <Text color={semantic.statusWarning}>
               {linesBelow > 0 ? `▼ ${linesBelow} more lines (PgDn)` : "— end —"}
             </Text>
@@ -218,7 +230,7 @@ export function PermissionModal({
         </Box>
       )}
       <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-        {`Enter confirm · Esc cancel turn · ↑/↓ select${overflows ? " · PgUp/PgDn scroll" : ""}`}
+        {`Enter confirm · Esc cancel turn · ↑/↓ select${overflows && !collapsed ? " · PgUp/PgDn scroll" : ""}`}
       </Text>
     </Box>
   );

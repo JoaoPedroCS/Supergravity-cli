@@ -1706,6 +1706,95 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     }
   });
 
+  it("shows every permission option in a short terminal or none at all", async () => {
+    const { server, store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns: 100, rows: 30 },
+    );
+    try {
+      server.children[0]!.requestClient("perm-short", "session/request_permission", {
+        sessionId,
+        toolCall: {
+          toolCallId: "tc-short",
+          title: "Edit src/ui/app/use-layout-budget.ts and the files next to it in the same folder",
+          name: "replace_file_content",
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "allow_always", name: "Always allow edits", kind: "allow_always" },
+          { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Always allow edits"));
+      for (const [columns, rows] of [[50, 14], [60, 16], [80, 18], [100, 18]] as const) {
+        await tty.resize(columns, rows);
+        await flushMicrotasks();
+        const frame = tty.getLastFrame();
+        expect(frame.split("\n").length, `${columns}x${rows}`).toBeLessThanOrEqual(rows);
+        if (frame.includes("Terminal too small")) {
+          expect(frame).toContain("approval is pending");
+          continue;
+        }
+        for (const option of ["Allow once", "Always allow edits", "Reject"]) {
+          expect(frame, `${columns}x${rows}`).toContain(option);
+        }
+      }
+      await tty.resize(50, 10);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await act(async () => {
+        tty.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        tty.stdin.write("\r");
+      });
+      await flushMicrotasks();
+      expect(server.clientResponses.some((r) => r.id === "perm-short")).toBe(false);
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("ignores Ctrl+C and Ctrl+O while the terminal is too small", async () => {
+    const { store, client } = createConnectedClient({});
+    stopClients.push(async () => {
+      await client.stop();
+    });
+    await client.start();
+    const sessionId = await client.createSession("/workspace/app");
+    store.setActiveSession(sessionId);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      { columns: 100, rows: 24 },
+    );
+    try {
+      await act(async () => {
+        tty.stdin.write("kept draft");
+      });
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
+      await tty.resize(100, 4);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("Terminal too small"));
+      await act(async () => {
+        tty.stdin.write("\u0003");
+      });
+      await act(async () => {
+        tty.stdin.write("\u000f");
+      });
+      await flushMicrotasks();
+      expect(tty.getLastFrame()).not.toContain("transcript details");
+      await tty.resize(100, 24);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("kept draft"));
+    } finally {
+      await tty.unmount();
+    }
+  });
+
   it("flags the active session's approval in the footer while an overlay hides it", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
     await typeAndSubmit(instance, "/context");
