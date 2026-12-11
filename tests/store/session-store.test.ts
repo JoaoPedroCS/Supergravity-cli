@@ -1694,7 +1694,7 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
   });
 });
 
-describe("W2 turn end state", () => {
+describe("turn end state", () => {
   function storeWithRunningTool(id: string): SessionStore {
     const store = new SessionStore();
     store.upsertSession(makeSession(id));
@@ -1763,7 +1763,7 @@ describe("W2 turn end state", () => {
   });
 });
 
-describe("W2 tool result text", () => {
+describe("tool result text", () => {
   it("keeps the text content of a tool call update, stripped of control codes and capped", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-res"));
@@ -1790,7 +1790,7 @@ describe("W2 tool result text", () => {
   });
 });
 
-describe("W2 turn end state edge cases", () => {
+describe("turn end state edge cases", () => {
   it("keeps a call interrupted when a late update still reports it running", () => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-late-int"));
