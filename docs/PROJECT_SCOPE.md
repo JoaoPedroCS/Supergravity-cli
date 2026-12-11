@@ -259,6 +259,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
     - Quote paths containing spaces. On POSIX, unquoted shell escapes from terminal drag-and-drop are decoded. On Windows, backslashes remain path separators and `\ ` escapes a space. The folders persist per session and are passed on load, resume, fork and recovery. The header shows `+N dirs`.
   - `/reload`: clears the transcript and replays agy's in-process history via `session/load`, restoring the session's model, effort, and mode afterward.
     - It is refused while a turn runs. If the load fails, the old transcript stays.
+    - A prompt sent while `/reload` is replaying waits for the replay to end, then is sent. If the session is closed meanwhile, the prompt goes back to the input.
     - Turns from another agy window appear after `/restart` or restarting Supergravity (see the baseline).
   - `/restart`: stops `agy acp` in-place, respawns and re-initializes it (picking up updated `autoCompactOverride`, new skills/commands, and external turns), and reloads every open non-closed session with replay while restoring each session's model, effort, and mode (restoring a session's transcript if its load fails).
     - Works without an active session (from the empty screen and Agents view).

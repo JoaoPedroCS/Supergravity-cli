@@ -344,10 +344,7 @@ export class AcpClient {
   async loadSession(sessionId: string, cwd: string): Promise<void> {
     this.closedSessions.delete(sessionId);
     await this.waitForSessionRecovery(sessionId);
-    while (this.sessionLoads.has(sessionId)) {
-      await this.sessionLoads.get(sessionId)?.catch(() => {});
-      await this.waitForSessionRecovery(sessionId);
-    }
+    await this.waitForSessionLoads(sessionId);
     if (this.closedSessions.has(sessionId)) return;
     const conn = this.transport.requireConnection();
     return this.trackSessionLoad(
@@ -374,6 +371,13 @@ export class AcpClient {
         loadApply: (id, cwd) => this.runLoad(id, cwd, { replay: "apply" }, conn),
       }),
     );
+  }
+
+  private async waitForSessionLoads(sessionId: string): Promise<void> {
+    while (this.sessionLoads.has(sessionId)) {
+      await this.sessionLoads.get(sessionId)?.catch(() => {});
+      await this.waitForSessionRecovery(sessionId);
+    }
   }
 
   private async trackSessionLoad(sessionId: string, load: Promise<void>): Promise<void> {
@@ -479,6 +483,11 @@ export class AcpClient {
       throw new Error("A turn is already active for this session.");
     }
     await this.waitForSessionRecovery(sessionId);
+    if (this.sessionLoads.has(sessionId)) {
+      // A replay would mix into the new turn, and its end would drop the turn.
+      await this.waitForSessionLoads(sessionId);
+      if (this.closedSessions.has(sessionId)) throw new Error("The session was closed.");
+    }
     if (this.loggedOutMessage) throw new Error(this.loggedOutMessage);
     if (this.activeTurns.has(sessionId)) {
       throw new Error("A turn is already active for this session.");
