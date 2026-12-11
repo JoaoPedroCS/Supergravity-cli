@@ -2243,10 +2243,7 @@ describe("chat-selection and mouse drag selection", () => {
     });
     expect(onCopy).toHaveBeenCalledTimes(1);
     const copiedBubble = onCopy.mock.calls[0]?.[0] as string;
-    const copiedBubbleLines = copiedBubble.split("\n");
-    expect(copiedBubbleLines).toHaveLength(2);
-    expect(copiedBubbleLines[0]?.startsWith("User first")).toBe(true);
-    expect(copiedBubbleLines[1]?.startsWith(" ")).toBe(false);
+    expect(copiedBubble).toBe("User first wrapped line and user second line");
 
     // Dragging solely inside the empty left margin of the user bubble copies nothing.
     await act(async () => {
@@ -3891,5 +3888,33 @@ describe("W3 transcript viewport and markdown", () => {
     const lines = await renderEntryFrame(entry, 24);
     expect(lines.join("\n")).toContain("Status: ✅ done");
     expect(estimateEntryRows(entry, 24, detailedOptions)).toBe(lines.length + 1);
+  });
+
+  it("joins soft-wrapped rows when drag-copying but keeps real line breaks", async () => {
+    const onCopy = vi.fn();
+    const entry = assistantEntry({
+      id: "soft",
+      text: "first sentence wraps across rows here\n```\nconst value = computeSomethingVeryLongIdentifierName();\n```",
+      toolCalls: [],
+    });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={24} height={14} flexDirection="column">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} onCopySelection={onCopy} />
+        </Box>,
+      );
+      await tick();
+    });
+    const rows = (instance.lastFrame() ?? "").split("\n").length;
+    await act(async () => {
+      instance.stdin.write("\u001b[<0;1;1M");
+      instance.stdin.write(`\u001b[<32;24;${rows}M`);
+      instance.stdin.write(`\u001b[<0;24;${rows}m`);
+      await tick();
+    });
+    expect(onCopy).toHaveBeenCalledWith(
+      "◆ first sentence wraps across rows here\n\n    const value = computeSomethingVeryLongIdentifierName();",
+    );
   });
 });
