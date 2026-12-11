@@ -39,6 +39,7 @@ import {
   bannerRows,
   ErrorBanner,
   NoSessionBanner,
+  noSessionBannerRows,
   type BannerMessage,
 } from "./ErrorBanner.js";
 import {
@@ -59,7 +60,7 @@ import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
-import { useLayoutBudget } from "./app/use-layout-budget.js";
+import { PROMPT_ROWS, useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { useOpenSessions } from "./app/use-open-sessions.js";
@@ -722,6 +723,10 @@ export function App({
             availableCommands={EMPTY_COMMANDS}
             columns={columns}
             rows={rows}
+            maxRows={Math.max(
+              PROMPT_ROWS,
+              rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
+            )}
             pendingDraft={pendingDraft}
             onPendingDraftConsumed={clearPendingDraft}
             workspaceRoot={workspaceRoot}

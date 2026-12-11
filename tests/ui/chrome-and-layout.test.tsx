@@ -3667,3 +3667,23 @@ describe("the copy notice in the app", () => {
     });
   }
 });
+
+describe("the slash menu without a session", () => {
+  for (const rows of [8, 10, 14]) {
+    it(`keeps the prompt and the no-session notice inside 60x${rows} with / typed`, async () => {
+      const store = new SessionStore({ badgeThrottleMs: 0 });
+      const tty = await renderTty(
+        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+        { columns: 60, rows },
+      );
+      mountedApps.push(tty);
+      await waitForFrame(tty.getLastFrame, (f) => f.includes("No active session"));
+      const frame = await typeUntil(tty, "/", (f) =>
+        f.split("\n").some((line) => line.includes("> /")),
+      );
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(frame).toContain("No active session");
+    });
+  }
+});
