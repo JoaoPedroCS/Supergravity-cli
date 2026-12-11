@@ -39,6 +39,8 @@ import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
+import { MODEL_CATALOG } from "../../src/domain/models.js";
+import { contextLevelColor, usageColor } from "../../src/ui/usage-color.js";
 
 // ---- terminal ----
 class FakeStdout extends EventEmitter {
@@ -789,5 +791,21 @@ describe("W6 reduced motion", () => {
     expect(store.get().reducedMotion).toBeUndefined();
     expect(store.update({ reducedMotion: true }).reducedMotion).toBe(true);
     expect(store.update({ reducedMotion: false }).reducedMotion).toBe(false);
+  });
+});
+
+describe("W6 ansi16 colors", () => {
+  it("keeps red and green out of model accents", () => {
+    for (const entry of MODEL_CATALOG) {
+      expect(entry.spec.ansi16).not.toMatch(/^(red|green)/);
+    }
+  });
+
+  it("ramps context severity through distinct hues and never uses blue for calm quota", () => {
+    const hues = ([1, 2, 3] as const).map((level) => contextLevelColor(level, "ansi16"));
+    expect(new Set(hues).size).toBe(3);
+    expect(hues[1]).toMatch(/^red/);
+    expect(hues[2]).toMatch(/^red/);
+    expect(usageColor(5, "ansi16")).not.toMatch(/^blue/);
   });
 });

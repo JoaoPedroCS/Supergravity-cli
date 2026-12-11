@@ -11,12 +11,12 @@ function hex(n: number): string {
   return Math.round(n).toString(16).padStart(2, "0");
 }
 
-/** Fixed blue → green → yellow → red gradient for quota usage percentages. */
+/** Fixed blue → green → yellow → red gradient for quota usage percentages (cyan for calm in ansi16). */
 export function usageColor(percent: number, colorMode: ColorMode): string | undefined {
   if (colorMode === "none") return undefined;
   const pct = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
   if (colorMode === "ansi16") {
-    if (pct < 25) return "blue";
+    if (pct < 25) return "cyan";
     if (pct < 50) return "green";
     if (pct < 75) return "yellow";
     return "red";
@@ -50,7 +50,7 @@ const CONTEXT_LEVEL_TRUECOLOR: Record<ContextLevel, string | undefined> = {
 const CONTEXT_LEVEL_ANSI16: Record<ContextLevel, string | undefined> = {
   0: undefined,
   1: "yellow",
-  2: "yellowBright",
+  2: "redBright",
   3: "red",
 };
 
