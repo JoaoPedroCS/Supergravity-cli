@@ -284,20 +284,6 @@ export function App({
     pendingPermission !== null ||
     pendingAskQuestions !== null;
 
-  const { exitNotice } = useCtrlCExit({
-    exitWindowMs: ctrlCExitWindowMs,
-    overlayOpen: hasOverlay,
-    askOpen: pendingAskQuestions !== null,
-    promptRef: promptInputRef,
-    askRef: askQuestionRef,
-  });
-  const footerNotice = exitNotice ?? statusNotice;
-  const exitNoticeLine = footerNotice ? (
-    <Box flexShrink={0} paddingX={1}>
-      <Text dimColor>{footerNotice}</Text>
-    </Box>
-  ) : null;
-
   const activeSessionId = activeSession?.sessionId ?? null;
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
@@ -442,6 +428,23 @@ export function App({
     localHistoryStore,
     onHistoryRecorded: bumpHistoryRevision,
   });
+
+  let queuedPrompts = 0;
+  for (const queue of submission.queues.values()) queuedPrompts += queue.length;
+  const { exitNotice } = useCtrlCExit({
+    exitWindowMs: ctrlCExitWindowMs,
+    overlayOpen: hasOverlay,
+    askOpen: pendingAskQuestions !== null,
+    queuedPrompts,
+    promptRef: promptInputRef,
+    askRef: askQuestionRef,
+  });
+  const footerNotice = exitNotice ?? statusNotice;
+  const exitNoticeLine = footerNotice ? (
+    <Box flexShrink={0} paddingX={1}>
+      <Text dimColor>{footerNotice}</Text>
+    </Box>
+  ) : null;
 
   const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
