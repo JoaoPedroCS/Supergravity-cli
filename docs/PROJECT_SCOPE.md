@@ -228,7 +228,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Submitting a non-command prompt or session-only command with no session shows "No active session". On that screen the notice keeps its rows, and the prompt and its slash menu get the rows left under it (at least 3). Account slash commands work without an active session.
 
 ### Slash commands
-- **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x" and stays in prompt history. Text whose first word contains `/` or `.` (`/etc/hosts …`, `/tmp/x.log`) is a path at the start of a normal prompt and is sent as a prompt.
+- **Routing:** text starting with `/` goes to agy only if agy advertised it. Local commands run locally. Anything else shows "Unknown command: /x" and stays in prompt history. The one exception is a path: text whose first word holds a second `/` (`/etc/hosts …`, `/tmp/x.log`) is sent as a normal prompt. A dot alone does not make a path, so `/compact.` is an unknown command.
   - `/usage`, `/quota`, `/config`, `/help`, `/commands`, `/resume`, `/restart`, `/logout`, `/remote-control`, `/new` and `/clear` work without an active session (from the "No active session" screen and the Agents view).
 - **Slash menu:**
   - Grouped under **Supergravity** (local), **agy** (built-ins, listed in `AGY_BUILTIN_COMMANDS`) and **Skills**; group headings show only for an empty query. Every advertised command is shown. Each command takes one row that lists its aliases (`/permissions`, `/mode` → `/permissions-mode`; `/thought` → `/effort`; `/commands` → `/help`); typing an alias matches and runs it.
