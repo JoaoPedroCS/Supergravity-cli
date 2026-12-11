@@ -4018,3 +4018,32 @@ describe("ask_question Other editing and list keys", () => {
     expect(onSubmit).toHaveBeenCalledWith("Red");
   });
 });
+
+describe("AskQuestionPicker in a few rows", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("cuts a long question short so an option still fits in four rows", async () => {
+    const question =
+      "Which package manager should the project use for the workspace, given that the lockfile and the CI cache both depend on it?";
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [{ question, options: ["npm", "pnpm", "yarn"] }],
+          onSubmit: vi.fn(),
+          onDismiss: vi.fn(),
+          maxHeightRows: 4,
+          columns: 40,
+        }),
+      );
+    });
+    const lines = (instance.lastFrame() ?? "").replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(4);
+    expect(lines.some((line) => line.includes("npm"))).toBe(true);
+    expect(lines.join(" ")).toContain("Which package manager");
+  });
+});
