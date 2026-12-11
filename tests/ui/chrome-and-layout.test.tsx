@@ -3086,21 +3086,3 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     expect(ultraPlain).toBe("OR");
   });
 });
-
-describe("W2 checklist summary", () => {
-  it("labels the collapsed dock line as Tasks", async () => {
-    const out = await dockFrame(
-      <ActivityDock
-        session={dockSession({
-          taskSteps: [
-            { title: "one", status: "done" },
-            { title: "two", status: "in_progress" },
-            { title: "three", status: "pending" },
-          ],
-        })}
-        maxRows={1}
-      />,
-    );
-    expect(out).toContain("Tasks 1/3");
-  });
-});

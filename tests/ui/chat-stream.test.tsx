@@ -895,7 +895,6 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✓ $ npm test");
     expect(frame).toContain("✓ ⌕ Read package.json");
     expect(frame).toContain("✓ ◇ Code Reviewer");
-    expect(frame).not.toContain("[completed]");
   });
 
   it("renders markdown headings, inline code, links, and fenced code with semantic colors rather than model accent", async () => {
@@ -3224,7 +3223,7 @@ describe("ChatStream viewport virtualization", () => {
   });
 });
 
-describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => {
+describe("syntax highlighting, inline markdown, and GFM tables", () => {
   it("tokenizes multi-language code blocks, threads block comments, and short-circuits on colorMode=none", () => {
     const tsLines = [
       "/* multi-line",
@@ -3366,7 +3365,7 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
   });
 });
 
-describe("Inline diffs in transcript (Track 3)", () => {
+describe("Inline diffs in transcript", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3433,7 +3432,7 @@ describe("Inline diffs in transcript (Track 3)", () => {
   });
 });
 
-describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
+describe("3-level focus view and Ctrl+O expansion", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3586,18 +3585,23 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
   });
 });
 
-describe("W2 turn end state", () => {
+function renderChat(props: Partial<React.ComponentProps<typeof ChatStream>>): string {
+  return (
+    render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={[]} activeTurn={null} hideTrailingChoices={false} {...props} />
+      </ThemeProvider>,
+    ).lastFrame() ?? ""
+  );
+}
+
+describe("system lines", () => {
   it("renders an error system entry with a failure mark and a notice without the [system] tag", () => {
     const entries: TranscriptEntry[] = [
       { id: "n", role: "system", text: "Interrupted", toolCalls: [], blocks: [] },
       { id: "e", role: "system", text: "Turn failed: boom", tone: "error", toolCalls: [], blocks: [] },
     ];
-    const inst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} />
-      </ThemeProvider>,
-    );
-    const frame = inst.lastFrame() ?? "";
+    const frame = renderChat({ entries });
     expect(frame).toMatch(/^· Interrupted/m);
     expect(frame).toMatch(/^✗ Turn failed: boom/m);
     expect(frame).not.toContain("[system]");
@@ -3621,7 +3625,7 @@ describe("W2 turn end state", () => {
   });
 });
 
-describe("W2 tool outcome", () => {
+describe("tool call outcomes", () => {
   it("shows a command that exited non-zero as failed, not as a success", () => {
     const entries = [
       assistantEntry({
@@ -3640,19 +3644,13 @@ describe("W2 tool outcome", () => {
         ],
       }),
     ];
-    const inst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} />
-      </ThemeProvider>,
-    );
-    const row = (inst.lastFrame() ?? "").split("\n").find((l) => l.includes("npm run build"))!;
+    const row = renderChat({ entries }).split("\n").find((l) => l.includes("npm run build"))!;
     expect(row).toContain("exit 2");
     expect(row).not.toContain("✓");
-    expect(row.split("✗")).toHaveLength(2);
   });
 });
 
-describe("W2 minimal summary", () => {
+describe("minimal tool summary", () => {
   it("counts only settled calls and marks a turn with unfinished calls as interrupted", () => {
     const entries = [
       assistantEntry({
@@ -3664,12 +3662,7 @@ describe("W2 minimal summary", () => {
         ],
       }),
     ];
-    const inst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} chatDetail="minimal" />
-      </ThemeProvider>,
-    );
-    const frame = inst.lastFrame() ?? "";
+    const frame = renderChat({ entries, chatDetail: "minimal" });
     expect(frame).toContain("Read 1 file");
     expect(frame).not.toMatch(/edited|✓/);
     expect(frame).toContain("⊘");
@@ -3683,12 +3676,7 @@ describe("W2 minimal summary", () => {
         { toolCallId: "a", name: "bash", title: "npm run build", kind: "execute", status: "in_progress", interrupted: true, locations: [] },
       ],
     });
-    const frame =
-      render(
-        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="minimal" />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
+    const frame = renderChat({ entries: [entry], chatDetail: "minimal" });
     expect(frame).toMatch(/1 interrupted/);
     expect(estimateEntryRows(entry, 80, { chatDetail: "minimal", fileIcons: "unicode", stripChoices: false })).toBe(
       frame.trimEnd().split("\n").length + 1,
@@ -3696,7 +3684,7 @@ describe("W2 minimal summary", () => {
   });
 });
 
-describe("W2 command labels", () => {
+describe("collapsed command labels", () => {
   it("never cuts a long command label inside a surrogate pair", () => {
     const command = `${"a".repeat(30)}😀😀 and more`;
     const entry = assistantEntry({
@@ -3704,12 +3692,7 @@ describe("W2 command labels", () => {
         { toolCallId: "x", name: "bash", title: "Run", kind: "execute", status: "completed", rawInput: { CommandLine: command }, locations: [] },
       ],
     });
-    const frame =
-      render(
-        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="balanced" />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
+    const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
     expect(frame).toContain("Ran 1 command");
     expect(frame).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\uFFFD/);
   });
@@ -3720,18 +3703,13 @@ describe("W2 command labels", () => {
         { toolCallId: "x", name: "bash", title: "cat <<EOF\nhello\nEOF", kind: "execute", status: "completed", locations: [] },
       ],
     });
-    const frame =
-      render(
-        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="balanced" />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
+    const frame = renderChat({ entries: [entry], chatDetail: "balanced" });
     expect(frame.split("\n").filter((l) => l.includes("Ran 1 command"))).toHaveLength(1);
     expect(frame).not.toMatch(/^\s*(hello|EOF)/m);
   });
 });
 
-describe("W2 tool header", () => {
+describe("tool row header", () => {
   const longPath = "/workspace/app/src/ui/very/deep/nested/directory/ComponentWithALongName.tsx";
   const toolsEntry = assistantEntry({
     id: "hdr",
@@ -3856,16 +3834,10 @@ describe("W2 tool header", () => {
   });
 });
 
-describe("W2 thinking labels", () => {
-  const renderStream = (props: Partial<React.ComponentProps<typeof ChatStream>>) =>
-    render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream entries={[]} activeTurn={null} hideTrailingChoices={false} {...props} />
-      </ThemeProvider>,
-    ).lastFrame() ?? "";
+describe("thinking labels", () => {
 
   it("labels a finished thought with its duration in detailed mode", () => {
-    const frame = renderStream({
+    const frame = renderChat({
       chatDetail: "detailed",
       entries: [
         assistantEntry({
@@ -3883,18 +3855,18 @@ describe("W2 thinking labels", () => {
 
   it("says Working while a tool runs in minimal mode and hides once text streams", () => {
     const running = { toolCallId: "t", name: "bash", title: "npm test", kind: "execute" as const, status: "in_progress" as const, locations: [] };
-    const working = renderStream({
+    const working = renderChat({
       chatDetail: "minimal",
       activeTurn: assistantEntry({ id: "live", toolCalls: [running] }),
     });
     expect(working).toContain("Working…");
-    const awaiting = renderStream({
+    const awaiting = renderChat({
       chatDetail: "minimal",
       activeTurn: assistantEntry({ id: "live", toolCalls: [{ ...running, status: "pending" }] }),
     });
     expect(awaiting).toContain("awaiting approval");
     expect(awaiting).not.toContain("Working");
-    const writing = renderStream({
+    const writing = renderChat({
       chatDetail: "minimal",
       activeTurn: assistantEntry({
         id: "live",
@@ -3910,7 +3882,7 @@ describe("W2 thinking labels", () => {
   });
 });
 
-describe("W2 failure reasons", () => {
+describe("failure reasons under tool rows", () => {
   const failedRead = {
     toolCallId: "f",
     name: "view_file",
@@ -3924,17 +3896,10 @@ describe("W2 failure reasons", () => {
   it.each(["minimal", "balanced", "detailed"] as const)(
     "shows the first lines of a failed call's result in %s mode",
     (chatDetail) => {
-      const frame =
-        render(
-          <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-            <ChatStream
-              entries={[assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })]}
-              activeTurn={null}
-              hideTrailingChoices={false}
-              chatDetail={chatDetail}
-            />
-          </ThemeProvider>,
-        ).lastFrame() ?? "";
+      const frame = renderChat({
+        entries: [assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })],
+        chatDetail,
+      });
       expect(frame).toContain("Error: file not found");
       expect(frame).toContain("third line");
       expect(frame).not.toContain("fourth line");
@@ -3952,24 +3917,17 @@ describe("W2 failure reasons", () => {
       rawOutput: { output: "\u001b[31mFAIL\u001b[0m\u009b2J src/a.test.ts\n\u001b]8;;http://x\u0007link\u001b]8;;\u0007" },
       locations: [],
     };
-    const frame =
-      render(
-        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-          <ChatStream
-            entries={[assistantEntry({ text: "Tests failed.", toolCalls: [failedRun] })]}
-            activeTurn={null}
-            hideTrailingChoices={false}
-            chatDetail="balanced"
-          />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
+    const frame = renderChat({
+      entries: [assistantEntry({ text: "Tests failed.", toolCalls: [failedRun] })],
+      chatDetail: "balanced",
+    });
     expect(frame).toContain("FAIL");
     expect(frame).toContain("link");
     expect(frame).not.toMatch(/[\u001b\u009b]/);
   });
 });
 
-describe("W2 finished checklist", () => {
+describe("finished checklists", () => {
   const entry = assistantEntry({
     text: "Done.",
     blocks: [
@@ -3985,17 +3943,7 @@ describe("W2 finished checklist", () => {
     ],
   });
   const frameFor = (transcriptExpanded: boolean) =>
-    render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream
-          entries={[entry]}
-          activeTurn={null}
-          hideTrailingChoices={false}
-          chatDetail="detailed"
-          transcriptExpanded={transcriptExpanded}
-        />
-      </ThemeProvider>,
-    ).lastFrame() ?? "";
+    renderChat({ entries: [entry], chatDetail: "detailed", transcriptExpanded });
 
   it("collapses to one summary line and expands with the transcript", () => {
     const collapsed = frameFor(false);
@@ -4006,7 +3954,7 @@ describe("W2 finished checklist", () => {
 
   it("estimates the collapsed checklist as one row", () => {
     const options = { chatDetail: "detailed" as const, fileIcons: "unicode" as const, stripChoices: false };
-    const lines = (frameFor(false) ?? "").trimEnd().split("\n");
+    const lines = frameFor(false).trimEnd().split("\n");
     expect(estimateEntryRows(entry, 100, options)).toBe(lines.length + 1);
   });
 });

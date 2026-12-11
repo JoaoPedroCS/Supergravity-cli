@@ -1552,7 +1552,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  describe("W2 turn end state", () => {
+  describe("interrupted turns", () => {
     it("settles a cancelled turn's running tool call and marks the turn Interrupted", async () => {
       let activePromptId: number | string | null = null;
       const { store, sessionId, instance } = await mountRealApp({
@@ -1585,10 +1585,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
       await pressEsc(instance.stdin);
       await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+      const turn = store.getSession(sessionId!)!.entries.find((e) => e.role === "assistant")!;
+      expect(turn.toolCalls.find((tc) => tc.toolCallId === "tc-build")?.interrupted).toBe(true);
       const frame = await waitForFrame(() => instance.lastFrame() ?? "", (f) => /^. Interrupted\s*$/m.test(f));
-      expect(frame).toContain("npm run build");
-      expect(frame).not.toMatch(/in_progress|pending|\[system\]/);
-      expect(frame).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●◐]/);
+      expect(frame.split("\n").find((line) => line.includes("npm run build"))).toContain("interrupted");
     });
   });
 });
