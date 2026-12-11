@@ -175,6 +175,14 @@ export const ChatStream = memo(function ChatStream({
   const liveOffsetRef = useRef(offsetTop);
   liveOffsetRef.current = offsetTop;
   const rowsBelow = maxScroll - offsetTop;
+  // Content height when the view was pinned, to tell the reader that output arrived since.
+  const [pinnedContentHeight, setPinnedContentHeight] = useState<number | null>(null);
+  const nextPinnedContentHeight =
+    pinnedTop === null ? null : (pinnedContentHeight ?? content.height);
+  if (nextPinnedContentHeight !== pinnedContentHeight) {
+    setPinnedContentHeight(nextPinnedContentHeight);
+  }
+  const hasNewOutput = pinnedContentHeight !== null && content.height > pinnedContentHeight;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
@@ -405,6 +413,10 @@ export const ChatStream = memo(function ChatStream({
 
   useInput(
     (_input, key) => {
+      if (key.ctrl && (key.home || key.end)) {
+        setPinnedTop(key.home && maxScroll > 0 ? 0 : null);
+        return;
+      }
       if (!key.pageUp && !key.pageDown) {
         return;
       }
@@ -522,7 +534,9 @@ export const ChatStream = memo(function ChatStream({
             backgroundColor="black"
             wrap="truncate"
           >
-            ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
+            {hasNewOutput
+              ? `↓ ${rowsBelow} more lines · new output · Ctrl+End to follow`
+              : `↓ ${rowsBelow} more lines · PgDn to scroll, Ctrl+End for latest`}
           </Text>
         </Box>
       ) : null}
