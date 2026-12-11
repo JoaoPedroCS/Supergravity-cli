@@ -70,7 +70,7 @@ function commandLabel(tc: ToolCallRecord): string {
 
 function formatThoughtDuration(ms: number | null, isLive: boolean): string {
   if (isLive) return "◦ Thinking…";
-  if (ms === null || ms < 0) return "◦ Thought";
+  if (ms === null) return "◦ Thought";
   const seconds = Math.round(ms / 1000);
   if (seconds < 1) return "◦ Thought for <1s";
   if (seconds < 60) return `◦ Thought for ${seconds}s`;
@@ -81,11 +81,13 @@ function formatThoughtDuration(ms: number | null, isLive: boolean): string {
 
 /** The settled label of one thought block, e.g. `◦ Thought for 12s`. */
 export function finishedThoughtLabel(block: Extract<TurnBlock, { kind: "thought" }>): string {
-  const ms =
-    block.startedAt !== undefined && block.endedAt !== undefined
-      ? block.endedAt - block.startedAt
-      : null;
-  return formatThoughtDuration(ms, false);
+  return formatThoughtDuration(thoughtMs(block), false);
+}
+
+function thoughtMs(block: { startedAt?: number; endedAt?: number }): number | null {
+  return block.startedAt !== undefined && block.endedAt !== undefined
+    ? Math.max(0, block.endedAt - block.startedAt)
+    : null;
 }
 
 function formatExploreGroup(calls: readonly ToolCallRecord[]): {
@@ -290,9 +292,8 @@ export function buildBalancedRenderItems(
       let totalMs: number | null = null;
       while (i < events.length && events[i]!.kind === "thought") {
         const t = events[i] as Extract<RawEvent, { kind: "thought" }>;
-        if (t.startedAt !== undefined && t.endedAt !== undefined) {
-          totalMs = (totalMs ?? 0) + Math.max(0, t.endedAt - t.startedAt);
-        }
+        const ms = thoughtMs(t);
+        if (ms !== null) totalMs = (totalMs ?? 0) + ms;
         i += 1;
       }
       const isLive = options.isStreaming && i === events.length;
