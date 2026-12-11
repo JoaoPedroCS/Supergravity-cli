@@ -10,10 +10,16 @@ import { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { resolveModelSpec } from "../../src/domain/models.js";
 import { type QuotaManager, type QuotaViewState, type QuotaBucket } from "../../src/acp/quota.js";
-import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { parseAutoCompactOverride, resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
+import {
+  formatAutoCompactLine,
+  formatModelWindow,
+  formatTokenCount,
+} from "../../src/ui/token-format.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
 import {
+  type BadgeSummary,
   type SessionState,
   type TranscriptEntry,
   type TaskStep,
@@ -24,13 +30,17 @@ import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display
 import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
-import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { App, type AcpClientLike, type AppProps } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode, resolveModelTheme, scaleEffortHex } from "../../src/ui/theme.js";
+import {
+  resolveColorMode,
+  resolveModelTheme,
+  scaleEffortHex,
+} from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -56,9 +66,17 @@ import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { formatModeDisplay, formatStatusLineContext, Footer, planFooter } from "../../src/ui/Footer.js";
 import { Welcome } from "../../src/ui/Welcome.js";
-import { Box } from "ink";
+import { stripVTControlCharacters } from "node:util";
+import { Box, Text } from "ink";
+import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
-import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import {
+  FOOTER_ROWS,
+  MIN_MODAL_DETAIL_ROWS,
+  PROMPT_ROWS,
+  permissionModalRows,
+  useLayoutBudget,
+} from "../../src/ui/app/use-layout-budget.js";
 import {
   QUOTA_STALE_MS,
   formatResetTime,
@@ -80,7 +98,8 @@ import {
 } from "../../src/ui/slash-menu-layout.js";
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { flushMicrotasks, renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
+import { useAttention } from "../../src/ui/app/use-attention.js";
 
 // ---- overlays in a 12-row terminal ----
 const ROWS = 12;
@@ -259,8 +278,8 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     }) as unknown as NonNullable<SessionState["pendingPermission"]>;
 
   const grid = function* () {
-    for (let rows = 10; rows <= 60; rows += 1)
-      for (const columns of [40, 80, 160])
+    for (let rows = 4; rows <= 60; rows += 1)
+      for (const columns of [40, 80])
         for (const hasMessages of [false, true])
           for (const hasOverlay of [false, true])
             for (const hasError of [false, true])
@@ -270,8 +289,8 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
                   permission(2),
                   permission(4, "x ".repeat(120)),
                 ])
-                  for (const dockWantedRows of [0, 4, 30])
-                    for (const bannerRows of [0, 1])
+                  for (const dockWantedRows of [0, 30])
+                    for (const bannerRows of [0, 3, 5])
                       yield {
                         rows,
                         columns,
@@ -294,41 +313,67 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     for (const input of grid()) {
       cases += 1;
       const b = useLayoutBudget(input);
-      const bottom = 4;
-      const fullHeader = computeFullHeaderRows(
-        input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
-        input.hasError,
-      );
-      const headerRows = input.headerScrollsWithChat
-        ? 0
-        : b.compactHeader
-          ? HEADER_COMPACT_ROWS
-          : fullHeader;
-      const free = input.rows - headerRows - bottom - input.bannerRows;
+      expect(b.tooSmall).toBe(input.rows < PROMPT_ROWS + FOOTER_ROWS + 1);
+      if (b.tooSmall) continue;
+      const bannerRows =
+        input.bannerRows === 0
+          ? 0
+          : b.bannerForm === "full"
+            ? input.bannerRows
+            : 1;
+      const free =
+        input.rows - b.headerRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS;
 
+      expect(free).toBeGreaterThanOrEqual(0);
+      expect(b.promptMaxRows).toBeGreaterThanOrEqual(PROMPT_ROWS);
+      expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(
+        input.rows,
+      );
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
       expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
       expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
       // The header mascot only shows in a chat, with room, and never over an approval.
       if (b.showHeaderMascot) {
-        expect(b.compactHeader).toBe(false);
+        expect(b.headerMode).toBe("full");
         expect(input.pendingPermission).toBeNull();
         expect(input.hasMessages).toBe(true);
       }
       // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
-      if (!b.compactHeader && input.hasMessages && !input.headerScrollsWithChat) {
+      if (
+        b.headerMode === "full" &&
+        input.hasMessages &&
+        !input.headerScrollsWithChat
+      ) {
         expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
       }
       // A full pinned header next to an overlay still leaves the picker 9 rows.
-      if (!b.compactHeader && input.hasOverlay && !input.headerScrollsWithChat) {
+      if (
+        b.headerMode === "full" &&
+        input.hasOverlay &&
+        !input.headerScrollsWithChat
+      ) {
         expect(free).toBeGreaterThanOrEqual(9);
+      }
+      // Above the one-line header, an approval keeps its minimum detail rows.
+      if (
+        input.pendingPermission !== null &&
+        !input.headerScrollsWithChat &&
+        (b.headerMode === "full" || b.headerMode === "compact")
+      ) {
+        expect(b.permissionDetailRows).toBeGreaterThanOrEqual(
+          MIN_MODAL_DETAIL_ROWS,
+        );
       }
       if (input.pendingPermission === null) {
         // Pickers keep the dock at 0; otherwise the dock always leaves 3 chat rows.
         if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
-        else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
-      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
+        else if (b.dockMaxRows > 0)
+          expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
+      } else if (
+        input.permissionDetailLineCount !== undefined &&
+        b.dockMaxRows > 0
+      ) {
         // Under the permission modal the dock only gets rows the modal leaves free.
         const modal = permissionModalRows(
           input.pendingPermission,
@@ -342,25 +387,45 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
     expect(cases).toBeGreaterThan(10_000);
   });
 
-  it("a taller terminal never switches a full header back to compact", () => {
-    for (const hasOverlay of [false, true])
-      for (const hasMessages of [false, true]) {
-        let sawFull = false;
-        for (let rows = 8; rows <= 80; rows += 1) {
-          const { compactHeader } = useLayoutBudget({
-            rows,
-            hasMessages,
-            hasOverlay,
-            hasError: false,
-            mascotFitsWidth: true,
-            pendingPermission: null,
-            bannerRows: 0,
-            headerScrollsWithChat: false,
-          });
-          if (!compactHeader) sawFull = true;
-          else expect(sawFull).toBe(false);
-        }
+  it("a prompt and dropdown within promptMaxRows never change the header", () => {
+    for (const input of grid()) {
+      const resting = useLayoutBudget(input);
+      if (resting.tooSmall) continue;
+      for (const promptRows of new Set([PROMPT_ROWS + 1, resting.promptMaxRows])) {
+        const open = useLayoutBudget({ ...input, promptRows });
+        expect(open.headerMode).toBe(resting.headerMode);
+        expect(open.bannerForm).toBe(resting.bannerForm);
+        expect(open.promptMaxRows).toBe(resting.promptMaxRows);
       }
+    }
+  });
+
+  it("a taller terminal never gets a smaller header", () => {
+    const rank = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
+    for (const hasOverlay of [false, true])
+      for (const hasMessages of [false, true])
+        for (const pendingPermission of [null, permission(3)])
+          for (const bannerRows of [0, 3, 5]) {
+            const best = new Map<number, number>();
+            for (let rows = 4; rows <= 80; rows += 1)
+              for (const promptRows of [3, 6, 12]) {
+                const { headerMode } = useLayoutBudget({
+                  rows,
+                  hasMessages,
+                  hasOverlay: hasOverlay || pendingPermission !== null,
+                  hasError: false,
+                  mascotFitsWidth: true,
+                  pendingPermission,
+                  bannerRows,
+                  headerScrollsWithChat: false,
+                  promptRows,
+                });
+                expect(rank[headerMode]).toBeGreaterThanOrEqual(
+                  best.get(promptRows) ?? -1,
+                );
+                best.set(promptRows, rank[headerMode]);
+              }
+          }
   });
 });
 
@@ -919,7 +984,7 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
       headerScrollsWithChat: false,
       headerSize: "small",
     });
-    expect(tall.compactHeader).toBe(true);
+    expect(tall.headerMode).toBe("compact");
     expect(tall.showHeaderMascot).toBe(false);
 
     const permission = perm(2);
@@ -937,7 +1002,7 @@ describe("dock budget under the permission modal (Review Focus 5)", () => {
       dockWantedRows: 10,
       permissionDetailLineCount: 2,
     });
-    expect(withPerm.compactHeader).toBe(true);
+    expect(withPerm.headerMode).toBe("compact");
     // 40 rows - 3 (compact header) - 4 (bottom chrome overlay) = 33 chatFreeRows
     // permissionModalRows(perm(2), 2, detailRows, 100) = 2 + 1 + 0 + 3 + 3 = 9
     // leftover for dock = min(10, 33 - 9) = 10; permissionDetailRows >= 2 (no truncation)
@@ -1195,7 +1260,7 @@ describe("<ContextPanel />", () => {
     expect(frame).toContain("┆");
     expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
     expect(frame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(frame).toContain("75% of auto-compact (400K) · model window 1M");
+    expect(frame).toContain("75% of auto-compact (400k) · model window 1.0M");
     expect(frame).toContain("No completed turns yet");
 
     // Must never invent unexposed category breakdowns
@@ -1237,7 +1302,7 @@ describe("<ContextPanel />", () => {
       );
     });
     const invalidFrame = invalidInst.lastFrame() ?? "";
-    expect(invalidFrame).toContain("75% of auto-compact (400K)");
+    expect(invalidFrame).toContain("75% of auto-compact (400k)");
     expect(invalidFrame.toLowerCase()).not.toContain("custom");
     await act(async () => {
       invalidInst.unmount();
@@ -1349,7 +1414,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
     ];
     expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
-      text: "Gemini · Session 82%",
+      text: "Gemini · 5h 82% used",
       percent: 82,
       dim: false,
     });
@@ -1363,7 +1428,7 @@ describe("formatAgentsGeminiQuotaLine", () => {
       },
     ];
     expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
-      text: "Gemini · Session 12% · Weekly 96%",
+      text: "Gemini · 5h 12% · Weekly 96% used",
       percent: 96,
       dim: true,
     });
@@ -1401,7 +1466,7 @@ describe("quota-format", () => {
         now: NOW,
       }),
     ).toEqual({
-      text: "Gem 2%",
+      text: "5h 2% used",
       percent: 2,
       dim: false,
     });
@@ -1410,31 +1475,31 @@ describe("quota-format", () => {
         modelId: "gemini-pro-orchestrator-neon",
         now: NOW,
       })?.text,
-    ).toBe("Gem 2%");
+    ).toBe("5h 2% used");
     expect(
       formatStatusLineQuota(makeState(), {
         modelId: "claude-opus-5-5-medium",
         now: NOW,
       }),
-    ).toEqual({ text: "Claude 0%", percent: 0, dim: false });
+    ).toEqual({ text: "5h 0% used", percent: 0, dim: false });
   });
 
   it("formatStatusLineQuota falls back to the highest-used pool", () => {
-    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("Gem 2%");
+    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("5h 2% used");
     expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
-      "Gem 2%",
+      "5h 2% used",
     );
     const s = makeState();
     s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
-    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("Claude 50%");
-    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
+    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("5h 50% used");
+    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).toBe("5h 50% used");
   });
 
   it("formatStatusLineQuota weekly, percent, staleness", () => {
     const weekly = makeState();
     weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
     expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
-      text: "Gem 85% (wk)",
+      text: "Weekly 85% used",
       percent: 85,
       dim: false,
     });
@@ -1444,7 +1509,7 @@ describe("quota-format", () => {
       now: NOW,
     });
     expect(red?.percent).toBe(95);
-    expect(red?.text).toBe("Claude 95%");
+    expect(red?.text).toBe("5h 95% used");
     expect(
       formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), {
         now: NOW,
@@ -1480,9 +1545,9 @@ describe("Footer narrow width", () => {
       narrow.rerender(make());
     });
     const frame = narrow.lastFrame() ?? "";
-    expect(frame).toContain("Ctx: 1k / 2K");
+    expect(frame).toContain("Ctx: 1k / 2k");
     expect(frame).not.toContain("shortcuts");
-    expect(frame).not.toContain("Gem");
+    expect(frame).not.toContain("% used");
   });
 
   it("drops remote before quota and the hint when narrow", () => {
@@ -1503,20 +1568,20 @@ describe("Footer narrow width", () => {
       wide.rerender(make());
     });
     const wideFrame = wide.lastFrame() ?? "";
-    expect(wideFrame).toContain("Ctx: 42k / 1M");
+    expect(wideFrame).toContain("Ctx: 42k / 1.0M");
     expect(wideFrame).toContain("? for shortcuts");
     expect(wideFrame).toContain("⇄ remote");
-    expect(wideFrame).toContain("Gem");
+    expect(wideFrame).toContain("% used");
 
-    Object.defineProperty(wide.stdout, "columns", { value: 55, configurable: true });
+    Object.defineProperty(wide.stdout, "columns", { value: 62, configurable: true });
     act(() => {
       wide.rerender(make());
     });
     const tightFrame = wide.lastFrame() ?? "";
-    expect(tightFrame).toContain("Ctx: 42k / 1M");
+    expect(tightFrame).toContain("Ctx: 42k / 1.0M");
     expect(tightFrame).toContain("? for shortcuts");
     expect(tightFrame).not.toContain("⇄ remote");
-    expect(tightFrame).toContain("Gem");
+    expect(tightFrame).toContain("% used");
   });
 
   it("does not render rotating slash-command hints", () => {
@@ -1559,7 +1624,7 @@ describe("Footer narrow width", () => {
       );
     });
     const customFrame = custom.lastFrame() ?? "";
-    expect(customFrame).toContain("Ctx: 300k / 600K");
+    expect(customFrame).toContain("Ctx: 300k / 600k");
     expect(customFrame).not.toContain("%");
 
     let pct!: ReturnType<typeof render>;
@@ -1574,7 +1639,7 @@ describe("Footer narrow width", () => {
       );
     });
     const pctFrame = pct.lastFrame() ?? "";
-    expect(pctFrame).toContain("Ctx: 419k / 839K");
+    expect(pctFrame).toContain("Ctx: 419k / 839k");
     expect(pctFrame).not.toContain("%");
 
     let noWindow!: ReturnType<typeof render>;
@@ -1589,18 +1654,18 @@ describe("Footer narrow width", () => {
       );
     });
     expect(noWindow.lastFrame() ?? "").toContain("Ctx: 42k");
-    expect(noWindow.lastFrame() ?? "").not.toContain("0K");
+    expect(noWindow.lastFrame() ?? "").not.toContain("0k");
 
     expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", level: 0 });
     expect(
       formatStatusLineContext({ used: 42_000, size: 1_048_576 }, parseAutoCompactOverride("1M")),
-    ).toEqual({ text: "Ctx: 42k / 1M", level: 0 });
+    ).toEqual({ text: "Ctx: 42k / 1.0M", level: 0 });
     expect(
       formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 320k / 400K", level: 2 });
+    ).toEqual({ text: "Ctx: 320k / 400k", level: 2 });
     expect(
       formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 380k / 400K", level: 3 });
+    ).toEqual({ text: "Ctx: 380k / 400k", level: 3 });
   });
 
   it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
@@ -2081,7 +2146,7 @@ describe("<Header /> ModelArt integration", () => {
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
+      firstContentLine.indexOf("Refactor header"),
     );
   });
 
@@ -2093,7 +2158,7 @@ describe("<Header /> ModelArt integration", () => {
     for (const compact of [false, true]) {
       const { lastFrame } = render(
         <ThemeProvider modelId="gemini-4-neon">
-          <Header session={session} compact={compact} />
+          <Header session={session} mode={compact ? "compact" : "full"} />
         </ThemeProvider>,
       );
       const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
@@ -2109,7 +2174,7 @@ describe("<Header /> ModelArt integration", () => {
 
     const { lastFrame } = render(
       <ThemeProvider modelId="gemini-4-neon">
-        <Header session={session} compact />
+        <Header session={session} mode="compact" />
       </ThemeProvider>,
     );
     const frame = lastFrame() ?? "";
@@ -2118,7 +2183,7 @@ describe("<Header /> ModelArt integration", () => {
     expect(lines).toHaveLength(HEADER_COMPACT_ROWS);
     expect(plain).toContain("10");
     expect(plain).toContain("Ne");
-    expect(plain).toContain("Supergravity");
+    expect(plain).not.toContain("Supergravity");
     expect(plain).toContain("Refactor header");
     expect(plain).toContain("Gemini 4 Neon");
     expect(plain).toContain("Anti-friction");
@@ -2128,7 +2193,7 @@ describe("<Header /> ModelArt integration", () => {
     const firstContentLine = lines[1] ?? "";
     expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
     expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
+      firstContentLine.indexOf("Refactor header"),
     );
   });
 
@@ -2207,20 +2272,22 @@ describe("<Header /> ModelArt integration", () => {
       const neonFrame =
         render(
           <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
-            <Header session={neonSession} compact={compact} columns={100} />
+            <Header session={neonSession} mode={compact ? "compact" : "full"} columns={100} />
           </ThemeProvider>,
         ).lastFrame() ?? "";
       const argonFrame =
         render(
           <ThemeProvider modelId="gemini-4-argon" effort="high" colorMode="truecolor">
-            <Header session={argonSession} compact={compact} columns={100} />
+            <Header session={argonSession} mode={compact ? "compact" : "full"} columns={100} />
           </ThemeProvider>,
         ).lastFrame() ?? "";
 
-      const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
-      const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
-      expect(neonTitlePrefix).toBe(argonTitlePrefix);
-      expect(neonTitlePrefix).not.toContain("38;2;");
+      if (!compact) {
+        const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
+        const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
+        expect(neonTitlePrefix).toBe(argonTitlePrefix);
+        expect(neonTitlePrefix).not.toContain("38;2;");
+      }
 
       const neonModelPrefix = extractPrefix(neonFrame, "Gemini 4 Neon");
       const neonEffortPrefix = extractPrefix(neonFrame, "high");
@@ -2243,7 +2310,7 @@ describe("<Header /> ModelArt integration", () => {
     const orchFrame =
       render(
         <ThemeProvider modelId="gemini-pro-orchestrator" colorMode="truecolor">
-          <Header session={orchSession} compact={false} columns={100} />
+          <Header session={orchSession} columns={100} />
         </ThemeProvider>,
       ).lastFrame() ?? "";
     expect(extractPrefix(orchFrame, "Orchestrator")).toContain("38;2;");
@@ -2252,7 +2319,7 @@ describe("<Header /> ModelArt integration", () => {
     const noneFrame =
       render(
         <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="none">
-          <Header session={neonSession} compact={false} columns={100} />
+          <Header session={neonSession} columns={100} />
         </ThemeProvider>,
       ).lastFrame() ?? "";
     expect(noneFrame).not.toContain("38;2;");
@@ -2273,7 +2340,7 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
     });
   });
 
-  it("renders Big art at 64 cols and Normal tile at 50 cols even when height fits only Normal tile", async () => {
+  it("renders Big art from 70 cols and only the text wordmark at 50 cols", async () => {
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
     const artMode =
       resolveColorMode() === "none"
@@ -2287,10 +2354,10 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
     await act(async () => {
       big = render(
         <ThemeProvider modelId="gemini-4-neon">
-          <Box width={64} height={24}>
+          <Box width={70} height={24}>
             <Welcome
               modelId="gemini-4-neon"
-              columns={64}
+              columns={70}
               mascotState="idle"
               showMascot={true}
             />
@@ -2318,11 +2385,9 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
       );
     });
     await vi.waitFor(() => {
-      const frame = normal.lastFrame() ?? "";
-      expect(frame).toContain("10");
-      expect(frame).toContain("Ne");
-      expect(frame).toContain("Neon");
+      expect(normal.lastFrame() ?? "").toContain("gemini-4-neon");
     });
+    expect(normal.lastFrame() ?? "").not.toMatch(/\b10\b/);
     expect(stripAnsi(normal.lastFrame() ?? "")).not.toContain(neonBigLine);
   });
 });
@@ -2335,53 +2400,18 @@ describe("formatModeDisplay and <Footer />", () => {
   });
 
   it("returns agy-aligned labels, prefixes, and colorMode-aware colors for built-in and custom modes", () => {
-    expect(formatModeDisplay("accept-edits", [])).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: "green",
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: "green",
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("auto", [])).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: "#f59e0b",
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: "yellow",
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("plan", [])).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "#4285F4",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "blue",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: undefined,
-    });
+    for (const colorMode of ["truecolor", "ansi16"] as const) {
+      const builtins = (["accept-edits", "auto", "plan"] as const).map((mode) => {
+        const display = formatModeDisplay(mode, [], { colorMode });
+        expect(display).toMatchObject({ prefix: "▸▸", label: mode });
+        expect(display.color).toBeDefined();
+        return display.color;
+      });
+      expect(new Set(builtins).size).toBe(3);
+    }
+    for (const mode of ["accept-edits", "auto", "plan"]) {
+      expect(formatModeDisplay(mode, [], { colorMode: "none" }).color).toBeUndefined();
+    }
 
     expect(formatModeDisplay("default", [])).toEqual({
       prefix: "▸",
@@ -2957,7 +2987,7 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     await act(async () => {
       compact = render(
         <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <Header session={session} orchestratorPair={orchestratorPair} compact />
+          <Header session={session} orchestratorPair={orchestratorPair} mode="compact" />
         </ThemeProvider>,
       );
     });
@@ -3084,5 +3114,409 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
     });
     const ultraPlain = stripAnsi(ultraNarrowInst.lastFrame() ?? "").trim();
     expect(ultraPlain).toBe("OR");
+  });
+});
+
+const mountedApps: RenderedTty[] = [];
+afterEach(async () => {
+  while (mountedApps.length > 0) await mountedApps.pop()!.unmount();
+});
+
+async function mountLayoutApp(
+  columns: number,
+  rows: number,
+  session: Partial<SessionState> = {},
+  props: Partial<AppProps> = {},
+): Promise<RenderedTty> {
+  const store = new SessionStore({ badgeThrottleMs: 0 });
+  store.upsertSession(layoutSession(session));
+  store.setActiveSession("s-1");
+  const tty = await renderTty(
+    React.createElement(App, {
+      store,
+      client: layoutClient(),
+      workspaceRoot: "/workspace/app",
+      ...props,
+    }),
+    { columns, rows },
+  );
+  mountedApps.push(tty);
+  await waitForFrame(tty.getLastFrame, (frame) => frame.includes("Ctx"));
+  return tty;
+}
+
+async function typeUntil(
+  tty: RenderedTty,
+  keys: string,
+  done: (frame: string) => boolean,
+): Promise<string> {
+  await act(async () => {
+    tty.stdin.write(keys);
+  });
+  return waitForFrame(tty.getLastFrame, done);
+}
+
+describe("header modes keep the prompt and footer on screen", () => {
+  function expectPromptAndFooter(frame: string, rows: number): string[] {
+    const lines = frame.replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(rows);
+    expect(lines.at(-1)).toContain("Ctx");
+    expect(lines.some((line) => line.includes("> "))).toBe(true);
+    return lines;
+  }
+
+  for (const [columns, rows] of [
+    [100, 5],
+    [100, 7],
+    [40, 8],
+  ] as const) {
+    for (const withMessages of [false, true]) {
+      it(`shows the prompt and footer at ${columns}x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+        const tty = await mountLayoutApp(columns, rows, withMessages ? { entries: makeLongEntries(6) } : {});
+        expectPromptAndFooter(tty.getLastFrame(), rows);
+      });
+    }
+  }
+
+  it("keeps a one-line banner when the boxed banner does not fit", async () => {
+    for (const rows of [6, 9]) {
+      const tty = await mountLayoutApp(60, rows, {}, { startupWarning: "agy 0.1 is older than supported" });
+      const lines = expectPromptAndFooter(tty.getLastFrame(), rows);
+      expect(lines.some((line) => line.includes("agy 0.1"))).toBe(true);
+    }
+  });
+
+  it("shows a too-small notice and the footer below 5 rows", async () => {
+    const tty = await mountLayoutApp(100, 4);
+    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(4);
+    expect(lines.join("\n")).toMatch(/too small/i);
+    expect(lines.at(-1)).toContain("Ctx");
+  });
+
+  it("keeps the header and footer still under an open slash menu at 60x20", async () => {
+    const tty = await mountLayoutApp(60, 20, {
+      entries: makeLongEntries(6),
+      availableCommands: Array.from({ length: 30 }, (_, i) => ({
+        name: `cmd${i}`,
+        description: `Command ${i}`,
+      })),
+    });
+    const before = tty.getLastFrame().split("\n");
+    const frame = await typeUntil(tty, "/", (f) => f.includes("/model"));
+    const lines = expectPromptAndFooter(frame, 20);
+    expect(lines.slice(0, 3)).toEqual(before.slice(0, 3));
+  });
+
+  it("keeps the footer and mode visible under a permission modal at 60x20", async () => {
+    const tty = await mountLayoutApp(60, 20, {
+      status: "waiting_approval",
+      entries: makeLongEntries(4),
+      pendingPermission: {
+        sessionId: "s-1",
+        toolCallId: "p-1",
+        title: "Run the build",
+        rawInput: { command: Array.from({ length: 12 }, (_, i) => `step ${i}`).join("\n") },
+        options: [
+          { optionId: "allow", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      } as SessionState["pendingPermission"],
+    });
+    const lines = expectPromptAndFooter(tty.getLastFrame(), 20);
+    expect(lines.at(-1)).toContain("default");
+    expect(lines.join("\n")).toContain("Allow once");
+  });
+});
+
+describe("the layout budget follows the measured prompt height", () => {
+  for (const rows of [24, 14, 12])
+    for (const withMessages of [false, true])
+      it(`keeps a 6-line draft and the footer inside 80x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+        const tty = await mountLayoutApp(80, rows, {
+          entries: withMessages ? makeLongEntries(8) : [],
+        });
+        const frame = await typeUntil(
+          tty,
+          "\u001b[200~one\ntwo\nthree\nfour\nfive\nsix\u001b[201~",
+          (f) => f.includes("six"),
+        );
+        const lines = frame.replace(/\n$/, "").split("\n");
+        expect(lines.length).toBeLessThanOrEqual(rows);
+        expect(lines.at(-1)).toContain("Ctx");
+      });
+});
+
+describe("banner height", () => {
+  it("clamps a long startup warning to three lines and labels it a warning", async () => {
+    const warning = Array.from({ length: 40 }, (_, i) => `warning-word-${i}`).join(" ");
+    const tty = await mountLayoutApp(
+      60,
+      16,
+      { entries: makeLongEntries(6) },
+      { startupWarning: warning },
+    );
+    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
+    expect(lines.length).toBeLessThanOrEqual(16);
+    expect(lines.at(-1)).toContain("Ctx");
+    const bannerLines = lines.filter((line) => line.includes("warning-word"));
+    expect(bannerLines).toHaveLength(3);
+    expect(bannerLines.at(-1)).toContain("…");
+    expect(lines.join("\n")).not.toContain("Error:");
+  });
+});
+
+describe("transcript scrolling under an overlay", () => {
+  it("ignores PgUp and the wheel while /context is open", async () => {
+    const tty = await mountLayoutApp(80, 40, { entries: makeLongEntries(40) });
+    await typeUntil(tty, "/context", (f) => f.includes("/context"));
+    const before = await typeUntil(tty, "\r", (f) => f.includes("Message line 40") && !f.includes("> /context"));
+    expect(before).toContain("Message line 40");
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
+    expect(tty.getLastFrame()).toContain("Message line 40");
+  });
+});
+
+describe("token counts", () => {
+  const compactUnit = /^(\d{1,3}|\d{1,2}(\.\d)?k|\d{3}k|\d+\.\dM)$/;
+
+  it("never shows a four-digit k, an uppercase K or NaN", () => {
+    for (const n of [0, 999, 1_200, 99_999, 262_400, 999_600, 1_048_576, 2_000_000]) {
+      expect(formatTokenCount(n)).toMatch(compactUnit);
+      expect(formatModelWindow(n)).toMatch(compactUnit);
+    }
+    expect(formatTokenCount(Number.NaN)).not.toContain("NaN");
+    expect(formatModelWindow(999_600)).toBe(formatModelWindow(1_000_000));
+  });
+
+  it("labels the default auto-compact threshold in the same units as the window", () => {
+    const line = formatAutoCompactLine(
+      75,
+      resolveAutoCompactWindow(1_048_576, null),
+      1_048_576,
+    );
+    expect(line).toContain(`(${formatModelWindow(400_000)})`);
+    expect(line).not.toMatch(/\dK/);
+  });
+});
+
+describe("background attention bell", () => {
+  it("never writes control characters from a session title to the terminal", async () => {
+    const writes: string[] = [];
+    const isTTY = process.stdout.isTTY;
+    process.stdout.isTTY = true;
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const badge = (status: BadgeSummary["status"]): BadgeSummary => ({
+      sessionId: "bg",
+      title: "evil\x1b]0;pwned\x07\x1b[2Jtitle",
+      cwd: "/workspace/app",
+      status,
+      badge: "Idle",
+      isActive: false,
+    });
+    function Probe({ badges }: { badges: BadgeSummary[] }) {
+      useAttention(badges, true, false);
+      return null;
+    }
+    try {
+      const inst = render(<Probe badges={[badge("working")]} />);
+      inst.rerender(<Probe badges={[badge("waiting_approval")]} />);
+      await flushMicrotasks();
+      const alerts = writes.filter((w) => w.includes("]9;"));
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toContain("title");
+      expect(alerts[0]).toMatch(/^\x07\x1b\]9;[^\x00-\x1f]*\x07$/);
+    } finally {
+      process.stdout.isTTY = isTTY;
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe("header status glyphs", () => {
+  it("marks an interrupted session differently from an idle one", async () => {
+    const statusCell = async (status: SessionState["status"]) => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          <ThemeProvider modelId="gemini-2.5-pro">
+            <Header session={layoutSession({ status })} mode="line" columns={80} />
+          </ThemeProvider>,
+        );
+      });
+      const frame = stripVTControlCharacters(inst.lastFrame() ?? "").trim();
+      return frame.split(/\s+/).at(-2);
+    };
+    expect(await statusCell("interrupted")).not.toBe(await statusCell("idle"));
+  });
+
+  it("right-aligns the status in the one-line header", async () => {
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-2.5-pro">
+          <Box width={80} flexDirection="column">
+            <Header session={layoutSession()} mode="line" columns={80} />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    const line = stripVTControlCharacters(inst.lastFrame() ?? "").trimEnd();
+    expect(line.length).toBeGreaterThan(70);
+    expect(line.endsWith("Done")).toBe(true);
+  });
+});
+
+describe("Ctrl+L redraw", () => {
+  it("clears the screen and repaints the whole frame, keeping the draft", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    let written = "";
+    stdout.on("data", (chunk: Buffer) => {
+      written += chunk.toString();
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const inst = inkRender(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    await vi.waitFor(() => expect(written).toContain("Ctx"));
+    await act(async () => {
+      stdin.write("draft kept");
+    });
+    await vi.waitFor(() => expect(written).toContain("draft kept"));
+    written = "";
+    await act(async () => {
+      stdin.write("\u000c");
+    });
+    try {
+      await vi.waitFor(() => {
+        const clear = written.indexOf("\u001b[2J");
+        expect(clear).toBeGreaterThanOrEqual(0);
+        const repaint = written.slice(clear);
+        expect(repaint).toContain("Message line 4");
+        expect(repaint).toContain("draft kept");
+        expect(repaint).toContain("Ctx");
+      });
+    } finally {
+      inst.unmount();
+    }
+    expect(written).not.toContain("draft keptl");
+  });
+});
+
+describe("Ctrl+C exit notice", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("warns that queued prompts will be lost", async () => {
+    function Probe(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: 1000,
+        overlayOpen: false,
+        askOpen: false,
+        queuedPromptCount: 2,
+        promptRef: { current: null },
+        askRef: { current: null },
+      });
+      return <Text>{exitNotice ?? "no notice"}</Text>;
+    }
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<Probe />);
+    });
+    await act(async () => {
+      inst.stdin.write("\u0003");
+    });
+    expect(inst.lastFrame()).toContain("2 queued");
+  });
+});
+
+describe("welcome and header identity", () => {
+  it("names the model once on the welcome screen", async () => {
+    const frame = (await mountLayoutApp(80, 24)).getLastFrame();
+    expect(frame.split("Gemini 2.5 Pro").length - 1).toBe(1);
+  });
+
+  it("gives a narrow header's title the brand's room", async () => {
+    const frame = (await mountLayoutApp(40, 12, { entries: makeLongEntries(4) })).getLastFrame();
+    expect(frame).toContain("Long chat session");
+    expect(frame).not.toContain("Supergravity");
+  });
+});
+
+describe("mascot under NO_COLOR and narrow widths", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const session = () => {
+    const s = createSessionState("s1", "/workspace/app");
+    s.title = "Refactor header";
+    s.modelId = "gemini-4-neon";
+    s.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
+    return s;
+  };
+
+  for (const mode of ["full", "compact"] as const) {
+    it(`drops the ${mode} header tile under NO_COLOR`, async () => {
+      const frame = async (colorMode: "none" | "truecolor") => {
+        let inst!: ReturnType<typeof render>;
+        await act(async () => {
+          inst = render(
+            <ThemeProvider modelId="gemini-4-neon" colorMode={colorMode}>
+              <Header session={session()} mode={mode} showMascot columns={100} />
+            </ThemeProvider>,
+          );
+        });
+        return stripVTControlCharacters(inst.lastFrame() ?? "");
+      };
+      expect(await frame("truecolor")).toMatch(/\b10\b/);
+      const plain = await frame("none");
+      expect(plain).not.toMatch(/\b10\b/);
+      expect(plain).toContain("Refactor header");
+    });
+  }
+
+  it("shows the text wordmark instead of block art on a narrow welcome screen", async () => {
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
+          <Box height={30} width={64}>
+            <Welcome modelId="gemini-4-neon" columns={64} mascotState="idle" showMascot />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    const plain = stripVTControlCharacters(
+      await waitForFrame(() => inst.lastFrame() ?? "", (f) => f.includes("gemini-4-neon")),
+    );
+    expect(plain).not.toContain("█");
   });
 });

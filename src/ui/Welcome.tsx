@@ -1,7 +1,6 @@
 import React, { useRef } from "react";
 import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
 import {
-  MODEL_ART_NORMAL_MIN_COLS,
   ModelArt,
   type OrchestratorArtPair,
 } from "../mascot/ModelArt.js";
@@ -11,6 +10,7 @@ import {
   MODEL_NORMAL_ROWS,
 } from "../mascot/model-art.generated.js";
 import type { AvailableModel, MascotState } from "../types/acp.js";
+import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { useTheme } from "./theme.js";
 
@@ -27,6 +27,8 @@ export interface WelcomeProps {
   showMascot: boolean;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
+  /** Repeat the model and folder; off while the header above already names them. */
+  showModelLine?: boolean;
 }
 
 // Title + subtitle rows shown under the sprite.
@@ -49,28 +51,29 @@ export function Welcome({
   mascotState,
   showMascot,
   mouseEnabled,
+  showModelLine = true,
 }: WelcomeProps): React.JSX.Element {
-  const { accent, dimAccent, semantic } = useTheme();
+  const { accent, dimAccent, semantic, colorMode } = useTheme();
   const ref = useRef<DOMElement>(null);
   const { height, hasMeasured } = useBoxMetrics(ref);
   const effectiveCols = columns ?? MODEL_BIG_COLS;
-  const artRows = orchestratorPair
-    ? MODEL_NORMAL_ROWS
-    : effectiveCols >= MODEL_BIG_COLS
-      ? MODEL_BIG_ROWS
-      : effectiveCols >= MODEL_ART_NORMAL_MIN_COLS
-        ? MODEL_NORMAL_ROWS
-        : 1;
-  const spriteFits = hasMeasured && height >= artRows + WELCOME_TEXT_ROWS;
+  const artRows = orchestratorPair ? MODEL_NORMAL_ROWS : MODEL_BIG_ROWS;
+  // Block art needs color to read and the full wordmark width; otherwise the text wordmark stands alone.
+  const spriteFits =
+    colorMode !== "none" &&
+    effectiveCols >= MASCOT_MIN_COLUMNS &&
+    hasMeasured &&
+    height >= artRows + WELCOME_TEXT_ROWS;
   const shortcutsFit =
     hasMeasured &&
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
     height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
 
-  const displayModel = modelName || modelId;
-  const orchestratorPairLabel = orchestratorPair
-    ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
-    : null;
+  const displayModel = showModelLine ? modelName || modelId : "";
+  const orchestratorPairLabel =
+    showModelLine && orchestratorPair
+      ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
+      : null;
 
   return (
     <Box
