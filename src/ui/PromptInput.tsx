@@ -675,6 +675,10 @@ export const PromptInput = React.memo(function PromptInput({
 
   usePaste(
     (text) => {
+      if (historySearch.isActive()) {
+        historySearch.appendQuery(text);
+        return;
+      }
       // An empty bracketed paste is how terminals report a non-text (image) clipboard.
       if (text.length === 0) {
         paste.pasteClipboard();

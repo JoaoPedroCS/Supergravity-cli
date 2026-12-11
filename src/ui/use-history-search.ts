@@ -23,6 +23,8 @@ export interface HistorySearchController {
   close: () => void;
   /** Accepts the current match (or restores the saved draft when nothing matches). */
   accept: () => void;
+  /** Adds pasted text (its first line) to the query. */
+  appendQuery: (text: string) => void;
   handleKey: (input: string, key: Key) => boolean;
 }
 
@@ -147,6 +149,17 @@ export function useHistorySearch({
     }
   };
 
+  const appendQuery = (text: string): void => {
+    if (!readActive()) {
+      return;
+    }
+    const firstLine = extractPrintableInput(text.replace(/\r\n?/g, "\n").split("\n")[0] ?? "");
+    if (firstLine) {
+      setQuery((prev) => prev + firstLine);
+      setMatchIndex(0);
+    }
+  };
+
   const handleKey = (input: string, key: Key): boolean => {
     if (!readActive()) {
       return false;
@@ -207,6 +220,7 @@ export function useHistorySearch({
     open,
     close,
     accept: () => acceptAt("end"),
+    appendQuery,
     handleKey,
   };
 }

@@ -2888,6 +2888,21 @@ describe("Ctrl+R search with keys batched in one chunk", () => {
     });
     expect(await submit()).toBe("dr");
   });
+
+  it("adds a bracketed paste to the query instead of the hidden draft", async () => {
+    const { type, instance } = await renderInput({ historyEntries: ["beta two", "alpha three"] });
+    await type("draft");
+    await type("\x12");
+    await type("\u001b[200~bet\u001b[201~");
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("reverse-i-search `bet`");
+    await type("\u001b");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(instance.lastFrame() ?? "").toContain("> draft");
+    expect(instance.lastFrame() ?? "").not.toContain("draftbet");
+  });
 });
 
 describe("Enter batched with other input", () => {
