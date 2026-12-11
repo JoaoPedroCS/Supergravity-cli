@@ -45,14 +45,24 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
     - `overlay.ts`: the single `Overlay` value.
     - `slash-dispatch.ts`: the slash handler table.
     - `use-layout-budget.ts`: row budgeting.
+    - `use-attention.ts`: the footer attention badge and the background bell.
+    - `use-redraw.ts`: `Ctrl+L` clear and repaint.
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
+    - `prompt-window.tsx`: the prompt's visible rows, height cap and placeholder.
+    - `prompt-keys.ts`: raw key sequences (Ctrl+Enter, Shift+Enter, a trailing Enter) and pasted text.
+    - `prompt-history.ts`: `↑`/`↓` history steps.
+    - `use-prompt-paste.ts`: bracketed and clipboard pastes.
+  - `use-chunk-safe-state.ts`: state that key handlers read before the next render, for keys that arrive in one chunk.
+  - `ToolCallRow.tsx`: tool call rows, status icons and categories.
+  - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
+  - `HelpOverlay.tsx` and `shortcuts.ts`: the help overlay and the shortcut groups it lists.
   - `ChatStream.tsx`, `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
   - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
 - **`src/domain/models.ts`:** model and effort rules.
-- **`src/util/`:** guards, semver, fuzzy match.
+- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text) and `workspace-path.ts` (`workspaceRelativePath`).
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
