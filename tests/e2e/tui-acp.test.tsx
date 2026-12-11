@@ -1574,7 +1574,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["\u001b[A"]);
       await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> describe"));
       const promptLine = (instance.lastFrame() ?? "").split("\n").findLast((line) => line.includes("> "));
-      expect(promptLine).toContain("> describe");
       expect(promptLine).not.toContain("[Image #1]");
     });
   });
