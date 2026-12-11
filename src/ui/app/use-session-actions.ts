@@ -166,16 +166,13 @@ export function useSessionActions({
   }, [client, setBannerError]);
 
   const selectPermission = useCallback(
-    (optionId: string) => {
+    (optionId: string, requestId?: string) => {
       const sessionId = activeSessionRef.current?.sessionId;
       if (!sessionId) {
         return;
       }
       setBannerError(null);
-      client.resolvePermission(sessionId, {
-        outcome: "selected",
-        optionId,
-      });
+      client.resolvePermission(sessionId, { outcome: "selected", optionId }, requestId);
     },
     [client, setBannerError],
   );

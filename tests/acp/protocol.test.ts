@@ -441,6 +441,11 @@ describe("ACP protocol & AcpClient", () => {
       expect(head()).toMatchObject({ toolCallId: "tc-3", queuePosition: 1, queueLength: 1 });
       expect(head()?.requestId).not.toBe(firstRequestId);
 
+      // An answer meant for the request that just left the screen changes nothing.
+      broker.resolve("s", { outcome: "selected", optionId: "allow_tc-3" }, firstRequestId);
+      expect(await Promise.race([p3, Promise.resolve("pending")])).toBe("pending");
+      expect(head()).toMatchObject({ toolCallId: "tc-3" });
+
       broker.resolve("s", { outcome: "selected", optionId: "allow_tc-3" });
       expect(await p3).toEqual({ outcome: { outcome: "selected", optionId: "allow_tc-3" } });
       expect(head()).toBeNull();
@@ -745,7 +750,7 @@ describe("ACP protocol & AcpClient", () => {
       onSessionList: (msg, child) => {
         if (!msg.params?.cursor) {
           child.respond(msg.id!, {
-            sessions: [{ sessionId: "old-1", cwd: "/proj", title: "First", updatedAt: null }],
+            sessions: [{ sessionId: "old-1", cwd: "/proj", title: "Fi\u001b]52;c;aGk=\u0007rst", updatedAt: null }],
             nextCursor: "p2",
           });
         } else {

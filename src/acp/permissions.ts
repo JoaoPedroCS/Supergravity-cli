@@ -119,8 +119,15 @@ export class PermissionBroker {
     });
   }
 
-  resolve(sessionId: string, outcome: RequestPermissionOutcome): void {
+  /**
+   * Answer the request at the head of the session's queue. With `requestId`, the answer is
+   * dropped unless that request is still the head, so it never lands on one the user didn't see.
+   */
+  resolve(sessionId: string, outcome: RequestPermissionOutcome, requestId?: string): void {
     const queue = this.pending.get(sessionId);
+    if (requestId !== undefined && queue?.[0]?.permission.requestId !== requestId) {
+      return;
+    }
     const entry = queue?.shift();
     if (queue && queue.length === 0) {
       this.pending.delete(sessionId);

@@ -104,8 +104,8 @@ export function expandChips(text: string, pastes: readonly PasteAttachment[] = [
   });
 }
 
-/** Expand a selected slice for clipboard copy: paste chips become verbatim text, image chips stay labeled. */
-export function expandSelectionForCopy(
+/** Expand paste chips to their verbatim text; image chips stay labeled. */
+export function expandPastes(
   slice: string,
   state: Pick<InputState, "images" | "pastes">,
 ): string {
@@ -288,6 +288,7 @@ export function draftToState(text: string, images: readonly PromptImage[]): Inpu
 export function collectAttachments(state: InputState): {
   text: string;
   images: PromptImage[];
+  /** The input with `[Image #N]` labels and verbatim pastes, so it can be restored as a draft. */
   displayText: string;
   /** True when a chip leads the input and text follows, so the image should lead the prompt. */
   imagesFirst: boolean;
@@ -312,7 +313,7 @@ export function collectAttachments(state: InputState): {
   return {
     text,
     images,
-    displayText: expandChips(state.value, state.pastes),
+    displayText: expandPastes(state.value, state),
     imagesFirst: leadingChip && text.length > 0,
   };
 }

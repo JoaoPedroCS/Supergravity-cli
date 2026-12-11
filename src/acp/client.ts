@@ -543,8 +543,12 @@ export class AcpClient {
     });
   }
 
-  resolvePermission(sessionId: string, outcome: RequestPermissionOutcome): void {
-    this.permissions.resolve(sessionId, outcome);
+  resolvePermission(
+    sessionId: string,
+    outcome: RequestPermissionOutcome,
+    requestId?: string,
+  ): void {
+    this.permissions.resolve(sessionId, outcome, requestId);
   }
 
   private clearInFlightState(): void {
