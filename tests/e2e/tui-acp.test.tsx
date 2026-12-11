@@ -626,6 +626,8 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // Open /model first; while open, permission arrives -> failed /model shows banner without orphaning permission
     await typeAndSubmit(instance, "/model");
+    // The model picker is a lazy chunk: wait for it to render before the permission arrives.
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5"));
     server.children[0]!.requestClient("perm-0", "session/request_permission", {
       sessionId: sessionId!,
       toolCall: { toolCallId: "tc-0", title: "Run shell", name: "bash" },
