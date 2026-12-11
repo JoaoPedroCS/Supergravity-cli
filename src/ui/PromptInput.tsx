@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
 import {
@@ -51,7 +51,8 @@ import {
   visualRowOf,
   type VisualRow,
 } from "./prompt-wrap.js";
-import { PromptWindow, promptBodyRows, scrollWindowStart } from "./prompt-window.js";
+import { PromptWindow, promptBodyRows } from "./prompt-window.js";
+import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { promptPlaceholder } from "./slash-commands.js";
@@ -678,24 +679,20 @@ export const PromptInput = React.memo(function PromptInput({
 
   const selection = getSelectionRange(state);
   const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
-  const charAtCursor = state.value.slice(state.cursor, cursorEnd);
-  // A cursor sitting on a line break is drawn as a highlighted blank before the break.
-  const onBlank = charAtCursor === "" || charAtCursor === "\n";
-  const cursorChar = onBlank ? " " : displayDraft(charAtCursor);
-  const afterCursorValue = state.value.slice(onBlank ? state.cursor : cursorEnd);
-
   const visualRows = visualRowsOf(state.value);
   const bodyRows = promptBodyRows(terminalRows);
-  const windowed = visualRows.length > bodyRows;
   const cursorRow = visualRowOf(visualRows, state.cursor);
-  if (windowed) {
-    windowStartRef.current = scrollWindowStart(
-      windowStartRef.current,
-      cursorRow,
-      bodyRows - 1,
-      visualRows.length,
-    );
-  }
+  // A scrolling draft gives one body row to the hidden-lines count.
+  const windowHeight = visualRows.length > bodyRows ? bodyRows - 1 : visualRows.length;
+  const windowStart = adjustScrollWindow(
+    windowStartRef.current,
+    cursorRow,
+    visualRows.length,
+    windowHeight,
+  );
+  useLayoutEffect(() => {
+    windowStartRef.current = windowStart;
+  });
 
   const labelText = borderLabel?.text ?? "";
   const showBorderLabel =
@@ -712,7 +709,7 @@ export const PromptInput = React.memo(function PromptInput({
     stateRef,
     commitState,
     onCopySelection: () => copySelectedTextRef.current(),
-    firstVisibleRow: windowed ? windowStartRef.current : 0,
+    firstVisibleRow: windowStart,
   });
 
   const historySearchBar = historySearch.active
@@ -777,37 +774,17 @@ export const PromptInput = React.memo(function PromptInput({
             {"> "}
           </Text>
         </Box>
-        {windowed ? (
-          <PromptWindow
-            value={state.value}
-            rows={visualRows}
-            start={windowStartRef.current}
-            height={bodyRows - 1}
-            cursorRow={cursorRow}
-            cursor={state.cursor}
-            cursorEnd={cursorEnd}
-            selection={selection}
-            inverse={!disabled}
-          />
-        ) : (
-          <Text>
-            {selection ? (
-              <>
-                {displayDraft(state.value.slice(0, selection.start))}
-                <Text inverse={!disabled}>
-                  {displayDraft(state.value.slice(selection.start, selection.end))}
-                </Text>
-                {displayDraft(state.value.slice(selection.end))}
-              </>
-            ) : (
-              <>
-                {displayDraft(state.value.slice(0, state.cursor))}
-                <Text inverse={!disabled}>{cursorChar}</Text>
-                {displayDraft(afterCursorValue)}
-              </>
-            )}
-          </Text>
-        )}
+        <PromptWindow
+          value={state.value}
+          rows={visualRows}
+          start={windowStart}
+          height={windowHeight}
+          cursorRow={cursorRow}
+          cursor={state.cursor}
+          cursorEnd={cursorEnd}
+          selection={selection}
+          inverse={!disabled}
+        />
         {state.value.length === 0 && state.images.length === 0 ? (
           <Text dimColor wrap="truncate-end">
             {placeholder ?? promptPlaceholder(innerWidth - 1)}

@@ -4,22 +4,11 @@ import { displayDraft, type SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
 
 /** Most visual rows the prompt body shows before it scrolls. */
-export const MAX_PROMPT_BODY_ROWS = 10;
+const MAX_PROMPT_BODY_ROWS = 10;
 
 /** Prompt body rows for a terminal `rows` tall: at most 40% of it, capped at the maximum. */
 export function promptBodyRows(terminalRows: number): number {
   return Math.max(2, Math.min(MAX_PROMPT_BODY_ROWS, Math.floor(terminalRows * 0.4)));
-}
-
-/** First row of a `height`-row window showing `cursorRow`, moved as little as possible from `previous`. */
-export function scrollWindowStart(
-  previous: number,
-  cursorRow: number,
-  height: number,
-  total: number,
-): number {
-  const start = Math.max(cursorRow - height + 1, Math.min(previous, cursorRow));
-  return Math.max(0, Math.min(start, total - height));
 }
 
 interface PromptWindowProps {
@@ -34,7 +23,7 @@ interface PromptWindowProps {
   inverse: boolean;
 }
 
-/** A scrolled slice of the draft's visual rows, with a dim count of the rows hidden above and below. */
+/** The draft's visual rows from `start`, with a dim count of any rows hidden above and below. */
 export function PromptWindow({
   value,
   rows,
@@ -52,7 +41,7 @@ export function PromptWindow({
     end < rows.length ? `↓ ${rows.length - end} more lines` : "",
   ].filter(Boolean);
   return (
-    <Box flexDirection="column" flexGrow={1}>
+    <Box flexDirection="column">
       {rows.slice(start, end).map((row, offset) => {
         const index = start + offset;
         let from = row.end;
@@ -77,9 +66,11 @@ export function PromptWindow({
           </Text>
         );
       })}
-      <Text dimColor wrap="truncate">
-        {hidden.join("  ")}
-      </Text>
+      {hidden.length > 0 ? (
+        <Text dimColor wrap="truncate">
+          {hidden.join("  ")}
+        </Text>
+      ) : null}
     </Box>
   );
 }
