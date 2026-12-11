@@ -194,7 +194,7 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 2 | An unavailable configured or requested builder model stops setup before prompting, consistently for fresh and reused builders. | `df03cbd` |
 | 3 | Narrow Markdown table record spacers occupy the same row in the rendered transcript and virtual copy representation. | `cb9f4cb` |
 
-## TUI UX overhaul (`bb14336`..`cbbfb08`)
+## TUI UX overhaul (`bb14336`..`75eed0e`)
 Fixes to the prompt, transcript, overlays, layout and terminal handling of the full-screen UI. New behaviour is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
 
 | # | Fix | Commit |
@@ -260,3 +260,8 @@ Fixes to the prompt, transcript, overlays, layout and terminal handling of the f
 | 59 | `NO_COLOR` hid the prompt caret. Bold, dim and inverse now stay on. | `15295f2` |
 | 60 | A setup error was printed on the Starting line and left signal handlers behind. It now gets its own `sgy:` line and exit code 1. | `c69811a` |
 | 61 | Settings showed "Reduced motion: off" while the environment forced it on. | `3870b56` |
+| 62 | In a short terminal the permission modal could show its options without the command being approved. It now shows the start of the command or the too-small screen. | `e1926c7` |
+| 63 | An unterminated `ESC ]` in agent text removed the rest of the reply, and a split escape was dropped when another update came between its halves. | `eaf0308`, `9475aad` |
+| 64 | Text like `/compact.` was sent to agy as a prompt. Only a first word with a second `/` counts as a path. | `4a3950f` |
+| 65 | Heavily coloured tool output was cut short of its 4096-character cap. | `ee6394f` |
+| 66 | A setup failure after the client was created left the quota probes running. | `7e27b28` |
