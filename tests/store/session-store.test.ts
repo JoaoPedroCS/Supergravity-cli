@@ -1797,6 +1797,22 @@ describe("tool result text", () => {
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
   });
+
+  it("fills the cap with text when most of the output is colour codes", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-col"));
+    store.beginTurn("s-col", "read");
+    const token = "\u001b[38;2;255;100;50mab\u001b[0m";
+    store.applySessionUpdate("s-col", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-cat",
+      title: "cat",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: token.repeat(5_000) } }],
+    });
+    const tc = store.getSession("s-col")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText).toBe("ab".repeat(2048));
+  });
 });
 
 describe("turn end state edge cases", () => {
@@ -1935,5 +1951,61 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     store.setSessionError("s-1", `boom ${CONCEAL}`);
     expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom HID");
     expect(store.getSession("s-1")!.errorMessage).toBe("boom HID");
+  });
+
+  it("keeps text after an unterminated OSC that arrives in its own chunk", () => {
+    const store = storeWithSession();
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("look: \u001b]");
+    send(" here is the rest of my answer");
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("look:  here is the rest of my answer");
+  });
+
+  it("keeps the lines after an unterminated OSC title once the turn ends", () => {
+    const store = storeWithSession();
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("Setting title \u001b]0;build");
+    send("\nAll tests pass");
+    store.completeTurn("s-1", "end_turn");
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Setting title \nAll tests pass");
+  });
+
+  it("releases a held escape tail when the turn ends so no text is lost", () => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "done \u001b]0;tail text" },
+    });
+    store.completeTurn("s-1", "end_turn");
+    const last = store.getSession("s-1")!.entries.at(-1)!;
+    expect(last.text).toBe("done ");
+    expect(store.getSession("s-1")!.activeTurn).toBeNull();
+  });
+
+  it("joins an escape split around a tool call update", () => {
+    const store = storeWithSession();
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("red \u001b[");
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      title: "Read",
+      kind: "read",
+      status: "in_progress",
+    });
+    send("31mtext");
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("red text");
   });
 });
