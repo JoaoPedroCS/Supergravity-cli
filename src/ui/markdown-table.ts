@@ -272,7 +272,11 @@ export function layoutMarkdownTable(
   }
 
   const colWidths = solveColumnWidths(naturalWidths, available);
-  if (colWidths.some((width, c) => width < wordWidths[c]!)) {
+  const cardInnerWidth = Math.max(4, safeMaxWidth - 2);
+  const cardsKeepWords = colWidths.some(
+    (width, c) => width < wordWidths[c]! && wordWidths[c]! <= cardInnerWidth,
+  );
+  if (cardsKeepWords) {
     return layoutCards(formattedHeaders, formattedRows, safeMaxWidth);
   }
   const lines: TableLayoutLine[] = [];
