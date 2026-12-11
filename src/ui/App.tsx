@@ -815,6 +815,8 @@ export function App({
                 ref={askQuestionRef}
                 key={`ask-${activeSession.sessionId}`}
                 questions={pendingAskQuestions}
+                maxHeightRows={overlayBudgetRows}
+                columns={columns}
                 onSubmit={actions.submitAskQuestion}
                 onDismiss={actions.dismissAskQuestion}
               />

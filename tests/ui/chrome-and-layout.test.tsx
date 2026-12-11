@@ -3596,3 +3596,48 @@ describe("the permission modal in the app", () => {
     });
   }
 });
+
+describe("the ask_question picker in the app", () => {
+  function askEntries(): TranscriptEntry[] {
+    const questions = [
+      {
+        question:
+          "Which package manager should the project use for the workspace, given that the lockfile and the CI cache both depend on it?",
+        options: Array.from({ length: 10 }, (_, i) => `Option ${i + 1}`),
+      },
+    ];
+    return [
+      ...makeLongEntries(4),
+      assistantEntry({
+        id: "e-ask",
+        text: "",
+        toolCalls: [
+          {
+            toolCallId: "ask-1",
+            name: "ask_question",
+            title: "ask_question",
+            status: "pending",
+            questions,
+            rawInput: { questions },
+            locations: [],
+          },
+        ],
+      }),
+    ];
+  }
+
+  for (const rows of [12, 16]) {
+    it(`fits a ten-option question inside 60x${rows}`, async () => {
+      const tty = await mountLayoutApp(60, rows, {
+        status: "waiting_input",
+        entries: askEntries(),
+      });
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Option 1"));
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      expect(lines.at(-1)).toContain("Ctx");
+      expect(lines.some((line) => line.includes("> "))).toBe(true);
+      expect(lines.some((line) => line.includes("Option 1"))).toBe(true);
+    });
+  }
+});
