@@ -96,6 +96,8 @@ const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
 const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
+/** List rows given before the divider and footer spacer take any. */
+const MIN_COMFORT_LIST_ROWS = 3;
 
 /**
  * Render the full-screen Agents view: open sessions grouped by state with live
@@ -171,6 +173,8 @@ export function SessionSwitcher({
     onCloseSession,
   });
   const [windowStart, setWindowStart] = useState(0);
+  const [hintDismissed, setHintDismissed] = useState(false);
+  const hintShown = Boolean(draftHint) && !hintDismissed;
 
   const isOrchestratorPreview = Boolean(
     hoveredPreview.isCustomOrchestrator || hoveredPreview.orchestratorPair,
@@ -211,35 +215,60 @@ export function SessionSwitcher({
   }, [badges, groups, localMeta, pendingRemoveSessionId]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
-  const quotaRows = quotaLine ? 1 : 0;
-  const promptRows =
-    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
-  const fixedChromeMin =
+  // Rows that always stay: the selected list row (and its Ctrl+X confirmation
+  // while one is pending), + New session, the draft box, its hint and the key
+  // hints. The optional rows are added in a fixed order and stop at the first
+  // that does not fit, so growing the terminal never removes a row: the header
+  // comes first (and is dropped last), then quota, the mode/effort strip, a few
+  // list rows, the divider and the footer spacer. The list gets the rest.
+  const pendingLine = lines.findIndex((line) => line.kind === "pending");
+  const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
+  const minListRows = sessionLines > 0 ? 1 : 0;
+  const coreRows =
     HOME_BORDER_ROWS +
-    AGENTS_HEADER_ROWS +
     PINNED_NEW_SESSION_ROWS +
-    promptRows +
+    DRAFT_BOX_ROWS +
+    (hintShown ? 1 : 0) +
     FOOTER_MIN_ROWS;
-  const minListRows = lines.length > 0 ? 1 : 0;
-  const remainingForOptional = effectiveRows - fixedChromeMin - minListRows;
-  const showPinnedDivider = remainingForOptional >= 1;
-  const showFooterSpacer = remainingForOptional >= 2;
-  const optionalRows = (showPinnedDivider ? 1 : 0) + (showFooterSpacer ? 1 : 0);
-  const listBudget = Math.max(1, effectiveRows - fixedChromeMin - optionalRows);
+  let spareRows = effectiveRows - coreRows - minListRows;
+  const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
+  spareRows -= pendingRows;
+  let stillFitting = true;
+  const fits = (wanted: boolean, rowCount: number): boolean => {
+    if (!wanted) return false;
+    if (!stillFitting || spareRows < rowCount) {
+      stillFitting = false;
+      return false;
+    }
+    spareRows -= rowCount;
+    return true;
+  };
+  const showHeader = fits(true, AGENTS_HEADER_ROWS);
+  const showQuota = fits(quotaLine !== null, 1);
+  const showDefaults = fits(true, DEFAULTS_STRIP_ROWS);
+  const extraListRows = Math.max(0, Math.min(sessionLines, MIN_COMFORT_LIST_ROWS) - minListRows);
+  const reservedList = fits(extraListRows > 0, extraListRows) ? extraListRows : 0;
+  const showPinnedDivider = fits(true, 1);
+  const showFooterSpacer = fits(true, 1);
+  const listBudget = Math.max(
+    1,
+    minListRows + pendingRows + reservedList + spareRows,
+  );
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
   const maxStart = Math.max(0, lines.length - listBudget);
-  const start =
+  let start =
     selectedLine >= 0
       ? adjustScrollWindow(
           windowStart,
-          selectedLine,
+          pendingLine >= 0 ? pendingLine : selectedLine,
           lines.length,
           listBudget,
         )
       : Math.min(windowStart, maxStart);
+  if (selectedLine >= 0 && selectedLine < start) start = selectedLine;
   useEffect(() => {
     if (windowStart !== start) {
       setWindowStart(start);
@@ -262,15 +291,17 @@ export function SessionSwitcher({
         borderColor={accent}
         paddingX={1}
       >
-      <AgentsHeader
-        badges={badges}
-        preview={hoveredPreview}
-        mascotState={mascotState}
-        mouseEnabled={mouseEnabled}
-        columns={effectiveColumns}
-        agyVersion={agyVersion}
-        accountTier={accountTier}
-      />
+      {showHeader ? (
+        <AgentsHeader
+          badges={badges}
+          preview={hoveredPreview}
+          mascotState={mascotState}
+          mouseEnabled={mouseEnabled}
+          columns={effectiveColumns}
+          agyVersion={agyVersion}
+          accountTier={accountTier}
+        />
+      ) : null}
 
       <Box
         flexDirection="column"
@@ -313,7 +344,7 @@ export function SessionSwitcher({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
-        {quotaLine ? (
+        {quotaLine && showQuota ? (
           <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
             <Text
               wrap="truncate"
@@ -327,6 +358,9 @@ export function SessionSwitcher({
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
           hint={draftHint}
+          hintDismissed={hintDismissed}
+          onHintDismissedChange={setHintDismissed}
+          showDefaults={showDefaults}
           draft={draft}
           onDraftChange={onDraftChange}
           onSubmitPrompt={onSubmitPrompt}

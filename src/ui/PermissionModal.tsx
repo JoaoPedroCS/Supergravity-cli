@@ -7,6 +7,11 @@ import {
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import {
+  MIN_COMPACT_PERMISSION_DETAIL_ROWS,
+  MIN_PERMISSION_DETAIL_ROWS,
+  permissionTitleText,
+} from "./app/use-layout-budget.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -22,6 +27,8 @@ export interface PermissionModalProps {
   confirmDelayMs?: number;
   /** When true, start with no option selected so stray Enter does not approve until ↑/↓ is pressed. */
   hasPromptDraft?: boolean;
+  /** Drop the blank rows between sections so the modal fits a short terminal (see useLayoutBudget). */
+  compact?: boolean;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
@@ -52,6 +59,7 @@ export function PermissionModal({
   rows: overrideRows,
   confirmDelayMs = DEFAULT_CONFIRM_DELAY_MS,
   hasPromptDraft = false,
+  compact = false,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const requestKey = permission.requestId ?? permission.toolCallId;
@@ -83,10 +91,18 @@ export function PermissionModal({
       buildPermissionDetailLines(permission, detailWidth, colorMode),
     [preparedDetailLines, permission, detailWidth, colorMode],
   );
-  const viewportRows = Math.max(3, maxDetailRows ?? Math.floor(rows / 2));
+  const viewportRows = Math.max(
+    compact ? MIN_COMPACT_PERMISSION_DETAIL_ROWS : MIN_PERMISSION_DETAIL_ROWS,
+    maxDetailRows ?? Math.floor(rows / 2),
+  );
   const overflows = detailLines.length > viewportRows;
-  // Reserve two rows for the "above"/"below" indicators when scrolling.
-  const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
+  // Reserve two rows for the "above"/"below" indicators when scrolling, one
+  // combined row below when the viewport is too short for both, and none in a
+  // one-row viewport (the title row's [PgUp/PgDn] hint says it scrolls).
+  const splitIndicators = viewportRows >= MIN_PERMISSION_DETAIL_ROWS;
+  const indicatorRows = !overflows ? 0 : splitIndicators ? 2 : viewportRows >= 2 ? 1 : 0;
+  const visibleRows = overflows ? viewportRows - indicatorRows : detailLines.length;
+  const gap = compact ? 0 : 1;
   const maxScroll = Math.max(0, detailLines.length - visibleRows);
 
   const [scrollTop, setScrollTop] = useState(0);
@@ -143,11 +159,6 @@ export function PermissionModal({
     }
   });
 
-  const queueLabel =
-    permission.queueLength !== undefined && permission.queueLength > 1
-      ? ` (${permission.queuePosition ?? 1} of ${permission.queueLength})`
-      : "";
-
   return (
     <Box
       flexDirection="column"
@@ -160,16 +171,24 @@ export function PermissionModal({
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
         <Box flexShrink={0}>
           <Text bold color={semantic.statusWarning}>
-            {`◆ ${permission.title ?? "Approval Required"}${queueLabel}`}
+            {permissionTitleText(permission)}
           </Text>
         </Box>
         <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-          [↑/↓] Select · [Enter] Confirm · [Esc] Deny{overflows ? " · [PgUp/PgDn] Scroll" : ""}
+          {compact
+            ? [
+                permission.name ? `Tool: ${permission.name}` : null,
+                overflows ? "[PgUp/PgDn] Scroll" : null,
+                "[↑/↓] Select · [Enter] Confirm · [Esc] Deny",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : `[↑/↓] Select · [Enter] Confirm · [Esc] Deny${overflows ? " · [PgUp/PgDn] Scroll" : ""}`}
         </Text>
       </Box>
 
-      {permission.name ? (
-        <Box marginTop={1}>
+      {permission.name && !compact ? (
+        <Box marginTop={gap}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
           <Text bold>{permission.name}</Text>
         </Box>
@@ -178,7 +197,7 @@ export function PermissionModal({
       {detailLines.length > 0 ? (
         <Box
           flexDirection="column"
-          marginTop={1}
+          marginTop={gap}
           borderStyle={DETAIL_RAIL_BORDER}
           borderLeft={true}
           borderTop={false}
@@ -187,7 +206,7 @@ export function PermissionModal({
           borderLeftColor={semantic.statusWarning}
           paddingLeft={1}
         >
-          {overflows ? (
+          {overflows && splitIndicators ? (
             <Text color={semantic.statusWarning}>
               {clampedScroll > 0 ? `▲ ${clampedScroll} lines above (PgUp)` : " "}
             </Text>
@@ -219,24 +238,31 @@ export function PermissionModal({
                     : " "}
               </Text>
             ))}
-          {overflows ? (
-            <Text color={semantic.statusWarning}>
-              {clampedScroll < maxScroll
-                ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
-                : "— end —"}
+          {overflows && indicatorRows > 0 ? (
+            <Text color={semantic.statusWarning} wrap="truncate-end">
+              {[
+                !splitIndicators && clampedScroll > 0
+                  ? `▲ ${clampedScroll} lines above (PgUp)`
+                  : null,
+                clampedScroll < maxScroll
+                  ? `▼ ${maxScroll - clampedScroll} more lines (PgDn)`
+                  : "— end —",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </Text>
           ) : null}
         </Box>
       ) : null}
 
       {options.length === 0 ? (
-        <Box marginTop={1}>
+        <Box marginTop={gap}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
             No permission options provided.
           </Text>
         </Box>
       ) : (
-        <Box flexDirection="column" marginTop={1}>
+        <Box flexDirection="column" marginTop={gap}>
           {options.map((opt, index) => {
             const isSelected = index === clampedIndex;
             return (

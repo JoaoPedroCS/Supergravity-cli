@@ -9,6 +9,8 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `ROADMAP.md` | You pick up or plan work: open bugs, unscheduled future ideas (when you pick one up, move it into a shipped batch), shipped batches and the agy watch list. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
 | `*_PLAN.md` | Draft plans for roadmap items (flat in `docs/`). |
+| `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
+| `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
 When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
@@ -82,8 +84,12 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
   - `tests/e2e/tui-acp.test.tsx`: the real `<App />` over the real client.
   - `tests/e2e/cli-process.test.ts`: spawns `src/cli.ts` with `tests/helpers/fake-agy-bin.mjs` on `PATH`.
 - Test UI behavior through the fake agy, not a hand-written client mock. Never `vi.mock("ink")`. Assert on the rendered frame or on the JSON-RPC frames that agy receives.
-- `tests/helpers/ui.ts` has `renderTty` (a real Ink render with real sizes), `waitForFrame`, `pressEsc` and `flushMicrotasks`. Ink output is throttled, so wait about 100 ms before you assert on stdout.
+- `tests/helpers/ui.ts` has `renderTty` (a real Ink render with real sizes), `waitForFrame`, `pressEsc` and `flushMicrotasks`. Ink output is throttled, so wait for the frame you expect (`waitForFrame` or `vi.waitFor`) before you assert on stdout, never a fixed sleep.
 - Don't test constants, colors, ANSI details, animation frames or exact copy.
+- Each behavior has one owner test (see `docs/TEST_FEATURE_MAP.md`). Add an input as a row of the owner's `it.each` table rather than a new test.
+- No wall-clock budgets (`toBeLessThan(ms)` on elapsed time) and no fixed sleep before a negative assertion: use `vi.waitFor`, `waitForFrame`, fake timers, `vi.setSystemTime` or held fake-agy responses. Performance belongs in `npm run bench`.
+- `tests/helpers/env.ts` has `withPlatform("win32", fn)` to run Windows branches on any OS, `hasCommand` and `isPosix` for `describe.runIf`/`it.runIf` (never an `if` on the platform inside a test), and `gitEnvFor` for git in temp dirs. `tests/helpers/import-trace.mjs` checks which modules a CLI path loads.
+- `npm test` needs no build.
 
 ## Working rules
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
