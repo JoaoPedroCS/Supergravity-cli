@@ -1229,7 +1229,7 @@ describe("ModelPicker", () => {
     expect(frame).toContain("1 of 3");
     expect(frame).toContain("Effort");
     expect(frame).toContain("Tab model/effort");
-    expect(frame).toContain("d set default");
+    expect(frame).toContain("s save default");
     expect(frame).toContain("[Gemini 4 Neon]");
 
     // Cycle Planner model right -> Gemini 4 Carbon (2 of 3)
@@ -3563,5 +3563,32 @@ describe("W4 confirm button row", () => {
       cancel.instance.stdin.write("n");
     });
     expect(cancel.onCancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("W4 save-default and effort keys", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("EffortPicker steps with ↑/↓, applies the level reached in one chunk, and tags it without stacked parentheses", async () => {
+    const onSelect = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(EffortPicker, {
+          session: effortSession({ thoughtLevel: "medium" }),
+          onSelect,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").not.toContain("(current)");
+    await act(async () => {
+      instance.stdin.write("\u001b[B\r");
+    });
+    expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: false });
   });
 });

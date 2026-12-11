@@ -312,7 +312,7 @@ export function CustomOrchestratorView({
       onApply(buildSelection(), { saveAsDefault: defaultOnly });
       return;
     }
-    if (!defaultOnly && !key.ctrl && !key.meta && input.toLowerCase() === "d") {
+    if (!defaultOnly && !key.ctrl && !key.meta && (input.toLowerCase() === "s" || input.toLowerCase() === "d")) {
       onApply(buildSelection(), { saveAsDefault: true });
     }
   });
@@ -338,7 +338,7 @@ export function CustomOrchestratorView({
 
   const footerHint = defaultOnly
     ? "↑↓ role · Tab model/effort · ←→ change · Enter save default · Esc back"
-    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · d set default · Esc back";
+    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · s save default · Esc back";
 
   const showXhighWarning = effectiveBuilderEffort === "xhigh";
   const contentRows = (narrow ? 4 : 2) + (showXhighWarning ? 1 : 0);
