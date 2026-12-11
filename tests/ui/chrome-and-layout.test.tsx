@@ -67,7 +67,9 @@ import { AnimationClock } from "../../src/ui/animation-clock.js";
 import { ThemeProvider } from "../../src/ui/theme.js";
 import { formatModeDisplay, formatStatusLineContext, Footer, planFooter } from "../../src/ui/Footer.js";
 import { Welcome } from "../../src/ui/Welcome.js";
-import { Box } from "ink";
+import { stripVTControlCharacters } from "node:util";
+import { Box, Text } from "ink";
+import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import {
   FOOTER_ROWS,
@@ -3135,37 +3137,46 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
   });
 });
 
-describe("header modes keep the prompt and footer on screen", () => {
-  const cleanups: Array<() => Promise<void>> = [];
-  afterEach(async () => {
-    while (cleanups.length > 0) await cleanups.pop()!();
+const mountedApps: RenderedTty[] = [];
+afterEach(async () => {
+  while (mountedApps.length > 0) await mountedApps.pop()!.unmount();
+});
+
+async function mountLayoutApp(
+  columns: number,
+  rows: number,
+  session: Partial<SessionState> = {},
+  props: Partial<AppProps> = {},
+): Promise<RenderedTty> {
+  const store = new SessionStore({ badgeThrottleMs: 0 });
+  store.upsertSession(layoutSession(session));
+  store.setActiveSession("s-1");
+  const tty = await renderTty(
+    React.createElement(App, {
+      store,
+      client: layoutClient(),
+      workspaceRoot: "/workspace/app",
+      ...props,
+    }),
+    { columns, rows },
+  );
+  mountedApps.push(tty);
+  await waitForFrame(tty.getLastFrame, (frame) => frame.includes("Ctx"));
+  return tty;
+}
+
+async function typeUntil(
+  tty: RenderedTty,
+  keys: string,
+  done: (frame: string) => boolean,
+): Promise<string> {
+  await act(async () => {
+    tty.stdin.write(keys);
   });
+  return waitForFrame(tty.getLastFrame, done);
+}
 
-  async function mountApp(
-    columns: number,
-    rows: number,
-    session: Partial<SessionState> = {},
-    props: Partial<AppProps> = {},
-  ): Promise<RenderedTty> {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(layoutSession(session));
-    store.setActiveSession("s-1");
-    const tty = await renderTty(
-      React.createElement(App, {
-        store,
-        client: layoutClient(),
-        workspaceRoot: "/workspace/app",
-        ...props,
-      }),
-      { columns, rows },
-    );
-    cleanups.push(() => tty.unmount());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-    return tty;
-  }
-
+describe("header modes keep the prompt and footer on screen", () => {
   function expectPromptAndFooter(frame: string, rows: number): string[] {
     const lines = frame.replace(/\n$/, "").split("\n");
     expect(lines.length).toBeLessThanOrEqual(rows);
@@ -3181,7 +3192,7 @@ describe("header modes keep the prompt and footer on screen", () => {
   ] as const) {
     for (const withMessages of [false, true]) {
       it(`shows the prompt and footer at ${columns}x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
-        const tty = await mountApp(columns, rows, withMessages ? { entries: makeLongEntries(6) } : {});
+        const tty = await mountLayoutApp(columns, rows, withMessages ? { entries: makeLongEntries(6) } : {});
         expectPromptAndFooter(tty.getLastFrame(), rows);
       });
     }
@@ -3189,14 +3200,14 @@ describe("header modes keep the prompt and footer on screen", () => {
 
   it("keeps a one-line banner when the boxed banner does not fit", async () => {
     for (const rows of [6, 9]) {
-      const tty = await mountApp(60, rows, {}, { startupWarning: "agy 0.1 is older than supported" });
+      const tty = await mountLayoutApp(60, rows, {}, { startupWarning: "agy 0.1 is older than supported" });
       const lines = expectPromptAndFooter(tty.getLastFrame(), rows);
       expect(lines.some((line) => line.includes("agy 0.1"))).toBe(true);
     }
   });
 
   it("shows a too-small notice and the footer below 5 rows", async () => {
-    const tty = await mountApp(100, 4);
+    const tty = await mountLayoutApp(100, 4);
     const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
     expect(lines.length).toBeLessThanOrEqual(4);
     expect(lines.join("\n")).toMatch(/too small/i);
@@ -3204,25 +3215,19 @@ describe("header modes keep the prompt and footer on screen", () => {
   });
 
   it("keeps the footer under an open slash menu at 60x20", async () => {
-    const tty = await mountApp(60, 20, {
+    const tty = await mountLayoutApp(60, 20, {
       entries: makeLongEntries(6),
       availableCommands: Array.from({ length: 30 }, (_, i) => ({
         name: `cmd${i}`,
         description: `Command ${i}`,
       })),
     });
-    await act(async () => {
-      tty.stdin.write("/");
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-    const lines = expectPromptAndFooter(tty.getLastFrame(), 20);
-    expect(lines.join("\n")).toContain("/model");
+    const frame = await typeUntil(tty, "/", (f) => f.includes("/model"));
+    expectPromptAndFooter(frame, 20);
   });
 
   it("keeps the footer and mode visible under a permission modal at 60x20", async () => {
-    const tty = await mountApp(60, 20, {
+    const tty = await mountLayoutApp(60, 20, {
       status: "waiting_approval",
       entries: makeLongEntries(4),
       pendingPermission: {
@@ -3242,60 +3247,33 @@ describe("header modes keep the prompt and footer on screen", () => {
   });
 });
 
-describe("W5 budget follows the measured prompt height", () => {
-  const cleanups: Array<() => Promise<void>> = [];
-  afterEach(async () => {
-    while (cleanups.length > 0) await cleanups.pop()!();
-  });
-
+describe("the layout budget follows the measured prompt height", () => {
   for (const rows of [24, 14, 12])
     for (const withMessages of [false, true])
-    it(`keeps a 6-line draft and the footer inside 80x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
-      const store = new SessionStore({ badgeThrottleMs: 0 });
-      store.upsertSession(layoutSession({ entries: withMessages ? makeLongEntries(8) : [] }));
-      store.setActiveSession("s-1");
-      const tty = await renderTty(
-        React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
-        { columns: 80, rows },
-      );
-      cleanups.push(() => tty.unmount());
-      await act(async () => {
-        tty.stdin.write("\u001b[200~one\ntwo\nthree\nfour\nfive\nsix\u001b[201~");
+      it(`keeps a 6-line draft and the footer inside 80x${rows} ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+        const tty = await mountLayoutApp(80, rows, {
+          entries: withMessages ? makeLongEntries(8) : [],
+        });
+        const frame = await typeUntil(
+          tty,
+          "\u001b[200~one\ntwo\nthree\nfour\nfive\nsix\u001b[201~",
+          (f) => f.includes("six"),
+        );
+        const lines = frame.replace(/\n$/, "").split("\n");
+        expect(lines.length).toBeLessThanOrEqual(rows);
+        expect(lines.at(-1)).toContain("Ctx");
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      });
-      const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
-      expect(lines.length).toBeLessThanOrEqual(rows);
-      expect(lines.at(-1)).toContain("Ctx");
-      expect(lines.some((line) => line.includes("six"))).toBe(true);
-    });
 });
 
-describe("W5 banner height", () => {
-  const cleanups: Array<() => Promise<void>> = [];
-  afterEach(async () => {
-    while (cleanups.length > 0) await cleanups.pop()!();
-  });
-
+describe("banner height", () => {
   it("clamps a long startup warning to three lines and labels it a warning", async () => {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(layoutSession({ entries: makeLongEntries(6) }));
-    store.setActiveSession("s-1");
     const warning = Array.from({ length: 40 }, (_, i) => `warning-word-${i}`).join(" ");
-    const tty = await renderTty(
-      React.createElement(App, {
-        store,
-        client: layoutClient(),
-        workspaceRoot: "/workspace/app",
-        startupWarning: warning,
-      }),
-      { columns: 60, rows: 16 },
+    const tty = await mountLayoutApp(
+      60,
+      16,
+      { entries: makeLongEntries(6) },
+      { startupWarning: warning },
     );
-    cleanups.push(() => tty.unmount());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
     const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
     expect(lines.length).toBeLessThanOrEqual(16);
     expect(lines.at(-1)).toContain("Ctx");
@@ -3306,36 +3284,17 @@ describe("W5 banner height", () => {
   });
 });
 
-describe("W5 transcript scrolling under an overlay", () => {
-  const cleanups: Array<() => Promise<void>> = [];
-  afterEach(async () => {
-    while (cleanups.length > 0) await cleanups.pop()!();
-  });
-
-  async function press(tty: RenderedTty, keys: string): Promise<void> {
-    await act(async () => {
-      tty.stdin.write(keys);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-  }
-
+describe("transcript scrolling under an overlay", () => {
   it("ignores PgUp and the wheel while /context is open", async () => {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(layoutSession({ entries: makeLongEntries(40) }));
-    store.setActiveSession("s-1");
-    const tty = await renderTty(
-      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
-      { columns: 80, rows: 40 },
-    );
-    cleanups.push(() => tty.unmount());
-    await press(tty, "/context");
-    await press(tty, "\r");
-    const before = tty.getLastFrame();
+    const tty = await mountLayoutApp(80, 40, { entries: makeLongEntries(40) });
+    await typeUntil(tty, "/context", (f) => f.includes("/context"));
+    const before = await typeUntil(tty, "\r", (f) => f.includes("Message line 40") && !f.includes("> /context"));
     expect(before).toContain("Message line 40");
-    await press(tty, "\u001b[5~");
-    await press(tty, "\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    await act(async () => {
+      tty.stdin.write("\u001b[5~");
+      tty.stdin.write("\u001b[<64;10;5M\u001b[<64;10;5M\u001b[<64;10;5M");
+    });
+    await flushMicrotasks();
     expect(tty.getLastFrame()).toContain("Message line 40");
   });
 });
@@ -3399,7 +3358,7 @@ describe("background attention bell", () => {
   });
 });
 
-describe("W5 header status glyphs", () => {
+describe("header status glyphs", () => {
   it("marks an interrupted session differently from an idle one", async () => {
     const statusCell = async (status: SessionState["status"]) => {
       let inst!: ReturnType<typeof render>;
@@ -3410,7 +3369,7 @@ describe("W5 header status glyphs", () => {
           </ThemeProvider>,
         );
       });
-      const frame = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+      const frame = stripVTControlCharacters(inst.lastFrame() ?? "").trim();
       return frame.split(/\s+/).at(-2);
     };
     expect(await statusCell("interrupted")).not.toBe(await statusCell("idle"));
@@ -3427,13 +3386,13 @@ describe("W5 header status glyphs", () => {
         </ThemeProvider>,
       );
     });
-    const line = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+    const line = stripVTControlCharacters(inst.lastFrame() ?? "").trimEnd();
     expect(line.length).toBeGreaterThan(70);
     expect(line.endsWith("Done")).toBe(true);
   });
 });
 
-describe("W5 Ctrl+L redraw", () => {
+describe("Ctrl+L redraw", () => {
   it("clears the screen and repaints the whole frame, keeping the draft", async () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
@@ -3459,31 +3418,32 @@ describe("W5 Ctrl+L redraw", () => {
         interactive: true,
       },
     );
-    const settle = () =>
-      act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      });
-    await settle();
+    await vi.waitFor(() => expect(written).toContain("Ctx"));
     await act(async () => {
       stdin.write("draft kept");
     });
-    await settle();
+    await vi.waitFor(() => expect(written).toContain("draft kept"));
     written = "";
     await act(async () => {
       stdin.write("\u000c");
     });
-    await settle();
-    inst.unmount();
-    expect(written).toContain("\u001b[2J");
-    const repaint = written.slice(written.indexOf("\u001b[2J"));
-    expect(repaint).toContain("Message line 4");
-    expect(repaint).toContain("draft kept");
-    expect(repaint).not.toContain("draft keptl");
-    expect(repaint).toContain("Ctx");
+    try {
+      await vi.waitFor(() => {
+        const clear = written.indexOf("\u001b[2J");
+        expect(clear).toBeGreaterThanOrEqual(0);
+        const repaint = written.slice(clear);
+        expect(repaint).toContain("Message line 4");
+        expect(repaint).toContain("draft kept");
+        expect(repaint).toContain("Ctx");
+      });
+    } finally {
+      inst.unmount();
+    }
+    expect(written).not.toContain("draft keptl");
   });
 });
 
-describe("W5 Ctrl+C exit notice", () => {
+describe("Ctrl+C exit notice", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3491,8 +3451,6 @@ describe("W5 Ctrl+C exit notice", () => {
   });
 
   it("warns that queued prompts will be lost", async () => {
-    const { useCtrlCExit } = await import("../../src/ui/app/use-ctrl-c-exit.js");
-    const { Text } = await import("ink");
     function Probe(): React.JSX.Element {
       const { exitNotice } = useCtrlCExit({
         exitWindowMs: 1000,
@@ -3515,40 +3473,20 @@ describe("W5 Ctrl+C exit notice", () => {
   });
 });
 
-describe("W5 welcome and header identity", () => {
-  const cleanups: Array<() => Promise<void>> = [];
-  afterEach(async () => {
-    while (cleanups.length > 0) await cleanups.pop()!();
-  });
-
-  async function mountApp(columns: number, rows: number, session: Partial<SessionState>) {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(layoutSession(session));
-    store.setActiveSession("s-1");
-    const tty = await renderTty(
-      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
-      { columns, rows },
-    );
-    cleanups.push(() => tty.unmount());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-    return tty.getLastFrame();
-  }
-
+describe("welcome and header identity", () => {
   it("names the model once on the welcome screen", async () => {
-    const frame = await mountApp(80, 24, {});
+    const frame = (await mountLayoutApp(80, 24)).getLastFrame();
     expect(frame.split("Gemini 2.5 Pro").length - 1).toBe(1);
   });
 
   it("gives a narrow header's title the brand's room", async () => {
-    const frame = await mountApp(40, 12, { entries: makeLongEntries(4) });
+    const frame = (await mountLayoutApp(40, 12, { entries: makeLongEntries(4) })).getLastFrame();
     expect(frame).toContain("Long chat session");
     expect(frame).not.toContain("Supergravity");
   });
 });
 
-describe("W5 mascot under NO_COLOR and narrow widths", () => {
+describe("mascot under NO_COLOR and narrow widths", () => {
   afterEach(async () => {
     await act(async () => {
       cleanup();
@@ -3574,7 +3512,7 @@ describe("W5 mascot under NO_COLOR and narrow widths", () => {
             </ThemeProvider>,
           );
         });
-        return (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+        return stripVTControlCharacters(inst.lastFrame() ?? "");
       };
       expect(await frame("truecolor")).toMatch(/\b10\b/);
       const plain = await frame("none");
@@ -3594,11 +3532,9 @@ describe("W5 mascot under NO_COLOR and narrow widths", () => {
         </ThemeProvider>,
       );
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-    const plain = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(plain).toContain("gemini-4-neon");
+    const plain = stripVTControlCharacters(
+      await waitForFrame(() => inst.lastFrame() ?? "", (f) => f.includes("gemini-4-neon")),
+    );
     expect(plain).not.toContain("█");
   });
 });
