@@ -286,6 +286,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const entriesBeforeHelp = store.getSession(sessionId!)?.entries.length;
     await typeAndSubmit(instance, "/help");
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    for (let page = 0; page < 6 && !(instance.lastFrame() ?? "").includes("/compact"); page += 1) {
+      await writeKeys(instance, ["\u001b[6~"]);
+    }
+    expect(instance.lastFrame() ?? "").toContain("/compact");
     await pressEsc(instance.stdin);
     expect(store.getSession(sessionId!)?.entries.length).toBe(entriesBeforeHelp);
     for (const overlay of ["/usage", "/context"]) {
@@ -1001,7 +1005,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("opens the help overlay without a session from /help and from ?", async () => {
+  it("opens the help overlay without a session from /help, ? and the Agents view", async () => {
     const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
     await vi.waitFor(() =>
       expect(instance.lastFrame() ?? "").toContain("No active session"),
@@ -1016,6 +1020,11 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
     await writeKeys(instance, ["q"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+
+    await writeKeys(instance, ["\u001b[D"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
+    await typeAndSubmit(instance, "/help");
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
     expect(server.invariantErrors).toEqual([]);
   });
 
