@@ -238,7 +238,8 @@ export function relativeToolPath(p: string, workspaceRoot?: string): string {
 const OUTPUT_PREVIEW_LINES = 3;
 const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
 
-const EXPANDED_OUTPUT_LINES = 200;
+/** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
+const EXPANDED_MAX_LINES = 200;
 
 function previewLines(text: string, maxLines: number): string[] {
   return stripTerminalControls(text, { keepLayout: true })
@@ -265,16 +266,15 @@ export function toolResultLines(
   detailed: boolean,
   expanded: boolean,
 ): string[] {
-  if (detailed) {
-    const output = outputPreviewLines(
-      toolCall.rawOutput,
-      expanded ? EXPANDED_OUTPUT_LINES : OUTPUT_PREVIEW_LINES,
-    );
-    if (output.length > 0) return output;
-  }
-  if (toolCallOutcome(toolCall) !== "failed") return [];
-  const output = outputPreviewLines(toolCall.rawOutput);
-  return output.length > 0 ? output : previewLines(toolCall.resultText ?? "", OUTPUT_PREVIEW_LINES);
+  const failed = toolCallOutcome(toolCall) === "failed";
+  if (!detailed && !failed) return [];
+  const output = outputPreviewLines(
+    toolCall.rawOutput,
+    expanded ? EXPANDED_MAX_LINES : OUTPUT_PREVIEW_LINES,
+  );
+  return output.length > 0 || !failed
+    ? output
+    : previewLines(toolCall.resultText ?? "", OUTPUT_PREVIEW_LINES);
 }
 
 function rawCommand(toolCall: ToolCallRecord): string {
@@ -299,13 +299,12 @@ export const CODE_RAIL_BORDER = {
 
 const INLINE_DIFF_DETAILED_MAX_LINES = 8;
 const INLINE_DIFF_BALANCED_MAX_LINES = 4;
-const INLINE_DIFF_EXPANDED_MAX_LINES = 200;
 
 export function resolveInlineDiffMaxLines(
   chatDetail: ChatDetail,
   transcriptExpanded: boolean,
 ): number {
-  if (transcriptExpanded) return INLINE_DIFF_EXPANDED_MAX_LINES;
+  if (transcriptExpanded) return EXPANDED_MAX_LINES;
   if (chatDetail === "detailed") return INLINE_DIFF_DETAILED_MAX_LINES;
   return INLINE_DIFF_BALANCED_MAX_LINES;
 }

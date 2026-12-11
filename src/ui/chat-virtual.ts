@@ -6,6 +6,7 @@ import {
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
   summarizeToolActivity,
+  systemGutter,
   type ToolActivitySummary,
 } from "./ChatEntryView.js";
 import {
@@ -642,8 +643,7 @@ function renderEntryPlainLines(
       : entry.text;
     const innerWidth = Math.max(1, safeWidth - 2);
     const wrapped = displayText.length === 0 ? [""] : wrapTextInkCompat(displayText, innerWidth);
-    const gutter = entry.tone === "error" ? "✗" : "·";
-    const lines = wrapped.map((line, i) => `${i === 0 ? gutter : " "} ${line}`);
+    const lines = wrapped.map((line, i) => `${i === 0 ? systemGutter(entry) : " "} ${line}`);
     lines.push("");
     return lines;
   }
