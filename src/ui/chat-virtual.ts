@@ -155,7 +155,7 @@ function estimateToolCallRows(
     headerParts.push(statParts.join(" "));
   }
   if (typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0) {
-    headerParts.push(`✗ exit ${toolCall.exitCode}`);
+    headerParts.push(`exit ${toolCall.exitCode}`);
   }
   headerParts.push(`[${toolCallBadge(toolCall)}]`);
 

@@ -84,7 +84,7 @@ export function classifyToolCallCategory(
 
 /** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
-  toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted">,
+  toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted" | "exitCode">,
   _accent: string | undefined,
   colorMode: ColorMode = "truecolor",
 ): ToolCallPillStyle {
@@ -152,8 +152,11 @@ export function resolveToolCallPillStyle(
 }
 
 /** The bracketed status word after a tool call's header. */
-export function toolCallBadge(toolCall: Pick<ToolCallRecord, "status" | "interrupted">): string {
-  return toolCallOutcome(toolCall) === "interrupted" ? "interrupted" : toolCall.status;
+export function toolCallBadge(
+  toolCall: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
+): string {
+  const outcome = toolCallOutcome(toolCall);
+  return outcome === "interrupted" || outcome === "failed" ? outcome : toolCall.status;
 }
 
 export function relativeToolPath(p: string, workspaceRoot?: string): string {
@@ -311,9 +314,7 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         ) : null}
         {failed ? (
-          <Text color={semantic.statusError}>
-            ✗ exit {toolCall.exitCode}
-          </Text>
+          <Text color={semantic.statusError}>{`exit ${toolCall.exitCode}`}</Text>
         ) : null}
         <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
           [{toolCallBadge(toolCall)}]

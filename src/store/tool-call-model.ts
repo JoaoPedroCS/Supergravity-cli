@@ -34,9 +34,12 @@ export function isUnfinishedToolCall(tc: ToolCallRecord): boolean {
 
 export type ToolCallOutcome = "running" | "pending" | "succeeded" | "failed" | "interrupted";
 
-/** What a call amounts to for display; a late completing update overrides `interrupted`. */
+/**
+ * What a call amounts to for display: a completed command with a non-zero exit failed, and a
+ * late completing update overrides `interrupted`.
+ */
 export function toolCallOutcome(
-  tc: Pick<ToolCallRecord, "status" | "interrupted">,
+  tc: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
 ): ToolCallOutcome {
   switch (tc.status) {
     case "in_progress":
@@ -46,6 +49,7 @@ export function toolCallOutcome(
     case "failed":
       return "failed";
     case "completed":
+      return tc.exitCode !== undefined && tc.exitCode !== 0 ? "failed" : "succeeded";
     case "answered":
       return "succeeded";
   }

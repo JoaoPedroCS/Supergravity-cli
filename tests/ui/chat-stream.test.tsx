@@ -704,7 +704,7 @@ describe("ToolCallPill rich lines", () => {
         exitCode: 2,
       },
     ]);
-    expect(frame).toContain("✗ exit 2");
+    expect(frame).toContain("exit 2");
   });
 
   it("shows edit paths relative to the workspace root", async () => {
@@ -3603,5 +3603,36 @@ describe("W2 turn end state", () => {
     expect(frame).toMatch(/^· Interrupted/m);
     expect(frame).toMatch(/^✗ Turn failed: boom/m);
     expect(frame).not.toContain("[system]");
+  });
+});
+
+describe("W2 tool outcome", () => {
+  it("shows a command that exited non-zero as failed, not as a success", () => {
+    const entries = [
+      assistantEntry({
+        id: "exit",
+        text: "Build ran.",
+        toolCalls: [
+          {
+            toolCallId: "tc-exit",
+            name: "bash",
+            title: "npm run build",
+            kind: "execute",
+            status: "completed",
+            exitCode: 2,
+            locations: [],
+          },
+        ],
+      }),
+    ];
+    const inst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} />
+      </ThemeProvider>,
+    );
+    const row = (inst.lastFrame() ?? "").split("\n").find((l) => l.includes("npm run build"))!;
+    expect(row).toContain("exit 2");
+    expect(row).not.toContain("✓");
+    expect(row.split("✗")).toHaveLength(2);
   });
 });
