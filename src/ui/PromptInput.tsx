@@ -278,6 +278,8 @@ export const PromptInput = React.memo(function PromptInput({
       });
     },
   });
+  const historySearchRef = useRef(historySearch);
+  historySearchRef.current = historySearch;
 
   const dropdown = usePromptDropdown({
     state,
@@ -418,6 +420,14 @@ export const PromptInput = React.memo(function PromptInput({
     }
     const onData = (raw: Buffer | string) => {
       const chunk = typeof raw === "string" ? raw : raw.toString("utf8");
+      if (historySearchRef.current.isActive()) {
+        // In Ctrl+R search, Ctrl+Enter accepts the match (as Kitty's CSI-u form does);
+        // Shift+Enter must not edit the hidden draft.
+        if (chunk.includes("\u001b[27;5;13~")) {
+          historySearchRef.current.accept();
+        }
+        return;
+      }
       if (!chunk.includes("\u001b[200~")) {
         if (chunk.includes("\u001b[27;5;13~")) {
           triggerForceSendRef.current();
