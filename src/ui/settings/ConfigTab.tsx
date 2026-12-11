@@ -76,6 +76,7 @@ export interface ConfigSettingRow {
   id:
     | "quota"
     | "notifications"
+    | "motion"
     | "model"
     | "mode"
     | "effort"
@@ -184,6 +185,13 @@ export function buildConfigRows(
       value: localConfig.notifications !== false ? "on" : "off",
       note: "Terminal bell/alert when a background session needs attention",
       searchText: "notifications bell alert background attention",
+    },
+    {
+      id: "motion",
+      label: "Reduced motion",
+      value: localConfig.reducedMotion === true ? "on" : "off",
+      note: "Stop the mascot pulse and effort shimmer",
+      searchText: "reduced motion animation accessibility",
     },
     {
       id: "orchestrator",

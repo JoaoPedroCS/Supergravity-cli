@@ -160,6 +160,9 @@ export function useConfigTab({
       case "notifications":
         onUpdateConfig({ notifications: localConfig.notifications === false });
         break;
+      case "motion":
+        onUpdateConfig({ reducedMotion: localConfig.reducedMotion !== true });
+        break;
       case "model": {
         if (onOpenDefaultModelPicker && catalog.models.length > 0) {
           onOpenDefaultModelPicker();
