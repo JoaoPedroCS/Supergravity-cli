@@ -10,7 +10,7 @@ import { buildCompactDiffPreview, type DetailLine } from "./permission-details.j
 import { cellWidth, truncateCells } from "./text-layout.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
-const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
+export const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
   running: "●",
   pending: "◐",
   succeeded: "✓",
@@ -84,6 +84,15 @@ export function classifyToolCallCategory(
   }
 }
 
+/** Color of a settled outcome's status mark. */
+export function toolOutcomeColor(
+  outcome: "succeeded" | "failed" | "interrupted",
+  semantic: SemanticPalette,
+): string | undefined {
+  if (outcome === "failed") return semantic.statusError;
+  return outcome === "succeeded" ? semantic.statusSuccess : semantic.textMuted;
+}
+
 /** Resolve muted category-tinted styles for completed pills and crisp highlights for active/failed ones. */
 export function resolveToolCallPillStyle(
   toolCall: Pick<ToolCallRecord, "status" | "kind" | "subagent" | "interrupted" | "exitCode">,
@@ -106,7 +115,7 @@ export function resolveToolCallPillStyle(
     return {
       category,
       statusIcon,
-      statusColor: outcome === "succeeded" ? semantic.statusSuccess : semantic.textMuted,
+      statusColor: toolOutcomeColor(outcome, semantic),
       statusDim: true,
       glyph,
       glyphColor: categoryColor,

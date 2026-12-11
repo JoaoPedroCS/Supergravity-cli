@@ -3,11 +3,10 @@ import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import {
   computeUserBubbleMaxWidth,
   formatMessageTime,
-  formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
-  minimalFailureLines,
-  toolActivityMark,
+  summarizeToolActivity,
+  type ToolActivitySummary,
 } from "./ChatEntryView.js";
 import {
   formatInlineLineText,
@@ -19,6 +18,7 @@ import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
 import {
   resolveInlineDiffMaxLines,
+  TOOL_STATUS_ICONS,
   toolCallHeader,
   toolResultLines,
 } from "./ToolCallRow.js";
@@ -114,6 +114,13 @@ function estimateMarkdownRows(
   }
 
   return rows;
+}
+
+function minimalSummaryLines(summary: ToolActivitySummary, innerWidth: number): string[] {
+  return [
+    ...wrapTextInkCompat(`${TOOL_STATUS_ICONS[summary.outcome]} ${summary.text}`, innerWidth),
+    ...summary.failureLines.map((line) => `  ${line}`),
+  ];
 }
 
 function estimateToolCallRows(
@@ -242,14 +249,9 @@ export function estimateEntryRows(
     }
   } else {
     if (isMinimal) {
-      const summary = formatToolActivitySummary(entry.toolCalls);
-      if (summary.length > 0) {
-        blocks.push({
-          kind: "tool_call",
-          rows:
-            wrapTextInkCompat(`✓ ${summary}`, innerWidth).length +
-            minimalFailureLines(entry.toolCalls).length,
-        });
+      const summary = summarizeToolActivity(entry.toolCalls);
+      if (summary) {
+        blocks.push({ kind: "tool_call", rows: minimalSummaryLines(summary, innerWidth).length });
       }
     }
 
@@ -712,15 +714,9 @@ function renderEntryPlainLines(
     }
   } else {
     if (isMinimal) {
-      const summary = formatToolActivitySummary(entry.toolCalls);
-      if (summary.length > 0) {
-        blocks.push({
-          kind: "tool_call",
-          lines: [
-            ...wrapTextInkCompat(`${toolActivityMark(entry.toolCalls)} ${summary}`, innerWidth),
-            ...minimalFailureLines(entry.toolCalls).map((line) => `  ${line}`),
-          ],
-        });
+      const summary = summarizeToolActivity(entry.toolCalls);
+      if (summary) {
+        blocks.push({ kind: "tool_call", lines: minimalSummaryLines(summary, innerWidth) });
       }
     }
     for (let i = 0; i < entry.blocks.length; i += 1) {
