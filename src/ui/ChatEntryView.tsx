@@ -236,7 +236,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
   linkOptions: LinkRenderOptions;
   contentWidth?: number;
 }): React.JSX.Element {
-  const { accent, colorMode, semantic } = useTheme();
+  const { colorMode, semantic } = useTheme();
   const blocks = splitMarkdownBlocks(text);
   const formatCell = (cell: string) => formatInlineLineText(cell, linkOptions);
 
@@ -347,7 +347,7 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
         return (
           <Box key={`b-${bIdx}`} flexDirection="column">
             {block.lines.map((line, lIdx) =>
-              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic, accent),
+              renderInlineLine(line, `l-${bIdx}-${lIdx}`, linkOptions, semantic),
             )}
           </Box>
         );
