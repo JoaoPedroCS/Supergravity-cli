@@ -129,7 +129,7 @@ export function PermissionModal({
       paddingY={0}
     >
       <Text bold color={semantic.statusWarning}>
-        {`◆ ${permission.title ?? "Approval Required"}`}
+        {`◆ ${permission.title ?? "Approval required"}`}
       </Text>
 
       {permission.name ? (
@@ -210,7 +210,7 @@ export function PermissionModal({
                   color={isReject ? semantic.statusError : isSelected ? semantic.statusWarning : undefined}
                   bold={isSelected}
                 >
-                  {isSelected ? "▎" : " "} {opt.name}
+                  {isSelected ? "❯" : " "} {opt.name}
                 </Text>
               </Box>
             );
