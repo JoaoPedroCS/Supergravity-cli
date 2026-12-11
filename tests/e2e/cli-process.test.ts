@@ -658,6 +658,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(
       written.lastIndexOf("\u001b[?1049l"),
     );
+    expect(written.slice(written.lastIndexOf("\u001b[?1049l"))).toContain("/resume");
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
 
     // Throwing statsStore must not break completeTurn
