@@ -4434,6 +4434,37 @@ describe("transcript viewport and markdown", () => {
     expect(topRow()).toContain("marker 3");
     expect(instance.lastFrame() ?? "").not.toContain("new output");
   });
+
+  it("stays scrolled up when the terminal is widened and then narrowed back", async () => {
+    const entries = Array.from({ length: 8 }, (_, i) => [
+      userEntry(`u${i}`, `marker ${i}`),
+      assistantEntry({ id: `a${i}`, text: "word ".repeat(30).trim(), toolCalls: [] }),
+    ]).flat();
+    const view = (width: number) => (
+      <Box width={width} height={10} flexDirection="column">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} columns={width} />
+      </Box>
+    );
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(40));
+      await tick();
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[5~");
+        await tick();
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+    for (const width of [120, 40]) {
+      await act(async () => {
+        instance.rerender(view(width));
+        await tick();
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("more lines");
+  });
 });
 
 describe("code block language header", () => {
