@@ -3650,6 +3650,21 @@ describe("tool call outcomes", () => {
   });
 });
 
+describe("tool calls settled after an interrupt", () => {
+  it("shows a call that completed after its turn was interrupted as succeeded", () => {
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "late", name: "bash", title: "npm run build", kind: "execute", status: "completed", interrupted: true, locations: [] },
+      ],
+    });
+    const row = renderChat({ entries: [entry], chatDetail: "detailed" })
+      .split("\n")
+      .find((l) => l.includes("npm run build"))!;
+    expect(row).toContain("✓");
+    expect(row).not.toContain("interrupted");
+  });
+});
+
 describe("minimal tool summary", () => {
   it("counts only settled calls and marks a turn with unfinished calls as interrupted", () => {
     const entries = [

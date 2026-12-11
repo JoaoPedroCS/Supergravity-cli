@@ -1716,6 +1716,13 @@ describe("turn end state", () => {
     return store;
   }
 
+  it("marks unfinished tool calls interrupted when agy goes away mid-turn", () => {
+    const store = storeWithRunningTool("s-crash");
+    store.markAllInFlightInterrupted("agy exited");
+    const turn = store.getSession("s-crash")!.entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
+  });
+
   it.each(["max_tokens", "max_turn_requests", "refusal"])(
     "settles unfinished calls without a marker when the turn stops with %s",
     (stopReason) => {
