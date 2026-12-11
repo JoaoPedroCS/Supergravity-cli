@@ -841,7 +841,8 @@ export function App({
               accentColor={activeAccentColor}
               {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
               columns={columns}
-              rows={promptMaxRows}
+              rows={rows}
+              maxRows={promptMaxRows}
               pendingDraft={pendingDraft}
               onPendingDraftConsumed={clearPendingDraft}
               workspaceRoot={workspaceRoot}

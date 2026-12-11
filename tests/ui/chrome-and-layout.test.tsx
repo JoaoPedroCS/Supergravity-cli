@@ -3520,3 +3520,37 @@ describe("mascot under NO_COLOR and narrow widths", () => {
     expect(plain).not.toContain("█");
   });
 });
+
+describe("the slash menu stays inside short terminals", () => {
+  const commands = Array.from({ length: 30 }, (_, i) => ({
+    name: `cmd${i}`,
+    description: `Command ${i}`,
+  }));
+
+  for (const rows of [7, 9, 12, 14]) {
+    for (const withBanner of [false, true]) {
+      it(`keeps the frame, header${withBanner ? " and banner" : ""} still with / typed at 60x${rows}`, async () => {
+        const tty = await mountLayoutApp(
+          60,
+          rows,
+          { entries: makeLongEntries(6), availableCommands: commands },
+          withBanner ? { startupWarning: "agy 0.1 is older than supported" } : {},
+        );
+        const before = tty.getLastFrame().replace(/\n$/, "").split("\n");
+        const frame = await typeUntil(tty, "/", (f) =>
+          f.split("\n").some((line) => line.includes("> /")),
+        );
+        const lines = frame.replace(/\n$/, "").split("\n");
+        expect(lines.length).toBeLessThanOrEqual(rows);
+        expect(lines.at(-1)).toContain("Ctx");
+        expect(lines.some((line) => line.includes("> /"))).toBe(true);
+        // The header row and the banner row keep their place while the menu is open.
+        expect(lines[0]).toBe(before[0]);
+        const bannerAt = (frameLines: string[]) =>
+          frameLines.findIndex((line) => line.includes("agy 0.1"));
+        expect(bannerAt(lines)).toBe(bannerAt(before));
+        if (withBanner) expect(bannerAt(lines)).toBeGreaterThan(0);
+      });
+    }
+  }
+});
