@@ -96,6 +96,8 @@ const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
 const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
+/** List rows given before the divider and footer spacer take any. */
+const MIN_COMFORT_LIST_ROWS = 3;
 
 /**
  * Render the full-screen Agents view: open sessions grouped by state with live
@@ -211,10 +213,13 @@ export function SessionSwitcher({
   }, [badges, groups, localMeta, pendingRemoveSessionId]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
-  // Rows that always stay: the selected list row, + New session, the draft box,
-  // its hint and the key hints. The optional rows below are shown in priority
-  // order while they fit; the list gets whatever is left.
-  const minListRows = lines.length > 0 ? 1 : 0;
+  // Rows that always stay: the selected list row, + New session, the draft box, its hint and the key
+  // hints. The optional rows are added in a fixed order and stop at the first
+  // that does not fit, so growing the terminal never removes a row: the header
+  // comes first (and is dropped last), then quota, the mode/effort strip, a few
+  // list rows, the divider and the footer spacer. The list gets the rest.
+  const sessionLines = lines.length;
+  const minListRows = sessionLines > 0 ? 1 : 0;
   const coreRows =
     HOME_BORDER_ROWS +
     PINNED_NEW_SESSION_ROWS +
@@ -222,17 +227,27 @@ export function SessionSwitcher({
     (draftHint ? 1 : 0) +
     FOOTER_MIN_ROWS;
   let spareRows = effectiveRows - coreRows - minListRows;
+  let stillFitting = true;
   const fits = (wanted: boolean, rowCount: number): boolean => {
-    if (!wanted || spareRows < rowCount) return false;
+    if (!wanted) return false;
+    if (!stillFitting || spareRows < rowCount) {
+      stillFitting = false;
+      return false;
+    }
     spareRows -= rowCount;
     return true;
   };
   const showHeader = fits(true, AGENTS_HEADER_ROWS);
   const showQuota = fits(quotaLine !== null, 1);
   const showDefaults = fits(true, DEFAULTS_STRIP_ROWS);
+  const extraListRows = Math.max(0, Math.min(sessionLines, MIN_COMFORT_LIST_ROWS) - minListRows);
+  const reservedList = fits(extraListRows > 0, extraListRows) ? extraListRows : 0;
   const showPinnedDivider = fits(true, 1);
   const showFooterSpacer = fits(true, 1);
-  const listBudget = Math.max(1, minListRows + spareRows);
+  const listBudget = Math.max(
+    1,
+    minListRows + reservedList + spareRows,
+  );
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
