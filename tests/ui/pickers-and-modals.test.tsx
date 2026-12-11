@@ -3592,3 +3592,29 @@ describe("W4 save-default and effort keys", () => {
     expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: false });
   });
 });
+
+describe("W4 shared selection glyph", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("marks the focused permission option with ❯ like every picker", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(PermissionModal, {
+          permission: makePermission(),
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      );
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/❯ Allow once/);
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    expect(instance.lastFrame() ?? "").toMatch(/❯ Allow always/);
+  });
+});
