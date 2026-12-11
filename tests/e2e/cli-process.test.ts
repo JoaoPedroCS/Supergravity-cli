@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,10 +20,12 @@ import {
   END_SYNC_OUTPUT,
 } from "../../src/ui/terminal.js";
 import { FakeAgyServer } from "../helpers/fake-agy.js";
-import { makeSession } from "../helpers/ui.js";
+import { COLOR_SGR, makeSession } from "../helpers/ui.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
+const PYTHON3 =
+  process.platform === "win32" ? "python3" : execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
 
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
@@ -74,6 +76,7 @@ describe("CLI real subprocess & terminal contract", () => {
     delete env.GITHUB_ACTIONS;
     return {
       tmp,
+      binDir,
       stateHome,
       recordFile: path.join(tmp, "agy-record.jsonl"),
       env,
@@ -144,7 +147,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
   function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv) {
     const child = spawn(
-      "python3",
+      PYTHON3,
       ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", CLI_ENTRY, ...argv],
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
@@ -196,7 +199,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
   }
 
-  it("handles --help and -v without touching agy, and fails fast on old agy or auth error", async () => {
+  it("handles --help and -v without touching agy", async () => {
     const { recordFile, env } = makeEnv();
 
     const help = spawnCli(["--help"], {
@@ -212,14 +215,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect((await ver.exited).code).toBe(0);
     expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
     expect(fs.existsSync(recordFile)).toBe(false);
-
-    const oldAgy = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
-    expect((await oldAgy.exited).code).toBe(1);
-    expect(oldAgy.getStderr()).toContain("1.5.0");
-
-    const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
-    expect((await authErr.exited).code).toBe(1);
-    expect(authErr.getStderr()).toContain("agy acp --login");
   });
 
   it.each([[], ["--help"], ["--version"]])(
@@ -228,8 +223,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       const { recordFile, env } = makeEnv();
       const typo = spawnCli([...prefix, "--isloated"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
       expect((await typo.exited).code).toBe(2);
-      expect(typo.getStderr()).toContain("Unknown option: --isloated");
-      expect(typo.getStderr()).toContain("Usage: sgy");
+      expect(typo.getStderr()).toContain("--isloated");
+      expect(typo.getStderr()).toContain("--help");
+      expect(typo.getStderr().trim().split("\n").length).toBeLessThanOrEqual(3);
       expect(fs.existsSync(recordFile)).toBe(false);
     },
   );
@@ -430,7 +426,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         clear: () => {},
         waitUntilRenderFlush: async () => {},
       }) as never;
-    const quiet = Object.assign(new PassThrough(), { columns: 80, rows: 24 });
+    const quiet = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
     const quotaStub = (events: string[]) =>
       ({
         start: () => events.push("quota.start"),
@@ -484,6 +480,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           }),
         quotaManager: quotaStub(events),
         stderr: () => {},
+        stdin: { isTTY: true },
         stdout: quiet as unknown as NodeJS.WriteStream,
         render: fakeRender,
       },
@@ -532,7 +529,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
             }),
           quotaManager: quotaStub([]),
           stderr: () => {},
-          stdout: quiet as unknown as NodeJS.WriteStream,
+        stdin: { isTTY: true },
+        stdout: quiet as unknown as NodeJS.WriteStream,
           render: () => {
             rendered += 1;
             return fakeRender();
@@ -614,6 +612,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           return c;
         },
         quotaManager: quota,
+        stdin,
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: (node, opts) =>
           inkRender(node, {
@@ -647,6 +646,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       outputTokens: 60,
     });
 
+    capturedStore.setSessionLocalTitle("s-1", `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
+
     // Double Ctrl+C exits Ink with 130
     await new Promise((r) => setTimeout(r, 40));
     stdin.write("\u0003");
@@ -661,6 +662,16 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(
       written.lastIndexOf("\u001b[?1049l"),
     );
+    const afterExit = written.slice(written.lastIndexOf("\u001b[?1049l"));
+    expect(afterExit).toContain("/resume");
+    expect(afterExit).not.toContain("\u001b]");
+    expect(afterExit).not.toContain("\u001b[?1049h");
+    expect(afterExit).not.toContain("x".repeat(100));
+    // The boot status line is erased before Ink takes over the screen.
+    const altScreen = written.indexOf("\u001b[?1049h");
+    const starting = written.indexOf("Starting agy acp");
+    expect(starting).toBeGreaterThanOrEqual(0);
+    expect(written.lastIndexOf("\r\u001b[2K", altScreen)).toBeGreaterThan(starting);
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
 
     // Throwing statsStore must not break completeTurn
@@ -689,6 +700,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         },
         statsStore: throwingStats,
         quotaManager: quota,
+        stdin,
         stdout: stdout as unknown as NodeJS.WriteStream,
         render: () =>
           ({
@@ -710,5 +722,137 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       }),
     ).not.toThrow();
     expect(store2.getSession("s-x")?.status).toBe("done");
+  });
+
+  describe("startup checks, help and colors", () => {
+    it("refuses to start without a TTY, before writing any escape sequence", async () => {
+      const { recordFile, env } = makeEnv();
+      const piped = spawnCli([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      expect((await piped.exited).code).toBe(2);
+      expect(piped.getStderr()).toContain("interactive terminal");
+      expect(piped.getStderr().trim().split("\n").length).toBeLessThanOrEqual(3);
+      expect(piped.getStdout()).not.toContain("\x1b[");
+      expect(fs.existsSync(recordFile)).toBe(false);
+    });
+
+    it.each([
+      ["an outdated", { FAKE_AGY_HELP: "agy 1.4.0\n" }, "agy --version"],
+      ["a signed-out", { FAKE_AGY_AUTH_ERROR: "1" }, "agy acp --login"],
+    ] as const)("explains %s agy before the app starts, on every platform", async (_name, extra, hint) => {
+      const { binDir, stateHome } = makeEnv();
+      if (process.platform !== "win32") {
+        fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+      }
+      const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+      const savedEnv = { ...process.env };
+      // Only the temp bin dir goes on PATH, so a real agy on this machine is never reached.
+      Object.assign(process.env, extra, { [pathKey]: binDir });
+      const errors: string[] = [];
+      const render = vi.fn();
+      try {
+        await main(
+          [],
+          { XDG_STATE_HOME: stateHome },
+          {
+            resolveWorkspaceRoot: async () => "/workspace/app",
+            stdin: { isTTY: true },
+            stdout: Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 }),
+            stderr: (message) => errors.push(message),
+            render: render as never,
+          },
+        );
+      } finally {
+        for (const key of Object.keys(process.env)) {
+          if (!(key in savedEnv)) delete process.env[key];
+        }
+        Object.assign(process.env, savedEnv);
+      }
+      expect(process.exitCode).toBe(1);
+      expect(render).not.toHaveBeenCalled();
+      // The fix appears once, not repeated by every layer that saw the error.
+      expect(errors.join("\n").split(hint)).toHaveLength(2);
+    });
+
+    it("erases the Starting line when Ctrl+C arrives during the agy check", async () => {
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const { stateHome } = makeEnv();
+      let written = "";
+      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+      stdout.write = ((chunk: string) => {
+        written += chunk;
+        return true;
+      }) as typeof stdout.write;
+      void main(
+        [],
+        { XDG_STATE_HOME: stateHome },
+        {
+          checkAgyAvailability: () => new Promise(() => {}),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          stdin: { isTTY: true },
+          stdout,
+        },
+      );
+      await vi.waitFor(() => expect(written).toContain("Starting agy acp"));
+      process.emit("SIGINT", "SIGINT");
+      expect(written.endsWith("\r\u001b[2K")).toBe(true);
+      expect(exit).toHaveBeenCalledWith(EXIT_CODE_SIGINT);
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "explains a missing or non-executable agy in plain words",
+      async () => {
+        // Only temp dirs go on PATH, so a real agy installed on this machine can never be reached.
+        const hermetic = (setup: (binDir: string) => void) => {
+          const { binDir, env } = makeEnv();
+          fs.rmSync(path.join(binDir, "agy"));
+          setup(binDir);
+          return { ...env, PATH: binDir };
+        };
+        const missing = spawnCliTty([], hermetic(() => {}));
+        const denied = spawnCliTty(
+          [],
+          hermetic((binDir) => fs.writeFileSync(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o644 })),
+        );
+        const codes = await Promise.all(
+          [missing, denied].map(async (run) => (await run.exited).code),
+        );
+
+        expect(codes).toEqual([1, 1]);
+        expect(missing.getStderr()).toContain("sgy:");
+        expect(missing.getStderr()).toContain("not found on PATH");
+        expect(missing.getStderr()).not.toContain("ENOENT");
+        expect(denied.getStderr()).toContain("not executable");
+      },
+      15_000,
+    );
+
+    it("prints the resolved state directory in --help", async () => {
+      const { stateHome, env } = makeEnv();
+      const help = spawnCli(["--help"], env);
+      expect((await help.exited).code).toBe(0);
+      expect(help.getStdout()).toContain(path.join(stateHome, "supergravity"));
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "honours NO_COLOR for every color, not only themed ones",
+      async () => {
+        const { recordFile, env } = makeEnv({ NO_COLOR: "1", COLORTERM: "truecolor" });
+        delete env.FORCE_COLOR;
+        const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+        await vi.waitFor(
+          () => {
+            const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+            expect(text).toContain("session/new");
+          },
+          { timeout: 8000 },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        proc.child.kill("SIGTERM");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+        expect(proc.getStdout()).toContain("\x1b[?1049h");
+        expect(proc.getStdout()).not.toMatch(COLOR_SGR);
+      },
+      15_000,
+    );
   });
 });

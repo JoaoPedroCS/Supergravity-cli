@@ -195,9 +195,13 @@ export function SettingsModal({
   };
 
   useInput((input, key) => {
-    // Config tab: inline editor, search and row navigation own the keyboard.
+    // Config tab: inline editor, search and row navigation own the keyboard, Tab included.
     if (activeTab === "config") {
       config.handleInput(input, key, { switchTab, onClose });
+      return;
+    }
+    if (key.tab) {
+      switchTab(key.shift ? -1 : 1);
       return;
     }
 
@@ -239,14 +243,14 @@ export function SettingsModal({
     }
   });
 
-  const rightHeaderHint =
-    activeTab === "usage"
-      ? "←/→ Tab · r Refresh · Esc Close"
-      : activeTab === "stats"
-        ? "←/→ Tab · t Range · Esc Close"
-        : activeTab === "config"
-          ? "←/→ Tab · Enter Toggle · Esc Close"
-          : "←/→ Tab · Esc Close";
+  const keyHint =
+    activeTab === "config"
+      ? "↑/↓ Select · Enter Toggle · / Search · Tab Switch tab · Esc Clear/Close"
+      : activeTab === "usage"
+        ? "r Refresh quota · Tab Switch tab · Esc Close"
+        : activeTab === "stats"
+          ? "t Cycle range · Tab Switch tab · Esc Close"
+          : "Tab Switch tab · Esc Close";
 
   const dividerWidth = Math.max(1, safeColumns - 2 - (layout.showBorder ? 2 : 0));
 
@@ -290,11 +294,13 @@ export function SettingsModal({
             );
           })}
         </Box>
-        <Box flexShrink={1} overflow="hidden">
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
-            {rightHeaderHint}
-          </Text>
-        </Box>
+        {layout.showFooter ? null : (
+          <Box flexShrink={1} overflow="hidden">
+            <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
+              {keyHint}
+            </Text>
+          </Box>
+        )}
       </Box>
 
       {layout.contentBudget !== 0 && layout.showSpacer ? (
@@ -358,13 +364,7 @@ export function SettingsModal({
       {layout.showFooter ? (
         <Box marginTop={1} overflow="hidden">
           <Text dimColor wrap="truncate">
-            {activeTab === "config"
-              ? "↑/↓ Select · Enter/Space Toggle · / Search · Esc Clear/Close"
-              : activeTab === "usage"
-                ? "r Refresh quota · ←/→ Switch tab · Esc Close"
-                : activeTab === "stats"
-                  ? "t Cycle range (All time / 7d / 30d) · ←/→ Switch tab · Esc Close"
-                  : "←/→ Switch tab · Esc Close"}
+            {keyHint}
           </Text>
         </Box>
       ) : null}

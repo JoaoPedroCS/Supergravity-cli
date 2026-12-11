@@ -38,6 +38,7 @@ import {
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
+import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 
 // ---- terminal ----
 class FakeStdout extends EventEmitter {
@@ -526,6 +527,28 @@ describe("useAnimationTick", () => {
     expect(clock.getSubscriberCount()).toBe(0);
     expect(clock.isRunning()).toBe(false);
   });
+
+  it("resumes a component that rendered while animations were off", async () => {
+    let reduced = true;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(TickProbe, { active: true, clock }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:0");
+
+    await act(async () => {
+      reduced = false;
+      clock.sync();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(240);
+    });
+    expect(instance.lastFrame()).toContain("tick:2");
+  });
 });
 
 // ---- use-ctrl-c-exit ----
@@ -749,4 +772,60 @@ test("extractPrintableInput removes single-character ESC sequences and preserves
       "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
     ),
   ).toBe("leftmiddlegreenlinkright");
+});
+
+describe("reduced motion", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["1", "true"])("disables animations when SUPERGRAVITY_REDUCED_MOTION=%s, keeping colors", (value) => {
+    const env = { TERM: "xterm-256color", SUPERGRAVITY_REDUCED_MOTION: value };
+    expect(animationsEnabled(env, true)).toBe(false);
+    expect(resolveColorMode(env)).not.toBe("none");
+  });
+
+  it("freezes a running clock when reduced motion turns on and resumes when it turns off", () => {
+    vi.useFakeTimers();
+    let reduced = false;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    const unsub = clock.subscribe(() => {});
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(1);
+
+    reduced = true;
+    clock.sync();
+    vi.advanceTimersByTime(300);
+    expect(clock.getTick()).toBe(1);
+    expect(clock.isRunning()).toBe(false);
+
+    reduced = false;
+    clock.sync();
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(2);
+    unsub();
+  });
+
+  it("round-trips reducedMotion through config.json", () => {
+    const store = createInMemoryConfigStore();
+    expect(store.get().reducedMotion).toBeUndefined();
+    expect(store.update({ reducedMotion: true }).reducedMotion).toBe(true);
+    expect(store.update({ reducedMotion: false }).reducedMotion).toBe(false);
+  });
+});
+
+describe("color mode from FORCE_COLOR", () => {
+  it.each([
+    [{ FORCE_COLOR: "0", COLORTERM: "truecolor" }, "none"],
+    [{ FORCE_COLOR: "1", COLORTERM: "truecolor" }, "ansi16"],
+    [{ FORCE_COLOR: "2" }, "truecolor"],
+    [{ FORCE_COLOR: "3" }, "truecolor"],
+    [{ FORCE_COLOR: "3", NO_COLOR: "1" }, "none"],
+  ] as const)("%o -> %s", (env, mode) => {
+    expect(resolveColorMode(env)).toBe(mode);
+  });
+
+  it("stops animations under FORCE_COLOR=0", () => {
+    expect(animationsEnabled({ TERM: "xterm-256color", FORCE_COLOR: "0" }, true)).toBe(false);
+  });
 });

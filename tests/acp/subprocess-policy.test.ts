@@ -139,7 +139,7 @@ describe("runAgyCommand", () => {
       output: { maxBytes: 4, onOverflow: "tail" },
       spawnImpl: throwing,
     });
-    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom, sync: true });
+    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom });
 
     const child = new FakeChild();
     const { promise } = runAgyCommand(["x"], {
@@ -388,7 +388,7 @@ describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
         platform: "win32",
         spawnImpl,
       }).promise;
-      expect(unsafe).toMatchObject({ kind: "spawn_error", sync: true });
+      expect(unsafe).toMatchObject({ kind: "spawn_error" });
       expect(calls).toHaveLength(1);
       expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
       expect(calls[0]?.opts.env?.BROWSER).toBe("false");

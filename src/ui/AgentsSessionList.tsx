@@ -13,7 +13,7 @@ import { useTheme, type SemanticPalette } from "./theme.js";
 export type AgentListLine =
   | { kind: "heading"; label: string }
   | { kind: "open"; badge: BadgeSummary; nested?: boolean; isBuilder?: boolean }
-  | { kind: "pending" };
+  | { kind: "pending"; badge: BadgeSummary; wasBusy: boolean };
 
 export type AgentGroupKey = "needsInput" | "working" | "idle";
 
@@ -114,13 +114,22 @@ export interface AgentsSessionListProps {
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
   builderTtl?: Readonly<Record<string, string>>;
   effectiveColumns: number;
-  accent: string;
+  accent: string | undefined;
+}
+
+function badgeTitle(badge: BadgeSummary, localMeta: SessionLocalMetaMap | undefined) {
+  return resolveSessionDisplayTitle({
+    sessionId: badge.sessionId,
+    title: badge.title,
+    firstPrompt: badge.firstPrompt,
+    overrideTitle: localMeta?.[badge.sessionId]?.title ?? badge.overrideTitle,
+  });
 }
 
 function resolveBadgeColor(
   badge: SessionBadge,
   semantic: SemanticPalette,
-  accent: string,
+  accent: string | undefined,
 ): string | undefined {
   switch (badge) {
     case "Needs Approval":
@@ -163,7 +172,9 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             return (
               <Box key={`p-${start + idx}`} marginLeft={2}>
                 <Text color={semantic.statusWarning} wrap="truncate">
-                  Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it
+                  {line.wasBusy
+                    ? "Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it"
+                    : `Close "${badgeTitle(line.badge, localMeta).text}"? Ctrl+X again within 2s · Esc keeps it`}
                 </Text>
               </Box>
             );
@@ -172,13 +183,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             const isSelected = badge.sessionId === resolvedKey;
             const isActive =
               badge.isActive || badge.sessionId === activeSessionId;
-            const displayTitle = resolveSessionDisplayTitle({
-              sessionId: badge.sessionId,
-              title: badge.title,
-              firstPrompt: badge.firstPrompt,
-              overrideTitle:
-                localMeta?.[badge.sessionId]?.title ?? badge.overrideTitle,
-            });
+            const displayTitle = badgeTitle(badge, localMeta);
             const accentColor = resolveValidSessionColor(
               localMeta?.[badge.sessionId]?.color,
             );

@@ -22,6 +22,7 @@ import {
   type SessionPreviewInfo,
 } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
+import { formatScrollIndicators } from "./use-windowed-list.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -67,6 +68,8 @@ export interface SessionSwitcherProps {
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
   /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
+  /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
+  draftNotice?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
@@ -124,6 +127,7 @@ export function SessionSwitcher({
   onDraftChange,
   onSubmitPrompt,
   draftHint,
+  draftNotice,
   onSelectSession,
   onNewSession,
   onCancelSession,
@@ -156,7 +160,9 @@ export function SessionSwitcher({
     groups,
     resolvedKey,
     pendingRemoveSessionId,
+    pendingRemoveWasBusy,
     hoveredPreview,
+    getSelectedKey,
     clearConfirm,
     handleDraftEscape,
   } = useAgentsSelection({
@@ -186,7 +192,7 @@ export function SessionSwitcher({
       }),
     [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
   );
-  const accent = hoveredTheme.accent ?? "blue";
+  const accent = hoveredTheme.accent;
 
   const lines = useMemo<AgentListLine[]>(() => {
     const openIds = new Set(badges.map((b) => b.sessionId));
@@ -203,17 +209,17 @@ export function SessionSwitcher({
           ...(isBuilder ? { isBuilder: true } : {}),
         });
         if (pendingRemoveSessionId === badge.sessionId) {
-          list.push({ kind: "pending" });
+          list.push({ kind: "pending", badge, wasBusy: pendingRemoveWasBusy });
         }
       }
     }
     return list;
-  }, [badges, groups, localMeta, pendingRemoveSessionId]);
+  }, [badges, groups, localMeta, pendingRemoveSessionId, pendingRemoveWasBusy]);
 
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
   const promptRows =
-    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
+    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint || draftNotice ? 1 : 0);
   const fixedChromeMin =
     HOME_BORDER_ROWS +
     AGENTS_HEADER_ROWS +
@@ -226,18 +232,20 @@ export function SessionSwitcher({
   const showFooterSpacer = remainingForOptional >= 2;
   const optionalRows = (showPinnedDivider ? 1 : 0) + (showFooterSpacer ? 1 : 0);
   const listBudget = Math.max(1, effectiveRows - fixedChromeMin - optionalRows);
+  const showMoreRow = lines.length > listBudget && listBudget >= 2;
+  const windowRows = showMoreRow ? listBudget - 1 : listBudget;
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
-  const maxStart = Math.max(0, lines.length - listBudget);
+  const maxStart = Math.max(0, lines.length - windowRows);
   const start =
     selectedLine >= 0
       ? adjustScrollWindow(
           windowStart,
           selectedLine,
           lines.length,
-          listBudget,
+          windowRows,
         )
       : Math.min(windowStart, maxStart);
   useEffect(() => {
@@ -245,7 +253,11 @@ export function SessionSwitcher({
       setWindowStart(start);
     }
   }, [start, windowStart]);
-  const visible = lines.slice(start, start + listBudget);
+  const visible = lines.slice(start, start + windowRows);
+  const countSessions = (part: AgentListLine[]) =>
+    part.filter((line) => line.kind === "open").length;
+  const above = countSessions(lines.slice(0, start));
+  const below = countSessions(lines.slice(start + windowRows));
 
   return (
     <ThemeProvider
@@ -291,6 +303,11 @@ export function SessionSwitcher({
           effectiveColumns={effectiveColumns}
           accent={accent}
         />
+        {showMoreRow ? (
+          <Text dimColor wrap="truncate">
+            {formatScrollIndicators(above, below)}
+          </Text>
+        ) : null}
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
@@ -305,7 +322,7 @@ export function SessionSwitcher({
           </Text>
           <Text
             bold={resolvedKey === NEW_KEY}
-            color={resolvedKey === NEW_KEY ? "green" : undefined}
+            color={resolvedKey === NEW_KEY ? currentTheme.semantic.statusSuccess : undefined}
           >
             + New session
           </Text>
@@ -327,15 +344,17 @@ export function SessionSwitcher({
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
           hint={draftHint}
+          notice={draftNotice}
           draft={draft}
           onDraftChange={onDraftChange}
           onSubmitPrompt={onSubmitPrompt}
           onActivateSelectedRow={() => {
             clearConfirm();
-            if (resolvedKey === NEW_KEY) {
+            const key = getSelectedKey();
+            if (key === NEW_KEY) {
               onNewSession();
             } else {
-              onSelectSession(resolvedKey);
+              onSelectSession(key);
             }
           }}
           onClose={onClose}
