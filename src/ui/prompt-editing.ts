@@ -347,41 +347,38 @@ function deleteSelectionOrForward(state: InputState): InputState {
   return replaceRange(state, state.cursor, nextGraphemeBoundary(state.value, state.cursor));
 }
 
+/** An edit's result; `killed` is the text a kill removed, for `Ctrl+Y` to yank. */
+export type EditResult = InputState & { killed?: string };
+
+/** Remove `[from, to)` and report it as killed. */
+function kill(state: InputState, from: number, to: number): EditResult {
+  return { ...replaceRange(state, from, to), killed: state.value.slice(from, to) };
+}
+
+/** Kill the active selection, or `[from, to)` without one. */
+function killSelectionOr(state: InputState, from: number, to: number): EditResult {
+  const sel = getSelectionRange(state);
+  return sel ? kill(state, sel.start, sel.end) : kill(state, from, to);
+}
+
 /** Kill from the start of the current line up to `cursor` (`Ctrl+U`). */
-function killToLineStart(state: InputState): InputState {
-  return replaceRange(state, lineStart(state.value, state.cursor), state.cursor);
+function killToLineStart(state: InputState): EditResult {
+  return kill(state, lineStart(state.value, state.cursor), state.cursor);
 }
 
 /** Kill from `cursor` to the end of the current line (`Ctrl+K`). */
-function killToLineEnd(state: InputState): InputState {
-  return replaceRange(state, state.cursor, lineEnd(state.value, state.cursor));
+function killToLineEnd(state: InputState): EditResult {
+  return kill(state, state.cursor, lineEnd(state.value, state.cursor));
 }
 
-/** Delete the active selection or the previous word (`Ctrl+W` / `Alt+Backspace`). */
-function deleteWordBackward(state: InputState): InputState {
-  const sel = getSelectionRange(state);
-  if (sel) {
-    return replaceRange(state, sel.start, sel.end);
-  }
-  return replaceRange(state, prevWordBoundary(state.value, state.cursor), state.cursor);
+/** Kill the active selection or the previous word (`Ctrl+W` / `Alt+Backspace`). */
+function deleteWordBackward(state: InputState): EditResult {
+  return killSelectionOr(state, prevWordBoundary(state.value, state.cursor), state.cursor);
 }
 
-/** Delete the active selection or the next word (`Alt+D`). */
-function deleteWordForward(state: InputState): InputState {
-  const sel = getSelectionRange(state);
-  if (sel) {
-    return replaceRange(state, sel.start, sel.end);
-  }
-  return replaceRange(state, state.cursor, nextWordBoundary(state.value, state.cursor));
-}
-
-/** Keys whose deleted text becomes the kill buffer that `Ctrl+Y` yanks. */
-export function isKillKey(input: string, key: EditingKey): boolean {
-  return (
-    (Boolean(key.ctrl) && !key.meta && !key.shift && ["k", "u", "w"].includes(input)) ||
-    (Boolean(key.meta) && !key.ctrl && input === "d") ||
-    (Boolean(key.backspace) && Boolean(key.meta || key.ctrl))
-  );
+/** Kill the active selection or the next word (`Alt+D`). */
+function deleteWordForward(state: InputState): EditResult {
+  return killSelectionOr(state, state.cursor, nextWordBoundary(state.value, state.cursor));
 }
 
 /** Move `cursor` to `nextCursor`, extending or clearing the selection anchor. */
@@ -435,7 +432,7 @@ export function handleEditingKey(
   state: InputState,
   input: string,
   key: EditingKey,
-): InputState | null {
+): EditResult | null {
   if (key.leftArrow) {
     if (key.ctrl || key.meta) {
       return moveCursor(state, prevWordBoundary(state.value, state.cursor), Boolean(key.shift));
