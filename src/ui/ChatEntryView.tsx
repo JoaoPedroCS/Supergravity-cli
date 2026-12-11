@@ -5,6 +5,7 @@ import { isUnfinishedToolCall, toolCallOutcome } from "../store/tool-call-model.
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
+  formatCodeLangHeader,
   formatInlineLineText,
   renderInlineLine,
   splitMarkdownBlocks,
@@ -24,14 +25,6 @@ import {
   toolResultLines,
 } from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
-
-export {
-  classifyToolCallCategory,
-  outputPreviewLines,
-  resolveToolCallPillStyle,
-  type ToolCallCategory,
-  type ToolCallPillStyle,
-} from "./ToolCallRow.js";
 
 /** The mark beside a system line: a failure mark for errors, a dot for notices. */
 export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
@@ -74,6 +67,8 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
       {blocks.map((block, bIdx) => {
         if (block.kind === "code") {
           const tokenizedLines = tokenizeCodeLines(block.lines, block.lang, colorMode);
+          // CODE_RAIL_BORDER: left rail (1) + paddingLeft (1) = 2 columns.
+          const langHeader = formatCodeLangHeader(block.lang, Math.max(1, contentWidth - 2));
           return (
             <Box
               key={`b-${bIdx}`}
@@ -87,9 +82,9 @@ export const FormattedMarkdown = memo(function FormattedMarkdown({
               paddingLeft={1}
               marginY={0}
             >
-              {block.lang ? (
-                <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-                  {block.lang}
+              {langHeader ? (
+                <Text color={semantic.textFaint} dimColor={!semantic.textFaint} wrap="truncate">
+                  {langHeader}
                 </Text>
               ) : null}
               {tokenizedLines.map((tokens, lIdx) =>

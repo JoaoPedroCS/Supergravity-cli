@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import React, { act } from "react";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +21,7 @@ import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
-import { flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
+import { COLOR_SGR, flushMicrotasks, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   const stopClients: Array<() => Promise<void>> = [];
@@ -1699,5 +1700,57 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Allow once"));
     expect(instance.lastFrame() ?? "").not.toContain("needs approval");
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("draws a transcript and a permission prompt with no color codes under NO_COLOR", async () => {
+    const prevLevel = chalk.level;
+    const prevNoColor = process.env.NO_COLOR;
+    chalk.level = 3;
+    process.env.NO_COLOR = "1";
+    try {
+      const { instance } = await mountRealApp({
+        onSessionPrompt: (msg, child) => {
+          const sessionId = msg.params?.sessionId;
+          child.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "# Plan\n\n**Bold** and `code` with [a link](https://example.com).\n\n> quoted\n\n```ts\nconst a = 1;\n```\n",
+              },
+            },
+          });
+          child.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-read",
+              title: "Read src/a.ts",
+              kind: "read",
+              status: "completed",
+            },
+          });
+          child.requestClient("perm-nc", "session/request_permission", {
+            sessionId,
+            toolCall: { toolCallId: "tc-nc", title: "Run shell", name: "bash", kind: "execute" },
+            options: [
+              { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+            ],
+          });
+        },
+      });
+      await typeAndSubmit(instance, "hello");
+      const frame = await waitForFrame(
+        () => instance.lastFrame() ?? "",
+        (f) => f.includes("Allow once") && f.includes("const a = 1;"),
+      );
+      expect(frame).not.toMatch(COLOR_SGR);
+    } finally {
+      chalk.level = prevLevel;
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+    }
   });
 });

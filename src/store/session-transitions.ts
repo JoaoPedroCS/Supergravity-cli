@@ -277,8 +277,10 @@ export function applyInterruptTurn(
   reason: string,
   noticeId: string,
   now = Date.now(),
+  tone?: "error",
 ): SessionState {
   const frozen = freezeTaskSteps(session);
+  const notice = makeEntry(noticeId, "system", reason);
   const flushed = flushActiveTurn(
     frozen.entries,
     frozen.activeTurn && interruptToolCalls(endOpenThought(frozen.activeTurn, now)),
@@ -286,7 +288,7 @@ export function applyInterruptTurn(
   return {
     ...session,
     status: "interrupted",
-    entries: [...flushed, makeEntry(noticeId, "system", reason)],
+    entries: [...flushed, tone ? { ...notice, tone } : notice],
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,

@@ -343,6 +343,7 @@ export function SessionSwitcher({
         ) : null}
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
+          columns={effectiveColumns}
           hint={draftHint}
           notice={draftNotice}
           draft={draft}

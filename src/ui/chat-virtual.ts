@@ -10,6 +10,7 @@ import {
   type ToolActivitySummary,
 } from "./ChatEntryView.js";
 import {
+  formatCodeLangHeader,
   formatInlineLineText,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
@@ -79,9 +80,7 @@ function estimateMarkdownRows(
     if (block.kind === "code") {
       // CODE_RAIL_BORDER: left rail (1) + paddingLeft(1) = 2 cols, 0 top/bottom borders.
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        rows += wrapTextInkCompat(block.lang, codeWidth).length;
-      }
+      if (formatCodeLangHeader(block.lang, codeWidth).length > 0) rows += 1;
       for (const line of block.lines) {
         rows += wrapTextInkCompat(line, codeWidth).length;
       }
@@ -483,77 +482,6 @@ export function computeVirtualWindow(
   };
 }
 
-/**
- * Recompute `scrollTop` when toggling `transcriptExpanded` while scrolled up so the
- * top visible entry stays anchored at the top of the viewport.
- */
-export function computeAnchoredScrollTop(
-  entries: readonly TranscriptEntry[],
-  params: Omit<VirtualWindowParams, "scrollTop" | "overscanEntries" | "transcriptExpanded"> & {
-    scrollTop: number;
-    prevExpanded: boolean;
-    nextExpanded: boolean;
-  },
-): number {
-  const n = entries.length;
-  if (n === 0) return params.scrollTop;
-  const safeWidth = Number.isFinite(params.width) && params.width > 0 ? Math.floor(params.width) : 80;
-  const safeHeaderRows =
-    Number.isFinite(params.headerRows) && params.headerRows > 0
-      ? Math.floor(params.headerRows)
-      : 0;
-  const entryViewTop = Math.max(0, Math.floor(params.scrollTop) - safeHeaderRows);
-
-  let prevOffset = 0;
-  let anchorIndex = n - 1;
-  let intraEntryOffset = 0;
-  for (let i = 0; i < n; i += 1) {
-    const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    const rows = getCachedEntryRows(
-      entry,
-      safeWidth,
-      {
-        chatDetail: params.chatDetail,
-        fileIcons: params.fileIcons,
-        stripChoices,
-        workspaceRoot: params.workspaceRoot,
-        hyperlinksEnabled: params.hyperlinksEnabled,
-        transcriptExpanded: params.prevExpanded,
-      },
-      params.cache,
-    );
-    if (prevOffset + rows > entryViewTop) {
-      anchorIndex = i;
-      intraEntryOffset = entryViewTop - prevOffset;
-      break;
-    }
-    prevOffset += rows;
-  }
-
-  let nextOffset = 0;
-  for (let i = 0; i < anchorIndex; i += 1) {
-    const entry = entries[i]!;
-    const stripChoices =
-      entry.hideNumberedChoices === true || (params.holdLastEntry && i === n - 1);
-    nextOffset += getCachedEntryRows(
-      entry,
-      safeWidth,
-      {
-        chatDetail: params.chatDetail,
-        fileIcons: params.fileIcons,
-        stripChoices,
-        workspaceRoot: params.workspaceRoot,
-        hyperlinksEnabled: params.hyperlinksEnabled,
-        transcriptExpanded: params.nextExpanded,
-      },
-      params.cache,
-    );
-  }
-  return safeHeaderRows + nextOffset + intraEntryOffset;
-}
-
 function extractMarkdownPlainLines(
   text: string,
   innerWidth: number,
@@ -569,9 +497,8 @@ function extractMarkdownPlainLines(
   for (const block of mdBlocks) {
     if (block.kind === "code") {
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        lines.push(...wrapTextInkCompat(block.lang, codeWidth).map((line) => `  ${line}`));
-      }
+      const langHeader = formatCodeLangHeader(block.lang, codeWidth);
+      if (langHeader.length > 0) lines.push(`  ${langHeader}`);
       for (const line of block.lines) {
         lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
       }

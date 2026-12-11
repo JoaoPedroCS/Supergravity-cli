@@ -7,9 +7,16 @@ import { resolveModelTheme, useTheme } from "./theme.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { normalizeNewlines } from "./prompt-editing.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
+import { promptPlaceholder } from "./prompt-window.js";
+import { cellWidth } from "./text-layout.js";
+
+/** Draft row chrome: round border (2) + paddingX (2) + "›" (1) + gap (1). */
+const DRAFT_ROW_CHROME = 6;
 
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
+  /** Terminal columns, so the command hint can pick a wording that fits. */
+  columns?: number;
   hint?: string | null;
   /** Shown in place of the hint until cleared; typing does not dismiss it. */
   notice?: string | null;
@@ -24,6 +31,7 @@ export interface AgentsDraftBarProps {
 
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   defaultPreview,
+  columns = 80,
   hint,
   notice,
   draft: controlledDraft,
@@ -63,7 +71,10 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       defaultPreview.modelId,
       defaultPreview.availableModels ?? [],
     );
-  const placeholder = `New chat with ${modelName || "agy default"} · /commands to see available commands`;
+  const placeholderLead = `New chat with ${modelName || "agy default"} · `;
+  const placeholder =
+    placeholderLead +
+    promptPlaceholder(columns - DRAFT_ROW_CHROME - cellWidth(placeholderLead));
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
     defaultPreview.modeName
