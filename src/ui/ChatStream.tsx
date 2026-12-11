@@ -87,21 +87,21 @@ function locateScrollAnchor(
 
 /**
  * Rows at the top of the viewport that show only the bottom border (and timestamp) of a
- * prompt bubble whose text is scrolled out, read from the last Yoga layout.
+ * prompt bubble whose text is scrolled out. The bubble is the first child of a user entry
+ * (ChatEntryView's layout).
  */
 function countOrphanBubbleRows(
-  contentNode: DOMElement | null,
-  userEntryNodeIndexes: readonly number[],
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
   offsetTop: number,
 ): number {
-  if (!contentNode) return 0;
-  const elements = elementChildren(contentNode);
-  for (const index of userEntryNodeIndexes) {
-    const entryNode = elements[index];
-    const bubble = entryNode?.childNodes[0];
-    if (!entryNode?.yogaNode || !bubble || bubble.nodeName === "#text" || !bubble.yogaNode) {
-      continue;
-    }
+  const nodes = elementChildren(contentNode);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i]!.role !== "user") continue;
+    const entryNode = nodes[firstEntryNodeIndex + i];
+    const bubble = entryNode && elementChildren(entryNode)[0];
+    if (!entryNode?.yogaNode || !bubble?.yogaNode) continue;
     const top = Math.round(entryNode.yogaNode.getComputedTop());
     const bubbleBottom = top + Math.round(bubble.yogaNode.getComputedHeight()) - 1;
     if (bubbleBottom === offsetTop) {
@@ -301,16 +301,17 @@ export const ChatStream = memo(function ChatStream({
       ? visibleTranscriptEntries
       : visibleTranscriptEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
   const firstEntryNodeIndex = (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
-  const orphanBubbleRows = Math.min(
-    viewportHeight,
-    countOrphanBubbleRows(
-      contentRef.current,
-      visibleEntries.flatMap((entry, i) =>
-        entry.role === "user" ? [firstEntryNodeIndex + i] : [],
-      ),
-      offsetTop,
-    ),
-  );
+  const [orphanBubbleRows, setOrphanBubbleRows] = useState(0);
+  useEffect(() => {
+    const contentNode = contentRef.current;
+    const rows = contentNode
+      ? Math.min(
+          viewportHeight,
+          countOrphanBubbleRows(contentNode, visibleEntries, firstEntryNodeIndex, offsetTop),
+        )
+      : 0;
+    if (rows !== orphanBubbleRows) setOrphanBubbleRows(rows);
+  });
   // Keep the entry at the top of a scrolled-up view in place when a width, detail or
   // Ctrl+O change reflows every row above it.
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
