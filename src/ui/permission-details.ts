@@ -61,12 +61,19 @@ export function permissionTitle(permission: Pick<PendingPermission, "title">): s
   return showControls(permission.title ?? "Approval required");
 }
 
+// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
+const HIDDEN_FORMAT_RE = /[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
+
 /**
- * Spell out control characters (as JSON escapes) so an approved command or
- * edit hides nothing; they are never removed or executed.
+ * Spell out control, bidi and zero-width characters (as JSON escapes) so an
+ * approved command or edit hides nothing; they are never removed or executed.
  */
 function showControls(text: string): string {
-  return stripTerminalControls(text) === text ? text : JSON.stringify(text).slice(1, -1);
+  HIDDEN_FORMAT_RE.lastIndex = 0;
+  if (stripTerminalControls(text) === text && !HIDDEN_FORMAT_RE.test(text)) return text;
+  return JSON.stringify(text)
+    .slice(1, -1)
+    .replace(HIDDEN_FORMAT_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
@@ -321,7 +328,10 @@ function formatCommand(command: unknown): string | null {
     return command;
   }
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    return command.join(" ");
+    // Quote arguments that would otherwise blur where one ends and the next starts.
+    return command
+      .map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part))
+      .join(" ");
   }
   return null;
 }
@@ -352,7 +362,8 @@ function inputToLines(
     const commandText = formatCommand(rawInput.command ?? rawInput.cmd);
     if (commandText !== null) {
       command.push({ text: "Command:", dim: true });
-      for (const line of splitLines(commandText)) {
+      // Only real newlines split the command; a lone `\r` is spelled out instead.
+      for (const line of commandText.split(/\r?\n/)) {
         command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
       const { command: _c, cmd: _cmd, ...others } = rawInput;
