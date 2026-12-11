@@ -420,6 +420,16 @@ async function runMain(
     ...(launchAutoCompact ? { autoCompactOverride: launchAutoCompact } : {}),
   });
 
+  // A setup error from here on must also stop the client and the quota probes.
+  const abortBeforeCleanup = startup.abort;
+  if (abortBeforeCleanup) {
+    startup.abort = (error) => {
+      client.stopSync?.();
+      quotaManager.dispose();
+      abortBeforeCleanup(error);
+    };
+  }
+
   // Probe quota in parallel with `agy acp` boot and session creation.
   quotaManager.start();
 
