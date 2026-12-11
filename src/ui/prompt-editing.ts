@@ -437,7 +437,7 @@ export function handleEditingKey(
   key: EditingKey,
 ): InputState | null {
   if (key.leftArrow) {
-    if (key.ctrl && !key.meta) {
+    if (key.ctrl || key.meta) {
       return moveCursor(state, prevWordBoundary(state.value, state.cursor), Boolean(key.shift));
     }
     const sel = !key.shift ? getSelectionRange(state) : null;
@@ -451,7 +451,7 @@ export function handleEditingKey(
   }
 
   if (key.rightArrow) {
-    if (key.ctrl && !key.meta) {
+    if (key.ctrl || key.meta) {
       return moveCursor(state, nextWordBoundary(state.value, state.cursor), Boolean(key.shift));
     }
     const sel = !key.shift ? getSelectionRange(state) : null;

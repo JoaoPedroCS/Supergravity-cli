@@ -2634,4 +2634,39 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\x19");
     expect(await submitted()).toBe("one");
   });
+
+  it("Home/End move within the visual row and Alt+arrows move or select by word", async () => {
+    const onSubmit = vi.fn();
+    const { type } = await renderInput({ onSubmit, columns: 20 });
+    const submitted = async (): Promise<unknown> => {
+      await type("\r");
+      return onSubmit.mock.lastCall?.[0];
+    };
+
+    await type("aaaa bbbb cccc dddd");
+    await type("\u001b[H");
+    await type("X");
+    await type("\u001b[F");
+    await type("Y");
+    expect(await submitted()).toBe("aaaa bbbb ccccX ddddY");
+
+    await type("one two three");
+    await type("\u001b[1;3D");
+    await type("\u001b[1;3D");
+    await type("[");
+    await type("\u001b[1;3C");
+    await type("]");
+    expect(await submitted()).toBe("one [two] three");
+
+    await type("keep drop");
+    await type("\u001b[1;4D");
+    await type("\u007f");
+    expect(await submitted()).toBe("keep ");
+
+    await type("abc def");
+    await type("\u001b[1;2H");
+    await type("\u007f");
+    await type("x");
+    expect(await submitted()).toBe("x");
+  });
 });
