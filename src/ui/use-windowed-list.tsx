@@ -166,6 +166,13 @@ export function PickerFrame({
   );
 }
 
+/** `↑ N more · ↓ M more`, leaving out a zero side; empty when nothing is hidden. */
+export function formatScrollIndicators(above: number, below: number): string {
+  return [above > 0 ? `↑ ${above} more` : null, below > 0 ? `↓ ${below} more` : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 export function ScrollIndicators({
   above,
   below,
@@ -173,16 +180,13 @@ export function ScrollIndicators({
   above: number;
   below: number;
 }): React.JSX.Element | null {
-  const indicators = [
-    above > 0 ? `↑ ${above} more` : null,
-    below > 0 ? `↓ ${below} more` : null,
-  ].filter(Boolean);
-  if (indicators.length === 0) {
+  const text = formatScrollIndicators(above, below);
+  if (text.length === 0) {
     return null;
   }
   return (
     <Text dimColor wrap="truncate">
-      {indicators.join(" · ")}
+      {text}
     </Text>
   );
 }

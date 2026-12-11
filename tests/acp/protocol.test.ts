@@ -90,12 +90,14 @@ describe("checkAgyAvailability & startup error mapping", () => {
     const missing = await checkAgyAvailability(
       asSpawn(() => {
         const child = new FakeChildProcess();
-        queueMicrotask(() => child.emit("error", new Error("spawn agy ENOENT")));
+        queueMicrotask(() =>
+          child.emit("error", Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" })),
+        );
         return child as unknown as ChildProcess;
       }),
     );
     expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.error).toMatch(/ENOENT.*1\.5\.0/);
+    if (!missing.ok) expect(missing.error).toMatch(/not found on PATH[\s\S]*1\.5\.0/);
 
     const syncThrow = await checkAgyAvailability(
       asSpawn(() => {
@@ -103,7 +105,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
       }),
     );
     expect(syncThrow.ok).toBe(false);
-    if (!syncThrow.ok) expect(syncThrow.error).toContain("Unable to launch");
+    if (!syncThrow.ok) expect(syncThrow.error).toContain("could not be started");
   });
 
   it("maps auth errors without false-matching words like designing or signing", () => {

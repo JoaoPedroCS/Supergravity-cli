@@ -25,6 +25,7 @@ import {
   type AgentsGeminiQuotaLine,
 } from "../../src/ui/quota-format.js";
 import type { QuotaViewState } from "../../src/acp/quota.js";
+import { pressEsc } from "../helpers/ui.js";
 
 function makeBadges(): BadgeSummary[] {
   return [
@@ -726,7 +727,7 @@ describe("SessionSwitcher", () => {
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
 
-    it("Esc clears the draft first, then closes", async () => {
+    it("Esc twice clears the draft first, then closes", async () => {
       const onClose = vi.fn();
       let instance!: ReturnType<typeof render>;
       await act(async () => {
@@ -737,16 +738,11 @@ describe("SessionSwitcher", () => {
       await act(async () => {
         instance.stdin.write("abc");
       });
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(instance.stdin);
+      await pressEsc(instance.stdin);
       expect(onClose).not.toHaveBeenCalled();
       expect(instance.lastFrame() ?? "").not.toContain("› abc");
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(instance.stdin);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -875,10 +871,8 @@ describe("SessionSwitcher", () => {
         const frame = instance.lastFrame() ?? "";
         expect(frame).toContain(SLASH_DRAFT_HINT);
         // Clear draft before next command
-        await act(async () => {
-          instance.stdin.write("\u001b");
-        });
-        await new Promise((r) => setTimeout(r, 60));
+        await pressEsc(instance.stdin);
+        await pressEsc(instance.stdin);
       }
     });
   });
@@ -2012,4 +2006,284 @@ describe("SessionSwitcher", () => {
     });
   });
 
+});
+
+describe("Agents view input, scrolling and loading", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("applies every arrow key and Enter that arrive in one stdin chunk", async () => {
+    const onSelectSession = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: makeBadges().slice(0, 3),
+          activeSessionId: "s-working",
+          onSelectSession,
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Grouped order: s-approval, s-input, s-working, + New session.
+    await act(async () => {
+      instance.stdin.write("\u001b[B\u001b[B\r");
+    });
+
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("s-working");
+  });
+
+  it("asks to close an idle session on Ctrl+X instead of saying its turn was cancelled", async () => {
+    const idle = makeBadges().find((badge) => badge.sessionId === "s-idle")!;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: [idle],
+          activeSessionId: null,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain('Close "Explore repo"?');
+    expect(frame).toContain("Ctrl+X again");
+    expect(frame).not.toContain("Turn cancelled");
+  });
+
+  it("keeps saying the turn was cancelled after the cancelled session turns idle", async () => {
+    const working = makeBadges().find((badge) => badge.sessionId === "s-working")!;
+    const element = (badge: BadgeSummary) =>
+      React.createElement(SessionSwitcher, {
+        draft: "",
+        onDraftChange: vi.fn(),
+        onSubmitPrompt: vi.fn(),
+        badges: [badge],
+        activeSessionId: null,
+        onSelectSession: vi.fn(),
+        onNewSession: vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: vi.fn(),
+      });
+    const instance = await act(async () => render(element(working)));
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.rerender(element({ ...working, status: "idle" }));
+    });
+    expect(instance.lastFrame() ?? "").toContain("Turn cancelled");
+  });
+
+  it("shows how many sessions are above and below the visible list", async () => {
+    const many: BadgeSummary[] = Array.from({ length: 20 }, (_, i) => ({
+      sessionId: `s-${i}`,
+      title: `Session number ${i}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: many,
+          activeSessionId: "s-0",
+          columns: 100,
+          rows: 20,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const top = instance.lastFrame() ?? "";
+    expect(top).toMatch(/↓ \d+ more/);
+    expect(top).not.toMatch(/↑ \d+ more/);
+    expect(top.split("\n").length).toBeLessThanOrEqual(20);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[A\u001b[A");
+    });
+    const bottom = instance.lastFrame() ?? "";
+    expect(bottom).toContain("› Session number 19");
+    expect(bottom).toMatch(/↑ \d+ more/);
+    expect(bottom.split("\n").length).toBeLessThanOrEqual(20);
+  });
+
+  async function renderLoadingOverlay() {
+    let releaseLoad!: () => void;
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        releaseLoad = () => child.respond(msg.id!, {});
+      },
+    });
+    await client.start();
+    const liveId = await client.createSession("/work/repo");
+    store.setActiveSession(liveId);
+    const onClose = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionsOverlay, {
+          store,
+          client,
+          workspaceRoot: "/work/repo",
+          activeSessionId: liveId,
+          mascotState: "idle",
+          columns: 110,
+          rows: 24,
+          localMeta: {},
+          persistedSessions: [{ sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" }],
+          onClose,
+          onError: vi.fn(),
+        }),
+      );
+    });
+    const loadRequests = () => server.requests.filter((r) => r.method === "session/load").length;
+    return { server, store, client, liveId, onClose, instance, loadRequests, release: () => releaseLoad() };
+  }
+
+  it('keeps the Agents view open with a Loading "<title>" notice until a saved session loads', async () => {
+    const view = await renderLoadingOverlay();
+    try {
+      await act(async () => {
+        view.instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+        view.instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      // Typing does not dismiss the notice.
+      await act(async () => {
+        view.instance.stdin.write("a");
+      });
+      expect(view.instance.lastFrame() ?? "").toContain('Loading "Saved API work"');
+      expect(view.onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        view.release();
+      });
+      await vi.waitFor(() => {
+        expect(view.onClose).toHaveBeenCalled();
+      });
+      expect(view.loadRequests()).toBe(1);
+      expect(view.store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(view.server.invariantErrors).toEqual([]);
+    } finally {
+      await view.client.stop();
+    }
+  });
+
+  it("stays on the session chosen while another one was still loading", async () => {
+    const view = await renderLoadingOverlay();
+    try {
+      await act(async () => {
+        view.instance.stdin.write("\u001b[B");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => expect(view.loadRequests()).toBe(1));
+      await act(async () => {
+        view.instance.stdin.write("\u001b[A");
+      });
+      await act(async () => {
+        view.instance.stdin.write("\r");
+      });
+      await act(async () => {
+        view.release();
+      });
+      // Let the late load and its settings restore finish.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(view.store.getActiveSession()?.sessionId).toBe(view.liveId);
+    } finally {
+      await view.client.stop();
+    }
+  });
+
+  describe("draft bar", () => {
+    function renderDraftBar() {
+      const onSubmitPrompt = vi.fn(() => true);
+      const onClose = vi.fn();
+      const instance = render(
+        React.createElement(AgentsDraftBar, {
+          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+          onSubmitPrompt,
+          onActivateSelectedRow: vi.fn(),
+          onClose,
+          onEscape: () => false,
+          onActivity: vi.fn(),
+        }),
+      );
+      return { instance, onSubmitPrompt, onClose };
+    }
+
+    it("keeps every key of a chunk that types, deletes and types again", async () => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write("ab\u007fc");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("ac");
+    });
+
+    it.each(["\n", "\r", "\r\n"])("keeps the line breaks of a bracketed paste (%j)", async (lineBreak) => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write(`\u001b[200~first line${lineBreak}second line\u001b[201~`);
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("first line\nsecond line");
+    });
+
+    it("clears the draft only on a second Esc", async () => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write("keep me");
+      });
+      await pressEsc(bar.instance.stdin);
+      const armed = bar.instance.lastFrame() ?? "";
+      expect(armed).toContain("keep me");
+      expect(armed).toContain("Esc again");
+      await pressEsc(bar.instance.stdin);
+      expect(bar.instance.lastFrame() ?? "").not.toContain("keep me");
+      expect(bar.onClose).not.toHaveBeenCalled();
+      await pressEsc(bar.instance.stdin);
+      expect(bar.onClose).toHaveBeenCalledTimes(1);
+    });
+  });
 });
