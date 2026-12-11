@@ -11,6 +11,8 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
   hint?: string | null;
+  /** The 1-line default mode and effort strip; dropped on short terminals. */
+  showDefaults?: boolean;
   draft?: string;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
@@ -23,6 +25,7 @@ export interface AgentsDraftBarProps {
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   defaultPreview,
   hint,
+  showDefaults = true,
   draft: controlledDraft,
   onDraftChange,
   onSubmitPrompt,
@@ -148,19 +151,21 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {hint}
         </Text>
       ) : null}
-      <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-        <Text
-          color={modeDisplay.color}
-          dimColor={modeDisplay.dim}
-          bold={!modeDisplay.dim}
-          wrap="truncate"
-        >
-          {`${modeDisplay.prefix} ${modeDisplay.label}`}
-        </Text>
-        <Text dimColor wrap="truncate">
-          {` · effort: ${effortLabel}`}
-        </Text>
-      </Box>
+      {showDefaults ? (
+        <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+          <Text
+            color={modeDisplay.color}
+            dimColor={modeDisplay.dim}
+            bold={!modeDisplay.dim}
+            wrap="truncate"
+          >
+            {`${modeDisplay.prefix} ${modeDisplay.label}`}
+          </Text>
+          <Text dimColor wrap="truncate">
+            {` · effort: ${effortLabel}`}
+          </Text>
+        </Box>
+      ) : null}
     </>
   );
 });
