@@ -3618,3 +3618,56 @@ describe("W4 shared selection glyph", () => {
     expect(instance.lastFrame() ?? "").toMatch(/❯ Allow always/);
   });
 });
+
+describe("W4 resume picker filter", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("filters as you type, Backspace widens, Esc clears before closing", async () => {
+    const onClose = vi.fn();
+    const onResume = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ResumePicker, {
+          pastSessions: [
+            { sessionId: "s-auth", cwd: "/w/app", title: "Fix auth flow" },
+            { sessionId: "s-docs", cwd: "/w/app", title: "Write docs" },
+          ],
+          loading: false,
+          rows: 20,
+          columns: 80,
+          onResume,
+          onClose,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("auth");
+    });
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Fix auth flow");
+    expect(frame).not.toContain("Write docs");
+    expect(frame).toContain("1/2");
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u007f");
+      });
+    }
+    expect(instance.lastFrame() ?? "").toContain("Write docs");
+
+    await act(async () => {
+      instance.stdin.write("docs");
+    });
+    await pressEsc(instance.stdin);
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Fix auth flow");
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEsc(instance.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
