@@ -467,6 +467,13 @@ describe("stripTerminalControls", () => {
       "Edit x src/evil.ts README.md",
     );
   });
+
+  it("stops an unterminated OSC at the end of its line", () => {
+    expect(stripTerminalControls("a\u001b]0;t\nline2\nline3", { keepLayout: true })).toBe(
+      "a\nline2\nline3",
+    );
+    expect(stripTerminalControls("a\u001b]8;;\u001b]52;c;cHdu\u0007x\u001b]8;;\u001b\\")).toBe("ax");
+  });
 });
 
 describe("workspaceRelativePath", () => {
