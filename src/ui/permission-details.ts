@@ -331,6 +331,9 @@ export function buildCompactDiffPreview(
   };
 }
 
+/** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */
+const COMMAND_KEYS = ["command", "cmd", "CommandLine"] as const;
+
 function formatCommand(command: unknown): string | null {
   if (typeof command === "string") {
     return command;
@@ -367,15 +370,17 @@ function inputToLines(
   let rest: unknown = rawInput;
 
   if (isRecord(rawInput)) {
-    const commandText = formatCommand(rawInput.command ?? rawInput.cmd);
+    const commandKey = COMMAND_KEYS.find((key) => formatCommand(rawInput[key]) !== null);
+    const commandText = commandKey === undefined ? null : formatCommand(rawInput[commandKey]);
     if (commandText !== null) {
       command.push({ text: COMMAND_LABEL, dim: true });
       // Only real newlines split the command; a lone `\r` is spelled out instead.
       for (const line of commandText.split(/\r?\n/)) {
         command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
-      const { command: _c, cmd: _cmd, ...others } = rawInput;
-      rest = Object.keys(others).length > 0 ? others : undefined;
+      // Only the key shown above is left out, so a request with two of them hides neither.
+      const others = Object.entries(rawInput).filter(([key]) => key !== commandKey);
+      rest = others.length > 0 ? Object.fromEntries(others) : undefined;
     }
   }
 
