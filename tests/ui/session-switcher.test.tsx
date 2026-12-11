@@ -1520,7 +1520,7 @@ describe("SessionSwitcher", () => {
       ...overrides,
     });
 
-    it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats 5h Session and weekly Weekly buckets", () => {
+    it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats the 5h and weekly buckets", () => {
       const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
       expect(line).toEqual({
         text: "Gemini · 5h 20% · Weekly 50% used",

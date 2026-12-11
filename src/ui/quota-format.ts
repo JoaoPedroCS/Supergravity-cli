@@ -123,17 +123,13 @@ export function formatAgentsGeminiQuotaLine(
   const geminiGroup = snapshot?.groups.find((g) => /gemini/i.test(g.name));
   if (!snapshot || !geminiGroup) return null;
 
-  const sessionBucket = geminiGroup.buckets.find((b) => b.window === "5h");
-  const weeklyBucket = geminiGroup.buckets.find((b) => b.window === "weekly");
   const parts: string[] = [];
   const percents: number[] = [];
-  if (sessionBucket) {
-    percents.push(sessionBucket.usedPercent);
-    parts.push(`${formatBucketLabel("5h")} ${sessionBucket.usedPercent}%`);
-  }
-  if (weeklyBucket) {
-    percents.push(weeklyBucket.usedPercent);
-    parts.push(`${formatBucketLabel("weekly")} ${weeklyBucket.usedPercent}%`);
+  for (const window of ["5h", "weekly"] as const) {
+    const bucket = geminiGroup.buckets.find((b) => b.window === window);
+    if (!bucket) continue;
+    percents.push(bucket.usedPercent);
+    parts.push(`${formatBucketLabel(window)} ${bucket.usedPercent}%`);
   }
   if (parts.length === 0) return null;
 

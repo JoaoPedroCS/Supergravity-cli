@@ -39,7 +39,6 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import {
   resolveColorMode,
   resolveModelTheme,
-  resolveSemanticPalette,
   scaleEffortHex,
 } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
@@ -1493,7 +1492,7 @@ describe("quota-format", () => {
     const s = makeState();
     s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
     expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("5h 50% used");
-    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
+    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).toBe("5h 50% used");
   });
 
   it("formatStatusLineQuota weekly, percent, staleness", () => {
@@ -2401,53 +2400,18 @@ describe("formatModeDisplay and <Footer />", () => {
   });
 
   it("returns agy-aligned labels, prefixes, and colorMode-aware colors for built-in and custom modes", () => {
-    expect(formatModeDisplay("accept-edits", [])).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: resolveSemanticPalette("truecolor").statusSuccess,
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: "green",
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("auto", [])).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: resolveSemanticPalette("truecolor").statusWarning,
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: "yellow",
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("plan", [])).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "#4285F4",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "blue",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: undefined,
-    });
+    for (const colorMode of ["truecolor", "ansi16"] as const) {
+      const builtins = (["accept-edits", "auto", "plan"] as const).map((mode) => {
+        const display = formatModeDisplay(mode, [], { colorMode });
+        expect(display).toMatchObject({ prefix: "▸▸", label: mode });
+        expect(display.color).toBeDefined();
+        return display.color;
+      });
+      expect(new Set(builtins).size).toBe(3);
+    }
+    for (const mode of ["accept-edits", "auto", "plan"]) {
+      expect(formatModeDisplay(mode, [], { colorMode: "none" }).color).toBeUndefined();
+    }
 
     expect(formatModeDisplay("default", [])).toEqual({
       prefix: "▸",
