@@ -15,11 +15,12 @@ export { supportsHyperlinks };
 
 const BRACKETED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?\[\d+\]\s+\S/;
 const NUMBERED_CHOICE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\[\d+\]|\d+[.)])\s+\S/;
-const INLINE_SYNTAX_RE = /[`*_~[\\]/;
+const INLINE_SYNTAX_RE = /[`*_~[\\]|https?:\/\//;
 const INNER_SPACE_RUN_RE = /\S[ \t]{2}/;
 const ESCAPABLE_RE = /[!-/:-@[-`{-~]/;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
-const LINK_TARGET_RE = /^\]\(([^)\s]+)\)/;
+const LINK_TARGET_RE = /^\]\(((?:[^()\s]|\([^()\s]*\))+)\)/;
+const BARE_URL_RE = /https?:\/\/[^\s<>`]+/y;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
 const UNORDERED_LIST_RE = /^(\s*)[-*+]\s+(.*)$/;
@@ -145,8 +146,8 @@ function formatMarkdownLink(
     const safeUrl = url.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
     return `\u001b]8;;${safeUrl}\u0007${display}\u001b]8;;\u0007`;
   }
-  if (fileDisplay !== null) {
-    return fileDisplay;
+  if (fileDisplay !== null || label === url) {
+    return display;
   }
   return `${display} (${url})`;
 }
@@ -169,7 +170,7 @@ function formatLinkText(
 ): string {
   const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
   if (fileDisplay !== null) return fileDisplay;
-  return options.hyperlinksEnabled ? label : `${label} (${url})`;
+  return options.hyperlinksEnabled || label === url ? label : `${label} (${url})`;
 }
 
 /**
@@ -286,6 +287,16 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
         continue;
       }
     }
+    if (ch === "h" && !WORD_CHAR_RE.test(text[i - 1] ?? "")) {
+      BARE_URL_RE.lastIndex = i;
+      const bareUrl = BARE_URL_RE.exec(text);
+      if (bareUrl) {
+        const url = trimUrlPunctuation(bareUrl[0]);
+        push(url, { ...style, url });
+        i += url.length;
+        continue;
+      }
+    }
     const delimiter = emphasisDelimiter(text, i);
     if (delimiter) {
       const close = findCloser(text, i + delimiter.length, delimiter);
@@ -299,6 +310,20 @@ function parseInlineInto(text: string, style: InlineStyle, out: TextSegment[]): 
     push(ch);
     i += 1;
   }
+}
+
+/** Drop sentence punctuation after a bare URL, and a `)` that closes text around it. */
+function trimUrlPunctuation(url: string): string {
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1]!;
+    const head = url.slice(0, end);
+    const strayParen =
+      last === ")" && head.split(")").length > head.split("(").length;
+    if (!/[.,;:!?'"]/.test(last) && !strayParen) break;
+    end -= 1;
+  }
+  return url.slice(0, end);
 }
 
 function sameStyle(a: InlineStyle, b: InlineStyle): boolean {
