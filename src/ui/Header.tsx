@@ -68,23 +68,32 @@ function resolveStatusMeta(
   }
 }
 
+/** Below this width, and outside the full header, the brand gives its room to the title. */
+const BRAND_MIN_COLUMNS = 70;
+
 /** Title ("Supergravity · session") on the left and the status label on the right. */
 function HeaderTitleRow({
   displayTitle,
   accentColor,
   statusMeta,
+  showBrand,
 }: {
   displayTitle: { text: string; isPlaceholder: boolean };
   accentColor: string | undefined;
   statusMeta: { icon: string; label: string; color?: string };
+  showBrand: boolean;
 }): React.JSX.Element {
   const { accent, semantic } = useTheme();
   return (
     <Box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0}>
       <Box flexShrink={1}>
         <Text wrap="truncate">
-          <Text bold>Supergravity</Text>
-          <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+          {showBrand ? (
+            <>
+              <Text bold>Supergravity</Text>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+            </>
+          ) : null}
           <SessionLabel
             text={displayTitle.text}
             color={accentColor}
@@ -145,6 +154,7 @@ export const Header = React.memo(function Header({
   const folderName = formatWorkspaceFolderName(session.cwd);
 
   const statusMeta = resolveStatusMeta(session.status, semantic);
+  const showBrand = mode === "full" && (columns === undefined || columns >= BRAND_MIN_COLUMNS);
   const displayTitle = resolveSessionDisplayTitle({
     sessionId: session.sessionId,
     title: session.title,
@@ -185,6 +195,7 @@ export const Header = React.memo(function Header({
             displayTitle={displayTitle}
             accentColor={validAccentColor}
             statusMeta={statusMeta}
+            showBrand={showBrand}
           />
         </Box>
       </Box>
@@ -217,6 +228,7 @@ export const Header = React.memo(function Header({
             displayTitle={displayTitle}
             accentColor={validAccentColor}
             statusMeta={statusMeta}
+            showBrand={showBrand}
           />
           {session.errorMessage ? (
             <Text color={semantic.statusError} wrap="truncate">
@@ -260,6 +272,7 @@ export const Header = React.memo(function Header({
           displayTitle={displayTitle}
           accentColor={validAccentColor}
           statusMeta={statusMeta}
+          showBrand={showBrand}
         />
 
         <Text wrap="truncate">{modelIdentity}</Text>

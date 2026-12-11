@@ -27,6 +27,8 @@ export interface WelcomeProps {
   showMascot: boolean;
   /** Whether SGR mouse clicks on the mascot trigger the flowing-gas burst. */
   mouseEnabled?: boolean;
+  /** Repeat the model and folder; off while the header above already names them. */
+  showModelLine?: boolean;
 }
 
 // Title + subtitle rows shown under the sprite.
@@ -49,6 +51,7 @@ export function Welcome({
   mascotState,
   showMascot,
   mouseEnabled,
+  showModelLine = true,
 }: WelcomeProps): React.JSX.Element {
   const { accent, dimAccent, semantic } = useTheme();
   const ref = useRef<DOMElement>(null);
@@ -67,10 +70,11 @@ export function Welcome({
     effectiveCols >= WELCOME_SHORTCUT_MIN_COLS &&
     height >= (showMascot && spriteFits ? artRows : 0) + WELCOME_TEXT_ROWS + WELCOME_SHORTCUT_GRID_ROWS;
 
-  const displayModel = modelName || modelId;
-  const orchestratorPairLabel = orchestratorPair
-    ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
-    : null;
+  const displayModel = showModelLine ? modelName || modelId : "";
+  const orchestratorPairLabel =
+    showModelLine && orchestratorPair
+      ? formatOrchestratorPairLabel(orchestratorPair, availableModels)
+      : null;
 
   return (
     <Box
