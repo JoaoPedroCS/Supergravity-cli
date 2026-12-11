@@ -96,7 +96,11 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
   const result: string[] = [];
   for (const raw of texts) {
     const text = raw.trim();
-    if (text.length > 0 && result[result.length - 1] !== text) {
+    if (
+      text.length > 0 &&
+      text.length <= MAX_HISTORY_ENTRY_LENGTH &&
+      result[result.length - 1] !== text
+    ) {
       result.push(text);
     }
   }
@@ -106,7 +110,8 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
 /**
  * Combine persisted workspace history (oldest → newest) with current session user
  * prompts (oldest → newest, as the transcript shows them). Their `[Image #N]` chips are
- * dropped: history recalls text only. Session prompts are usually already recorded at
+ * dropped: history recalls text only, and like `record` it skips prompts over
+ * MAX_HISTORY_ENTRY_LENGTH. Session prompts are usually already recorded at
  * the persisted tail, so the longest such overlap is merged instead of repeated.
  */
 export function mergePromptHistory(
