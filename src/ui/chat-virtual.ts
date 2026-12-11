@@ -183,7 +183,7 @@ export function estimateEntryRows(
     const displayText = options.stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
-    const innerWidth = Math.max(1, safeWidth - 9);
+    const innerWidth = Math.max(1, safeWidth - 2);
     const textRows =
       displayText.length === 0 ? 0 : wrapTextInkCompat(displayText, innerWidth).length;
     return Math.max(1, textRows) + 1;
