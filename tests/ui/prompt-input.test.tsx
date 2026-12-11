@@ -2602,4 +2602,36 @@ describe("W1 prompt, slash menu and history", () => {
     await type("zzzz");
     expect(instance.lastFrame() ?? "").toContain('No files match "zzzz"');
   });
+
+  it("supports readline motions, forward deletes and yanking the last kill", async () => {
+    const onSubmit = vi.fn();
+    const { type } = await renderInput({ onSubmit });
+    const submitted = async (): Promise<unknown> => {
+      await type("\r");
+      return onSubmit.mock.lastCall?.[0];
+    };
+
+    await type("ab");
+    await type("\x02");
+    await type("X");
+    await type("\x06");
+    await type("Y");
+    expect(await submitted()).toBe("aXbY");
+
+    await type("hello world");
+    await type("\x17");
+    await type("\x01");
+    await type("\x19");
+    expect(await submitted()).toBe("worldhello ");
+
+    await type("one two");
+    await type("\x01");
+    await type("\u001bd");
+    await type("\x04");
+    expect(await submitted()).toBe("two");
+
+    await type("\x04");
+    await type("\x19");
+    expect(await submitted()).toBe("one");
+  });
 });
