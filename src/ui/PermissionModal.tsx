@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
@@ -9,7 +9,7 @@ import {
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
-import { useWindowedList } from "./use-windowed-list.js";
+import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -100,29 +100,20 @@ export function PermissionModal({
   const overflows = detailLines.length > viewportRows;
   // Reserve two rows for the "above"/"below" indicators when scrolling.
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
-  const maxScroll = Math.max(0, detailLines.length - visibleRows);
-
-  const [scrollTop, setScrollTop] = useState(0);
+  const { top: clampedScroll, maxScroll, handleKey: scrollDetails } = useScrollOffset(
+    detailLines.length,
+    visibleRows,
+    { resetKey: permission },
+  );
   const shownAtRef = useRef(performance.now());
   useEffect(() => {
-    setScrollTop(0);
     shownAtRef.current = performance.now();
   }, [permission]);
-  const clampedScroll = Math.min(scrollTop, maxScroll);
 
   useInput((input, key) => {
-    if (key.pageDown || key.pageUp) {
-      const step = Math.max(1, visibleRows - 1);
-      setScrollTop((prev) =>
-        Math.max(0, Math.min(maxScroll, Math.min(prev, maxScroll) + (key.pageDown ? step : -step))),
-      );
+    if (scrollDetails(key)) {
       return;
     }
-    if (key.home || key.end) {
-      setScrollTop(key.home ? 0 : maxScroll);
-      return;
-    }
-
     if (key.return && performance.now() - shownAtRef.current < PERMISSION_ENTER_GUARD_MS) {
       return;
     }
