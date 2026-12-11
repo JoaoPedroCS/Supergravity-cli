@@ -18,7 +18,6 @@ import { formatHistorySearchLine, useHistorySearch } from "./use-history-search.
 import {
   EMPTY_STATE,
   collectAttachments,
-  displayDraft,
   draftToState,
   expandChips,
   getSelectionRange,
@@ -33,14 +32,11 @@ import {
   type InputState,
 } from "./prompt-editing.js";
 import {
-  IDLE_HISTORY_NAV,
   extractPastedText,
   isCtrlEnterSequence,
   isEnterReleaseSequence,
   isShiftEnterSequence,
   splitTrailingEnter,
-  stepHistory,
-  type HistoryNav,
 } from "./prompt-keys.js";
 import { usePromptMouseSelection } from "./prompt-mouse-selection.js";
 import {
@@ -50,6 +46,7 @@ import {
   visualRowOf,
   type VisualRow,
 } from "./prompt-wrap.js";
+import { IDLE_HISTORY_NAV, stepHistory, type HistoryNav } from "./prompt-history.js";
 import { PromptWindow, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";

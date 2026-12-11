@@ -2820,7 +2820,7 @@ describe("PromptInput editing, wrapping and slash gating", () => {
   });
 
   it("clears a whitespace-only draft on Enter without sending it", async () => {
-    const { instance, props, type } = await renderInput();
+    const { props, type } = await renderInput();
 
     await type("   ");
     await type("\r");
