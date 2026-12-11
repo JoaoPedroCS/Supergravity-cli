@@ -2013,3 +2013,40 @@ describe("SessionSwitcher", () => {
   });
 
 });
+
+describe("W6 Agents view", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("applies every arrow key and Enter that arrive in one stdin chunk", async () => {
+    const onSelectSession = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: makeBadges().slice(0, 3),
+          activeSessionId: "s-working",
+          onSelectSession,
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    // Grouped order: s-approval, s-input, s-working, + New session.
+    await act(async () => {
+      instance.stdin.write("\u001b[B\u001b[B\r");
+    });
+
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("s-working");
+  });
+});
