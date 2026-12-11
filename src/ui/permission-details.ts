@@ -55,6 +55,11 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
+/** The modal's title, shown after a one-cell mark and a space; the layout budget wraps the same text. */
+export function permissionTitle(permission: Pick<PendingPermission, "title">): string {
+  return permission.title ?? "Approval required";
+}
+
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
   if (!workspaceRoot || !path.isAbsolute(filePath)) return filePath;
   const rel = path.relative(workspaceRoot, filePath);

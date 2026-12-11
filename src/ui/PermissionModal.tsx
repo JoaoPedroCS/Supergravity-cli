@@ -3,6 +3,7 @@ import { Box, Text, useInput } from "ink";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
 import {
   buildPermissionDetailLines,
+  permissionTitle,
   type PermissionDetailLine,
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
@@ -137,7 +138,7 @@ export function PermissionModal({
       paddingY={0}
     >
       <Text bold color={semantic.statusWarning}>
-        {`◆ ${permission.title ?? "Approval required"}`}
+        {`◆ ${permissionTitle(permission)}`}
       </Text>
 
       {permission.name ? (
