@@ -23,6 +23,7 @@ import { formatModelWithEffort } from "./orchestrator-display.js";
 import { collapseWhitespace, resolvePickerChromeLayout } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { ConfirmPrompt } from "./ConfirmPrompt.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { PickerFrame, useWindowedList } from "./use-windowed-list.js";
 import { ModelListView, type ModelPickerItem } from "./ModelListView.js";
 
@@ -204,7 +205,8 @@ export function ModelPicker({
   const handlePresetIndexChange = useCallback((index: number) => {
     lastPresetIndexRef.current = index;
   }, []);
-  const [effortIndexByModel, setEffortIndexByModel] = useState<Record<string, number>>({});
+  const [effortIndexByModel, readEffortIndexByModel, setEffortIndexByModel] =
+    useChunkSafeState<Record<string, number>>({});
   const [customDraft, setCustomDraft] = useState<CustomOrchestratorSelection | undefined>(
     undefined,
   );
@@ -239,7 +241,7 @@ export function ModelPicker({
       }
       const levelsForModel = getEffortLevelsForModel(session, item.model.modelId);
       const rawIndex =
-        effortIndexByModel[item.model.modelId] ??
+        readEffortIndexByModel()[item.model.modelId] ??
         resolveInitialEffortIndex(session, item.model.modelId, levelsForModel);
       const effortIndex = Math.max(
         0,
@@ -339,7 +341,8 @@ export function ModelPicker({
         return;
       }
 
-      if (focusedItem?.kind === "orchestrator") {
+      const item = topLevelItems[nav.currentIndex()];
+      if (item?.kind === "orchestrator") {
         if (key.rightArrow) {
           openOrchestratorSubView();
         }
@@ -347,20 +350,21 @@ export function ModelPicker({
       }
 
       if (key.leftArrow || key.rightArrow) {
-        if (!focusedModel || levels.length === 0) {
+        const modelId = item?.model.modelId;
+        const itemLevels = modelId ? getEffortLevelsForModel(session, modelId) : [];
+        if (!modelId || itemLevels.length === 0) {
           return;
         }
         const delta = key.leftArrow ? -1 : 1;
         setEffortIndexByModel((prev) => {
           const current =
-            prev[focusedModel.modelId] ??
-            resolveInitialEffortIndex(session, focusedModel.modelId, levels);
-          const clampedCurrent = Math.max(0, Math.min(current, levels.length - 1));
-          const next = Math.max(0, Math.min(levels.length - 1, clampedCurrent + delta));
-          if (next === clampedCurrent && prev[focusedModel.modelId] === next) {
+            prev[modelId] ?? resolveInitialEffortIndex(session, modelId, itemLevels);
+          const clampedCurrent = Math.max(0, Math.min(current, itemLevels.length - 1));
+          const next = Math.max(0, Math.min(itemLevels.length - 1, clampedCurrent + delta));
+          if (next === clampedCurrent && prev[modelId] === next) {
             return prev;
           }
-          return { ...prev, [focusedModel.modelId]: next };
+          return { ...prev, [modelId]: next };
         });
       }
     },
