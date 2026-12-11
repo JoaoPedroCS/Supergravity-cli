@@ -9,8 +9,8 @@ import { wrapText } from "../permission-details.js";
 import type { HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
-/** PromptInput (3) + Footer (1). */
-const BOTTOM_CHROME_ROWS = 4;
+/** An empty PromptInput box. */
+const PROMPT_ROWS = 3;
 const FOOTER_ROWS = 1;
 /** Welcome rows the full header never takes. */
 const MIN_WELCOME_ROWS = 3;
@@ -65,6 +65,8 @@ export interface LayoutBudgetInput {
   headerScrollsWithChat: boolean;
   /** User preference for full vs compact text-only header. */
   headerSize?: HeaderSize;
+  /** Measured PromptInput height, its dropdown included (an empty box is 3). */
+  promptRows?: number;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
   /**
@@ -104,13 +106,17 @@ export function useLayoutBudget({
   bannerRows,
   headerScrollsWithChat,
   headerSize = "full",
+  promptRows = PROMPT_ROWS,
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
   const wantsHeaderMascot =
     hasMessages && mascotFitsWidth && pendingPermission === null;
-  const bottomChromeRows = BOTTOM_CHROME_ROWS;
-  const tooSmall = rows < bottomChromeRows + 1;
+  // Room targets (chat, welcome, overlay) assume an empty prompt; a taller draft
+  // or an open dropdown only has to fit, so it never flips the header on its own.
+  const extraPromptRows = Math.max(0, promptRows - PROMPT_ROWS);
+  const bottomChromeRows = PROMPT_ROWS + FOOTER_ROWS + extraPromptRows;
+  const tooSmall = rows < PROMPT_ROWS + FOOTER_ROWS + 1;
   // The banner yields before the one-line header so the mode never steps down as rows grow.
   const bannerVisible = rows >= bottomChromeRows + bannerRows + HEADER_LINE_ROWS + 1;
   const visibleBannerRows = bannerVisible ? bannerRows : 0;
@@ -131,16 +137,18 @@ export function useLayoutBudget({
     pendingPermission === null ||
     detailRowsUnder(headerRows) >=
       Math.min(MIN_MODAL_DETAIL_ROWS, permissionDetailLineCount ?? MIN_MODAL_DETAIL_ROWS);
+  const leaves = (headerRows: number, contentRows: number) =>
+    freeRows(headerRows) >= 0 && freeRows(headerRows) + extraPromptRows >= contentRows;
   const fullFits = headerScrollsWithChat
     ? rows >= fullHeaderRows + bottomChromeRows + visibleBannerRows
-    : freeRows(fullHeaderRows) >= (hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
-      (!hasOverlay || freeRows(fullHeaderRows) >= MIN_OVERLAY_ROWS) &&
+    : leaves(fullHeaderRows, hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
+      (!hasOverlay || leaves(fullHeaderRows, MIN_OVERLAY_ROWS)) &&
       fitsModal(fullHeaderRows);
   const pinnedMode = (): HeaderMode | "hidden" => {
-    if (freeRows(HEADER_COMPACT_ROWS) >= MIN_COMPACT_CONTENT_ROWS && fitsModal(HEADER_COMPACT_ROWS)) {
+    if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS) && fitsModal(HEADER_COMPACT_ROWS)) {
       return "compact";
     }
-    return freeRows(HEADER_LINE_ROWS) >= 1 ? "line" : "hidden";
+    return leaves(HEADER_LINE_ROWS, 1) ? "line" : "hidden";
   };
   const headerMode: HeaderMode | "hidden" =
     headerSize !== "small" && fullFits
