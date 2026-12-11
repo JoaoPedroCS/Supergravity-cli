@@ -3903,6 +3903,8 @@ describe("transcript viewport and markdown", () => {
     const text = "| Status | Description |\n|---|---|\n| ✅ done | emoji rendering works |";
     expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 24).mode).toBe("cards");
     expect(layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["✅ done", "emoji rendering works"]], 40).mode).toBe("grid");
+    const longUrl = `https://x.test/${"a".repeat(70)}`;
+    expect(layoutMarkdownTable(["Name", "Link"], ["left", "left"], [["docs", longUrl]], 40).mode).toBe("grid");
     const entry = assistantEntry({ id: "cards", text, toolCalls: [] });
     const lines = await renderEntryFrame(entry, 24);
     expect(lines.join("\n")).toContain("Status: ✅ done");
