@@ -143,7 +143,7 @@ export type AgyCommandResult =
     }
   | { kind: "timeout" }
   | { kind: "overflow" }
-  | { kind: "spawn_error"; error: unknown; /** `spawn()` itself threw. */ sync?: true };
+  | { kind: "spawn_error"; error: unknown };
 
 export type AgyAvailabilityResult =
   | { ok: true; version?: string }
@@ -302,7 +302,7 @@ export function runAgyCommand(
     });
   } catch (error) {
     return {
-      promise: Promise.resolve({ kind: "spawn_error", error, sync: true }),
+      promise: Promise.resolve({ kind: "spawn_error", error }),
       abort: () => {},
     };
   }
@@ -426,15 +426,15 @@ export function runAgyCommand(
   };
 }
 
+const SPAWN_PROBLEMS: Record<string, string> = {
+  ENOENT: "was not found on PATH. Install it",
+  EACCES: "is not executable. Fix its permissions",
+};
+
 function describeSpawnError(error: unknown): string {
-  const code = isRecord(error) ? error.code : undefined;
-  const problem =
-    code === "ENOENT"
-      ? "Antigravity CLI (agy) was not found on PATH."
-      : code === "EACCES"
-        ? "Antigravity CLI (agy) is not executable."
-        : `Antigravity CLI (agy) could not be started: ${errorMessage(error)}.`;
-  return `${problem}\n  Supergravity needs agy v${MINIMUM_AGY_VERSION} or newer. Install it, check it with \`agy --version\`, and start sgy again.`;
+  const code = isRecord(error) ? String(error.code) : "";
+  const problem = SPAWN_PROBLEMS[code] ?? `could not be started: ${errorMessage(error)}. Reinstall it`;
+  return `Antigravity CLI (agy) ${problem}, check it with \`agy --version\` (v${MINIMUM_AGY_VERSION} or newer), and start sgy again.`;
 }
 
 /**
