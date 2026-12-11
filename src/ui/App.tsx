@@ -461,11 +461,11 @@ export function App({
     const next = mergePromptHistory(persisted, sessionPrompts);
     const prev = historyEntriesRef.current;
     // Streaming replaces `entries` on every chunk; keep the identity so the memoized prompt skips it.
-    return next.length === prev.length && next.every((entry, i) => entry === prev[i])
-      ? prev
-      : next;
+    if (next.length !== prev.length || next.some((entry, i) => entry !== prev[i])) {
+      historyEntriesRef.current = next;
+    }
+    return historyEntriesRef.current;
   }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, historyRevision]);
-  historyEntriesRef.current = historyEntries;
 
   const handleOpenSwitcher = useCallback(() => {
     setBannerError(null);
