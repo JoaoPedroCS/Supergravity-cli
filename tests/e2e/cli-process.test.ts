@@ -565,15 +565,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         // The agy process itself still runs in the shell's folder.
         expect(records().find((r) => r.event === "spawn")?.cwd).toBe(fs.realpathSync(cwd));
         const typeKeys = (bytes: string) => proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
-        // Keys typed before the prompt is drawn could be lost: wait for its own text first.
-        await vi.waitFor(
-          () => {
-            const out = proc.getStdout();
-            expect(out.slice(out.indexOf("\u001b[?1049h"))).toMatch(/for help|commands/);
-          },
-          { timeout: 10_000 },
-        );
-        typeKeys("\u0003");
+        // A drawn prompt is not yet reading keys: typed text that echoes proves it is.
+        await vi.waitFor(() => expect(proc.getStdout()).toContain("\u001b[?1049h"), { timeout: 10_000 });
+        typeKeys("zqx");
+        await vi.waitFor(() => expect(proc.getStdout()).toContain("zqx"), { timeout: 10_000 });
+        typeKeys("\u0003"); // clears the text
+        typeKeys("\u0003"); // arms the exit
         await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), { timeout: 5000 });
         typeKeys("\u0003");
         expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
