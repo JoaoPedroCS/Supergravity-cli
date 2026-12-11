@@ -29,7 +29,7 @@ import {
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import type { AskQuestionPickerHandle } from "./AskQuestionPicker.js";
 import { ChatStream } from "./ChatStream.js";
-import type { CopyTarget } from "./copy-targets.js";
+import { copyNotice, type ClipboardTextWriter, type CopyTarget } from "./copy-targets.js";
 import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
@@ -114,7 +114,7 @@ export interface AppProps {
   /** Clipboard image reader for Ctrl+V (injectable for tests). */
   readClipboardImage?: () => Promise<PromptImage>;
   /** Clipboard text writer for `/copy` (injectable for tests). */
-  writeClipboardText?: (text: string) => Promise<void>;
+  writeClipboardText?: ClipboardTextWriter;
   /** How long a first Ctrl+C on an empty input keeps the exit armed (default 2 s). */
   ctrlCExitWindowMs?: number;
   /** Account quota manager (omitted in tests that do not exercise quota). */
@@ -567,7 +567,7 @@ export function App({
     (text: string, notice: string) => {
       const write = writeClipboardText ?? defaultWriteClipboardText;
       void write(text)
-        .then(() => showStatusNotice(notice))
+        .then((osc52Only) => showStatusNotice(copyNotice(osc52Only, notice)))
         .catch((error) => setBannerError(errorMessage(error)));
     },
     [showStatusNotice, writeClipboardText],
