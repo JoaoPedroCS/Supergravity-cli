@@ -2077,4 +2077,110 @@ describe("W6 Agents view", () => {
     expect(frame).toContain("Ctrl+X again");
     expect(frame).not.toContain("Turn cancelled");
   });
+
+  it("shows how many sessions are above and below the visible list", async () => {
+    const many: BadgeSummary[] = Array.from({ length: 20 }, (_, i) => ({
+      sessionId: `s-${i}`,
+      title: `Session number ${i}`,
+      cwd: "/repo",
+      status: "idle",
+      badge: "Idle",
+      isActive: false,
+    }));
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: many,
+          activeSessionId: "s-0",
+          columns: 100,
+          rows: 20,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const top = instance.lastFrame() ?? "";
+    expect(top).toMatch(/↓ \d+ more/);
+    expect(top).not.toMatch(/↑ \d+ more/);
+    expect(top.split("\n").length).toBeLessThanOrEqual(20);
+
+    await act(async () => {
+      instance.stdin.write("\u001b[A\u001b[A");
+    });
+    const bottom = instance.lastFrame() ?? "";
+    expect(bottom).toContain("› Session number 19");
+    expect(bottom).toMatch(/↑ \d+ more/);
+    expect(bottom.split("\n").length).toBeLessThanOrEqual(20);
+  });
+
+  it('keeps the Agents view open with a Loading "<title>" notice until a saved session loads', async () => {
+    let releaseLoad!: () => void;
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        releaseLoad = () => child.respond(msg.id!, {});
+      },
+    });
+    await client.start();
+    try {
+      const liveId = await client.createSession("/work/repo");
+      store.setActiveSession(liveId);
+      const onClose = vi.fn();
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(
+          React.createElement(SessionsOverlay, {
+            store,
+            client,
+            workspaceRoot: "/work/repo",
+            activeSessionId: liveId,
+            mascotState: "idle",
+            columns: 110,
+            rows: 24,
+            localMeta: {},
+            persistedSessions: [
+              { sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work" },
+            ],
+            onClose,
+            onError: vi.fn(),
+          }),
+        );
+      });
+      await act(async () => {
+        instance.stdin.write("\u001b[B");
+      });
+      // A dismissed earlier hint must not hide the loading notice.
+      await act(async () => {
+        instance.stdin.write("a");
+      });
+      await act(async () => {
+        instance.stdin.write("\u007f");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      await vi.waitFor(() => {
+        expect(server.requests.some((r) => r.method === "session/load")).toBe(true);
+      });
+      expect(instance.lastFrame() ?? "").toContain('Loading "Saved API work"');
+      expect(onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        releaseLoad();
+      });
+      await vi.waitFor(() => {
+        expect(onClose).toHaveBeenCalled();
+      });
+      expect(store.getActiveSession()?.sessionId).toBe("persisted-1");
+      expect(server.invariantErrors).toEqual([]);
+    } finally {
+      await client.stop();
+    }
+  });
 });

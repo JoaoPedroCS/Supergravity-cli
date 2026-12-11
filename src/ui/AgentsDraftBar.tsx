@@ -32,7 +32,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   onActivity,
 }: AgentsDraftBarProps): React.JSX.Element {
   const [localDraft, setLocalDraft] = useState("");
-  const [hintDismissed, setHintDismissed] = useState(false);
+  const [dismissedHint, setDismissedHint] = useState<string | null>(null);
   const draft = controlledDraft ?? localDraft;
   const setDraft = (next: string): void => {
     if (onDraftChange) {
@@ -63,7 +63,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
 
   const submit = async (): Promise<void> => {
     onActivity();
-    setHintDismissed(false);
+    setDismissedHint(null);
     const shouldClear = await onSubmitPrompt(draft);
     if (shouldClear !== false) {
       setDraft("");
@@ -75,7 +75,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       if (onEscape()) return;
       if (draft.length > 0) {
         setDraft("");
-        setHintDismissed(true);
+        setDismissedHint(hint ?? null);
       } else {
         onClose();
       }
@@ -103,7 +103,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     if (key.backspace || key.delete) {
       if (draft.length > 0) {
         setDraft(Array.from(draft).slice(0, -1).join(""));
-        setHintDismissed(true);
+        setDismissedHint(hint ?? null);
       }
       return;
     }
@@ -120,7 +120,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       if (text.length > 0) {
         onActivity();
         setDraft(draft + text);
-        setHintDismissed(true);
+        setDismissedHint(hint ?? null);
       }
     }
   });
@@ -143,7 +143,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           </Text>
         )}
       </Box>
-      {!hintDismissed && hint ? (
+      {hint && hint !== dismissedHint ? (
         <Text color={theme.semantic.statusWarning} wrap="truncate">
           {hint}
         </Text>

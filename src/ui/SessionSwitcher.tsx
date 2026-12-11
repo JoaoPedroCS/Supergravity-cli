@@ -227,18 +227,20 @@ export function SessionSwitcher({
   const showFooterSpacer = remainingForOptional >= 2;
   const optionalRows = (showPinnedDivider ? 1 : 0) + (showFooterSpacer ? 1 : 0);
   const listBudget = Math.max(1, effectiveRows - fixedChromeMin - optionalRows);
+  const showMoreRow = lines.length > listBudget && listBudget >= 2;
+  const windowRows = showMoreRow ? listBudget - 1 : listBudget;
 
   const selectedLine = lines.findIndex(
     (line) => line.kind === "open" && line.badge.sessionId === resolvedKey,
   );
-  const maxStart = Math.max(0, lines.length - listBudget);
+  const maxStart = Math.max(0, lines.length - windowRows);
   const start =
     selectedLine >= 0
       ? adjustScrollWindow(
           windowStart,
           selectedLine,
           lines.length,
-          listBudget,
+          windowRows,
         )
       : Math.min(windowStart, maxStart);
   useEffect(() => {
@@ -246,7 +248,14 @@ export function SessionSwitcher({
       setWindowStart(start);
     }
   }, [start, windowStart]);
-  const visible = lines.slice(start, start + listBudget);
+  const visible = lines.slice(start, start + windowRows);
+  const countSessions = (part: AgentListLine[]) =>
+    part.filter((line) => line.kind === "open").length;
+  const above = countSessions(lines.slice(0, start));
+  const below = countSessions(lines.slice(start + windowRows));
+  const moreText = [above > 0 ? `↑ ${above} more` : "", below > 0 ? `↓ ${below} more` : ""]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <ThemeProvider
@@ -292,6 +301,11 @@ export function SessionSwitcher({
           effectiveColumns={effectiveColumns}
           accent={accent}
         />
+        {showMoreRow ? (
+          <Text dimColor wrap="truncate">
+            {moreText}
+          </Text>
+        ) : null}
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
