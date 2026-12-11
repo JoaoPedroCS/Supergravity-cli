@@ -64,6 +64,9 @@ const drag = (from: [number, number], to: [number, number]) => [
   mouse("release", ...to),
 ];
 
+/** Twelve lines: long enough to fold into a [Pasted 12 lines] chip. */
+const PASTE_12 = Array.from({ length: 12 }, (_, i) => `p${i + 1}`).join("\n");
+
 const PNG_A: PromptImage = { data: "QUFB", mimeType: "image/png" };
 const PNG_B: PromptImage = { data: "QkJC", mimeType: "image/png" };
 const chipOf = (displayText: string, images: PromptImage[] = [PNG_A], imagesFirst = false) => ({
@@ -309,6 +312,7 @@ describe("PromptInput editing keys", () => {
     ["raw LF inserts a newline", ["a", "\n"], "a\nX"],
     ["Shift+Enter replaces a selection", ["abcdef", SHIFT_LEFT, SHIFT_LEFT, KITTY_SHIFT_ENTER], "abcd\nX"],
     ["bracketed paste is verbatim with CRLF/CR normalized", [paste("Error: boom\r\n  at a()\r  at b()")], "Error: boom\n  at a()\n  at b()X"],
+    ["Ctrl+W deletes a folded paste chip as one word", ["keep ", paste(PASTE_12), CTRL_W], "keep X"],
     ["SGR mouse reports insert nothing", ["hi", mouse("drag", 10, 3), mouse("release", 10, 3), "[<32;10;3M[<0;10;3m"], "hiX"],
     ["Shift+Left selection is replaced by typing", ["abcd", SHIFT_LEFT, SHIFT_LEFT], "abX"],
     ["Shift+Right selection is replaced by typing", ["abcd", L, L, SHIFT_RIGHT], "abXd"],
@@ -724,6 +728,7 @@ describe("PromptInput copy selection", () => {
       "line one\nline two",
     ],
     ["a selected chip copies as its label; Esc clears the selection", ["see ", CTRL_V, SHIFT_LEFT, SHIFT_LEFT, COPY_KITTY, ESC, COPY_KITTY], ["[Image #1] "]],
+    ["a selected paste chip copies as its verbatim text", ["see ", paste(PASTE_12), SHIFT_LEFT, COPY_KITTY], [PASTE_12]],
   ];
 
   it.each(ROWS)("%s", async (_name, keys, copied, submitted) => {
@@ -923,130 +928,102 @@ describe("PromptInput chrome", () => {
   });
 });
 
-describe("PromptInput long-paste folding and height cap", () => {
-  const makeLines = (count: number, prefix = "line"): string =>
+
+describe("PromptInput long pastes and height cap", () => {
+  const lines = (count: number, prefix: string) =>
     Array.from({ length: count }, (_, i) => `${prefix}-${i + 1}`).join("\n");
+  const frameRows = (h: Rendered) => h.frame().split("\n").filter((l) => l.length > 0).length;
+  const LONG = lines(120, "line");
+  const CLIP = lines(1000, "row");
+  type Row = {
+    props?: Partial<PromptInputProps>;
+    keys: Step[];
+    frame: RegExp;
+    notFrame: RegExp;
+    maxRows?: number;
+    submit: string;
+  };
+  // Every row renders at 80x24; the frame is checked before Enter and onSubmit after it.
+  const ROWS: Record<string, Row> = {
+    "a 120-line bracketed paste folds into one chip and sends verbatim": {
+      keys: [paste(LONG)],
+      frame: /\[Pasted 120 lines\]/,
+      notFrame: /line-120/,
+      maxRows: 4,
+      submit: LONG,
+    },
+    "a 1000-line Ctrl+V clipboard text folds between typed text and sends verbatim": {
+      props: { readClipboardContent: vi.fn(async (): Promise<ClipboardContent> => ({ kind: "text", text: CLIP })) },
+      keys: ["prefix ", CTRL_V, { wait: /\[Pasted/ }, " suffix"],
+      frame: /prefix \[Pasted 1000 lines\] suffix/,
+      notFrame: /row-1000/,
+      maxRows: 4,
+      submit: `prefix ${CLIP} suffix`,
+    },
+    "exactly 10 lines fold": {
+      keys: [paste(lines(10, "ten"))],
+      frame: /\[Pasted 10 lines\]/,
+      notFrame: /ten-1\b/,
+      submit: lines(10, "ten"),
+    },
+    "a 4-line paste stays inline": {
+      keys: [paste(lines(4, "short"))],
+      frame: /short-1[\s\S]*short-4/,
+      notFrame: /\[Pasted/,
+      submit: lines(4, "short"),
+    },
+    "a 9-line paste stays inline": {
+      keys: [paste(lines(9, "nine"))],
+      frame: /nine-9/,
+      notFrame: /\[Pasted/,
+      submit: lines(9, "nine"),
+    },
+  };
 
-  it("folds 10+ line bracketed pastes into [Pasted N lines] at 80x24 and submits exact verbatim text", async () => {
-    const pasted = makeLines(120);
-    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
-
-    await type(`\u001b[200~${pasted}\u001b[201~`);
-
-    const frame = stripAnsi(instance.lastFrame() ?? "");
-    expect(frame).toContain("[Pasted 120 lines]");
-    expect(frame).not.toContain("line-120");
-    // Prompt stays compact (single text row + 2 border rows = 3 lines).
-    const frameLines = frame.split("\n").filter((l) => l.length > 0);
-    expect(frameLines.length).toBeLessThanOrEqual(4);
-
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenCalledTimes(1);
-    expect(props.onSubmit).toHaveBeenCalledWith(pasted);
+  it.each(Object.entries(ROWS))("%s", async (_name, row) => {
+    const h = await renderInput({ columns: 80, rows: 24, ...row.props });
+    await h.press(...row.keys);
+    expect(h.frame()).toMatch(row.frame);
+    expect(h.frame()).not.toMatch(row.notFrame);
+    if (row.maxRows) expect(frameRows(h)).toBeLessThanOrEqual(row.maxRows);
+    await h.press("\r");
+    expect(h.submits()).toEqual([[row.submit]]);
   });
 
-  it("folds 1000-line clipboard pastes via Ctrl+V and submits exact verbatim text", async () => {
-    const pasted = makeLines(1000, "row");
-    const readClipboardContent = vi.fn(
-      async (): Promise<ClipboardContent> => ({ kind: "text", text: pasted }),
-    );
-    const { instance, props, type } = await renderInput({
-      columns: 80,
-      rows: 24,
-      readClipboardContent,
-    });
-
-    await type("prefix ");
-    await type(CTRL_V);
-    await type(" suffix");
-
-    const frame = stripAnsi(instance.lastFrame() ?? "");
-    expect(frame).toContain("prefix [Pasted 1000 lines] suffix");
-    const frameLines = frame.split("\n").filter((l) => l.length > 0);
-    expect(frameLines.length).toBeLessThanOrEqual(4);
-
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenCalledWith(`prefix ${pasted} suffix`);
-  });
-
-  it("inserts pastes with fewer than 10 lines inline without folding", async () => {
-    const shortPaste = makeLines(4, "short");
-    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
-
-    await type(`\u001b[200~${shortPaste}\u001b[201~`);
-
-    const frame = stripAnsi(instance.lastFrame() ?? "");
-    expect(frame).not.toContain("[Pasted");
-    expect(frame).toContain("short-1");
-    expect(frame).toContain("short-4");
-
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenCalledWith(shortPaste);
-  });
-
-  it("skips across paste chips on Left/Right, deletes the whole chip on Backspace, and round-trips restore()", async () => {
-    const pasted = makeLines(15, "blk");
+  it("treats a paste chip as one unit for ←/→ and Backspace, and restore() folds a long draft again", async () => {
+    const pasted = lines(15, "blk");
     const ref = React.createRef<PromptInputHandle>();
-    const { instance, props, type } = await renderInput({
-      ref,
-      columns: 80,
-      rows: 24,
-    } as Partial<PromptInputProps>);
+    const h = await renderInput({ ref, columns: 80, rows: 24 });
+    // ← skips the whole chip, so "b" lands before it; → skips it again and Backspace drops it whole.
+    await h.press("a", paste(pasted), L, "b");
+    expect(h.frame()).toContain("ab[Pasted 15 lines]");
+    await h.press(R, BS);
+    expect(h.frame()).not.toContain("[Pasted");
+    expect(h.frame()).toContain("> ab");
 
-    await type("a");
-    await type(`\u001b[200~${pasted}\u001b[201~`);
-    // Left skips over the entire chip in one step; typing inserts before the chip.
-    await type("\u001b[D");
-    await type("b");
-    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("ab[Pasted 15 lines]");
-    // Right skips over the entire chip again; Backspace deletes the whole chip.
-    await type("\u001b[C");
-    await type("\u007f");
-    expect(stripAnsi(instance.lastFrame() ?? "")).not.toContain("[Pasted");
-    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("ab");
-
-    // Clear and verify restore() round-trips a long draft cleanly.
-    await act(async () => {
-      ref.current!.clear();
-      ref.current!.restore({ text: pasted });
-    });
-    expect(stripAnsi(instance.lastFrame() ?? "")).toContain("[Pasted 15 lines]");
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenCalledWith(pasted);
+    await h.press({ run: () => (ref.current!.clear(), ref.current!.restore({ text: pasted })) });
+    expect(h.frame()).toContain("[Pasted 15 lines]");
+    await h.press("\r");
+    expect(h.submits()).toEqual([[pasted]]);
   });
 
-  it("caps visible prompt height for many manually entered lines and keeps cursor row in view", async () => {
-    const { instance, props, type } = await renderInput({ columns: 80, rows: 24 });
+  it("caps the height of a long typed prompt and scrolls to keep the cursor row in view", async () => {
+    const typed = lines(15, "manual");
+    const h = await renderInput({ columns: 80, rows: 24 });
+    await h.press(...typed.split("\n").flatMap((line, i) => (i === 0 ? [line] : ["\n", line])));
+    // At 24 rows the box is capped at about a third of the terminal, borders included.
+    expect(frameRows(h)).toBeLessThanOrEqual(8);
+    expect(h.frame()).toContain("manual-15");
+    expect(h.frame()).not.toMatch(/manual-1\b/);
+    expect(h.frame()).toContain("▲");
 
-    const totalLines = 15;
-    for (let i = 1; i <= totalLines; i++) {
-      await type(`manual-${i}`);
-      if (i < totalLines) {
-        await type("\n");
-      }
-    }
+    await h.press(...Array<string>(14).fill(UP));
+    expect(frameRows(h)).toBeLessThanOrEqual(8);
+    expect(h.frame()).toMatch(/manual-1\b/);
+    expect(h.frame()).not.toContain("manual-15");
+    expect(h.frame()).toContain("▼");
 
-    // At 80x24, prompt box height is capped at ~1/3 of 24 (<= 8 rows total including borders).
-    const bottomFrame = stripAnsi(instance.lastFrame() ?? "");
-    const bottomLines = bottomFrame.split("\n").filter((l) => l.length > 0);
-    expect(bottomLines.length).toBeLessThanOrEqual(8);
-    expect(bottomFrame).toContain("manual-15");
-    expect(bottomFrame).not.toContain("manual-1\n");
-    expect(bottomFrame).toContain("▲");
-
-    // Move cursor up to the top line and verify the viewport scrolls to show manual-1.
-    for (let i = 0; i < totalLines - 1; i++) {
-      await type("\u001b[A");
-    }
-    const topFrame = stripAnsi(instance.lastFrame() ?? "");
-    const topLines = topFrame.split("\n").filter((l) => l.length > 0);
-    expect(topLines.length).toBeLessThanOrEqual(8);
-    expect(topFrame).toContain("manual-1");
-    expect(topFrame).not.toContain("manual-15");
-    expect(topFrame).toContain("▼");
-
-    // Submitting still sends all 15 lines verbatim.
-    await type("\r");
-    expect(props.onSubmit).toHaveBeenCalledWith(makeLines(15, "manual"));
+    await h.press("\r");
+    expect(h.submits()).toEqual([[typed]]);
   });
 });

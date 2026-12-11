@@ -522,7 +522,7 @@ describe("PermissionModal", () => {
           rawInput: undefined,
           content: [{ kind: "diff", path: "src/app.ts", oldText, newText }],
         }),
-        { maxDetailRows: 10 },
+        { maxDetailRows: 10, confirmDelayMs: 0 },
       ),
       [onSelect, onCancel],
     );
@@ -551,6 +551,76 @@ describe("PermissionModal", () => {
     await diff.run(ESC);
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("guards Enter after opening and after advancing to the next queued request; Esc stays instant", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 15, 12));
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    // Queued requests for the same tool call differ only by requestId.
+    const modal = (requestId: string, extra: Partial<PendingPermission> = {}) =>
+      React.createElement(PermissionModal, {
+        permission: makePermission({ requestId, ...extra }),
+        onSelect,
+        onCancel,
+      });
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+    const view = await mount(modal("req-1"), [onSelect, onCancel]);
+    // A stray Enter right after the modal opens does not approve.
+    await view.run({ lacks: [/\d+ of \d+/] }, ENTER, { quiet: true });
+    later(600);
+    await view.run(DOWN, ENTER);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always");
+
+    // Another request queued behind the current one shows the position, keeps the
+    // selection and does not restart the guard.
+    await view.rerender(modal("req-1", { queuePosition: 1, queueLength: 2 }));
+    await view.run({ sees: ["Run shell command (1 of 2)"] }, ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always");
+
+    // Advancing to the next request restarts the guard and the selection.
+    await view.rerender(modal("req-2", { queuePosition: 1, queueLength: 1 }));
+    await view.run({ lacks: ["1 of 1"] }, ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    // Esc denies at once, inside the guard window.
+    await view.run(ESC);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    later(600);
+    await view.run(ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_once");
+  });
+
+  // With a prompt draft, nothing is selected, so a stray Enter (typed for the prompt)
+  // approves nothing until an arrow key picks an option.
+  it.each([
+    ["↓ picks the first option", DOWN, "Allow once", "allow_once"],
+    ["↑ picks the last option", UP, "Reject always", "reject_always"],
+  ])("with a prompt draft it starts unselected; %s", async (_name, key, label, optionId) => {
+    const onSelect = vi.fn();
+    const view = await mount(
+      React.createElement(PermissionModal, {
+        permission: makePermission(),
+        hasPromptDraft: true,
+        confirmDelayMs: 0,
+        onSelect,
+        onCancel: vi.fn(),
+      }),
+      [onSelect],
+    );
+    await view.run(
+      { sees: ["Allow once"], lacks: [/▎ (Allow|Reject)/] },
+      ENTER,
+      { quiet: true },
+      key,
+      { sees: [`▎ ${label}`] },
+      ENTER,
+    );
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(optionId);
   });
 
   it("renders exactly the rows the layout budget counts at 50 columns, wrapped titles included", async () => {

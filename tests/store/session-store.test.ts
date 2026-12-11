@@ -977,30 +977,21 @@ describe("session updates through the store", () => {
     expect(store.getSession("s1")?.status).toBe("waiting_approval");
   });
 
-  it("session_info_update with title null clears the agent title", () => {
+  it.each([
+    { row: "a plain title is stored", title: "T", expected: "T" },
+    { row: "null clears the agent title", title: null, expected: undefined },
+    {
+      row: "ANSI/OSC/C1 escape sequences and C0/C1 control characters are stripped",
+      title: "Safe\u0007\u001b]52;c;aGVsbG8=\u0007\u001b[31mTitle\u001b]9;evil\u001b\\\u009b1m\u009d0;pwn\u009c\u0085\u0080\u009f!",
+      expected: "SafeTitle!",
+    },
+  ])("session_info_update over an existing title: $row", ({ title, expected }) => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));
-    store.applySessionUpdate("s1", {
-      sessionUpdate: "session_info_update",
-      title: "T",
-    });
-    expect(store.getSession("s1")?.title).toBe("T");
-    store.applySessionUpdate("s1", {
-      sessionUpdate: "session_info_update",
-      title: null,
-    });
-    expect(store.getSession("s1")?.title).toBeUndefined();
-  });
-
-  it("session_info_update strips ANSI/OSC escape sequences and C0/C1 control characters from title", () => {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(makeSession("s1"));
-    store.applySessionUpdate("s1", {
-      sessionUpdate: "session_info_update",
-      title:
-        "Safe\u0007\u001b]52;c;aGVsbG8=\u0007\u001b[31mTitle\u001b]9;evil\u001b\\\u009b1m\u009d0;pwn\u009c\u0085\u0080\u009f!",
-    });
-    expect(store.getSession("s1")?.title).toBe("SafeTitle!");
+    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title: "Old" });
+    expect(store.getSession("s1")?.title).toBe("Old");
+    store.applySessionUpdate("s1", { sessionUpdate: "session_info_update", title });
+    expect(store.getSession("s1")?.title).toBe(expected);
   });
 
   it("sums token usage across turns into sessionUsage", () => {

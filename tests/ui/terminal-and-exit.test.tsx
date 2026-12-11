@@ -412,6 +412,10 @@ describe("extractPrintableInput", () => {
       "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
       "leftmiddlegreenlinkright",
     ],
+    // C1 controls and 8-bit CSI / OSC (with ST) are stripped like their 7-bit forms.
+    ["ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend", "okredend"],
+    // DCS payloads (7-bit and 8-bit) are dropped up to their string terminator.
+    ["a\u001bPq#0;payload\u001b\\b\u0090payload\u009cc", "abc"],
   ])("%j -> %j", (input, expected) => {
     expect(extractPrintableInput(input)).toBe(expected);
   });
@@ -800,12 +804,4 @@ describe("kitty keyboard negotiation", () => {
       vi.useRealTimers();
     }
   });
-});
-
-test("extractPrintableInput strips C1 controls and 8-bit CSI/OSC sequences", () => {
-  expect(
-    extractPrintableInput(
-      "ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend",
-    ),
-  ).toBe("okredend");
 });
