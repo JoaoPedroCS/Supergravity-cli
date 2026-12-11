@@ -2737,6 +2737,18 @@ describe("W1 prompt, slash menu and history", () => {
     expect(instance.lastFrame() ?? "").toContain("/commands to see available commands");
   });
 
+  it("Ctrl+R steps once per press even when two presses arrive before a render", async () => {
+    const { instance, type } = await renderInput({ historyEntries: ["one x", "two x", "three x"] });
+
+    await type("\x12");
+    await type("x");
+    await act(async () => {
+      instance.stdin.write("\x12");
+      instance.stdin.write("\x12");
+    });
+    expect(instance.lastFrame() ?? "").toContain("one x");
+  });
+
   it("Ctrl+R steps back to newer matches and accepts with a cursor motion", async () => {
     const onSubmit = vi.fn();
     const { instance, type } = await renderInput({
