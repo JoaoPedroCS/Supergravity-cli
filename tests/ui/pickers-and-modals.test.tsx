@@ -4083,3 +4083,41 @@ describe("SettingsModal Config tab keys in one chunk", () => {
     });
   }
 });
+
+describe("permission Enter guard", () => {
+  it("ignores Enter held across into the next request", async () => {
+    let now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const onSelect = vi.fn();
+    const request = (toolCallId: string): PendingPermission => ({
+      sessionId: "s",
+      toolCallId,
+      title: "Run",
+      name: "run_command",
+      rawInput: { command: "npm test" },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+      ],
+    });
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(<PermissionModal permission={request("a")} onSelect={onSelect} onCancel={vi.fn()} />);
+    });
+    now += PERMISSION_ENTER_GUARD_MS + 1;
+    await act(async () => { inst.stdin.write("\r"); });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      inst.rerender(<PermissionModal permission={request("b")} onSelect={onSelect} onCancel={vi.fn()} />);
+    });
+    for (let i = 0; i < 10; i += 1) {
+      now += 33;
+      await act(async () => { inst.stdin.write("\r"); });
+    }
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    now += PERMISSION_ENTER_GUARD_MS + 1;
+    await act(async () => { inst.stdin.write("\r"); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
+  });
+});
