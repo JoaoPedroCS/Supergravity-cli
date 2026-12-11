@@ -17,6 +17,7 @@ import {
 } from "../../src/input/workspace-files.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
 
 // ---- workspace-files ----
 const tempDirs: string[] = [];
@@ -434,5 +435,17 @@ describe("semver", () => {
     expect(parseSemver("nope")).toBeNull();
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
     expect(extractVersion("none")).toBeUndefined();
+  });
+});
+
+describe("stripTerminalControls", () => {
+  it("removes escape sequences and C0/C1 controls from untrusted text", () => {
+    const hostile = "a\u001b[31mred\u001b[0m\u001b]0;title\u0007\u0007b\u009bc\u0000d";
+    expect(stripTerminalControls(hostile)).toBe("aredbcd");
+  });
+
+  it("keeps newlines and tabs only when asked", () => {
+    expect(stripTerminalControls("x\n\ty\r")).toBe("xy");
+    expect(stripTerminalControls("x\n\ty\r", { keepLayout: true })).toBe("x\n\ty");
   });
 });
