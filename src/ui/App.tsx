@@ -751,8 +751,8 @@ export function App({
               activeTurn={activeSession.activeTurn}
               hideTrailingChoices={pendingAskQuestions !== null}
               headerNode={headerScrollsWithChat ? headerElement : undefined}
-              scrollKeysActive={pendingPermission === null}
-              mouseScrollActive={mouseEnabled}
+              scrollKeysActive={overlay === null && pendingPermission === null}
+              mouseScrollActive={mouseEnabled && overlay === null}
               workspaceRoot={workspaceRoot}
               fileIcons={localConfig.fileIcons}
               chatDetail={localConfig.chatDetail}
