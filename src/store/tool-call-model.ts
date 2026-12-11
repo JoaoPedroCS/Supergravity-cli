@@ -121,17 +121,20 @@ function parseResultText(content: unknown): string | undefined {
 /**
  * Strip escapes from the start of `raw` until the cap is filled. Escapes can be
  * most of a coloured output, so the window doubles until the stripped text runs
- * past the cap (with room for a sequence cut at the window's edge) or covers it all.
+ * past the cap (with room for a sequence cut at the window's edge), covers it all,
+ * or reaches 64 times the cap.
  */
 function stripCapped(raw: string): string {
   const margin = 64;
+  // Bound the work on output that is almost all escapes (spinners, progress bars).
+  const maxEnd = MAX_RESULT_TEXT_CHARS * 64;
   let end = MAX_RESULT_TEXT_CHARS * 2;
   for (;;) {
     const stripped = stripTerminalControls(raw.slice(0, end), { keepLayout: true });
-    if (end >= raw.length || stripped.length >= MAX_RESULT_TEXT_CHARS + margin) {
+    if (end >= maxEnd || end >= raw.length || stripped.length >= MAX_RESULT_TEXT_CHARS + margin) {
       return stripped.slice(0, MAX_RESULT_TEXT_CHARS);
     }
-    end *= 2;
+    end = Math.min(end * 2, maxEnd);
   }
 }
 
