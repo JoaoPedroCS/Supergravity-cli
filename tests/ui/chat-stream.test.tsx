@@ -3713,6 +3713,22 @@ describe("W2 command labels", () => {
     expect(frame).toContain("Ran 1 command");
     expect(frame).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\uFFFD/);
   });
+
+  it("keeps a collapsed command on one row when its title spans lines", () => {
+    const entry = assistantEntry({
+      toolCalls: [
+        { toolCallId: "x", name: "bash", title: "cat <<EOF\nhello\nEOF", kind: "execute", status: "completed", locations: [] },
+      ],
+    });
+    const frame =
+      render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="balanced" />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(frame.split("\n").filter((l) => l.includes("Ran 1 command"))).toHaveLength(1);
+    expect(frame).not.toMatch(/^\s*(hello|EOF)/m);
+  });
 });
 
 describe("W2 tool header", () => {
