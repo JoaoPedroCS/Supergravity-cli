@@ -426,7 +426,10 @@ export const ChatStream = memo(function ChatStream({
     enabled: scrollKeysActive && mouseScrollActive,
     stdin,
     viewportRef,
-    getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
+    getVisibleLines: () =>
+      extractVisibleRowsFromViewport(viewportRef.current).map((line, row) =>
+        row < maskedRows ? { text: "" } : line,
+      ),
     scrollOffset: offsetTop,
     getScrollOffset: () => liveOffsetRef.current,
     getFallbackContentRows: (startRow, endRow) =>
