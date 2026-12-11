@@ -3,6 +3,7 @@ import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { useTerminalSize, wrapCells } from "./text-layout.js";
+import { useTheme } from "./theme.js";
 import {
   PickerFrame,
   ScrollIndicators,
@@ -63,6 +64,7 @@ function AskQuestionStep({
   onBack,
   onDismiss,
 }: AskQuestionStepProps): React.JSX.Element {
+  const { accent } = useTheme();
   const options = question.options;
   const otherIndex = options.length;
   const itemCount = otherIndex + 1;
@@ -225,7 +227,7 @@ function AskQuestionStep({
           if (index === otherIndex) {
             return (
               <Box key="other" flexDirection="row" gap={1}>
-                <Text color={isFocused ? "magenta" : undefined} bold={isFocused}>
+                <Text color={isFocused ? accent : undefined} bold={isFocused}>
                   {isFocused ? "❯" : " "} Other
                   {isEditingOther || otherText.length > 0
                     ? `: ${otherText}${isEditingOther ? "▌" : ""}`
@@ -239,7 +241,7 @@ function AskQuestionStep({
           const prefix = isMultiSelect ? (isChecked ? "[x]" : "[ ]") : " ";
           return (
             <Box key={`${index}-${option}`} flexDirection="row" gap={1}>
-              <Text color={isFocused ? "magenta" : undefined} bold={isFocused}>
+              <Text color={isFocused ? accent : undefined} bold={isFocused}>
                 {isFocused ? "❯" : " "} {isMultiSelect ? `${prefix} ` : ""}
                 {option}
               </Text>
