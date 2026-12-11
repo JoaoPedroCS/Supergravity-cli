@@ -70,6 +70,12 @@ const permissionRequest = (extraOptions: unknown[] = []) => ({
   options: [{ optionId: "a", name: "A", kind: "allow_once" }, ...extraOptions],
 }) as never;
 
+const queuedPermission = (toolCallId: string) => ({
+  sessionId: "s",
+  toolCall: { toolCallId, title: toolCallId },
+  options: [{ optionId: `allow_${toolCallId}`, name: "Allow", kind: "allow_once" }],
+}) as never;
+
 describe("checkAgyAvailability & startup error mapping", () => {
   it("accepts agy >= 1.5.0 with version and rejects failures or older versions", async () => {
     const ok = await checkAgyAvailability(
@@ -414,10 +420,101 @@ describe("ACP protocol & AcpClient", () => {
       expect(await response).toEqual({ outcome: { outcome: "cancelled" } });
       expect(store.getSession("s")?.pendingPermission).toBeNull();
     }],
+    ["overlapping requests queue in arrival order: an abort removes only its own entry, an answer promotes the next", async (broker, store) => {
+      const head = () => store.getSession("s")?.pendingPermission;
+      const aborts = [1, 2, 3].map(() => new AbortController());
+      const [p1, p2, p3] = aborts.map((ac, i) =>
+        broker.handleRequest(queuedPermission(`tc-${i + 1}`), ac.signal));
+      expect(head()).toMatchObject({ toolCallId: "tc-1", queuePosition: 1, queueLength: 3 });
+      for (const p of [p1, p2, p3]) expect(await Promise.race([p, Promise.resolve("pending")])).toBe("pending");
+      const firstRequestId = head()?.requestId;
+
+      aborts[1]!.abort();
+      expect(await p2).toEqual({ outcome: { outcome: "cancelled" } });
+      expect(head()).toMatchObject({ toolCallId: "tc-1", queuePosition: 1, queueLength: 2 });
+
+      broker.resolve("s", { outcome: "selected", optionId: "allow_tc-1" });
+      expect(await p1).toEqual({ outcome: { outcome: "selected", optionId: "allow_tc-1" } });
+      expect(head()).toMatchObject({ toolCallId: "tc-3", queuePosition: 1, queueLength: 1 });
+      expect(head()?.requestId).not.toBe(firstRequestId);
+
+      broker.resolve("s", { outcome: "selected", optionId: "allow_tc-3" });
+      expect(await p3).toEqual({ outcome: { outcome: "selected", optionId: "allow_tc-3" } });
+      expect(head()).toBeNull();
+    }],
   ])("PermissionBroker: %s", async (_name, run) => {
     const store = new SessionStore();
     store.upsertSession(createSessionState("s", "/ws", {}));
     await run(new PermissionBroker(store), store);
+  });
+
+  /** agy asks for two approvals in one turn; the client must answer each request on its own. */
+  const connectWithTwoPermissionsPerTurn = () => {
+    let turn = 0;
+    const promptIds = new Map<string, number | string>();
+    const ctx = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sid = msg.params?.sessionId as string;
+        promptIds.set(sid, msg.id!);
+        turn += 1;
+        for (const name of [`${turn}a`, `${turn}b`]) {
+          child.requestClient(`perm-${name}`, "session/request_permission", {
+            sessionId: sid,
+            toolCall: { toolCallId: `tc-${name}`, title: `Run ${name}`, name: "bash" },
+            options: [{ optionId: `allow_${name}`, name: `Allow ${name}`, kind: "allow_once" }],
+          });
+        }
+      },
+    });
+    track(ctx.client, ctx.server);
+    const answer = (id: string) => ctx.server.clientResponses.find((r) => r.id === `perm-${id}`)?.result;
+    return { ...ctx, promptIds, answer };
+  };
+
+  it("answers overlapping session/request_permission calls one at a time, in arrival order", async () => {
+    const { client, server, store, promptIds, answer } = connectWithTwoPermissionsPerTurn();
+    await client.start();
+    const sid = await client.createSession("/proj");
+    const turn = client.sendPrompt(sid, "two approvals");
+    const head = () => store.getSession(sid)?.pendingPermission;
+    await vi.waitFor(() => expect(head()).toMatchObject({ toolCallId: "tc-1a", queuePosition: 1, queueLength: 2 }));
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "allow_1a" });
+    await vi.waitFor(() => expect(answer("1a")).toEqual({ outcome: { outcome: "selected", optionId: "allow_1a" } }));
+    expect(answer("1b")).toBeUndefined();
+    expect(head()).toMatchObject({ toolCallId: "tc-1b", queuePosition: 1, queueLength: 1 });
+
+    client.resolvePermission(sid, { outcome: "selected", optionId: "allow_1b" });
+    await vi.waitFor(() => expect(answer("1b")).toEqual({ outcome: { outcome: "selected", optionId: "allow_1b" } }));
+    expect(head()).toBeNull();
+    server.children[0]!.respond(promptIds.get(sid)!, { stopReason: "end_turn" });
+    await turn;
+  });
+
+  // The last column says whether agy still owes the prompt response afterwards: cancelTurn must
+  // answer the queue itself, before agy ends the turn.
+  it.each<[string, (ctx: ReturnType<typeof connectWithTwoPermissionsPerTurn> & { sid: string }) => Promise<unknown>, boolean]>([
+    ["cancelTurn", ({ client, sid }) => client.cancelTurn(sid), true],
+    ["closeSession on the busy session", ({ client, sid }) => client.closeSession(sid), false],
+    ["agy ending the turn with stopReason cancelled", async ({ server, promptIds, sid }) =>
+      server.children[0]!.respond(promptIds.get(sid)!, { stopReason: "cancelled" }), false],
+    ["agy rejecting the prompt with -32800", async ({ server, promptIds, sid }) =>
+      server.children[0]!.respondError(promptIds.get(sid)!, -32800, "Request cancelled"), false],
+  ])("%s answers every queued permission request with cancelled", async (_name, end, agyOwesTurnEnd) => {
+    const ctx = connectWithTwoPermissionsPerTurn();
+    await ctx.client.start();
+    const sid = await ctx.client.createSession("/proj");
+    const turn = ctx.client.sendPrompt(sid, "two approvals");
+    await vi.waitFor(() =>
+      expect(ctx.store.getSession(sid)?.pendingPermission).toMatchObject({ toolCallId: "tc-1a", queueLength: 2 }));
+    await end({ ...ctx, sid });
+    await vi.waitFor(() => {
+      expect(ctx.answer("1a")).toEqual({ outcome: { outcome: "cancelled" } });
+      expect(ctx.answer("1b")).toEqual({ outcome: { outcome: "cancelled" } });
+    });
+    expect(ctx.store.getSession(sid)?.pendingPermission ?? null).toBeNull();
+    if (agyOwesTurnEnd) ctx.server.children[0]!.respond(ctx.promptIds.get(sid)!, { stopReason: "cancelled" });
+    await turn;
   });
 
   it("applies a changed restart override received after the child has spawned", async () => {

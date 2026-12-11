@@ -531,6 +531,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
 
 // ---- background attention: BEL + OSC 9 and the footer badge ----
 describe("background attention (real <App />)", () => {
+  const alert = (text: string) => `\x07\x1b]9;Supergravity: ${text}\x07`;
   const cleanups: Array<() => Promise<void>> = [];
   afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!();
@@ -593,8 +594,7 @@ describe("background attention (real <App />)", () => {
     await at(T0, () => store.setPendingPermission(ids.Front!, perm(ids.Front!, "f1")));
     await at(T0, () => store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1")));
     await vi.waitFor(() => expect(alerts()).toHaveLength(1));
-    // The alert text is matched loosely: how the session title is sanitised is an open decision.
-    expect(alerts()).toEqual([expect.stringMatching(/^\x07\x1b\]9;.*Beta.*approval/)]);
+    expect(alerts()).toEqual([alert("Beta needs approval")]);
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
 
     // Within 5 s: silent. At exactly 5 s: the next transition rings.
@@ -603,11 +603,31 @@ describe("background attention (real <App />)", () => {
       store.upsertSession({ ...store.getSession(ids.Delta!)!, status: "waiting_input" }),
     );
     await vi.waitFor(() => expect(alerts().length).toBeGreaterThanOrEqual(2));
-    expect(alerts()).toEqual([
-      expect.stringMatching(/^\x07\x1b\]9;.*Beta.*approval/),
-      expect.stringMatching(/^\x07\x1b\]9;.*Delta.*input/),
-    ]);
+    expect(alerts()).toEqual([alert("Beta needs approval"), alert("Delta needs input")]);
     await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 2 needs approval"));
+  });
+
+  it.each<[string, (store: SessionStore, id: string) => void, string]>([
+    ["a local title with BEL, an OSC 52 write and C1 controls keeps only its text", (store, id) =>
+      store.setSessionLocalTitle(id, "Build\u0007\u001b]52;c;aGVsbG8=\u0007\u009b31m\u0085Job"), "BuildJob"],
+    ["a local title of controls only falls back to agy's title, stripped as well", (store, id) => {
+      store.setSessionLocalTitle(id, "\u001b[31m\u0007");
+      store.upsertSession({ ...store.getSession(id)!, title: "Srv\u001b]0;x\u0007Name\u0090dcs\u009c" });
+    }, "SrvName"],
+    ["titles with nothing printable fall back to a generic label", (store, id) => {
+      store.setSessionLocalTitle(id, "\u009b2J\u0085");
+      store.upsertSession({ ...store.getSession(id)!, title: "\u001bP1$r\u001b\\" });
+    }, "Background session"],
+  ])("OSC 9 alert: %s", async (_name, setTitles, label) => {
+    const { store, ids, alerts } = await mountAttention();
+    await act(async () => {
+      setTitles(store, ids.Beta!);
+      store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1"));
+    });
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+    expect(alerts()).toEqual([alert(`${label} needs approval`)]);
+    // Between the OSC 9 introducer and its BEL terminator: no ESC, BEL or any other C0/C1 control.
+    expect(alerts()[0]!.slice("\x07\x1b]9;".length, -1)).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
   });
 
   it.each([

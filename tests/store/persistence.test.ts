@@ -32,6 +32,7 @@ import {
   MAX_TOTAL_HISTORY_ENTRIES,
   mergePromptHistory,
   resolveHistoryPath,
+  savePromptHistory,
 } from "../../src/store/local-history.js";
 import {
   createInMemoryOpenSessionsStore,
@@ -762,8 +763,30 @@ describe("local-open-sessions (open-sessions.json)", () => {
 });
 
 // ---- local-history ----
+const historyRun = (n: number, cwd: (i: number) => string, from = 0) =>
+  Array.from({ length: n }, (_, i) => ({ text: `e-${from + i}`, ts: from + i, cwd: cwd(from + i) }));
+
+/** Caps that loading and saving both apply: 500 per workspace, 5,000 overall, newest kept. */
+const HISTORY_CAP_ROWS = [
+  {
+    row: "more than 500 entries in one workspace",
+    entries: historyRun(600, () => "/a"),
+    expected: historyRun(500, () => "/a", 100),
+  },
+  {
+    row: "more than 500 entries in one workspace beside a quiet one",
+    entries: [{ text: "keep-b", ts: 0, cwd: "/b" }, ...historyRun(510, () => "/a")],
+    expected: [{ text: "keep-b", ts: 0, cwd: "/b" }, ...historyRun(500, () => "/a", 10)],
+  },
+  {
+    row: "more than the overall ceiling across many workspaces",
+    entries: historyRun(MAX_TOTAL_HISTORY_ENTRIES + 120, (i) => `/ws/tmp-${i}`),
+    expected: historyRun(MAX_TOTAL_HISTORY_ENTRIES, (i) => `/ws/tmp-${i}`, 120),
+  },
+];
+
 describe("local-history (history.json)", () => {
-  it("filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts", () => {
+  it("filters by cwd, deduplicates consecutive entries, caps each workspace at 500 without evicting others, and merges session prompts", () => {
     const file = path.join(mk(), "history.json");
     let now = 1000;
     const store = createLocalHistoryStore(file, () => ++now);
@@ -794,13 +817,25 @@ describe("local-history (history.json)", () => {
       ]),
     ).toEqual(["first prompt", "second prompt", "third prompt"]);
 
-    // Cap at MAX_HISTORY_ENTRIES (500)
+    // A busy workspace is capped at MAX_HISTORY_ENTRIES (500) on its own; quieter workspaces
+    // keep their entries, and the file stays in chronological order across workspaces.
     for (let i = 0; i < MAX_HISTORY_ENTRIES + 25; i++) {
       reloaded.record(`entry-${i}`, "/ws/cap");
     }
+    reloaded.record("third prompt", "/ws/a");
     const capped = loadPromptHistory(file);
-    expect(capped).toHaveLength(MAX_HISTORY_ENTRIES);
-    expect(capped[capped.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
+    const capEntries = capped.filter((e) => e.cwd === "/ws/cap");
+    expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES);
+    expect(capEntries[0]?.text).toBe("entry-25");
+    expect(capEntries[capEntries.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES + 24}`);
+    expect(capped.filter((e) => e.cwd !== "/ws/cap").map((e) => [e.cwd, e.text])).toEqual([
+      ["/ws/a", "first prompt"],
+      ["/ws/b", "other workspace"],
+      ["/ws/a", "second prompt"],
+      ["/ws/a", "third prompt"],
+    ]);
+    expect(capped[3]).toMatchObject({ cwd: "/ws/cap", text: "entry-25" });
+    expect(capped[capped.length - 1]).toMatchObject({ cwd: "/ws/a", text: "third prompt" });
   });
 
   it.each([
@@ -812,15 +847,17 @@ describe("local-history (history.json)", () => {
         { text: "bare", ts: 0, cwd: "" },
       ],
     },
-    {
-      row: "more than 500 entries",
-      entries: Array.from({ length: 600 }, (_, i) => ({ text: `e-${i}`, ts: i, cwd: "/a" })),
-      expected: Array.from({ length: 500 }, (_, i) => ({ text: `e-${i + 100}`, ts: i + 100, cwd: "/a" })),
-    },
+    ...HISTORY_CAP_ROWS,
   ])("loadPromptHistory sanitizes $row", ({ entries, expected }) => {
     const file = path.join(mk(), "history.json");
     fs.writeFileSync(file, JSON.stringify(entries));
     expect(loadPromptHistory(file)).toEqual(expected);
+  });
+
+  it.each(HISTORY_CAP_ROWS)("savePromptHistory writes $row capped to disk", ({ entries, expected }) => {
+    const file = path.join(mk(), "history.json");
+    savePromptHistory(entries, file);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(expected);
   });
 
   it("re-reads and merges history.json on record() so concurrent stores do not clobber each other", () => {
@@ -901,65 +938,5 @@ describe("state dir round trip", () => {
       writeFileAtomic(loose, "new");
       expect(mode(loose)).toBe(0o600);
     });
-  });
-
-  it("caps history at 500 entries per workspace without evicting quiet workspaces, while enforcing an overall ceiling", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-per-ws-"));
-    try {
-      const file = path.join(dir, "history.json");
-      let now = 1000;
-      const store = createLocalHistoryStore(file, () => ++now);
-
-      store.record("quiet-1", "/ws/quiet");
-      store.record("quiet-2", "/ws/quiet");
-      for (let i = 0; i < MAX_HISTORY_ENTRIES + 50; i++) {
-        store.record(`busy-${i}`, "/ws/busy");
-      }
-      store.record("quiet-3", "/ws/quiet");
-
-      const reloaded = loadPromptHistory(file);
-      const quietEntries = reloaded.filter((e) => e.cwd === "/ws/quiet");
-      const busyEntries = reloaded.filter((e) => e.cwd === "/ws/busy");
-
-      expect(quietEntries.map((e) => e.text)).toEqual(["quiet-1", "quiet-2", "quiet-3"]);
-      expect(busyEntries).toHaveLength(MAX_HISTORY_ENTRIES);
-      expect(busyEntries[0]?.text).toBe("busy-50");
-      expect(busyEntries[busyEntries.length - 1]?.text).toBe(`busy-${MAX_HISTORY_ENTRIES + 49}`);
-      // Chronological order across workspaces is preserved
-      expect(reloaded[0]).toMatchObject({ cwd: "/ws/quiet", text: "quiet-1" });
-      expect(reloaded[1]).toMatchObject({ cwd: "/ws/quiet", text: "quiet-2" });
-      expect(reloaded[2]).toMatchObject({ cwd: "/ws/busy", text: "busy-50" });
-      expect(reloaded[reloaded.length - 1]).toMatchObject({ cwd: "/ws/quiet", text: "quiet-3" });
-
-      // Overall ceiling prevents unbounded growth across many workspaces
-      const totalCount = MAX_TOTAL_HISTORY_ENTRIES + 120;
-      const manyWorkspaces = Array.from({ length: totalCount }, (_, i) => ({
-        text: `prompt-${i}`,
-        ts: i + 1,
-        cwd: `/ws/tmp-${i}`,
-      }));
-      savePromptHistory(manyWorkspaces, file);
-      const loaded = loadPromptHistory(file);
-      expect(loaded).toHaveLength(MAX_TOTAL_HISTORY_ENTRIES);
-      expect(loaded[0]?.text).toBe("prompt-120");
-      expect(loaded[loaded.length - 1]?.text).toBe(`prompt-${totalCount - 1}`);
-
-      // Raw oversized file on disk is also capped per-cwd on load
-      const rawOversized = [
-        { text: "keep-b", ts: 1, cwd: "/ws/b" },
-        ...Array.from({ length: MAX_HISTORY_ENTRIES + 10 }, (_, i) => ({
-          text: `a-${i}`,
-          ts: i + 2,
-          cwd: "/ws/a",
-        })),
-      ];
-      fs.writeFileSync(file, JSON.stringify(rawOversized));
-      const loadedRaw = loadPromptHistory(file);
-      expect(loadedRaw.filter((e) => e.cwd === "/ws/b").map((e) => e.text)).toEqual(["keep-b"]);
-      expect(loadedRaw.filter((e) => e.cwd === "/ws/a")).toHaveLength(MAX_HISTORY_ENTRIES);
-      expect(loadedRaw.filter((e) => e.cwd === "/ws/a")[0]?.text).toBe("a-10");
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

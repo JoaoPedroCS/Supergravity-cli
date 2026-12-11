@@ -1089,6 +1089,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     const frame = () => instance.lastFrame() ?? "";
     const status = () => store.getSession(sessionId!)?.status;
     const promptTexts = () => server.prompts.map((p) => (p.prompt[0] as { text?: string }).text);
+    const answer = (id: string) => server.clientResponses.find((r) => r.id === id)?.result;
+    // The approval modal ignores Enter for 500 ms after a request opens; the clock jumps past that.
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    const passEnterGuard = () => {
+      skew += 500;
+    };
 
     // A permission arrives while /model is open (wait for the lazy picker first); the failed
     // switch only shows a banner, and the permission stays pending and answerable.
@@ -1103,6 +1111,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
     expect(status()).toBe("waiting_approval");
     expect(frame()).toContain("Allow once");
+    passEnterGuard();
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
@@ -1111,6 +1120,25 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         result: { outcome: { outcome: "selected", optionId: "allow_once" } },
       }),
     );
+
+    // Two overlapping requests queue as "1 of 2" and are answered in order. With a draft in the
+    // prompt each opens unselected, so a stray Enter approves nothing: Enter ↓ ↓ Enter picks option 2.
+    await writeKeys(instance, ["my draft"]);
+    permission(server.children[0]!, "perm-q1", sessionId!);
+    permission(server.children[0]!, "perm-q2", sessionId!);
+    await waitForFrame(frame, (f) => f.includes("Run shell (1 of 2)"));
+    passEnterGuard();
+    await writeKeys(instance, ["\r", "\u001b[B", "\u001b[B", "\r"]);
+    await vi.waitFor(() => expect(answer("perm-q1")).toEqual({ outcome: { outcome: "selected", optionId: "allow_always" } }));
+    expect(answer("perm-q2")).toBeUndefined();
+    await waitForFrame(frame, (f) => f.includes("Run shell") && !f.includes("1 of 2"));
+    passEnterGuard();
+    await writeKeys(instance, ["\u001b[B", "\r"]);
+    await vi.waitFor(() => expect(answer("perm-q2")).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } }));
+    // The draft survives both approvals; Ctrl+C clears it.
+    await waitForFrame(frame, (f) => f.includes("my draft") && !f.includes("Allow once"));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("my draft"));
 
     // A long command: PgDn/End scroll to its tail; ↓↓ Enter answers with the third option.
     await typeAndSubmit(instance, "run check");
@@ -1124,6 +1152,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(below()).toBeGreaterThan(0);
     await writeKeys(instance, ["\u001b[F"]);
     await waitForFrame(frame, (f) => f.includes("TAIL-MARKER") && !f.includes("▼"));
+    passEnterGuard();
     await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
@@ -1874,58 +1903,33 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
-  it("sanitizes session titles and local overrideTitle before emitting OSC 9 background alerts", async () => {
+  it("strips controls from a title agy sends, so the background OSC 9 alert names the session and carries nothing else", async () => {
     const writes: string[] = [];
-    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
-      writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+    vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+      writes.push(String(chunk));
       return true;
-    }) as typeof process.stdout.write);
-    const origIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
-    Object.defineProperty(process.stdout, "isTTY", {
-      value: true,
-      configurable: true,
+    }) as never);
+    const isTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    stopClients.push(async () => {
+      if (isTTY) Object.defineProperty(process.stdout, "isTTY", isTTY);
+      else delete (process.stdout as { isTTY?: boolean }).isTTY;
     });
-
-    try {
-      const { server, store, client } = await mountRealApp();
-      const bgId = await client.createSession("/workspace/app");
-      await act(async () => {
-        // Inject a malicious local overrideTitle containing BEL + OSC 52 clipboard write + C1 controls.
-        store.setSessionLocalTitle(
-          bgId,
-          "Build\u0007\u001b]52;c;aGVsbG8=\u0007\u009b31m\u0085Job",
-        );
-        store.applySessionUpdate(bgId, {
-          sessionUpdate: "session_info_update",
-          title: "Server\u0007\u001b]52;c;cHdu\u0007\u009d0;bad\u009c",
-        });
-        store.setPendingPermission(bgId, {
-          sessionId: bgId,
-          toolCallId: "tc-1",
-          title: "Run command",
-          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-        });
-      });
-
-      await vi.waitFor(() => {
-        expect(writes.some((w) => w.includes("\x1b]9;Supergravity:"))).toBe(true);
-      });
-
-      const alertWrite = writes.find((w) => w.includes("\x1b]9;Supergravity:"))!;
-      expect(alertWrite).toBe("\x07\x1b]9;Supergravity: BuildJob needs approval\x07");
-      // Only the single outer OSC 9 sequence should be present (no injected ESC, BEL, or C1).
-      expect(alertWrite.match(/\u001b/g)).toHaveLength(1);
-      expect(alertWrite.match(/\u0007/g)).toHaveLength(2);
-      expect(alertWrite).not.toMatch(/[\u0080-\u009f]/);
-      expect(store.getSession(bgId)?.title).toBe("Server");
-      expect(server.invariantErrors).toEqual([]);
-    } finally {
-      writeSpy.mockRestore();
-      if (origIsTTY) {
-        Object.defineProperty(process.stdout, "isTTY", origIsTTY);
-      } else {
-        delete (process.stdout as { isTTY?: boolean }).isTTY;
-      }
-    }
+    const { server, store, client } = await mountRealApp();
+    const bgId = await client.createSession("/workspace/app");
+    const child = server.children[0]!;
+    // BEL, an OSC 52 clipboard write and an 8-bit OSC around the real title.
+    child.notify("session/update", {
+      sessionId: bgId,
+      update: { sessionUpdate: "session_info_update", title: "Server\u0007\u001b]52;c;cHdu\u0007\u009d0;bad\u009c" },
+    });
+    await vi.waitFor(() => expect(store.getSession(bgId)?.title).toBe("Server"));
+    child.requestClient("perm-bg", "session/request_permission", {
+      sessionId: bgId,
+      toolCall: { toolCallId: "tc-bg", title: "Run command" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    await vi.waitFor(() =>
+      expect(writes.filter((w) => w.includes("\x1b]9;"))).toEqual(["\x07\x1b]9;Supergravity: Server needs approval\x07"]));
   });
 });
