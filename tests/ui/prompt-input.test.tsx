@@ -2670,6 +2670,30 @@ describe("W1 prompt, slash menu and history", () => {
     expect(await submitted()).toBe("x");
   });
 
+  it("moves Home to the start of the row the caret is drawn on", async () => {
+    const { instance, props, type } = await renderInput({ columns: 16 });
+
+    await type("aaaa bbbbbbbb");
+    await type("\u001b[H");
+    await type("X");
+    const xRow = (instance.lastFrame() ?? "").split("\n").find((line) => line.includes("X"))!;
+    expect(xRow.replace(/[│>]/g, "").trimStart()).toMatch(/^X/);
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(expect.stringContaining("X"));
+  });
+
+  it("never splits a grapheme cluster across rows", async () => {
+    const family = "👨‍👩‍👧";
+    const { instance, props, type } = await renderInput({ columns: 12 });
+
+    await type(`abcd${family}z`);
+    expect(instance.lastFrame() ?? "").toContain(family);
+    await type("\u001b[H");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith(`abcd${family}Xz`);
+  });
+
   it("clears a whitespace-only draft on Enter without sending it", async () => {
     const { instance, props, type } = await renderInput();
 
