@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type * as React from "react";
 import type { Instance, RenderOptions } from "ink";
 import type { AcpClient } from "./acp/client.js";
-import type { checkAgyAvailability } from "./acp/agy-command.js";
+import { MINIMUM_AGY_VERSION, type checkAgyAvailability } from "./acp/agy-command.js";
 import { formatStartupError } from "./acp/startup-errors.js";
 import { createDebugLogger, isDebugEnabled } from "./acp/debug-log.js";
 import { resolveWorkspaceRoot } from "./acp/workspace.js";
@@ -143,25 +143,41 @@ const NOT_A_TTY_ERROR = [
 ].join("\n");
 
 /** Usage text printed for `-h` / `--help`. */
-export function formatCliHelp(): string {
+export function formatCliHelp(stateDir: string): string {
   return [
     "Supergravity - a terminal UI for Antigravity CLI (agy acp)",
     "",
     "Usage: sgy [options]",
     "",
+    "Requires:",
+    `  Antigravity CLI (agy) v${MINIMUM_AGY_VERSION} or newer on PATH, signed in with \`agy acp --login\``,
+    "",
     "Options:",
     "  --isolated, --process-per-session  Run each session in its own agy process",
-    "  --debug                            Write a JSON-RPC debug log (also SUPERGRAVITY_DEBUG=1)",
-    "  --no-mouse                         Disable mouse reporting",
+    "  --debug                            Write a JSON-RPC debug log",
+    "  --no-mouse                         Disable mouse reporting (native selection, PgUp/PgDn scroll)",
     "  -h, --help                         Show this help",
     "  -v, --version                      Show the version",
+    "",
+    "Environment:",
+    "  NO_COLOR=1                         Disable colors",
+    "  SUPERGRAVITY_DEBUG=1               Same as --debug",
+    "  XDG_STATE_HOME                     Base directory for the state directory below",
+    "",
+    "Files:",
+    `  ${stateDir}`,
+    "    config.json, sessions.json, history.json, stats.jsonl and debug logs",
+    "",
+    "In the app:",
+    "  ? shortcuts · / commands · Shift+drag selects text · Ctrl+C twice quits",
     "",
   ].join("\n");
 }
 
-/** Error text (with usage) for unrecognized arguments. */
+/** Two-line error for unrecognized arguments. */
 export function formatUnknownFlagsError(unknown: readonly string[]): string {
-  return `Unknown option${unknown.length > 1 ? "s" : ""}: ${unknown.join(" ")}\n\n${formatCliHelp()}`;
+  const list = unknown.map((arg) => `'${arg}'`).join(", ");
+  return `sgy: unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
@@ -198,7 +214,7 @@ export async function main(
     return;
   }
   if (flags.help) {
-    outStream.write(formatCliHelp());
+    outStream.write(formatCliHelp(resolveStateDir(env)));
     return;
   }
   if (flags.version) {
