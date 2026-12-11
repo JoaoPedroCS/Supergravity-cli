@@ -67,6 +67,8 @@ export interface SessionSwitcherProps {
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
   /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
+  /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
+  draftNotice?: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   /** First Ctrl+X: cancel the running turn (`session/cancel`); the session stays open. */
@@ -124,6 +126,7 @@ export function SessionSwitcher({
   onDraftChange,
   onSubmitPrompt,
   draftHint,
+  draftNotice,
   onSelectSession,
   onNewSession,
   onCancelSession,
@@ -214,7 +217,7 @@ export function SessionSwitcher({
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   const quotaRows = quotaLine ? 1 : 0;
   const promptRows =
-    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint ? 1 : 0);
+    quotaRows + DRAFT_BOX_ROWS + DEFAULTS_STRIP_ROWS + (draftHint || draftNotice ? 1 : 0);
   const fixedChromeMin =
     HOME_BORDER_ROWS +
     AGENTS_HEADER_ROWS +
@@ -342,6 +345,7 @@ export function SessionSwitcher({
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
           hint={draftHint}
+          notice={draftNotice}
           draft={draft}
           onDraftChange={onDraftChange}
           onSubmitPrompt={onSubmitPrompt}
