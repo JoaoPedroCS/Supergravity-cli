@@ -73,6 +73,7 @@ import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import {
   FOOTER_ROWS,
   MIN_MODAL_DETAIL_ROWS,
+  MIN_PERMISSION_DETAIL_ROWS,
   PROMPT_ROWS,
   permissionModalRows,
   useLayoutBudget,
@@ -335,6 +336,12 @@ describe("useLayoutBudget invariants over a terminal grid", () => {
       );
       expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
       expect(b.permissionDetailRows).toBeGreaterThanOrEqual(0);
+      if (modalShown && input.permissionDetailLineCount! > 0) {
+        // What is being approved is never hidden: the details keep their minimum.
+        expect(b.permissionDetailRows).toBeGreaterThanOrEqual(
+          Math.min(MIN_PERMISSION_DETAIL_ROWS, input.permissionDetailLineCount!),
+        );
+      }
       if (modalShown) {
         // The whole modal fits beside the chrome: no option is ever cut off.
         expect(
@@ -1144,7 +1151,7 @@ describe("dock at 12 rows with a permission request (real render)", () => {
     expect(last).not.toContain("◇ A");
   });
 
-  it("long request: modal untruncated by the dock, dock hidden", async () => {
+  it("long request: no room for its command shows the too-small screen", async () => {
     const out = await realRender(
       working({
         sessionId: "s-1",
@@ -1162,8 +1169,9 @@ describe("dock at 12 rows with a permission request (real render)", () => {
       12,
     );
     const last = out;
-    expect(last).toContain("Allow once");
-    expect(last).toContain("Reject");
+    // The options never show without the command they approve.
+    expect(last).toContain("Terminal too small");
+    expect(last).not.toContain("Allow once");
     expect(last).not.toContain("3/8 steps");
   });
 });

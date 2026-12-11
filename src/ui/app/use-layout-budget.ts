@@ -137,6 +137,21 @@ export function useLayoutBudget({
   // The least the modal shows: title, options and hint, without the "Tool:" row.
   const modalMinRows =
     pendingPermission !== null ? permissionModalRows(pendingPermission, 0, 0, columns, false) : 0;
+  // The least the modal may show when the request has details: title, options,
+  // hint and MIN_PERMISSION_DETAIL_ROWS of details (the "more lines" marker
+  // included), so what is being approved is never off screen. Below that the
+  // too-small screen shows instead.
+  const detailLineCount = permissionDetailLineCount ?? 0;
+  const modalLeastRows =
+    pendingPermission !== null && detailLineCount > 0
+      ? permissionModalRows(
+          pendingPermission,
+          detailLineCount,
+          Math.min(MIN_PERMISSION_DETAIL_ROWS, detailLineCount),
+          columns,
+          false,
+        )
+      : modalMinRows;
   // The details area also takes the blank row above it.
   const detailRowsIn = (contentRows: number) => contentRows - modalFixedRows - 1;
   const modalShown = pendingPermission !== null && permissionDetailLineCount !== undefined;
@@ -168,7 +183,7 @@ export function useLayoutBudget({
     if (headerSize !== "small" && fullFits) return "full";
     if (headerScrollsWithChat) return "compact";
     if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS)) return "compact";
-    return contentRows(HEADER_LINE_ROWS) >= Math.max(MIN_CONTENT_ROWS, modalShown ? modalMinRows : 0) &&
+    return contentRows(HEADER_LINE_ROWS) >= Math.max(MIN_CONTENT_ROWS, modalShown ? modalLeastRows : 0) &&
       promptFits(HEADER_LINE_ROWS)
       ? "line"
       : "hidden";
@@ -195,15 +210,18 @@ export function useLayoutBudget({
   const contentRows =
     rows - headerRows - visibleBannerRows - Math.max(promptRows, PROMPT_ROWS) - FOOTER_ROWS;
   const overlayBudgetRows = Math.max(1, contentRows);
-  const permissionShowToolName = contentRows >= modalFixedRows;
+  // The details outrank the "Tool:" row: it shows only above the details' minimum.
+  const permissionShowToolName = contentRows >= modalLeastRows + (modalFixedRows - modalMinRows);
   const permissionDetailRows = Math.max(
     0,
     permissionShowToolName ? detailRowsIn(contentRows) : contentRows - modalMinRows - 1,
   );
-  // Every option of a request on screen stays visible, or nothing is: an option
-  // cut off by the terminal edge could be selected and approved unseen.
+  // Every option of a request and the start of its details stay visible, or the
+  // modal is not shown: an option or a command cut off by the terminal edge
+  // could be approved unseen.
   const tooSmall =
-    rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS || (modalShown && contentRows < modalMinRows);
+    rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS ||
+    (modalShown && contentRows < modalLeastRows);
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.
   const dockMaxRows =
