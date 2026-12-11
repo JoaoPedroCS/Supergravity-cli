@@ -11,6 +11,17 @@ export function promptBodyRows(terminalRows: number): number {
   return Math.max(2, Math.min(MAX_PROMPT_BODY_ROWS, Math.floor(terminalRows * 0.4)));
 }
 
+/** Empty-prompt hints, longest first: the prompt shows the longest that fits. */
+const PROMPT_PLACEHOLDERS: readonly string[] = [
+  "/commands to see available commands",
+  "/ commands · ? help",
+  "? for help",
+];
+
+export function promptPlaceholder(width: number): string {
+  return PROMPT_PLACEHOLDERS.find((text) => text.length <= width) ?? PROMPT_PLACEHOLDERS.at(-1)!;
+}
+
 interface PromptWindowProps {
   value: string;
   rows: readonly VisualRow[];

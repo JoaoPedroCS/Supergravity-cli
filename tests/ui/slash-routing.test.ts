@@ -19,8 +19,8 @@ import {
   classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
-  SHORTCUT_GROUPS,
 } from "../../src/ui/slash-commands.js";
+import { SHORTCUT_GROUPS } from "../../src/ui/shortcuts.js";
 
 // ---- slash-dispatch ----
 function makeCtx(commands: string[] = ["compact"]): {
@@ -348,6 +348,15 @@ describe("formatCompactFeedback and /compact help hint", () => {
     expect(help).toContain("Skills:");
     expect(help.indexOf("Supergravity:")).toBeLessThan(help.indexOf("agy:"));
     expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
+  });
+
+  it("formatHelpText lists every shortcut", () => {
+    const help = formatHelpText([]);
+    for (const { shortcuts } of SHORTCUT_GROUPS) {
+      for (const { keys } of shortcuts) {
+        expect(help).toContain(keys);
+      }
+    }
   });
 
   it("formatHelpText lists /permissions-mode and omits a separate /mode bullet", () => {
@@ -749,20 +758,5 @@ describe("W1 slash menu ranking", () => {
 
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
-  });
-});
-
-describe("W1 shortcut reference", () => {
-  it("documents every prompt key in grouped shortcuts that /help lists", () => {
-    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual([
-      "Editing",
-      "Navigation",
-      "Turns & queue",
-      "Input",
-    ]);
-    const help = formatHelpText([]);
-    for (const key of ["Shift+Enter", "Ctrl+Y", "Alt+D", "Ctrl+X", "@", "Ctrl+R", "PgUp/PgDn"]) {
-      expect(help).toContain(key);
-    }
   });
 });
