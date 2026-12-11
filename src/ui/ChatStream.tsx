@@ -116,6 +116,13 @@ export const ChatStream = memo(function ChatStream({
 
   // null = follow the tail; otherwise the pinned top row of the viewport.
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
+  // A newly submitted prompt always brings the view back to the tail.
+  const lastUserEntryId = visibleTranscriptEntries.findLast((entry) => entry.role === "user")?.id;
+  const [followedUserEntryId, setFollowedUserEntryId] = useState(lastUserEntryId);
+  if (lastUserEntryId !== followedUserEntryId) {
+    setFollowedUserEntryId(lastUserEntryId);
+    setPinnedTop(null);
+  }
 
   const { stdin } = useStdin();
   const { stdout } = useStdout();
