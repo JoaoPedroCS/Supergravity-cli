@@ -357,7 +357,10 @@ describe("writeClipboardText", () => {
       writeStdout: (seq) => tmuxWritten.push(seq),
     });
     const tmuxB64 = Buffer.from("hello tmux", "utf8").toString("base64");
-    expect(tmuxWritten).toEqual([`\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`]);
+    // Raw for tmux's own set-clipboard, wrapped for allow-passthrough.
+    expect(tmuxWritten).toEqual([
+      `\x1b]52;c;${tmuxB64}\x07\x1bPtmux;\x1b\x1b]52;c;${tmuxB64}\x07\x1b\\`,
+    ]);
 
     // Exceeding 100 KB cap refuses OSC 52 and throws ClipboardWriteError
     const huge = "x".repeat(101 * 1024);
@@ -758,5 +761,34 @@ describe("extractCopyTargets", () => {
     const targets = extractCopyTargets(entries);
     expect(targets).toHaveLength(1);
     expect(targets[0]?.text).toBe("real answer");
+  });
+});
+
+describe("W6 clipboard under tmux", () => {
+  const TMUX_ENV = { TMUX: "/tmp/tmux-1000/default,123,0" };
+
+  it("copies through tmux load-buffer when the native tools are missing", async () => {
+    const { run, calls } = recordingWriteRunner((cmd) => (cmd === "tmux" ? undefined : enoent()));
+    const written: string[] = [];
+    const method = await writeClipboardText("over ssh", {
+      env: TMUX_ENV,
+      run,
+      platform: "linux",
+      writeStdout: (seq) => written.push(seq),
+    });
+    expect(method).toBe("tmux");
+    expect(calls.at(-1)).toEqual(["tmux", ["load-buffer", "-w", "-"], "over ssh"]);
+    expect(written).toEqual([]);
+  });
+
+  it("reports when only OSC 52 was used", async () => {
+    const { run } = recordingWriteRunner(() => enoent());
+    const method = await writeClipboardText("osc only", {
+      env: TMUX_ENV,
+      run,
+      platform: "linux",
+      writeStdout: () => {},
+    });
+    expect(method).toBe("osc52");
   });
 });
