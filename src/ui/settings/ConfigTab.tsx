@@ -284,7 +284,7 @@ export function ConfigTabView({
     aboveCount > 0 ? `↑ ${aboveCount} more` : null,
     belowCount > 0 ? `↓ ${belowCount} more` : null,
   ].filter(Boolean);
-  const { accent } = useTheme();
+  const { accent, semantic } = useTheme();
   const indicatorLine = indicatorParts.join(" · ");
 
   return (
@@ -299,7 +299,7 @@ export function ConfigTabView({
               <Text>{editBuffer}</Text>
               <Text inverse> </Text>
               {editError && contentBudget === 1 ? (
-                <Text color="red">{` · ${editError}`}</Text>
+                <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
                 <Text dimColor>
                   {"  (Enter save · Esc cancel · Applies on next launch)"}
@@ -307,7 +307,7 @@ export function ConfigTabView({
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (
-              <Text color="red" wrap="truncate">
+              <Text color={semantic.statusError} wrap="truncate">
                 {editError}
               </Text>
             ) : null}
@@ -346,7 +346,7 @@ export function ConfigTabView({
                   <Text color={isSelected ? accent : undefined} bold={isSelected}>
                     {`${isSelected ? "❯" : " "} ${item.label}: `}
                   </Text>
-                  <Text color={isSelected ? "green" : undefined}>{item.value}</Text>
+                  <Text color={isSelected ? semantic.statusSuccess : undefined}>{item.value}</Text>
                 </Box>
                 {showNote && item.note ? (
                   <Box flexShrink={1} overflow="hidden">

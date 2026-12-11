@@ -107,7 +107,7 @@ export function UsageTabView({
   /** Usable width inside the modal border and padding; null falls back to a 20-cell bar. */
   innerColumns?: number | null;
 }): React.JSX.Element {
-  const { colorMode } = useTheme();
+  const { colorMode, semantic } = useTheme();
   if (contentBudget !== null && contentBudget <= 0) {
     return <Box />;
   }
@@ -160,7 +160,7 @@ export function UsageTabView({
     );
   } else if (quotaState.error === "too_old") {
     quotaNodes.push(
-      <Text key="q-old" color="yellow" wrap="truncate">
+      <Text key="q-old" color={semantic.statusWarning} wrap="truncate">
         Quota needs agy 1.5.22 or newer. Run `agy update`.
       </Text>,
     );
@@ -221,7 +221,7 @@ export function UsageTabView({
       );
       if (quotaState.error) {
         quotaNodes.push(
-          <Text key="q-err" color="yellow" wrap="truncate">
+          <Text key="q-err" color={semantic.statusWarning} wrap="truncate">
             {`Last refresh failed: ${formatQuotaError(quotaState.error)}`}
           </Text>,
         );
@@ -235,7 +235,7 @@ export function UsageTabView({
     );
   } else if (quotaState.error) {
     quotaNodes.push(
-      <Text key="q-err" color="yellow" wrap="truncate">
+      <Text key="q-err" color={semantic.statusWarning} wrap="truncate">
         {formatQuotaError(quotaState.error)}
       </Text>,
     );

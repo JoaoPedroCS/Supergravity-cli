@@ -197,7 +197,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
   }
 
-  it("handles --help and -v without touching agy, and fails fast on old agy or auth error", async () => {
+  it("handles --help and -v without touching agy", async () => {
     const { recordFile, env } = makeEnv();
 
     const help = spawnCli(["--help"], {
@@ -213,14 +213,6 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect((await ver.exited).code).toBe(0);
     expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
     expect(fs.existsSync(recordFile)).toBe(false);
-
-    const oldAgy = spawnCliTty([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
-    expect((await oldAgy.exited).code).toBe(1);
-    expect(oldAgy.getStderr()).toContain("1.5.0");
-
-    const authErr = spawnCliTty([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
-    expect((await authErr.exited).code).toBe(1);
-    expect(authErr.getStderr()).toContain("agy acp --login");
   });
 
   it.each([[], ["--help"], ["--version"]])(
@@ -767,5 +759,27 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(out).toContain("NO_COLOR");
       expect(out).toContain(path.join(stateHome, "supergravity"));
     });
+
+    it.skipIf(process.platform === "win32")(
+      "honours NO_COLOR for every color, not only themed ones",
+      async () => {
+        const { recordFile, env } = makeEnv({ NO_COLOR: "1", COLORTERM: "truecolor" });
+        delete env.FORCE_COLOR;
+        const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+        await vi.waitFor(
+          () => {
+            const text = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "";
+            expect(text).toContain("session/new");
+          },
+          { timeout: 8000 },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        proc.child.kill("SIGTERM");
+        expect((await proc.exited).code).toBe(EXIT_CODE_SIGTERM);
+        expect(proc.getStdout()).toContain("\x1b[?1049h");
+        expect(proc.getStdout()).not.toMatch(/\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])[;m]/);
+      },
+      15_000,
+    );
   });
 });

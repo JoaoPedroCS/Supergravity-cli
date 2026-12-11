@@ -187,7 +187,7 @@ export function SessionSwitcher({
       }),
     [hoveredThemeModelId, hoveredThemeEffort, currentTheme.colorMode],
   );
-  const accent = hoveredTheme.accent ?? "blue";
+  const accent = hoveredTheme.accent;
 
   const lines = useMemo<AgentListLine[]>(() => {
     const openIds = new Set(badges.map((b) => b.sessionId));
@@ -306,7 +306,7 @@ export function SessionSwitcher({
           </Text>
           <Text
             bold={resolvedKey === NEW_KEY}
-            color={resolvedKey === NEW_KEY ? "green" : undefined}
+            color={resolvedKey === NEW_KEY ? currentTheme.semantic.statusSuccess : undefined}
           >
             + New session
           </Text>

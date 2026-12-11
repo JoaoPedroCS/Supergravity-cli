@@ -20,12 +20,11 @@ const RANGE_LABELS: Record<StatsRange, string> = {
 function HeatmapLine({
   prefix,
   cells,
-  midColor,
 }: {
   prefix?: string;
   cells: string;
-  midColor: string | undefined;
 }): React.JSX.Element {
+  const { accent, semantic } = useTheme();
   const segments = groupRuns([...cells], (ch) => ch).map(({ key, items }) => ({
     ch: key,
     text: key.repeat(items.length),
@@ -39,13 +38,13 @@ function HeatmapLine({
             key={idx}
             color={
               seg.ch === "█"
-                ? "greenBright"
+                ? semantic.heatMax
                 : seg.ch === "▓"
-                  ? "green"
+                  ? semantic.heatHigh
                   : seg.ch === "▒"
-                    ? midColor
+                    ? accent
                     : seg.ch === "░"
-                      ? "blue"
+                      ? semantic.heatLow
                       : undefined
             }
             dimColor={seg.ch === "·"}
@@ -73,7 +72,6 @@ export function StatsTabView({
   showBorder: boolean;
   contentBudget: number | null;
 }): React.JSX.Element {
-  const { accent } = useTheme();
   const heatmapWidth = Math.max(1, safeColumns - (showBorder ? 4 : 2));
   const innerCols = Math.max(20, heatmapWidth);
   const rangeLabel = RANGE_LABELS[statsRange];
@@ -174,7 +172,6 @@ export function StatsTabView({
           {fullGrid.map((rowCells, idx) => (
             <HeatmapLine
               key={idx}
-              midColor={accent}
               prefix={showDayLabels ? dayLabels[idx] : undefined}
               cells={rowCells}
             />
@@ -207,7 +204,7 @@ export function StatsTabView({
   if (contentBudget <= 3) {
     const topModel = summary.perModel[0];
     const compactRows: React.JSX.Element[] = [
-      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
+      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
       <Text key="sum" wrap="truncate">
         {`Total: ${formatTokenCount(summary.totalTokens)} (${formatTokenCount(summary.inputTokens)} in · ${formatTokenCount(summary.outputTokens)} out · ${formatTokenCount(cachedTotal)} cached · ${formatTokenCount(summary.thoughtTokens)} thought) · Favorite: ${summary.favoriteModelId ?? "—"} · Sessions: ${summary.sessions} · Active days: ${summary.activeDays} · Streaks: ${summary.currentStreakDays}d/${summary.longestStreakDays}d`}
       </Text>,
@@ -229,7 +226,7 @@ export function StatsTabView({
   if (contentBudget <= 5) {
     const modelBudget = Math.max(0, contentBudget - 3);
     const mediumRows: React.JSX.Element[] = [
-      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
+      <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
       <Text key="sum1" wrap="truncate">
         {`Total: ${formatTokenCount(summary.totalTokens)} · Sessions: ${summary.sessions} · Active days: ${summary.activeDays} · Streaks: ${summary.currentStreakDays}d/${summary.longestStreakDays}d · Favorite: ${summary.favoriteModelId ?? "—"}`}
       </Text>,
@@ -257,7 +254,7 @@ export function StatsTabView({
       <Text bold>{rangeLabel}</Text>
       <Text dimColor> (t to cycle)</Text>
     </Text>,
-    <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} midColor={accent} />,
+    <HeatmapLine key="hm" prefix={stripPrefix} cells={stripCells} />,
     <Text key="sum1" wrap="truncate">
       {totalLine}
     </Text>,
