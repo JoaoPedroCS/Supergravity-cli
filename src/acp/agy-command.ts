@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { errorMessage } from "../util/guards.js";
+import { errorMessage, isRecord } from "../util/guards.js";
 import { compareSemver, extractVersion } from "../util/semver.js";
 
 const DEFAULT_KILL_GRACE_MS = 2000;
@@ -426,6 +426,17 @@ export function runAgyCommand(
   };
 }
 
+function describeSpawnError(error: unknown): string {
+  const code = isRecord(error) ? error.code : undefined;
+  const problem =
+    code === "ENOENT"
+      ? "Antigravity CLI (agy) was not found on PATH."
+      : code === "EACCES"
+        ? "Antigravity CLI (agy) is not executable."
+        : `Antigravity CLI (agy) could not be started: ${errorMessage(error)}.`;
+  return `${problem}\n  Supergravity needs agy v${MINIMUM_AGY_VERSION} or newer. Install it, check it with \`agy --version\`, and start sgy again.`;
+}
+
 /**
  * Verify that `agy` is installed and supports `agy acp` (Antigravity CLI v1.5.0+).
  */
@@ -439,16 +450,7 @@ export async function checkAgyAvailability(
   }).promise;
 
   if (result.kind === "spawn_error") {
-    if (result.sync) {
-      return {
-        ok: false,
-        error: `Unable to launch Antigravity CLI ('agy'): ${errorMessage(result.error)}. Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ so 'agy acp' is available.`,
-      };
-    }
-    return {
-      ok: false,
-      error: `Antigravity CLI ('agy') could not be executed (${errorMessage(result.error)}). Install Antigravity CLI v${MINIMUM_AGY_VERSION}+ and ensure 'agy' is on your PATH.`,
-    };
+    return { ok: false, error: describeSpawnError(result.error) };
   }
   if (result.kind !== "exit") {
     return { ok: false, error: "'agy acp --help' did not complete." };
@@ -470,7 +472,7 @@ export async function checkAgyAvailability(
     if (cmp === null || cmp < 0) {
       return {
         ok: false,
-        error: `Detected 'agy' v${version}, but Supergravity requires Antigravity CLI (agy) v${MINIMUM_AGY_VERSION}+ with ACP support.`,
+        error: `Found agy v${version}, but Supergravity needs v${MINIMUM_AGY_VERSION} or newer.\n  Update agy, check it with \`agy --version\`, and start sgy again.`,
       };
     }
   }
