@@ -3554,3 +3554,43 @@ describe("the slash menu stays inside short terminals", () => {
     }
   }
 });
+
+describe("the permission modal in the app", () => {
+  function editPermission(): SessionState["pendingPermission"] {
+    const oldText = Array.from({ length: 12 }, (_, i) => `const value${i} = ${i};`).join("\n");
+    const newText = Array.from({ length: 12 }, (_, i) => `const value${i} = ${i * 2};`).join("\n");
+    return {
+      sessionId: "s-1",
+      toolCallId: "p-edit",
+      title: "Edit src/index.ts",
+      name: "edit_file",
+      rawInput: {
+        TargetFile: "/workspace/app/src/index.ts",
+        Instruction: "double every value",
+        CodeContent: newText,
+      },
+      content: [{ kind: "diff", path: "/workspace/app/src/index.ts", oldText, newText }],
+      options: [
+        { optionId: "allow", name: "Allow once", kind: "allow_once" },
+        { optionId: "always", name: "Allow always", kind: "allow_always" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    } as SessionState["pendingPermission"];
+  }
+
+  for (const withMessages of [false, true]) {
+    it(`shows a relative diff header for a typical edit at 80x24 ${withMessages ? "in a chat" : "on the welcome screen"}`, async () => {
+      const tty = await mountLayoutApp(80, 24, {
+        status: "waiting_approval",
+        entries: withMessages ? makeLongEntries(8) : [],
+        pendingPermission: editPermission(),
+      });
+      const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Allow once"));
+      const lines = frame.replace(/\n$/, "").split("\n");
+      expect(lines.length).toBeLessThanOrEqual(24);
+      expect(lines.at(-1)).toContain("Ctx");
+      expect(frame).toContain("Diff: src/index.ts");
+      expect(frame).not.toContain("/workspace/app/src");
+    });
+  }
+});

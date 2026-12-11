@@ -52,7 +52,7 @@ import {
   type PromptInputHandle,
 } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { mapStatusToMascot, resolveModelTheme, ThemeProvider } from "./theme.js";
+import { mapStatusToMascot, resolveColorMode, resolveModelTheme, ThemeProvider } from "./theme.js";
 import { useTerminalSize } from "./text-layout.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
@@ -269,6 +269,7 @@ export function App({
     [activeSession],
   );
   const pendingPermission = activeSession?.pendingPermission ?? null;
+  const colorMode = useMemo(() => resolveColorMode(), []);
   const permissionDetailLines = useMemo(
     () =>
       pendingPermission === null
@@ -276,8 +277,10 @@ export function App({
         : buildPermissionDetailLines(
             pendingPermission,
             Math.max(10, columns - 6),
+            colorMode,
+            activeSession?.cwd || workspaceRoot,
           ),
-    [pendingPermission, columns],
+    [pendingPermission, columns, colorMode, activeSession?.cwd, workspaceRoot],
   );
   const hasOverlay =
     isBlockingOverlay(overlay) ||
