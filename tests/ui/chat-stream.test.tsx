@@ -1,32 +1,34 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import React, { act } from "react";
-import { afterEach, describe, expect, it, test, vi } from "vitest";
-import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/types/acp.js";
 import { assistantEntry } from "../helpers/entries.js";
+import { createConnectedClient } from "../helpers/fake-agy.js";
+import { renderTty, waitForFrame } from "../helpers/ui.js";
 import { cleanup, render } from "ink-testing-library";
+import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
+import { App } from "../../src/ui/App.js";
+import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
 import {
   ChatStream,
   classifyToolCallCategory,
   computeUserBubbleMaxWidth,
   formatToolActivitySummary,
-  resolveToolCallPillStyle,
   stripTrailingNumberedChoices,
 } from "../../src/ui/ChatStream.js";
 import { FormattedMarkdown, formatMessageTime } from "../../src/ui/ChatEntryView.js";
 import {
   formatInlineLineText,
   parseInlineSegments,
-  renderInlineLine,
   splitMarkdownBlocks,
 } from "../../src/ui/chat-markdown.js";
 import { layoutMarkdownTable } from "../../src/ui/markdown-table.js";
-import {
-  langFromFilePath,
-  tokenizeCodeLines,
-} from "../../src/ui/syntax-highlight.js";
+import { langFromFilePath, tokenizeCodeLines } from "../../src/ui/syntax-highlight.js";
 import {
   computeVirtualWindow,
   estimateEntryRows,
@@ -41,12 +43,61 @@ import {
   useChatMouseSelection,
   type ViewportLine,
 } from "../../src/ui/chat-selection.js";
-import { THINKING_GLYPHS, ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
-import { TaskChecklist, resolveTaskStepStyle } from "../../src/ui/TaskChecklist.js";
+import { ThinkingIndicator } from "../../src/ui/ThinkingIndicator.js";
+import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
-import { resolveSemanticPalette, ThemeProvider } from "../../src/ui/theme.js";
+import { getModelPaletteEntry, ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { SessionStore } from "../../src/store/session-store.js";
+
+type Instance = ReturnType<typeof render>;
+type ChatStreamProps = React.ComponentProps<typeof ChatStream>;
+
+const ESC_CSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+const stripAnsi = (s: string): string => s.replace(ESC_CSI, "").replace(/\u001b\]8;;[^\u0007]*\u0007/g, "");
+const frameOf = (inst: Instance): string => inst.lastFrame() ?? "";
+const plainLines = (inst: Instance): string[] => stripAnsi(frameOf(inst)).split("\n");
+/** Wait until the rendered frame satisfies `predicate` (a positive wait, never a fixed sleep). */
+const until = (inst: Instance, predicate: (frame: string) => boolean): Promise<string> =>
+  waitForFrame(() => frameOf(inst), predicate);
+/** Write each chunk to the Ink stdin in its own act (ink-testing-library renders synchronously). */
+async function press(inst: Instance, ...chunks: string[]): Promise<void> {
+  for (const chunk of chunks) {
+    await act(async () => {
+      inst.stdin.write(chunk);
+    });
+  }
+}
+async function mount(node: React.ReactElement): Promise<Instance> {
+  let inst!: Instance;
+  await act(async () => {
+    inst = render(node);
+  });
+  return inst;
+}
+/** Render a ChatStream, optionally inside a sized Box and a ThemeProvider. */
+function chat(
+  props: Partial<ChatStreamProps> & { entries?: TranscriptEntry[] },
+  box?: { width?: number; height?: number },
+  colorMode?: ColorMode,
+): Promise<Instance> {
+  let node: React.ReactElement = React.createElement(ChatStream, {
+    entries: [],
+    activeTurn: null,
+    hideTrailingChoices: false,
+    ...props,
+  } as ChatStreamProps);
+  if (box) node = React.createElement(Box, { flexDirection: "column", ...box }, node);
+  if (colorMode) {
+    node = React.createElement(ThemeProvider, { modelId: "gemini-4-neon", colorMode, children: node });
+  }
+  return mount(node);
+}
+
+const WHEEL_UP = "\u001b[<64;10;3M";
+const WHEEL_DOWN = "\u001b[<65;10;3M";
+const PAGE_UP = "\u001b[5~";
+const PAGE_DOWN = "\u001b[6~";
 
 function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
@@ -55,20 +106,11 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
     title: "Refactor UI",
     status: "thinking",
     modelId: "gemini-2.5-pro",
-    availableModels: [
-      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-      { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
-    ],
-    modeId: "accept-edits",
-    availableModes: [
-      { id: "default", name: "Default" },
-      { id: "accept-edits", name: "Accept Edits" },
-    ],
+    availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
+    modeId: "default",
+    availableModes: [{ id: "default", name: "Default" }],
     thoughtLevel: "high",
-    availableThoughtLevels: [
-      { value: "low", name: "Low" },
-      { value: "high", name: "High" },
-    ],
+    availableThoughtLevels: [{ value: "high", name: "High" }],
     availableCommands: [],
     entries: [],
     activeTurn: null,
@@ -81,49 +123,248 @@ function makeSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-describe("stripTrailingNumberedChoices", () => {
-  it("strips bracketed and numbered trailing choices while keeping the preamble", () => {
-    const bracketed = "Which color do you prefer?\n\n- [1] Red\n- [2] Blue";
-    expect(stripTrailingNumberedChoices(bracketed)).toBe("Which color do you prefer?");
+function tool(
+  id: string,
+  overrides: Partial<ToolCallRecord> = {},
+): ToolCallRecord {
+  return {
+    toolCallId: id,
+    name: "tool",
+    title: id,
+    status: "completed",
+    kind: "other",
+    locations: [],
+    ...overrides,
+  };
+}
 
-    const dotted = "Pick one:\n1. Alpha\n2. Beta\n";
-    expect(stripTrailingNumberedChoices(dotted)).toBe("Pick one:");
+const userEntry = (id: string, text: string, extra: Partial<TranscriptEntry> = {}): TranscriptEntry => ({
+  id,
+  role: "user",
+  text,
+  toolCalls: [],
+  blocks: [],
+  ...extra,
+});
 
-    const parens = "Pick one:\n1) Alpha\n2) Beta";
-    expect(stripTrailingNumberedChoices(parens)).toBe("Pick one:");
-  });
+const lineEntries = (prefix: string, count: number): TranscriptEntry[] => [
+  assistantEntry({
+    id: `${prefix}-entry`,
+    text: Array.from({ length: count }, (_, i) => `${prefix} ${String(i + 1).padStart(2, "0")}`).join("\n"),
+  }),
+];
 
-  it("leaves normal prose and non-trailing numbered lists untouched", () => {
-    const prose = "Here is a normal response with no choices.";
-    expect(stripTrailingNumberedChoices(prose)).toBe(prose);
-
-    const nonTrailing = "Steps:\n1. First step\n2. Second step\n\nAll done!";
-    expect(stripTrailingNumberedChoices(nonTrailing)).toBe(nonTrailing);
+afterEach(async () => {
+  await act(async () => {
+    cleanup();
   });
 });
 
-test("parseInlineSegments fast-paths plain lines without markdown delimiters", () => {
-  expect(parseInlineSegments("")).toEqual([]);
-  expect(parseInlineSegments("Plain sentence 12345.")).toEqual([
-    { kind: "plain", value: "Plain sentence 12345." },
-  ]);
-  expect(parseInlineSegments("Hi **a** `b` [c](https://x.test)")).toEqual([
-    { kind: "plain", value: "Hi " },
-    { kind: "bold", value: "a" },
-    { kind: "plain", value: " " },
-    { kind: "code", value: "b" },
-    { kind: "plain", value: " " },
-    { kind: "link", label: "c", url: "https://x.test" },
-  ]);
+/** Ink paints through chalk, which detects no color support under vitest; force it for color-sensitive checks. */
+function withChalkColor(): void {
+  const previous = chalk.level;
+  chalk.level = 3;
+  onTestFinished(() => {
+    chalk.level = previous;
+  });
+}
+
+describe("text helpers", () => {
+  it.each([
+    ["bracketed choices", "Which color do you prefer?\n\n- [1] Red\n- [2] Blue", "Which color do you prefer?"],
+    ["dotted choices", "Pick one:\n1. Alpha\n2. Beta\n", "Pick one:"],
+    ["paren choices", "Pick one:\n1) Alpha\n2) Beta", "Pick one:"],
+    ["plain prose", "Here is a normal response with no choices.", "Here is a normal response with no choices."],
+    ["non-trailing list", "Steps:\n1. First step\n2. Second step\n\nAll done!", "Steps:\n1. First step\n2. Second step\n\nAll done!"],
+  ])("stripTrailingNumberedChoices: %s", (_name, input, expected) => {
+    expect(stripTrailingNumberedChoices(input)).toBe(expected);
+  });
+
+  it("parseInlineSegments fast-paths plain lines without markdown delimiters", () => {
+    expect(parseInlineSegments("")).toEqual([]);
+    expect(parseInlineSegments("Plain sentence 12345.")).toEqual([
+      { kind: "plain", value: "Plain sentence 12345." },
+    ]);
+    expect(parseInlineSegments("Hi **a** `b` [c](https://x.test)")).toEqual([
+      { kind: "plain", value: "Hi " },
+      { kind: "bold", value: "a" },
+      { kind: "plain", value: " " },
+      { kind: "code", value: "b" },
+      { kind: "plain", value: " " },
+      { kind: "link", label: "c", url: "https://x.test" },
+    ]);
+  });
+});
+
+describe("transcript scenario over the real App", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!();
+  });
+
+  const oldText = Array.from({ length: 12 }, (_, i) => `const v${i} = ${i};`).join("\n");
+  const newText = Array.from({ length: 12 }, (_, i) => `const v${i} = ${i + 100};`).join("\n");
+
+  async function startApp() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-transcript-"));
+    const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
+    let prompts = 0;
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sessionId = (msg.params as { sessionId: string }).sessionId;
+        const u = (update: Record<string, unknown>) =>
+          child.notify("session/update", { sessionId, update });
+        prompts += 1;
+        if (prompts === 1) {
+          u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Plan: inspect files first" } });
+          u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking around." } });
+          // The first read streams as in_progress and completes through a tool_call_update.
+          u({ sessionUpdate: "tool_call", toolCallId: "r1", name: "read_file", title: "Read a.ts", kind: "read", status: "in_progress", locations: [{ path: "/workspace/app/a.ts" }] });
+          u({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+          u({ sessionUpdate: "tool_call", toolCallId: "r2", title: "Read b.ts", kind: "read", status: "completed", locations: [{ path: "/workspace/app/b.ts" }] });
+          u({
+            sessionUpdate: "tool_call",
+            toolCallId: "x1",
+            title: "npm test",
+            kind: "execute",
+            status: "completed",
+            rawInput: { CommandLine: "npm test" },
+            rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nl1\r\nl2\r\nl3\r\nl4\r\n", exit_code: 0 },
+          });
+          u({
+            sessionUpdate: "tool_call",
+            toolCallId: "e1",
+            title: "Edit values.ts",
+            kind: "edit",
+            status: "completed",
+            locations: [{ path: "/workspace/app/values.ts" }],
+            content: [{ type: "diff", path: "/workspace/app/values.ts", oldText, newText }],
+          });
+          u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\nAll done." } });
+        } else {
+          const notes = Array.from({ length: 100 }, (_, i) => `Note ${i + 1}`).join("\n");
+          u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: notes } });
+        }
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    await client.start();
+    const sid = await client.createSession("/workspace/app");
+    store.setActiveSession(sid);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
+      { columns: 100, rows: 44 },
+    );
+    cleanups.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const type = async (s: string) => {
+      await act(async () => {
+        tty.stdin.write(s);
+      });
+    };
+    const frame = (predicate: (f: string) => boolean, timeoutMs?: number) =>
+      waitForFrame(tty.getLastFrame, predicate, timeoutMs);
+    const submit = async (text: string) => {
+      await type(text);
+      await frame((f) => f.includes(text));
+      await type("\r");
+    };
+    /** PgUp until the frame shows what the predicate wants (the first turn sits above a long one). */
+    const scrollUpTo = async (predicate: (f: string) => boolean) => {
+      for (let i = 0; i < 8 && !predicate(tty.getLastFrame()); i += 1) await type(PAGE_UP);
+      return frame(predicate);
+    };
+    return { tty, type, frame, submit, scrollUpTo, localConfigStore };
+  }
+
+  it("streams thought, text, reads, a command and an edit; Ctrl+O expands per session with the scroll anchor kept; /focus switches levels", async () => {
+    const { type, frame, submit, scrollUpTo, localConfigStore } = await startApp();
+    await submit("go");
+
+    // detailed (default): thought in its own block, arrival order, first 3 output lines, collapsed diff.
+    const detailed = await frame((f) => f.includes("All done."));
+    const lines = detailed.split("\n");
+    const thoughtLine = lines.findIndex((l) => l.includes("Plan: inspect files first"));
+    const textLine = lines.findIndex((l) => l.includes("Looking around."));
+    expect(thoughtLine).toBeGreaterThan(lines.findIndex((l) => l.includes("Thinking")));
+    expect(textLine).toBeGreaterThan(thoughtLine);
+    expect(detailed.indexOf("Looking around.")).toBeLessThan(detailed.indexOf("Read a.ts"));
+    expect(detailed.indexOf("Edit values.ts")).toBeLessThan(detailed.indexOf("All done."));
+    expect(detailed).toContain("npm test");
+    expect(detailed).toMatch(/l1\n[^\n]*l2\n[^\n]*l3\n/);
+    expect(detailed).not.toContain("l4");
+    expect(detailed).not.toContain("Command exited");
+    expect(detailed).toMatch(/\+12 −12/);
+    expect(detailed).toMatch(/more diff lines/);
+
+    // Ctrl+O expands in place without touching config; the notice expires on its own.
+    await type("\x0f");
+    const expanded = await frame((f) => !/more diff lines/.test(f) && f.includes("Expanded transcript details"));
+    expect(expanded).toContain("l4");
+    expect(localConfigStore.get().chatDetail).toBe("detailed");
+    await frame((f) => !f.includes("Expanded transcript details"), 4000);
+    await type("\x0f");
+    await frame((f) => /more diff lines/.test(f) && f.includes("Collapsed transcript details"));
+
+    // Scrolled up inside a later turn, toggling keeps the top visible line anchored.
+    await submit("more");
+    await frame((f) => f.includes("Note 100"));
+    await type(PAGE_UP);
+    const scrolled = await frame((f) => /more lines/.test(f) && !f.includes("Note 100"));
+    const firstChatLine = (f: string) => {
+      const rows = f.split("\n");
+      return rows[rows.findIndex((l) => l.startsWith("╰")) + 1];
+    };
+    expect(firstChatLine(scrolled)).toMatch(/Note \d+/);
+    await type("\x0f");
+    const anchored = await frame((f) => f.includes("Expanded transcript details"));
+    expect(firstChatLine(anchored)).toBe(firstChatLine(scrolled));
+    await type("\x0f");
+    await frame((f) => f.includes("Collapsed transcript details"));
+    await type(PAGE_DOWN.repeat(4));
+    await frame((f) => f.includes("Note 100") && !/more lines/.test(f));
+
+    // minimal: one tally line per turn, no thought text, final text kept.
+    await submit("/focus minimal");
+    await frame((f) => f.includes("Chat detail: minimal"));
+    const minimal = await scrollUpTo((f) => /Read 2 files, edited 1 file, ran 1 shell command/.test(f) && f.includes("All done."));
+    expect(minimal).not.toContain("Plan: inspect files first");
+    expect(minimal).not.toContain("Thinking");
+    expect(minimal).not.toContain("Read a.ts");
+    expect(minimal).not.toContain("npm test");
+
+    // balanced: grouped thought / explored / ran; edits stay visible with a shorter diff; Ctrl+O expands it.
+    await submit("/focus balanced");
+    await frame((f) => f.includes("Chat detail: balanced"));
+    const balanced = await scrollUpTo((f) => /Explored 2 files/.test(f) && f.includes("Edit values.ts"));
+    expect(balanced).toMatch(/Thought/);
+    expect(balanced).toMatch(/Ran 1 command \(npm test\)/);
+    expect(balanced).toMatch(/more diff lines/);
+    expect(balanced).not.toContain("Plan: inspect files first");
+    await type("\x0f");
+    const balancedExpanded = await frame((f) => f.includes("Read a.ts"));
+    expect(balancedExpanded).toContain("Plan: inspect files first");
+  }, 20000);
+
+  // Ink decodes both encodings as Ctrl+O; a second raw-byte match would toggle twice.
+  it.each([
+    ["legacy", "\x0f"],
+    ["kitty CSI-u", "\u001b[111;5u"],
+  ])("%s Ctrl+O toggles expanded details exactly once", async (_name, keys) => {
+    const { type, frame, submit } = await startApp();
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await type(keys);
+    await frame((f) => f.includes("transcript details"));
+    await frame((f) => f.includes("Expanded transcript details") && !/more diff lines/.test(f), 500);
+  }, 10000);
 });
 
 describe("ChatStream", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
   it("does not re-render unchanged historical entries while activeTurn streams", async () => {
     let textReads = 0;
     const historical = {
@@ -136,446 +377,167 @@ describe("ChatStream", () => {
         return "History line";
       },
     } as unknown as TranscriptEntry;
-    const entries = [historical];
-    const turn = (text: string): TranscriptEntry =>
-      assistantEntry({
-        id: "e2",
-        role: "assistant",
-        text,
-        toolCalls: [],
-      });
     const el = (text: string) =>
       React.createElement(ChatStream, {
-        entries,
-        activeTurn: turn(text),
+        entries: [historical],
+        activeTurn: assistantEntry({ id: "e2", text }),
         hideTrailingChoices: false,
         workspaceRoot: "/ws",
       });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(el("a"));
-    });
+    const inst = await mount(el("a"));
     const readsAfterMount = textReads;
     expect(readsAfterMount).toBeGreaterThan(0);
     for (const t of ["ab", "abc", "abcd"]) {
       await act(async () => {
-        instance.rerender(el(t));
+        inst.rerender(el(t));
       });
     }
-    expect(instance.lastFrame()).toContain("abcd");
+    expect(frameOf(inst)).toContain("abcd");
     expect(textReads).toBe(readsAfterMount);
-  });
-
-  it("renders thoughts in a separate Thinking block, never glued to the answer", async () => {
-    const activeTurn: TranscriptEntry = assistantEntry({
-      id: "t1",
-      role: "assistant",
-      thought: "let me check the file.",
-      text: "Here is the fix",
-      toolCalls: [],
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [],
-          activeTurn,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const lines = (instance.lastFrame() ?? "").split("\n");
-
-    const headerIdx = lines.findIndex((l) => l.includes("Thinking…"));
-    const thoughtIdx = lines.findIndex((l) => l.includes("let me check the file."));
-    const answerIdx = lines.findIndex((l) => l.includes("Here is the fix"));
-    expect(headerIdx).toBeGreaterThanOrEqual(0);
-    expect(thoughtIdx).toBeGreaterThan(headerIdx);
-    expect(answerIdx).toBeGreaterThan(thoughtIdx);
-    expect(lines[answerIdx]).not.toContain("let me check");
   });
 
   it("renders a replayed assistant entry identically to a live one", async () => {
     const chunks = ["Hello ", "there"];
-    const build = (): TranscriptEntry => {
-      const store = new SessionStore();
-      store.upsertSession(makeSession({ sessionId: "r1" }));
-      for (const text of chunks) {
-        store.applySessionUpdate("r1", {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text },
-        });
-      }
-      return store.getSession("r1")!.activeTurn!;
-    };
-    const frameOf = async (entry: TranscriptEntry): Promise<string> => {
-      let inst!: ReturnType<typeof render>;
-      await act(async () => {
-        inst = render(
-          React.createElement(ChatStream, {
-            entries: [entry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-          }),
-        );
-      });
-      return inst.lastFrame() ?? "";
-    };
-    const replayed = build();
+    const store = new SessionStore();
+    store.upsertSession(makeSession({ sessionId: "r1" }));
+    for (const text of chunks) {
+      store.applySessionUpdate("r1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    }
+    const replayed = store.getSession("r1")!.activeTurn!;
     const live = assistantEntry({ id: replayed.id, text: chunks.join("") });
     expect(replayed.blocks).toEqual([{ kind: "text", text: "Hello there" }]);
-    expect(await frameOf(replayed)).toBe(await frameOf(live));
-    expect(await frameOf(replayed)).toContain("Hello there");
+    const replayedFrame = frameOf(await chat({ entries: [replayed] }));
+    expect(replayedFrame).toBe(frameOf(await chat({ entries: [live] })));
+    expect(replayedFrame).toContain("Hello there");
   });
 
   it("scrolls with PageUp/PageDown and follows the tail while streaming", async () => {
-    const entries: TranscriptEntry[] = Array.from({ length: 20 }, (_, i) => ({
-      id: `m${i}`,
-      role: "user" as const,
-      text: `message ${i}`,
-      toolCalls: [],
-      blocks: [],
-    }));
+    const entries = Array.from({ length: 20 }, (_, i) => userEntry(`m${i}`, `message ${i}`));
     const view = (activeTurn: TranscriptEntry | null) =>
       React.createElement(
         Box,
         { height: 8, flexDirection: "column" },
-        React.createElement(ChatStream, {
-          entries,
-          activeTurn,
-          hideTrailingChoices: false,
-        }),
+        React.createElement(ChatStream, { entries, activeTurn, hideTrailingChoices: false }),
       );
-    const tick = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    };
+    const inst = await mount(view(null));
+    expect(frameOf(inst)).toContain("message 19");
+    expect(frameOf(inst)).not.toContain("message 0\n");
 
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(view(null));
-      await tick();
-    });
-    let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("message 19");
-    expect(frame).not.toContain("message 0\n");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[5~");
-      await tick();
-    });
-    frame = instance.lastFrame() ?? "";
-    expect(frame).not.toContain("message 19");
-    expect(frame).toMatch(/↓ \d+ more lines/);
+    await press(inst, PAGE_UP);
+    expect(await until(inst, (f) => /↓ \d+ more lines/.test(f))).not.toContain("message 19");
 
     // New streamed content does not yank a scrolled-up view.
-    const streaming: TranscriptEntry = assistantEntry({
-      id: "a1",
-      role: "assistant",
-      text: "streamed reply",
-      toolCalls: [],
-    });
     await act(async () => {
-      instance.rerender(view(streaming));
-      await tick();
+      inst.rerender(view(assistantEntry({ id: "a1", text: "streamed reply" })));
     });
-    expect(instance.lastFrame() ?? "").not.toContain("streamed reply");
+    expect(frameOf(inst)).toMatch(/more lines/);
+    expect(frameOf(inst)).not.toContain("streamed reply");
 
     // Scrolling back to the bottom resumes following the tail.
-    for (let i = 0; i < 6; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[6~");
-        await tick();
-      });
-    }
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("streamed reply");
-    expect(frame).not.toMatch(/more lines/);
-
+    await press(inst, ...Array<string>(6).fill(PAGE_DOWN));
+    await until(inst, (f) => f.includes("streamed reply") && !/more lines/.test(f));
     await act(async () => {
-      instance.rerender(
-        view(
-          assistantEntry({
-            id: "a1",
-            text: "streamed reply\nline two\nline three",
-          }),
-        ),
-      );
-      await tick();
+      inst.rerender(view(assistantEntry({ id: "a1", text: "streamed reply\nline two\nline three" })));
     });
-    expect(instance.lastFrame() ?? "").toContain("line three");
+    expect(frameOf(inst)).toContain("line three");
   });
 
-  it("hides trailing numbered choices when hideTrailingChoices is true and restores them on Esc", async () => {
-    const pendingEntry: TranscriptEntry = assistantEntry({
+  it.each([
+    ["one PageDown landing exactly on the bottom", [PAGE_UP], [PAGE_DOWN]],
+    ["one wheel notch down back to the bottom", ["\u001b[<64;10;5M"], ["\u001b[<65;10;5M"]],
+  ])("resumes following the tail after %s", async (_name, up, down) => {
+    const entries = Array.from({ length: 20 }, (_, i) => userEntry(`m${i}`, `message ${i}`));
+    const view = (activeTurn: TranscriptEntry | null) =>
+      React.createElement(
+        Box,
+        { height: 8, flexDirection: "column" },
+        React.createElement(ChatStream, { entries, activeTurn, hideTrailingChoices: false }),
+      );
+    const inst = await mount(view(null));
+    await press(inst, ...up);
+    await until(inst, (f) => /↓ \d+ more lines/.test(f));
+    await press(inst, ...down);
+    await until(inst, (f) => f.includes("message 19") && !/more lines/.test(f));
+    await act(async () => {
+      inst.rerender(view(assistantEntry({ id: "a1", text: "tail one\ntail two\ntail three" })));
+    });
+    expect(frameOf(inst)).toContain("tail three");
+    expect(frameOf(inst)).not.toMatch(/more lines/);
+  });
+
+  const choicesEntry = (status: ToolCallRecord["status"], hideNumberedChoices: boolean) =>
+    assistantEntry({
       id: "e1",
-      role: "assistant",
       text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
-      toolCalls: [
-        {
-          locations: [],
-          toolCallId: "tc-ask",
-          name: "ask_question",
-          title: "Ask question",
-          status: "pending",
-        },
-      ],
-      hideNumberedChoices: true,
+      toolCalls: [tool("tc-ask", { name: "ask_question", title: "Ask question", status, kind: undefined })],
+      hideNumberedChoices,
     });
 
-    let instance!: ReturnType<typeof render>;
+  it("hides trailing numbered choices while an ask is pending and restores them on Esc", async () => {
+    const inst = await chat({ entries: [choicesEntry("pending", true)], hideTrailingChoices: true });
+    expect(frameOf(inst)).toContain("Choose a theme:");
+    expect(frameOf(inst)).not.toContain("[1] Red");
     await act(async () => {
-      instance = render(
+      inst.rerender(
         React.createElement(ChatStream, {
-          entries: [pendingEntry],
-          activeTurn: null,
-          hideTrailingChoices: true,
-        }),
-      );
-    });
-    const hiddenFrame = instance.lastFrame() ?? "";
-    expect(hiddenFrame).toContain("Choose a theme:");
-    expect(hiddenFrame).not.toContain("- [1] Red");
-    expect(hiddenFrame).not.toContain("- [2] Blue");
-
-    const restoredEntry: TranscriptEntry = {
-      ...pendingEntry,
-      hideNumberedChoices: false,
-    };
-    await act(async () => {
-      instance.rerender(
-        React.createElement(ChatStream, {
-          entries: [restoredEntry],
+          entries: [choicesEntry("pending", false)],
           activeTurn: null,
           hideTrailingChoices: false,
         }),
       );
     });
-    const restoredFrame = instance.lastFrame() ?? "";
-    expect(restoredFrame).toContain("Choose a theme:");
-    expect(restoredFrame).toContain("• [1] Red");
-    expect(restoredFrame).toContain("• [2] Blue");
+    expect(frameOf(inst)).toContain("• [1] Red");
+    expect(frameOf(inst)).toContain("• [2] Blue");
   });
 
-  it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
-    const pendingEntry: TranscriptEntry = assistantEntry({
-      id: "e1",
-      role: "assistant",
-      text: "Choose a theme:\n\n- [1] Red\n- [2] Blue",
-      toolCalls: [
-        {
-          locations: [],
-          toolCallId: "tc-ask",
-          name: "ask_question",
-          title: "Ask question",
-          status: "pending",
-        },
-      ],
-      hideNumberedChoices: true,
-    });
-
-    let instance!: ReturnType<typeof render>;
+  it("keeps choices hidden and renders an [answered] pill after ask_question submission", async () => {
+    const inst = await chat({ entries: [choicesEntry("pending", true)], hideTrailingChoices: true });
     await act(async () => {
-      instance = render(
+      inst.rerender(
         React.createElement(ChatStream, {
-          entries: [pendingEntry],
-          activeTurn: null,
-          hideTrailingChoices: true,
-        }),
-      );
-    });
-
-    const answeredEntry: TranscriptEntry = {
-      ...pendingEntry,
-      toolCalls: [
-        {
-          locations: [],
-          toolCallId: "tc-ask",
-          name: "ask_question",
-          title: "Ask question",
-          status: "answered",
-        },
-      ],
-      hideNumberedChoices: true,
-    };
-
-    await act(async () => {
-      instance.rerender(
-        React.createElement(ChatStream, {
-          entries: [answeredEntry],
+          entries: [choicesEntry("answered", true)],
           activeTurn: null,
           hideTrailingChoices: false,
         }),
       );
     });
-    const answeredFrame = instance.lastFrame() ?? "";
-    expect(answeredFrame).toContain("Choose a theme:");
-    expect(answeredFrame).toContain("[answered]");
-    expect(answeredFrame).not.toContain("- [1] Red");
-    expect(answeredFrame).not.toContain("- [2] Blue");
+    const frame = frameOf(inst);
+    expect(frame).toContain("Choose a theme:");
+    expect(frame).toContain("[answered]");
+    expect(frame).not.toContain("[1] Red");
+    expect(frame).not.toContain("[2] Blue");
   });
 
-  it("renders thought, tool calls, and text chunks in arrival order (#44)", async () => {
-    const store = new SessionStore();
-    store.upsertSession({
-      sessionId: "s-order",
-      cwd: "/workspace/app",
-      status: "idle",
-      modelId: "m",
-      availableModels: [],
-      modeId: "default",
-      availableModes: [],
-      thoughtLevel: "low",
-      availableThoughtLevels: [],
-      availableCommands: [],
-      entries: [],
-      activeTurn: null,
-      pendingPermission: null,
-      turnUsage: null,
-      contextUsage: null,
-      additionalDirectories: [],
-      taskSteps: null,
-    });
-    store.setActiveSession("s-order");
-    store.beginTurn("s-order", "Check files");
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "agent_thought_chunk",
-      content: { type: "text", text: "Let me inspect first." },
-    });
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: "Checking " },
-    });
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: "now." },
-    });
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "tool_call",
-      toolCallId: "tc-1",
-      name: "read_file",
-      title: "Read package.json",
-      status: "in_progress",
-    });
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "tc-1",
-      status: "completed",
-    });
-    store.applySessionUpdate("s-order", {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: "All done after reading." },
-    });
-    store.completeTurn("s-order", "end_turn");
-
-    const session = store.getActiveSession()!;
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: session.entries,
-          activeTurn: null,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-    const thoughtIdx = frame.indexOf("Let me inspect first.");
-    const firstTextIdx = frame.indexOf("Checking now.");
-    const toolIdx = frame.indexOf("Read package.json");
-    const finalTextIdx = frame.indexOf("All done after reading.");
-
-    expect(thoughtIdx).toBeGreaterThan(-1);
-    expect(firstTextIdx).toBeGreaterThan(thoughtIdx);
-    expect(toolIdx).toBeGreaterThan(firstTextIdx);
-    expect(finalTextIdx).toBeGreaterThan(toolIdx);
+  it("scrolls 3 lines per SGR mouse wheel notch and ignores other mouse events", async () => {
+    const entries = Array.from({ length: 15 }, (_, i) => userEntry(`m-${i}`, `WheelRow ${i + 1}`));
+    const inst = await chat({ entries }, { height: 8, width: 60 });
+    expect(frameOf(inst)).not.toMatch(/more lines/);
+    await press(inst, "\u001b[<0;10;5M"); // left click: no scroll
+    await press(inst, "\u001b[<64;10;5M");
+    // Exactly one notch from the tail, so the click above moved nothing.
+    await until(inst, (f) => f.includes("↓ 3 more lines"));
+    await press(inst, "\u001b[<65;10;5M");
+    await until(inst, (f) => !/more lines/.test(f));
   });
 
-  it("scrolls ~3 lines on SGR mouse wheel up/down and ignores other mouse events (#45)", async () => {
-    const entries: TranscriptEntry[] = Array.from({ length: 15 }, (_, i) => ({
-      id: `m-${i}`,
-      role: "user" as const,
-      text: `WheelRow ${i + 1}`,
-      toolCalls: [],
-      blocks: [],
-    }));
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 8, width: 60 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // At the tail initially: no "more lines" banner.
-    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
-
-    // Mouse click (button 0) must not scroll.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;10;5M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
-
-    // Wheel up (button 64) scrolls up by 3 lines -> 3 more lines below.
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;5M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").toContain("3 more lines");
-
-    // Wheel down (button 65) scrolls back to the tail.
-    await act(async () => {
-      instance.stdin.write("\u001b[<65;10;5M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
-  });
-
-  it("renders markdown links with OSC 8 hyperlinks and shows file:// links relative to workspaceRoot (#46)", async () => {
+  it("renders markdown links as OSC 8 hyperlinks (sanitized) and file:// links relative to workspaceRoot", async () => {
     const workspaceRoot = path.resolve("workspace-root");
     const appFileUrl = pathToFileURL(path.join(workspaceRoot, "src", "ui", "App.tsx")).href;
-    const entry: TranscriptEntry = assistantEntry({
+    const entry = assistantEntry({
       id: "link-1",
-      role: "assistant",
       text: `See [Docs](https://example.com/docs) and [App.tsx](${appFileUrl}#L10-L20). [Evil](https://x.test/\u0007\u001b[2Jpwn)`,
-      toolCalls: [],
     });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [entry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-          workspaceRoot,
-          hyperlinksEnabled: true,
-        }),
-      );
-    });
-    const oscFrame = instance.lastFrame() ?? "";
-    expect(oscFrame).not.toContain("[Docs](");
+    const inst = await chat({ entries: [entry], workspaceRoot, hyperlinksEnabled: true });
+    const osc = frameOf(inst);
+    expect(osc).not.toContain("[Docs](");
     // A BEL or ESC inside the URL must not end the OSC 8 sequence early.
-    expect(oscFrame).toContain("\u001b]8;;https://x.test/[2Jpwn\u0007Evil\u001b]8;;\u0007");
-    expect(oscFrame).not.toContain("\u001b[2J");
-    expect(oscFrame).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
-    expect(oscFrame).toContain(
-      `\u001b]8;;${appFileUrl}#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007`,
-    );
+    expect(osc).toContain("\u001b]8;;https://x.test/[2Jpwn\u0007Evil\u001b]8;;\u0007");
+    expect(osc).not.toContain("\u001b[2J");
+    expect(osc).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
+    expect(osc).toContain(`\u001b]8;;${appFileUrl}#L10-L20\u0007src/ui/App.tsx#L10-L20\u001b]8;;\u0007`);
 
-    // Fallback when terminal does not support OSC 8.
     await act(async () => {
-      instance.rerender(
+      inst.rerender(
         React.createElement(ChatStream, {
           entries: [entry],
           activeTurn: null,
@@ -585,146 +547,81 @@ describe("ChatStream", () => {
         }),
       );
     });
-    const plainFrame = instance.lastFrame() ?? "";
-    expect(plainFrame).not.toContain("\u001b]8;;");
-    expect(plainFrame).toContain("Docs (https://example.com/docs)");
-    expect(plainFrame).toContain("src/ui/App.tsx#L10-L20");
+    const plain = frameOf(inst);
+    expect(plain).not.toContain("\u001b]8;;");
+    expect(plain).toContain("Docs (https://example.com/docs)");
+    expect(plain).toContain("src/ui/App.tsx#L10-L20");
   });
 
   it("renders headerNode at the top of the scrollable content when provided", async () => {
-    const session = makeSession({ title: "Scrollable Header Session" });
-    const entries: TranscriptEntry[] = Array.from({ length: 12 }, (_, i) => ({
-      id: `h-${i}`,
-      role: "user" as const,
-      text: `Transcript item ${i + 1}`,
-      toolCalls: [],
-      blocks: [],
-    }));
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 10, width: 80, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            headerNode: React.createElement(Header, {
-              session,
-              showMascot: false,
-              compact: true,
-            }),
-          }),
-        ),
-      );
-      await tick();
+    const entries = Array.from({ length: 12 }, (_, i) => userEntry(`h-${i}`, `Transcript item ${i + 1}`));
+    const headerNode = React.createElement(Header, {
+      session: makeSession({ title: "Scrollable Header Session" }),
+      showMascot: false,
+      compact: true,
     });
+    const inst = await chat({ entries, headerNode }, { height: 10, width: 80 });
+    expect(frameOf(inst)).toContain("Transcript item 12");
+    expect(frameOf(inst)).not.toContain("Scrollable Header Session");
+    await press(inst, ...Array<string>(6).fill(PAGE_UP));
+    const top = await until(inst, (f) => f.includes("Scrollable Header Session"));
+    expect(top.indexOf("Scrollable Header Session")).toBeLessThan(top.indexOf("Transcript item 1"));
+  });
 
-    // At the tail, header has scrolled off the top and latest message is visible.
-    const tailFrame = instance.lastFrame() ?? "";
-    expect(tailFrame).toContain("Transcript item 12");
-    expect(tailFrame).not.toContain("Scrollable Header Session");
-
-    // Scrolling up to the top reveals headerNode at the very top of the transcript.
-    for (let i = 0; i < 6; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[5~");
-        await tick();
-      });
-    }
-    const topFrame = instance.lastFrame() ?? "";
-    expect(topFrame).toContain("Scrollable Header Session");
-    expect(topFrame).toContain("Transcript item 1");
-    expect(topFrame.indexOf("Scrollable Header Session")).toBeLessThan(
-      topFrame.indexOf("Transcript item 1"),
+  it("omits hidden transcript entries and hidden active turns", async () => {
+    const inst = await chat(
+      {
+        entries: [
+          userEntry("u1", "Visible user prompt"),
+          userEntry("u-ka", "KEEPALIVE_DOT_SECRET", { hidden: true }),
+          assistantEntry({ id: "a-ka", text: "KEEPALIVE_REPLY_SECRET", hidden: true }),
+          assistantEntry({ id: "a1", text: "Visible assistant answer" }),
+        ],
+        activeTurn: assistantEntry({ id: "a-live-ka", text: "KEEPALIVE_STREAMING_SECRET", hidden: true }),
+        workspaceRoot: "/repo",
+      },
+      undefined,
+      "none",
     );
+    const frame = frameOf(inst);
+    expect(frame).toContain("Visible user prompt");
+    expect(frame).toContain("Visible assistant answer");
+    expect(frame).not.toMatch(/KEEPALIVE_\w+_SECRET/);
   });
 });
 
-describe("ToolCallPill rich lines", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
+describe("tool call pills", () => {
+  const read = tool("tc-read", { name: "read_file", title: "Read package.json", kind: "read" });
+  const edit = tool("tc-edit", { name: "edit_file", title: "Edit App.tsx", kind: "edit" });
+  const exec = tool("tc-exec", { name: "run_command", title: "npm test", kind: "execute" });
+  const sub = tool("tc-sub", { name: "invoke_subagent", title: "Run invoke_subagent", subagent: { role: "Code Reviewer" } });
 
-  async function frameFor(
-    toolCalls: TranscriptEntry["toolCalls"],
-    workspaceRoot?: string,
-  ): Promise<string> {
-    const entry: TranscriptEntry = {
-      id: "t-rich",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls,
-    };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [entry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-          workspaceRoot,
-        }),
-      );
-    });
-    return instance.lastFrame() ?? "";
-  }
-
-  it("labels a subagent pill with its role", async () => {
-    const frame = await frameFor([
-      {
-        toolCallId: "sa1",
-        name: "invoke_subagent",
-        title: "Run invoke_subagent",
-        status: "completed",
-        kind: "other",
-        locations: [],
-        subagent: { role: "Directory Lister" },
-      },
-    ]);
-    expect(frame).toContain("Directory Lister");
-    expect(frame).not.toContain("Run invoke_subagent");
-  });
-
-  it("shows a red failure marker for a non-zero exit code", async () => {
-    const frame = await frameFor([
-      {
-        toolCallId: "r2",
-        name: "run_command",
-        title: "false",
-        status: "completed",
-        kind: "execute",
-        locations: [],
-        exitCode: 2,
-      },
-    ]);
-    expect(frame).toContain("✗ exit 2");
-  });
-
-  it("shows edit paths relative to the workspace root", async () => {
-    const frame = await frameFor(
-      [
-        {
-          toolCallId: "r3",
-          name: "write_file",
-          title: "File summary.txt",
-          status: "completed",
-          kind: "edit",
-          locations: ["/ws/summary.txt"],
-          diffPaths: ["/ws/summary.txt"],
-        },
-      ],
-      "/ws",
-    );
-    expect(frame).toContain("✎ File summary.txt");
-    expect(frame).toContain("summary.txt");
-    expect(frame).not.toContain("/ws/summary.txt");
+  it.each([
+    { name: "edit", call: edit, category: "edit", shows: ["✓ ✎ Edit App.tsx", "[completed]"] },
+    { name: "execute", call: exec, category: "execute", shows: ["✓ $ npm test"] },
+    { name: "read", call: read, category: "read", shows: ["✓ ⌕ Read package.json"] },
+    { name: "subagent role", call: sub, category: "subagent", shows: ["✓ ◇ Code Reviewer"], hides: ["Run invoke_subagent"] },
+    { name: "running command", call: { ...exec, status: "in_progress" as const }, category: "execute", shows: ["$ npm test", "[in_progress]"] },
+    { name: "pending read", call: { ...read, status: "pending" as const }, category: "read", shows: ["⌕ Read package.json", "[pending]"] },
+    { name: "failed edit", call: { ...edit, status: "failed" as const }, category: "edit", shows: ["✎ Edit App.tsx", "[failed]"] },
+    { name: "non-zero exit", call: { ...exec, title: "false", exitCode: 2 }, category: "execute", shows: ["✗ exit 2"] },
+    {
+      name: "edit path relative to the workspace",
+      call: tool("r3", { name: "write_file", title: "File summary.txt", kind: "edit", locations: ["/ws/summary.txt"], diffPaths: ["/ws/summary.txt"] }),
+      category: "edit",
+      workspaceRoot: "/ws",
+      shows: ["✎ File summary.txt", "summary.txt"],
+      hides: ["/ws/summary.txt"],
+    },
+  ])("$name", async ({ call, category, workspaceRoot, shows, hides = [] }) => {
+    expect(classifyToolCallCategory(call)).toBe(category);
+    for (const colorMode of ["truecolor", "none"] as const) {
+      // Legacy shape: tool calls not placed in blocks still render after the blocks.
+      const entry = assistantEntry({ id: "t-rich", toolCalls: [call], blocks: [] });
+      const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot }, undefined, colorMode)));
+      for (const text of shows) expect(frame).toContain(text);
+      for (const text of hides) expect(frame).not.toContain(text);
+    }
   });
 
   it("hides update_steps pills and renders a frozen checklist block", async () => {
@@ -732,391 +629,105 @@ describe("ToolCallPill rich lines", () => {
       id: "t-steps",
       role: "assistant",
       text: "",
-      toolCalls: [
-        {
-          toolCallId: "u1",
-          name: "update_steps",
-          title: "Run update_steps",
-          status: "completed",
-          locations: [],
-          rawInput: { steps: [{ title: "one", status: "done" }] },
-        },
-      ],
+      toolCalls: [tool("u1", { name: "update_steps", title: "Run update_steps", kind: undefined, rawInput: { steps: [{ title: "one", status: "done" }] } })],
       blocks: [
         { kind: "tool_call", toolCallId: "u1" },
-        {
-          kind: "steps",
-          steps: [
-            { title: "one", status: "done" },
-            { title: "two", status: "done" },
-          ],
-        },
+        { kind: "steps", steps: [{ title: "one", status: "done" }, { title: "two", status: "done" }] },
       ],
     };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [entry],
-          activeTurn: null,
-          hideTrailingChoices: false,
-        }),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
+    const frame = frameOf(await chat({ entries: [entry] }));
     expect(frame).not.toContain("update_steps");
     expect(frame).toContain("2/2 steps");
     expect(frame).toContain("✓ one");
   });
 
-  it("differentiates completed tool-call categories and keeps completed rows muted while active/failed states stay crisp", async () => {
-    const editCall = {
-      toolCallId: "tc-edit",
-      name: "edit_file",
-      title: "Edit App.tsx",
-      status: "completed" as const,
-      kind: "edit" as const,
-      locations: [],
-    };
-    const execToolCall = {
-      toolCallId: "tc-exec",
-      name: "run_command",
-      title: "npm test",
-      status: "completed" as const,
-      kind: "execute" as const,
-      locations: [],
-    };
-    const readCall = {
-      toolCallId: "tc-read",
-      name: "read_file",
-      title: "Read package.json",
-      status: "completed" as const,
-      kind: "read" as const,
-      locations: [],
-    };
-    const subagentCall = {
-      toolCallId: "tc-sub",
-      name: "invoke_subagent",
-      title: "Run invoke_subagent",
-      status: "completed" as const,
-      kind: "other" as const,
-      locations: [],
-      subagent: { role: "Code Reviewer" },
-    };
-
-    expect(classifyToolCallCategory(editCall)).toBe("edit");
-    expect(classifyToolCallCategory(execToolCall)).toBe("execute");
-    expect(classifyToolCallCategory(readCall)).toBe("read");
-    expect(classifyToolCallCategory(subagentCall)).toBe("subagent");
-
-    const accent = "#FF2E4D";
-    const semantic = resolveSemanticPalette("truecolor");
-    const editStyle = resolveToolCallPillStyle(editCall, accent, "truecolor");
-    const execStyle = resolveToolCallPillStyle(execToolCall, accent, "truecolor");
-    const readStyle = resolveToolCallPillStyle(readCall, accent, "truecolor");
-    const subStyle = resolveToolCallPillStyle(subagentCall, accent, "truecolor");
-
-    // Completed tool calls share muted statusSuccess + neutral dimmed label/badge,
-    // while keeping distinct semantic category glyphs and tints.
-    for (const style of [editStyle, execStyle, readStyle, subStyle]) {
-      expect(style.statusIcon).toBe("✓");
-      expect(style.statusColor).toBe(semantic.statusSuccess);
-      expect(style.statusDim).toBe(true);
-      expect(style.labelColor).toBeUndefined();
-      expect(style.labelDim).toBe(true);
-      expect(style.badgeDim).toBe(true);
-      expect(style.glyphDim).toBe(true);
-    }
-
-    expect(new Set([editStyle.glyph, execStyle.glyph, readStyle.glyph, subStyle.glyph]).size).toBe(
-      4,
-    );
-    expect(
-      new Set([
-        editStyle.glyphColor,
-        execStyle.glyphColor,
-        readStyle.glyphColor,
-        subStyle.glyphColor,
-      ]).size,
-    ).toBe(4);
-    expect([
-      editStyle.glyphColor,
-      execStyle.glyphColor,
-      readStyle.glyphColor,
-      subStyle.glyphColor,
-    ]).not.toContain(semantic.statusSuccess);
-
-    // Active in_progress uses semantic statusWorking + crisp category glyph + neutral bold label (never model accent).
-    const runningStyle = resolveToolCallPillStyle(
-      { ...execToolCall, status: "in_progress" },
-      accent,
-      "truecolor",
-    );
-    expect(runningStyle.statusColor).toBe(semantic.statusWorking);
-    expect(runningStyle.statusColor).not.toBe(accent);
-    expect(runningStyle.statusDim).toBe(false);
-    expect(runningStyle.glyphColor).toBe(semantic.toolExecute);
-    expect(runningStyle.glyphDim).toBe(false);
-    expect(runningStyle.labelColor).toBeUndefined();
-    expect(runningStyle.labelBold).toBe(true);
-    expect(runningStyle.labelDim).toBe(false);
-    expect(runningStyle.badgeColor).toBe(semantic.statusWorking);
-    expect(runningStyle.badgeDim).toBe(true);
-
-    const pendingStyle = resolveToolCallPillStyle(
-      { ...readCall, status: "pending" },
-      accent,
-      "truecolor",
-    );
-    expect(pendingStyle.statusColor).toBe(semantic.statusWarning);
-    expect(pendingStyle.statusDim).toBe(false);
-    expect(pendingStyle.labelColor).toBe(semantic.statusWarning);
-    expect(pendingStyle.labelDim).toBe(false);
-
-    const failedStyle = resolveToolCallPillStyle(
-      { ...editCall, status: "failed" },
-      accent,
-      "truecolor",
-    );
-    expect(failedStyle.statusColor).toBe(semantic.statusError);
-    expect(failedStyle.statusDim).toBe(false);
-    expect(failedStyle.labelColor).toBe(semantic.statusError);
-    expect(failedStyle.labelDim).toBe(false);
-
-    // NO_COLOR omits color tokens while keeping glyphs and dim hierarchy.
-    const noColorStyle = resolveToolCallPillStyle(editCall, accent, "none");
-    expect(noColorStyle.statusColor).toBeUndefined();
-    expect(noColorStyle.glyphColor).toBeUndefined();
-    expect(noColorStyle.labelColor).toBeUndefined();
-    expect(noColorStyle.badgeColor).toBeUndefined();
-    expect(noColorStyle.statusDim).toBe(true);
-    expect(noColorStyle.labelDim).toBe(true);
-
-    // Real Ink render verifies distinct category glyphs + labels across all four kinds.
-    const frame = await frameFor([editCall, execToolCall, readCall, subagentCall]);
-    expect(frame).toContain("✓ ✎ Edit App.tsx");
-    expect(frame).toContain("✓ $ npm test");
-    expect(frame).toContain("✓ ⌕ Read package.json");
-    expect(frame).toContain("✓ ◇ Code Reviewer");
-    expect(frame).toContain("[completed]");
-  });
-
-  it("renders markdown headings, inline code, links, and fenced code with semantic colors rather than model accent", async () => {
-    const tc = resolveSemanticPalette("truecolor");
-    const ansi = resolveSemanticPalette("ansi16");
-    const none = resolveSemanticPalette("none");
-
-    expect(tc.codeInline).not.toBe(tc.link);
-    expect(ansi.codeInline).not.toBe(ansi.link);
-    expect(none.codeInline).toBeUndefined();
-    expect(none.link).toBeUndefined();
-    expect(none.border).toBeUndefined();
-
-    const linkOptions = {
-      hyperlinksEnabled: false,
-      fileIcons: "unicode" as const,
-      chatDetail: "detailed" as const,
-    };
-
-    // Heading is bold neutral (no color prop).
-    const headingEl = renderInlineLine("## Section", "h", linkOptions, tc);
-    expect((headingEl.props as { color?: string; bold?: boolean }).bold).toBe(true);
-    expect((headingEl.props as { color?: string }).color).toBeUndefined();
-
-    // Render FormattedMarkdown under Neon (#FF2E4D -> RGB 255;46;77) and confirm model accent never leaks into markdown.
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <ThemeProvider modelId="gemini-4-neon" effort="medium" colorMode="truecolor">
-          <FormattedMarkdown
-            text={"# Heading\nUse `foo()` and [docs](https://example.com)\n```ts\nconst x = 1;\n```"}
-            linkOptions={linkOptions}
-          />
+  it("renders markdown bodies with semantic colors, independent of the model accent", async () => {
+    withChalkColor();
+    expect(getModelPaletteEntry("gemini-4-neon").hex).not.toBe(getModelPaletteEntry("claude-opus-5-5").hex);
+    const linkOptions = { hyperlinksEnabled: false, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
+    const body = "# Title\n## Section\nUse `foo()` and [docs](https://example.com)\n```ts\nconst x = 1;\n```";
+    const frames: string[] = [];
+    for (const modelId of ["gemini-4-neon", "claude-opus-5-5"]) {
+      const inst = await mount(
+        <ThemeProvider modelId={modelId} effort="medium" colorMode="truecolor">
+          <FormattedMarkdown text={`#### Heading\n${body}`} linkOptions={linkOptions} />
         </ThemeProvider>,
       );
-    });
-    const raw = instance.lastFrame() ?? "";
-    expect(raw).not.toContain("255;46;77");
-    const plain = raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    expect(plain).toContain("Heading");
-    expect(plain).toContain("foo()");
-    expect(plain).toContain("const x = 1;");
+      frames.push(frameOf(inst));
+    }
+    expect(frames[0]).toMatch(/\u001b\[38;2;/); // colors really are on
+    expect(frames[0]).toBe(frames[1]);
+    const plain = stripAnsi(frames[0]!);
+    for (const shown of ["Heading", "Title", "Section", "foo()", "docs (https://example.com)", "const x = 1;"]) {
+      expect(plain).toContain(shown);
+    }
+    for (const marker of ["#### Heading", "# Title", "## Section"]) {
+      expect(plain).not.toContain(marker);
+    }
   });
 });
 
-describe("focused / detailed chat view and file icons", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  const thoughtEntry: TranscriptEntry = {
-    id: "t-th",
-    role: "assistant",
-    text: "final answer",
-    blocks: [
-      { kind: "thought", text: "secret reasoning about things" },
-      { kind: "text", text: "final answer" },
-    ],
-    toolCalls: [],
-  };
-
-  async function frame(props: Record<string, unknown>): Promise<string> {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ChatStream, {
-          entries: [],
-          activeTurn: null,
-          hideTrailingChoices: false,
-          ...props,
-        } as never),
-      );
-    });
-    return instance.lastFrame() ?? "";
-  }
-
-  it("focused hides thought text of a finished turn; detailed shows it", async () => {
-    const focused = await frame({
-      entries: [thoughtEntry],
-      chatDetail: "minimal",
-    });
-    expect(focused).not.toContain("secret reasoning");
-    expect(focused).not.toContain("Thinking");
-    expect(focused).toContain("final answer");
-    const detailed = await frame({
-      entries: [thoughtEntry],
-      chatDetail: "detailed",
-    });
-    expect(detailed).toContain("secret reasoning");
-  });
-
-  it("focused shows one dim Thinking line while the turn runs", async () => {
-    const out = await frame({
-      activeTurn: { ...thoughtEntry, text: "" },
-      chatDetail: "minimal",
-    });
-    expect(out).toContain("· Thinking…");
-    expect(out).not.toContain("secret reasoning");
-  });
-
-  const execCall = {
-    toolCallId: "e1",
-    name: "run_command",
-    title: "ls -la",
-    status: "completed" as const,
-    kind: "execute" as const,
-    summary: "List files",
-    locations: [],
-    rawInput: { CommandLine: "ls -la" },
-    rawOutput: {
-      output: "Command exited with code 0.\n\nCommand output:\na\r\nb\r\nc\r\nd\r\n",
-      exit_code: 0,
+describe("minimal (focused) and detailed tool activity", () => {
+  it.each([
+    {
+      name: "reads and one command",
+      calls: [...Array.from({ length: 8 }, (_, i) => tool(`r${i}`, { kind: "read" })), tool("x", { kind: "execute" })],
+      summary: "Read 8 files, ran 1 shell command",
     },
-  };
-
-  it("detailed shows raw command and first 3 output lines; focused is one line", async () => {
-    const entry: TranscriptEntry = {
-      id: "t-e",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [execCall],
-    };
-    const detailed = await frame({ entries: [entry], chatDetail: "detailed" });
-    const stripAnsiDetailed = detailed.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    expect(stripAnsiDetailed).toContain("ls -la");
-    expect(stripAnsiDetailed).toMatch(/a\n[^\n]*b\n[^\n]*c/);
-    expect(stripAnsiDetailed).not.toMatch(/\bd\b/);
-    expect(stripAnsiDetailed).not.toContain("Command exited");
-    const focused = await frame({ entries: [entry], chatDetail: "minimal" });
-    expect(focused).toContain("Ran 1 shell command");
-    expect(focused).not.toContain("ls -la");
-    expect(focused).not.toContain("List files");
+    {
+      name: "every category, subagents counted once",
+      calls: [
+        tool("a", { kind: "read" }),
+        tool("b", { kind: "edit" }),
+        tool("c", { kind: "edit" }),
+        tool("d", { kind: "delete" }),
+        tool("e", { kind: "search" }),
+        tool("f", { kind: "search" }),
+        tool("g", { kind: "search" }),
+        tool("h", { kind: "fetch" }),
+        tool("i", { kind: "other", subagent: { role: "r" } }),
+        tool("j", { kind: "execute", subagent: { role: "r2" } }),
+        tool("k", { kind: "other" }),
+      ],
+      summary: "Read 1 file, searched 3 times, edited 3 files, fetched 1 resource, ran 2 subagents, ran 1 tool",
+    },
+    { name: "hidden update_steps", calls: [tool("u", { name: "update_steps", hasValidSteps: true })], summary: "" },
+    {
+      name: "failures",
+      calls: [tool("a", { kind: "read" }), tool("b", { kind: "read" }), tool("c", { kind: "execute", status: "failed", exitCode: 1 })],
+      summary: "Read 2 files, ran 1 shell command (1 failed)",
+    },
+  ])("formatToolActivitySummary: $name", ({ calls, summary }) => {
+    expect(formatToolActivitySummary(calls)).toBe(summary);
   });
 
-  it("formatToolActivitySummary tallies visible tool calls deterministically with pluralization and failures", () => {
-    const mk = (overrides: Partial<TranscriptEntry["toolCalls"][number]>): TranscriptEntry["toolCalls"][number] => ({
-      toolCallId: `tc-${Math.random()}`,
-      name: "tool",
-      title: "tool",
-      status: "completed",
-      kind: "other",
-      locations: [],
-      ...overrides,
-    });
-
-    expect(
-      formatToolActivitySummary([
-        ...Array.from({ length: 8 }, () => mk({ kind: "read" })),
-        mk({ kind: "execute" }),
-      ]),
-    ).toBe("Read 8 files, ran 1 shell command");
-
-    expect(
-      formatToolActivitySummary([
-        mk({ kind: "read" }),
-        mk({ kind: "edit" }),
-        mk({ kind: "edit" }),
-        mk({ kind: "delete" }),
-        mk({ kind: "search" }),
-        mk({ kind: "search" }),
-        mk({ kind: "search" }),
-        mk({ kind: "fetch" }),
-        mk({ kind: "other", subagent: { role: "r" } }),
-        mk({ kind: "execute", subagent: { role: "r2" } }),
-        mk({ kind: "other" }),
-      ]),
-    ).toBe("Read 1 file, searched 3 times, edited 3 files, fetched 1 resource, ran 2 subagents, ran 1 tool");
-
-    expect(formatToolActivitySummary([mk({ name: "update_steps", hasValidSteps: true })])).toBe("");
-    expect(
-      formatToolActivitySummary([
-        mk({ kind: "read" }),
-        mk({ kind: "read" }),
-        mk({ kind: "execute", status: "failed", exitCode: 1 }),
-      ]),
-    ).toBe("Read 2 files, ran 1 shell command (1 failed)");
-  });
-
-  it("focused mode shows only active tool while streaming and collapses completed tools above text", async () => {
-    const mk = (
-      id: string,
-      title: string,
-      kind: TranscriptEntry["toolCalls"][number]["kind"],
-      status: TranscriptEntry["toolCalls"][number]["status"],
-    ): TranscriptEntry["toolCalls"][number] => ({
-      toolCallId: id,
-      name: kind ?? "tool",
-      title,
-      summary: title,
-      status,
-      kind,
-      locations: [],
-    });
-
+  it("minimal shows only the active tool and one Thinking line while streaming, then one tally above the text", async () => {
+    const mk = (id: string, title: string, kind: ToolCallRecord["kind"], status: ToolCallRecord["status"]) =>
+      tool(id, { name: kind ?? "tool", title, summary: title, kind, status });
     const streamingTurn: TranscriptEntry = {
       id: "turn-stream",
       role: "assistant",
       text: "",
       blocks: [
-        { kind: "thought", text: "planning" },
+        { kind: "thought", text: "secret planning" },
         { kind: "tool_call", toolCallId: "t1" },
         { kind: "tool_call", toolCallId: "t2" },
         { kind: "tool_call", toolCallId: "t3" },
       ],
-      toolCalls: [
-        mk("t1", "Read a.ts", "read", "completed"),
-        mk("t2", "Read b.ts", "read", "completed"),
-        mk("t3", "Run tests", "execute", "in_progress"),
-      ],
+      toolCalls: [mk("t1", "Read a.ts", "read", "completed"), mk("t2", "Read b.ts", "read", "completed"), mk("t3", "Run tests", "execute", "in_progress")],
     };
-    const streamingOut = await frame({ activeTurn: streamingTurn, chatDetail: "minimal" });
-    expect(streamingOut).toContain("Thinking…");
-    expect(streamingOut).toContain("Run tests");
-    expect(streamingOut).not.toContain("Read a.ts");
-    expect(streamingOut).not.toContain("Read b.ts");
+    const streaming = frameOf(await chat({ activeTurn: streamingTurn, chatDetail: "minimal" }));
+    expect(streaming).toContain("Thinking…");
+    expect(streaming).toContain("Run tests");
+    expect(streaming).not.toContain("secret planning");
+    expect(streaming).not.toContain("Read a.ts");
+
+    const thoughtOnly = frameOf(
+      await chat({ activeTurn: assistantEntry({ id: "th", thought: "secret planning" }), chatDetail: "minimal" }),
+    );
+    expect(thoughtOnly.match(/Thinking…/g)).toHaveLength(1);
+    expect(thoughtOnly).toContain("· Thinking…");
+    expect(thoughtOnly).not.toContain("secret planning");
 
     const finishedTurn: TranscriptEntry = {
       id: "turn-done",
@@ -1128,372 +739,130 @@ describe("focused / detailed chat view and file icons", () => {
         { kind: "tool_call", toolCallId: "t3" },
         { kind: "text", text: "All checks passed." },
       ],
-      toolCalls: [
-        mk("t1", "Read a.ts", "read", "completed"),
-        mk("t2", "Read b.ts", "read", "completed"),
-        mk("t3", "List files", "execute", "completed"),
-      ],
+      toolCalls: [mk("t1", "Read a.ts", "read", "completed"), mk("t2", "Read b.ts", "read", "completed"), mk("t3", "List files", "execute", "completed")],
     };
-    const finishedOut = await frame({ entries: [finishedTurn], chatDetail: "minimal" });
-    expect(finishedOut).not.toContain("Read a.ts");
-    expect(finishedOut).not.toContain("Read b.ts");
-    expect(finishedOut).not.toContain("List files");
-    expect(finishedOut).toContain("Read 2 files, ran 1 shell command");
-    expect(finishedOut).toContain("All checks passed.");
-    expect(finishedOut.indexOf("Read 2 files, ran 1 shell command")).toBeLessThan(
-      finishedOut.indexOf("All checks passed."),
-    );
+    const finished = frameOf(await chat({ entries: [finishedTurn], chatDetail: "minimal" }));
+    expect(finished).not.toMatch(/Read a\.ts|Read b\.ts|List files/);
+    expect(finished.indexOf("Read 2 files, ran 1 shell command")).toBeGreaterThanOrEqual(0);
+    expect(finished.indexOf("Read 2 files, ran 1 shell command")).toBeLessThan(finished.indexOf("All checks passed."));
 
-    const toolOnlyTurn: TranscriptEntry = {
-      id: "turn-tool-only",
-      role: "assistant",
-      text: "",
-      blocks: [],
-      toolCalls: [
-        mk("t1", "Read a.ts", "read", "completed"),
-        mk("t2", "Read b.ts", "read", "completed"),
-        mk("t3", "Read c.ts", "read", "completed"),
-        mk("t4", "Read d.ts", "read", "completed"),
-      ],
-    };
-    const toolOnlyOut = await frame({ entries: [toolOnlyTurn], chatDetail: "minimal" });
-    expect(toolOnlyOut).toContain("Read 4 files");
+    const toolOnly = assistantEntry({ id: "tool-only", toolCalls: ["a", "b", "c", "d"].map((f, i) => mk(`t${i}`, `Read ${f}.ts`, "read", "completed")) });
+    expect(frameOf(await chat({ entries: [toolOnly], chatDetail: "minimal" }))).toContain("Read 4 files");
 
-    const sixToolsEntry: TranscriptEntry = {
+    const sixTools = assistantEntry({
       id: "turn-6",
-      role: "assistant",
       text: "Done.",
+      toolCalls: Array.from({ length: 6 }, (_, i) => mk(`s${i}`, `Read file${i}.ts`, "read", "completed")),
       blocks: [{ kind: "text", text: "Done." }],
-      toolCalls: Array.from({ length: 6 }, (_, i) =>
-        mk(`s${i}`, `Read file${i}.ts`, "read", "completed"),
-      ),
-    };
-    const focusedRows = estimateEntryRows(sixToolsEntry, 80, {
-      stripChoices: false,
-      chatDetail: "minimal",
-      fileIcons: "unicode",
     });
-    const detailedRows = estimateEntryRows(sixToolsEntry, 80, {
-      stripChoices: false,
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-    });
-    expect(focusedRows).toBeLessThan(detailedRows);
-    expect(focusedRows).toBe(4); // summary (1) + gap (1) + text (1) + marginBottom (1)
+    const opts = { stripChoices: false, fileIcons: "unicode" as const };
+    // summary (1) + gap (1) + text (1) + marginBottom (1)
+    expect(estimateEntryRows(sixTools, 80, { ...opts, chatDetail: "minimal" })).toBe(4);
+    expect(estimateEntryRows(sixTools, 80, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(4);
   });
 });
 
-describe("ChatStream user message accent bar", () => {
-  const stripAnsi = (s: string): string =>
-    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\]8;;[^\u0007]*\u0007/g, "");
-
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("User messages are right-aligned with a bounded bubble and right-side accent bar", async () => {
-    const userEntry: TranscriptEntry = {
-      id: "u1",
-      role: "user",
-      text: "hello",
-      toolCalls: [],
-      blocks: [],
-    };
-    const replyEntry = assistantEntry({
-      id: "a1",
-      role: "assistant",
-      text: "world",
-      toolCalls: [],
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 60, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries: [userEntry, replyEntry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-          }),
-        ),
-      );
-    });
-
-    const plainLines = stripAnsi(instance.lastFrame() ?? "")
+describe("user message bubble", () => {
+  it.each([
+    { width: 24, maxBubble: 19, minLines: 7 },
+    { width: 60, maxBubble: 48, minLines: 9 },
+    { width: 100, maxBubble: 80, minLines: 9 },
+  ])("is right-aligned within 80% of a $width-column viewport without overflow", async ({ width, maxBubble, minLines }) => {
+    expect(computeUserBubbleMaxWidth(width)).toBe(maxBubble);
+    const entries = [
+      userEntry("u-paste", "line 1\nline 2\n[Image #1]"),
+      userEntry("u-long", "This is a much longer user prompt that must wrap cleanly inside narrow columns, ending here!!"),
+      assistantEntry({ id: "a1", text: "world" }),
+    ];
+    const lines = stripAnsi(frameOf(await chat({ entries, workspaceRoot: "/ws", hyperlinksEnabled: false }, { width })))
       .split("\n")
       .filter((l) => l.trim().length > 0);
-
-    const userLine = plainLines.find((l) => l.includes("hello"));
-    const assistantLine = plainLines.find((l) => l.includes("world"));
-    expect(userLine).toBeDefined();
-    expect(assistantLine).toBeDefined();
-
-    // User message is right-aligned inside a bounded rounded bubble.
-    expect(userLine!.search(/\S/)).toBeGreaterThan(0);
-    expect(userLine!.trimStart().startsWith("│")).toBe(true);
-    expect(userLine!.trimEnd().endsWith("│")).toBe(true);
-    expect(Array.from(userLine!).length).toBeLessThanOrEqual(60);
-    expect(plainLines.some((l) => /^\s+╭─+╮$/.test(l))).toBe(true);
-    expect(plainLines.some((l) => /^\s+╰─+╯$/.test(l))).toBe(true);
-
-    // Assistant message remains left-aligned at column 0.
-    expect(assistantLine!.startsWith("◆ world")).toBe(true);
-  });
-
-  it("Multi-line user prompts wrap cleanly within the bounded right-aligned width (<= 80% of viewport)", async () => {
-    expect(computeUserBubbleMaxWidth(60)).toBe(48);
-    expect(computeUserBubbleMaxWidth(24)).toBe(19);
-    expect(computeUserBubbleMaxWidth(12)).toBe(12);
-    expect(computeUserBubbleMaxWidth(10)).toBe(10);
-
-    const ninetyCharPrompt =
-      "This is a long user prompt that contains ninety characters so it wraps cleanly inside it";
-    expect(ninetyCharPrompt.length).toBe(88);
-    const prompt90 = `${ninetyCharPrompt}!!`;
-    expect(prompt90.length).toBe(90);
-
-    const longEntry: TranscriptEntry = {
-      id: "u-90",
-      role: "user",
-      text: prompt90,
-      toolCalls: [],
-      blocks: [],
-    };
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 60, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries: [longEntry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-          }),
-        ),
-      );
-    });
-
-    const plainLines = stripAnsi(instance.lastFrame() ?? "")
-      .split("\n")
-      .filter((l) => l.trim().length > 0);
-
-    // Top border + >=2 wrapped content lines + bottom border.
-    expect(plainLines.length).toBeGreaterThanOrEqual(4);
-    for (const line of plainLines) {
-      expect(Array.from(line).length).toBeLessThanOrEqual(60);
+    const bubbleLines = lines.filter((l) => !l.includes("world"));
+    expect(bubbleLines.length).toBeGreaterThanOrEqual(minLines);
+    for (const line of bubbleLines) {
+      expect(Array.from(line).length).toBeLessThanOrEqual(width);
       expect(line.search(/\S/)).toBeGreaterThan(0);
-      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(
-        computeUserBubbleMaxWidth(60),
-      );
+      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(maxBubble);
     }
-    const joined = plainLines.join("\n");
-    expect(joined).toContain("This is a long user prompt");
-    expect(joined).toContain("inside");
-    expect(joined).toContain("it!!");
+    expect(bubbleLines.some((l) => /^\s+╭─+╮$/.test(l))).toBe(true);
+    expect(bubbleLines.some((l) => /^\s+╰─+╯$/.test(l))).toBe(true);
+    expect(bubbleLines.find((l) => l.includes("line 1"))!.trim()).toMatch(/^│.*│$/);
+    const joined = bubbleLines.join("\n");
+    for (const word of ["line 2", "[Image #1]", "This", "narrow", "here!!"]) expect(joined).toContain(word);
+    expect(lines.find((l) => l.includes("world"))!.startsWith("◆ world")).toBe(true);
   });
 
-  it("Narrow terminal (width 24) clamps user bubble cleanly without overflow", async () => {
-    const pasteEntry: TranscriptEntry = {
-      id: "u-paste",
-      role: "user",
-      text: "line 1\nline 2\n[Image #1]",
-      toolCalls: [],
-      blocks: [],
-    };
-    const longEntry: TranscriptEntry = {
-      id: "u-long",
-      role: "user",
-      text: "This is a much longer user prompt that must wrap cleanly inside narrow columns",
-      toolCalls: [],
-      blocks: [],
-    };
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 24, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries: [pasteEntry, longEntry],
-            activeTurn: null,
-            hideTrailingChoices: false,
-            workspaceRoot: "/ws",
-            hyperlinksEnabled: false,
-          }),
-        ),
-      );
-    });
-
-    const plainLines = stripAnsi(instance.lastFrame() ?? "")
-      .split("\n")
-      .filter((l) => l.trim().length > 0);
-
-    expect(plainLines.length).toBeGreaterThanOrEqual(7);
-    for (const line of plainLines) {
-      expect(Array.from(line).length).toBeLessThanOrEqual(24);
-      expect(line.search(/\S/)).toBeGreaterThan(0);
-      expect(Array.from(line.trimStart()).length).toBeLessThanOrEqual(
-        computeUserBubbleMaxWidth(24),
-      );
-    }
-    const joined = plainLines.join("\n");
-    expect(joined).toContain("line 1");
-    expect(joined).toContain("line 2");
-    expect(joined).toContain("[Image #1]");
-    expect(joined).toContain("narrow");
-    expect(joined).toContain("columns");
+  it.each([12, 10])("uses the whole width when the viewport is only %i columns", (width) => {
+    expect(computeUserBubbleMaxWidth(width)).toBe(width);
   });
 });
 
-describe("ThinkingIndicator", () => {
-  const stripAnsi = (s: string): string =>
-    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+describe("thinking and checklist animation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("uses crisp non-emoji braille spinner glyphs and no emoji characters", () => {
-    expect(THINKING_GLYPHS).toEqual([
-      "⠋",
-      "⠙",
-      "⠹",
-      "⠸",
-      "⠼",
-      "⠴",
-      "⠦",
-      "⠧",
-      "⠇",
-      "⠏",
-    ]);
-    for (const forbidden of ["✴", "✳", "✴️", "✻"]) {
-      expect(THINKING_GLYPHS).not.toContain(forbidden);
-    }
+  it.each(["truecolor", "ansi16"] as const)("ThinkingIndicator animates only while active (%s)", async (colorMode) => {
+    vi.useFakeTimers();
+    const clock = new AnimationClock({ intervalMs: 100, enabled: true });
+    const view = (active: boolean) => (
+      <ThemeProvider modelId="gemini-2.5-pro" colorMode={colorMode}>
+        <ThinkingIndicator active={active} clock={clock} />
+      </ThemeProvider>
+    );
+    const inst = await mount(view(true));
+    expect(clock.getSubscriberCount()).toBe(1);
+    const first = stripAnsi(frameOf(inst));
+    expect(first).toMatch(/^\S Thinking…$/);
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    const second = stripAnsi(frameOf(inst));
+    expect(second).toMatch(/^\S Thinking…$/);
+    expect(second).not.toBe(first);
+
+    await act(async () => {
+      inst.rerender(view(false));
+    });
+    expect(clock.getSubscriberCount()).toBe(0);
+    const idle = stripAnsi(frameOf(inst));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(stripAnsi(frameOf(inst))).toBe(idle);
+    expect(idle).toMatch(/^\S Thinking…$/);
+    expect(idle).not.toBe(first);
+    expect(idle).not.toBe(second);
   });
 
-  it("renders a braille spinner glyph when active and a non-emoji dot fallback when inactive", async () => {
-    const clock = new AnimationClock({ intervalMs: 200, enabled: true });
-
-    let activeInst!: ReturnType<typeof render>;
-    await act(async () => {
-      activeInst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ThinkingIndicator active={true} clock={clock} />
-        </ThemeProvider>,
-      );
-    });
-    const activeFrame = stripAnsi(activeInst.lastFrame() ?? "");
-    activeInst.unmount();
-    expect(activeFrame).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
-    expect(activeFrame).not.toMatch(/[✴✳✻]/);
-
-    let inactiveInst!: ReturnType<typeof render>;
-    await act(async () => {
-      inactiveInst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ThinkingIndicator active={false} clock={clock} />
-        </ThemeProvider>,
-      );
-    });
-    const inactiveFrame = stripAnsi(inactiveInst.lastFrame() ?? "");
-    inactiveInst.unmount();
-    expect(inactiveFrame).toBe("· Thinking…");
-    expect(inactiveFrame).not.toMatch(/[✴✳✻]/);
-
-    let ansi16Inst!: ReturnType<typeof render>;
-    await act(async () => {
-      ansi16Inst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="ansi16">
-          <ThinkingIndicator active={true} clock={clock} />
-        </ThemeProvider>,
-      );
-    });
-    const ansi16Frame = stripAnsi(ansi16Inst.lastFrame() ?? "");
-    ansi16Inst.unmount();
-    expect(ansi16Frame).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…$/);
-  });
-
-  test("only the trailing ThoughtBlock in a streaming activeTurn animates live ThinkingIndicator", async () => {
+  it("animates only the trailing ThoughtBlock of a streaming activeTurn", async () => {
     const clock = new AnimationClock({ intervalMs: 200, enabled: true });
     const activeTurn: TranscriptEntry = {
       id: "turn-multi-thought",
       role: "assistant",
       text: "",
-      toolCalls: [
-        {
-          toolCallId: "tc-mid",
-          name: "read_file",
-          title: "Read file.ts",
-          status: "completed",
-          kind: "read",
-          locations: [],
-        },
-      ],
+      toolCalls: [tool("tc-mid", { name: "read_file", title: "Read file.ts", kind: "read" })],
       blocks: [
         { kind: "thought", text: "First thought" },
         { kind: "tool_call", toolCallId: "tc-mid" },
         { kind: "thought", text: "Second thought" },
       ],
     };
-
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ChatStream
-            entries={[]}
-            activeTurn={activeTurn}
-            hideTrailingChoices={false}
-            clock={clock}
-          />
-        </ThemeProvider>,
-      );
-    });
-
-    try {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
-
-      const lines = stripAnsi(inst.lastFrame() ?? "").split("\n");
-      const firstThoughtIdx = lines.findIndex((l) => l.includes("First thought"));
-      const secondThoughtIdx = lines.findIndex((l) => l.includes("Second thought"));
-      expect(firstThoughtIdx).toBeGreaterThan(0);
-      expect(secondThoughtIdx).toBeGreaterThan(firstThoughtIdx);
-      expect(lines[firstThoughtIdx - 1]).toContain("· Thinking…");
-      expect(lines[secondThoughtIdx - 1]).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…/);
-      expect(clock.getSubscriberCount()).toBe(1);
-    } finally {
-      inst.unmount();
-    }
-  });
-});
-
-describe("TaskChecklist active spinner and styling", () => {
-  const stripAnsi = (s: string): string =>
-    s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+    const inst = await chat({ activeTurn, clock }, undefined, "truecolor");
+    const lines = plainLines(inst);
+    const first = lines.findIndex((l) => l.includes("First thought"));
+    const second = lines.findIndex((l) => l.includes("Second thought"));
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBeGreaterThan(first);
+    expect(lines[first - 1]).toContain("· Thinking…");
+    expect(lines[second - 1]).toMatch(/\S Thinking…/);
+    expect(lines[second - 1]).not.toContain("·");
+    expect(clock.getSubscriberCount()).toBe(1);
   });
 
-  it("renders a styled left bar, progress summary, distinct step markers, and animates in_progress steps on clock ticks", async () => {
-    const enabledClock = new AnimationClock({ intervalMs: 60, enabled: true });
+  it("TaskChecklist shows progress and a marker per step status, animating only while running", async () => {
+    vi.useFakeTimers();
+    const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const steps = [
       { title: "Done step", status: "done" as const },
       { title: "Active step", status: "in_progress" as const },
@@ -1501,658 +870,84 @@ describe("TaskChecklist active spinner and styling", () => {
       { title: "Failed step", status: "failed" as const },
       { title: "Skipped step", status: "skipped" as const },
     ];
-
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <TaskChecklist steps={steps} maxRows={6} running clock={enabledClock} />
-        </ThemeProvider>,
-      );
-    });
-
-    expect(enabledClock.getSubscriberCount()).toBe(1);
-    const initialLines = stripAnsi(inst.lastFrame() ?? "").split("\n");
-    expect(initialLines).toHaveLength(6);
-    for (const line of initialLines) {
-      expect(line).toMatch(/^[│┃▎] /);
+    for (const colorMode of ["truecolor", "none"] as const) {
+      for (const accentColor of [undefined, "#FB7185"]) {
+        const inst = await mount(
+          <ThemeProvider modelId="gemini-2.5-pro" colorMode={colorMode}>
+            <TaskChecklist steps={steps} maxRows={6} running clock={clock} accentColor={accentColor} />
+          </ThemeProvider>,
+        );
+        expect(clock.getSubscriberCount()).toBe(1);
+        const lines = plainLines(inst);
+        expect(lines).toHaveLength(6);
+        for (const line of lines) expect(line).toMatch(/^[│┃▎] /);
+        const frame = lines.join("\n");
+        expect(frame).toContain("1/5 steps");
+        expect(frame).toContain("✓ Done step");
+        expect(frame).toContain("○ Pending step");
+        expect(frame).toContain("✗ Failed step");
+        expect(frame).toContain("– Skipped step");
+        const activeLine = () => plainLines(inst).find((l) => l.includes("Active step"))!;
+        const before = activeLine();
+        expect(before).not.toMatch(/[✓○✗–] Active step/);
+        await act(async () => {
+          vi.advanceTimersByTime(60);
+        });
+        expect(activeLine()).not.toBe(before);
+        inst.unmount();
+        expect(clock.getSubscriberCount()).toBe(0);
+      }
     }
-    const initialFrame = initialLines.join("\n");
-    expect(initialFrame).toContain("1/5 steps");
-    expect(initialFrame).toContain("✓ Done step");
-    expect(initialFrame).toContain(`${THINKING_GLYPHS[0]} Active step`);
-    expect(initialFrame).toContain("○ Pending step");
-    expect(initialFrame).toContain("✗ Failed step");
-    expect(initialFrame).toContain("– Skipped step");
+  });
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+  it("forwards the clock and running state through ChatStream and ActivityDock", async () => {
+    const clock = new AnimationClock({ intervalMs: 80, enabled: true });
+    const stepsEntry = (id: string, title: string): TranscriptEntry => ({
+      id,
+      role: "assistant",
+      text: "x",
+      toolCalls: [],
+      blocks: [{ kind: "steps", steps: [{ title, status: "in_progress" }] }],
     });
-
-    expect(enabledClock.getTick()).toBeGreaterThanOrEqual(2);
-    const glyphsSeen = new Set(
-      inst.frames
-        .map((frame) => {
-          const clean = stripAnsi(frame);
-          const match = clean.match(/([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) Active step/);
-          return match?.[1];
-        })
-        .filter((g): g is string => g !== undefined),
+    const themed = (node: React.ReactNode) => (
+      <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
+        {node}
+      </ThemeProvider>
     );
-    expect(glyphsSeen.size).toBeGreaterThanOrEqual(2);
-    for (const glyph of glyphsSeen) {
-      expect(THINKING_GLYPHS).toContain(glyph);
+
+    // A frozen checklist in history never subscribes; its in_progress step shows a static marker.
+    const frozen = await mount(themed(<ChatStream entries={[stepsEntry("f", "Frozen step")]} activeTurn={null} hideTrailingChoices={false} clock={clock} />));
+    expect(clock.getSubscriberCount()).toBe(0);
+    expect(stripAnsi(frameOf(frozen))).toMatch(/▎ \S Frozen step/);
+    await act(async () => {
+      frozen.unmount();
+    });
+
+    for (const node of [
+      <ChatStream entries={[]} activeTurn={stepsEntry("l", "Streaming step")} hideTrailingChoices={false} clock={clock} />,
+      <ActivityDock session={makeSession({ status: "working", taskSteps: [{ title: "Dock step", status: "in_progress" }] })} maxRows={4} clock={clock} />,
+    ]) {
+      const inst = await mount(themed(node));
+      expect(clock.getSubscriberCount()).toBe(1);
+      expect(stripAnsi(frameOf(inst))).toMatch(/▎ \S (Streaming|Dock) step/);
+      await act(async () => {
+        inst.unmount();
+      });
+      expect(clock.getSubscriberCount()).toBe(0);
     }
-
-    inst.unmount();
-    expect(enabledClock.getSubscriberCount()).toBe(0);
-  });
-
-  it("forwards clock and running state through ChatStream and ActivityDock", async () => {
-    const enabledClock = new AnimationClock({ intervalMs: 80, enabled: true });
-    const frozenEntry: TranscriptEntry = {
-      id: "turn-frozen",
-      role: "assistant",
-      text: "Completed",
-      toolCalls: [],
-      blocks: [
-        {
-          kind: "steps",
-          steps: [{ title: "Frozen step", status: "in_progress" }],
-        },
-      ],
-    };
-    const activeTurn: TranscriptEntry = {
-      id: "turn-live",
-      role: "assistant",
-      text: "Working",
-      toolCalls: [],
-      blocks: [
-        {
-          kind: "steps",
-          steps: [{ title: "Streaming step", status: "in_progress" }],
-        },
-      ],
-    };
-
-    let frozenInst!: ReturnType<typeof render>;
-    await act(async () => {
-      frozenInst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ChatStream
-            entries={[frozenEntry]}
-            activeTurn={null}
-            hideTrailingChoices={false}
-            clock={enabledClock}
-          />
-        </ThemeProvider>,
-      );
-    });
-    expect(enabledClock.getSubscriberCount()).toBe(0);
-    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ⠋ Frozen step");
-    await act(async () => {
-      frozenInst.unmount();
-    });
-
-    let chatInst!: ReturnType<typeof render>;
-    await act(async () => {
-      chatInst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ChatStream
-            entries={[]}
-            activeTurn={activeTurn}
-            hideTrailingChoices={false}
-            clock={enabledClock}
-          />
-        </ThemeProvider>,
-      );
-    });
-    expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(chatInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Streaming step/);
-    await act(async () => {
-      chatInst.unmount();
-    });
-    expect(enabledClock.getSubscriberCount()).toBe(0);
-
-    const dockSession = makeSession({
-      status: "working",
-      taskSteps: [{ title: "Dock step", status: "in_progress" }],
-    });
-    let dockInst!: ReturnType<typeof render>;
-    await act(async () => {
-      dockInst = render(
-        <ThemeProvider modelId="gemini-2.5-pro" colorMode="truecolor">
-          <ActivityDock session={dockSession} maxRows={4} clock={enabledClock} />
-        </ThemeProvider>,
-      );
-    });
-    expect(enabledClock.getSubscriberCount()).toBe(1);
-    expect(stripAnsi(dockInst.lastFrame() ?? "")).toMatch(/▎ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Dock step/);
-    await act(async () => {
-      dockInst.unmount();
-    });
-    expect(enabledClock.getSubscriberCount()).toBe(0);
-  });
-
-  it("styles done checklist steps subtly while active in_progress and failed steps stay crisp", () => {
-    const semantic = resolveSemanticPalette("truecolor");
-    const override = "#FB7185";
-    const doneStyle = resolveTaskStepStyle("done", undefined, "truecolor");
-    const activeDefaultStyle = resolveTaskStepStyle("in_progress", undefined, "truecolor");
-    const activeOverrideStyle = resolveTaskStepStyle("in_progress", override, "truecolor");
-    const pendingStyle = resolveTaskStepStyle("pending", undefined, "truecolor");
-    const failedStyle = resolveTaskStepStyle("failed", undefined, "truecolor");
-
-    // Done step: subtle muted statusSuccess ✓ with dimmed neutral title.
-    expect(doneStyle.glyph).toBe("✓");
-    expect(doneStyle.glyphColor).toBe(semantic.statusSuccess);
-    expect(doneStyle.glyphDim).toBe(true);
-    expect(doneStyle.titleColor).toBeUndefined();
-    expect(doneStyle.titleDim).toBe(true);
-    expect(doneStyle.titleBold).toBe(false);
-
-    // Active step defaults to semantic statusWorking, or honors explicit accent override.
-    expect(activeDefaultStyle.glyphColor).toBe(semantic.statusWorking);
-    expect(activeDefaultStyle.glyphDim).toBe(false);
-    expect(activeDefaultStyle.titleColor).toBe(semantic.statusWorking);
-    expect(activeDefaultStyle.titleDim).toBe(false);
-    expect(activeDefaultStyle.titleBold).toBe(true);
-
-    expect(activeOverrideStyle.glyphColor).toBe(override);
-    expect(activeOverrideStyle.titleColor).toBe(override);
-
-    // Pending is dimmed neutral with ○; failed is clear un-dimmed statusError.
-    expect(pendingStyle.glyph).toBe("○");
-    expect(pendingStyle.titleColor).toBeUndefined();
-    expect(pendingStyle.titleDim).toBe(true);
-
-    expect(failedStyle.glyph).toBe("✗");
-    expect(failedStyle.glyphColor).toBe(semantic.statusError);
-    expect(failedStyle.titleColor).toBe(semantic.statusError);
-    expect(failedStyle.titleDim).toBe(false);
-
-    // NO_COLOR omits color tokens while preserving dim/bold distinction.
-    const noColorDone = resolveTaskStepStyle("done", override, "none");
-    expect(noColorDone.glyphColor).toBeUndefined();
-    expect(noColorDone.titleColor).toBeUndefined();
-    expect(noColorDone.glyphDim).toBe(true);
-    expect(noColorDone.titleDim).toBe(true);
   });
 });
 
-describe("chat-selection and mouse drag selection", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
+describe("mouse drag selection", () => {
   it("normalizes and extracts single-line and multi-line selections while stripping ANSI and trailing spaces", () => {
-    const lines = [
-      "\u001b[1mFirst line   \u001b[0m",
-      "  \u001b[32mSecond line here\u001b[0m   ",
-      "  Third line end  ",
-      "   ",
-    ];
-
-    // Single-line forward selection
+    const lines = ["\u001b[1mFirst line   \u001b[0m", "  \u001b[32mSecond line here\u001b[0m   ", "  Third line end  ", "   "];
     const single = normalizeSelection({ row: 1, col: 2 }, { row: 1, col: 12 });
     expect(extractSelectedText(lines, single)).toBe("Second line");
-
-    // Multi-line reversed drag (bottom-right to top-left), trimming trailing spaces and trailing empty line
+    expect(getSelectionOverlaySlices(lines, single)).toEqual([{ row: 1, col: 2, text: "Second line" }]);
+    // Reversed drag (bottom-right to top-left) trims trailing spaces and the trailing empty line.
     const reversed = normalizeSelection({ row: 3, col: 5 }, { row: 0, col: 6 });
     expect(reversed).toEqual({ startRow: 0, startCol: 6, endRow: 3, endCol: 5 });
-    expect(extractSelectedText(lines, reversed)).toBe(
-      "line\n  Second line here\n  Third line end",
-    );
-
-    expect(getSelectionOverlaySlices(lines, single)).toEqual([
-      { row: 1, col: 2, text: "Second line" },
-    ]);
-  });
-
-  it("supports mouse wheel scrolling and drag-to-copy selection while ignoring plain clicks", async () => {
-    const onCopy = vi.fn();
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "sel-1",
-        role: "assistant",
-        text: "First row\nHelloWorld123\nThird row\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9\nRow 10",
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 8, width: 60 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // Wheel up/down scrolling still works.
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;5M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").toContain("more lines");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[<65;10;5M");
-      instance.stdin.write("\u001b[<65;10;5M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").not.toMatch(/more lines/);
-
-    // Plain click without drag must NOT call onCopy.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      instance.stdin.write("\u001b[<0;3;2m");
-      await tick();
-    });
-    expect(onCopy).not.toHaveBeenCalled();
-
-    // Press outside viewport bounds (y=20 > 8 rows) must be ignored.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;20M");
-      instance.stdin.write("\u001b[<32;12;20M");
-      instance.stdin.write("\u001b[<0;12;20m");
-      await tick();
-    });
-    expect(onCopy).not.toHaveBeenCalled();
-
-    // Scroll back to top so "First row" / "HelloWorld123" are at rows 0 and 1.
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;5M");
-      instance.stdin.write("\u001b[<64;10;5M");
-      await tick();
-    });
-
-    // Press at (x=3, y=2), drag to (x=12, y=2), release at (x=12, y=2) -> "HelloWorld".
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      instance.stdin.write("\u001b[<32;12;2M");
-      await tick();
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;12;2m");
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    expect(onCopy).toHaveBeenCalledWith("HelloWorld");
-
-    // Pressing Escape during drag cancels selection without copying.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      instance.stdin.write("\u001b[<32;12;2M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      instance.stdin.write("\u001b[<0;12;2m");
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledTimes(1);
-
-    // Under the kitty keyboard protocol Escape arrives as CSI-u and cancels the drag the same way.
-    for (const esc of ["\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"]) {
-      await act(async () => {
-        instance.stdin.write("\u001b[<0;3;2M");
-        instance.stdin.write("\u001b[<32;12;2M");
-        await tick();
-      });
-      await act(async () => {
-        instance.stdin.write(esc);
-        instance.stdin.write("\u001b[<0;12;2m");
-        await tick();
-      });
-      expect(onCopy).toHaveBeenCalledTimes(1);
-    }
-  });
-
-  test("mouse drag motion over unchanged cells does not re-extract viewport lines", async () => {
-    const getVisibleLines = vi.fn(() => ["  First row", "  HelloWorld123"]);
-    const onSelectCopy = vi.fn();
-    let renderCount = 0;
-
-    function DragHarness(): React.JSX.Element {
-      renderCount += 1;
-      const viewportRef = React.useRef<DOMElement>(null);
-      const { stdin } = useStdin();
-      const { selection } = useChatMouseSelection({
-        enabled: true,
-        stdin,
-        viewportRef,
-        getVisibleLines,
-        onSelectCopy,
-      });
-      return (
-        <Box ref={viewportRef} width={40} height={6}>
-          <Text>{selection ? `${selection.startCol}-${selection.endCol}` : "idle"}</Text>
-        </Box>
-      );
-    }
-
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(DragHarness));
-      await tick();
-    });
-
-    const rendersAfterMount = renderCount;
-    expect(getVisibleLines).toHaveBeenCalledTimes(0);
-
-    // Press at (x=3, y=2) -> snapshots visibleLines once on press.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      await tick();
-    });
-    expect(getVisibleLines).toHaveBeenCalledTimes(1);
-
-    // Drag to (x=12, y=2), then emit 20 identical drag packets at (x=12, y=2), then release.
-    await act(async () => {
-      instance.stdin.write("\u001b[<32;12;2M");
-      await tick();
-    });
-    const rendersAfterMove = renderCount;
-
-    await act(async () => {
-      for (let i = 0; i < 20; i += 1) {
-        instance.stdin.write("\u001b[<32;12;2M");
-      }
-      await tick();
-    });
-    expect(renderCount).toBe(rendersAfterMove);
-    expect(getVisibleLines).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;12;2m");
-      await tick();
-    });
-    expect(getVisibleLines).toHaveBeenCalledTimes(1);
-    expect(onSelectCopy).toHaveBeenCalledTimes(1);
-    expect(onSelectCopy).toHaveBeenCalledWith("HelloWorld");
-    expect(rendersAfterMount).toBeGreaterThanOrEqual(1);
-  });
-
-  test("extractVisibleLinesFromViewport culls off-screen boxes before reading child text", () => {
-    let offScreenReadCount = 0;
-    const makeYoga = (left: number, top: number, width: number, height: number) => ({
-      getDisplay: () => 0,
-      getComputedLeft: () => left,
-      getComputedTop: () => top,
-      getComputedWidth: () => width,
-      getComputedHeight: () => height,
-      getComputedPadding: () => 0,
-    });
-
-    const offScreenTextNode = {
-      nodeName: "ink-text",
-      isHidden: false,
-      style: {},
-      yogaNode: makeYoga(0, 0, 20, 1),
-      get childNodes() {
-        offScreenReadCount += 1;
-        return [{ nodeName: "#text", nodeValue: "Offscreen text" }];
-      },
-    };
-    const offScreenBox = {
-      nodeName: "ink-box",
-      isHidden: false,
-      style: {},
-      yogaNode: makeYoga(0, 10, 20, 2),
-      childNodes: [offScreenTextNode],
-    };
-    const onScreenTextNode = {
-      nodeName: "ink-text",
-      isHidden: false,
-      style: {},
-      yogaNode: makeYoga(0, 1, 20, 1),
-      childNodes: [{ nodeName: "#text", nodeValue: "Visible text" }],
-    };
-    const viewportNode = {
-      nodeName: "ink-box",
-      isHidden: false,
-      style: { overflow: "hidden", contentOffsetY: 0 },
-      yogaNode: makeYoga(0, 0, 20, 4),
-      childNodes: [onScreenTextNode, offScreenBox],
-    } as unknown as DOMElement;
-
-    const lines = extractVisibleLinesFromViewport(viewportNode);
-    expect(lines[1]).toBe("Visible text");
-    expect(offScreenReadCount).toBe(0);
-  });
-
-  it("clips content-space selection ranges to the current viewport", () => {
-    expect(
-      clipContentSelectionToViewport(
-        { startRow: 2, startCol: 4, endRow: 12, endCol: 8 },
-        5,
-        4,
-      ),
-    ).toEqual({
-      startRow: 0,
-      startCol: 0,
-      endRow: 3,
-      endCol: Number.POSITIVE_INFINITY,
-    });
-
-    expect(
-      clipContentSelectionToViewport(
-        { startRow: 6, startCol: 3, endRow: 8, endCol: 7 },
-        5,
-        4,
-      ),
-    ).toEqual({
-      startRow: 1,
-      startCol: 3,
-      endRow: 3,
-      endCol: 7,
-    });
-
-    expect(
-      clipContentSelectionToViewport(
-        { startRow: 0, startCol: 0, endRow: 4, endCol: 5 },
-        5,
-        4,
-      ),
-    ).toBeNull();
-
-    expect(
-      clipContentSelectionToViewport(
-        { startRow: 9, startCol: 0, endRow: 12, endCol: 5 },
-        5,
-        4,
-      ),
-    ).toBeNull();
-  });
-
-  it("anchors selection to content row when scrolling down during a drag", async () => {
-    const onCopy = vi.fn();
-    const linesText = Array.from({ length: 14 }, (_, i) =>
-      `Line ${String(i + 1).padStart(2, "0")}`,
-    ).join("\n");
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "scroll-sel-1",
-        role: "assistant",
-        text: linesText,
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 6, width: 60 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // Scroll to top so Line 01 is at viewport row 0 and Line 02 is at row 1.
-    await act(async () => {
-      for (let i = 0; i < 5; i += 1) {
-        instance.stdin.write("\u001b[<64;10;3M");
-      }
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").toContain("Line 01");
-
-    // Press at row 1 col 2 ("Line 02"), drag slightly to row 2 col 5, then wheel down so Line 02 scrolls off top.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      instance.stdin.write("\u001b[<32;6;3M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[<65;10;3M");
-      await tick();
-    });
-    // Release at viewport row 4 col 8 (after wheeling down by 3 rows -> Line 08).
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;9;5m");
-      await tick();
-    });
-
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    const copied = onCopy.mock.calls[0]?.[0] as string;
-    expect(copied.startsWith("Line 02")).toBe(true);
-    expect(copied.split("\n")).toContain("  Line 05");
-    expect(copied.endsWith("Line 08")).toBe(true);
-  });
-
-  it("extends selection when wheeling while mouse button is held stationary", async () => {
-    const onCopy = vi.fn();
-    const linesText = Array.from({ length: 14 }, (_, i) =>
-      `Line ${String(i + 1).padStart(2, "0")}`,
-    ).join("\n");
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "scroll-sel-stationary",
-        role: "assistant",
-        text: linesText,
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 6, width: 60 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    await act(async () => {
-      for (let i = 0; i < 5; i += 1) {
-        instance.stdin.write("\u001b[<64;10;3M");
-      }
-      await tick();
-    });
-
-    // Press at viewport row 1 col 2, wheel down without any drag motion packet, then release at row 1 col 2.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[<65;10;3M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;2m");
-      await tick();
-    });
-
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    const copied = onCopy.mock.calls[0]?.[0] as string;
-    expect(copied).toBe("Line 02\n  Line 03\n  Line 04\n  L");
-  });
-
-  it("anchors selection when scrolling up in reverse direction during a drag", async () => {
-    const onCopy = vi.fn();
-    const linesText = Array.from({ length: 14 }, (_, i) =>
-      `Line ${String(i + 1).padStart(2, "0")}`,
-    ).join("\n");
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "scroll-sel-rev",
-        role: "assistant",
-        text: linesText,
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 6, width: 60 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // At bottom: Line 09..Line 14 are visible (with 1 trailing blank/indicator row; scroll up once if needed).
-    // Press near bottom (viewport row 4 col 8 -> Line 13), wheel up, release near top (row 0 col 2 -> Line 06).
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;9;5M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;3M");
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;1m");
-      await tick();
-    });
-
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    const copied = onCopy.mock.calls[0]?.[0] as string;
-    const lines = copied.split("\n");
-    expect(lines.length).toBeGreaterThanOrEqual(4);
-    expect(lines[0]).toMatch(/^Line /);
+    expect(extractSelectedText(lines, reversed)).toBe("line\n  Second line here\n  Third line end");
   });
 
   it("respects ViewportLine minCol bounds in extractSelectedText and getSelectionOverlaySlices", () => {
@@ -2160,127 +955,167 @@ describe("chat-selection and mouse drag selection", () => {
       { text: "                      First wrapped line", minCol: 22 },
       { text: "                      second line", minCol: 22 },
     ];
-
     const multi = { startRow: 0, startCol: 22, endRow: 1, endCol: 32 };
     expect(extractSelectedText(rows, multi)).toBe("First wrapped line\nsecond line");
     expect(getSelectionOverlaySlices(rows, multi)).toEqual([
       { row: 0, col: 22, text: "First wrapped line" },
       { row: 1, col: 22, text: "second line" },
     ]);
-
     const fromMargin = { startRow: 0, startCol: 5, endRow: 0, endCol: 26 };
     expect(extractSelectedText(rows, fromMargin)).toBe("First");
-    expect(getSelectionOverlaySlices(rows, fromMargin)).toEqual([
-      { row: 0, col: 22, text: "First" },
-    ]);
-
+    expect(getSelectionOverlaySlices(rows, fromMargin)).toEqual([{ row: 0, col: 22, text: "First" }]);
     const marginOnly = { startRow: 0, startCol: 2, endRow: 0, endCol: 15 };
     expect(extractSelectedText(rows, marginOnly)).toBe("");
     expect(getSelectionOverlaySlices(rows, marginOnly)).toEqual([]);
   });
 
-  it("excludes empty left margin when selecting right-aligned user bubbles and mixed assistant/user drags", async () => {
-    const onCopy = vi.fn();
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "mix-a",
-        role: "assistant",
-        text: "Assistant reply line",
-        toolCalls: [],
-      }),
-      {
-        id: "mix-u",
-        role: "user",
-        text: "User first wrapped line and user second line",
-        blocks: [{ kind: "text", text: "User first wrapped line and user second line" }],
-        toolCalls: [],
+  it.each([
+    ["straddles the top", { startRow: 2, startCol: 4, endRow: 12, endCol: 8 }, { startRow: 0, startCol: 0, endRow: 3, endCol: Number.POSITIVE_INFINITY }],
+    ["inside the viewport", { startRow: 6, startCol: 3, endRow: 8, endCol: 7 }, { startRow: 1, startCol: 3, endRow: 3, endCol: 7 }],
+    ["entirely above", { startRow: 0, startCol: 0, endRow: 4, endCol: 5 }, null],
+    ["entirely below", { startRow: 9, startCol: 0, endRow: 12, endCol: 5 }, null],
+  ])("clipContentSelectionToViewport: %s", (_name, range, expected) => {
+    expect(clipContentSelectionToViewport(range, 5, 4)).toEqual(expected);
+  });
+
+  it("extractVisibleLinesFromViewport culls off-screen boxes before reading child text", () => {
+    let offScreenReads = 0;
+    const yoga = (left: number, top: number, width: number, height: number) => ({
+      getDisplay: () => 0,
+      getComputedLeft: () => left,
+      getComputedTop: () => top,
+      getComputedWidth: () => width,
+      getComputedHeight: () => height,
+      getComputedPadding: () => 0,
+    });
+    const offScreenText = {
+      nodeName: "ink-text",
+      isHidden: false,
+      style: {},
+      yogaNode: yoga(0, 0, 20, 1),
+      get childNodes() {
+        offScreenReads += 1;
+        return [{ nodeName: "#text", nodeValue: "Offscreen text" }];
       },
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 10, width: 50 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
+    };
+    const viewport = {
+      nodeName: "ink-box",
+      isHidden: false,
+      style: { overflow: "hidden", contentOffsetY: 0 },
+      yogaNode: yoga(0, 0, 20, 4),
+      childNodes: [
+        { nodeName: "ink-text", isHidden: false, style: {}, yogaNode: yoga(0, 1, 20, 1), childNodes: [{ nodeName: "#text", nodeValue: "Visible text" }] },
+        { nodeName: "ink-box", isHidden: false, style: {}, yogaNode: yoga(0, 10, 20, 2), childNodes: [offScreenText] },
+      ],
+    } as unknown as DOMElement;
+    expect(extractVisibleLinesFromViewport(viewport)[1]).toBe("Visible text");
+    expect(offScreenReads).toBe(0);
+  });
 
-    const plainLines = (instance.lastFrame() ?? "")
-      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
-      .split("\n");
-    const firstUserRow = plainLines.findIndex((l) => l.includes("User first"));
-    const secondUserRow = firstUserRow + 1;
-    const assistantRow = plainLines.findIndex((l) => l.includes("Assistant reply line"));
-    expect(firstUserRow).toBeGreaterThan(assistantRow);
+  it("supports wheel scrolling and drag-to-copy while ignoring plain clicks, out-of-bounds drags and Escape (legacy and kitty)", async () => {
+    const onCopy = vi.fn();
+    const entries = [assistantEntry({ id: "sel-1", text: "First row\nHelloWorld123\nThird row\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9\nRow 10" })];
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { height: 8, width: 60 });
+    await press(inst, WHEEL_UP);
+    await until(inst, (f) => f.includes("more lines"));
+    await press(inst, WHEEL_DOWN, WHEEL_DOWN);
+    await until(inst, (f) => !/more lines/.test(f));
 
-    // Drag across both wrapped lines of the right-aligned user bubble (starting from col 0 in left margin).
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;1;${firstUserRow + 1}M`);
-      instance.stdin.write(`\u001b[<32;49;${secondUserRow + 1}M`);
-      await tick();
-    });
-    const frameDuringDrag = instance.lastFrame() ?? "";
-    const dragRowWithInverse = frameDuringDrag.split("\n")[secondUserRow] ?? "";
-    // No inverse (\u001b[7m) should appear before the bubble's left border '│'.
-    const borderIdx = dragRowWithInverse.indexOf("│");
-    const inverseIdx = dragRowWithInverse.indexOf("\u001b[7m");
-    expect(borderIdx).toBeGreaterThan(0);
-    if (inverseIdx !== -1) {
-      expect(inverseIdx).toBeGreaterThan(borderIdx);
+    await press(inst, "\u001b[<0;3;2M", "\u001b[<0;3;2m"); // plain click
+    await press(inst, "\u001b[<0;3;20M", "\u001b[<32;12;20M", "\u001b[<0;12;20m"); // outside the 8-row viewport
+    await press(inst, WHEEL_UP, WHEEL_UP);
+    await until(inst, (f) => f.includes("HelloWorld123") && f.includes("First row"));
+    await press(inst, "\u001b[<0;3;2M", "\u001b[<32;12;2M", "\u001b[<0;12;2m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenCalledWith("HelloWorld");
+
+    for (const esc of ["\u001b", "\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"]) {
+      await press(inst, "\u001b[<0;3;2M", "\u001b[<32;12;2M", esc, "\u001b[<0;12;2m");
     }
-
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;49;${secondUserRow + 1}m`);
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    const copiedBubble = onCopy.mock.calls[0]?.[0] as string;
-    const copiedBubbleLines = copiedBubble.split("\n");
-    expect(copiedBubbleLines).toHaveLength(2);
-    expect(copiedBubbleLines[0]?.startsWith("User first")).toBe(true);
-    expect(copiedBubbleLines[1]?.startsWith(" ")).toBe(false);
-
-    // Dragging solely inside the empty left margin of the user bubble copies nothing.
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;2;${firstUserRow + 1}M`);
-      instance.stdin.write(`\u001b[<32;8;${firstUserRow + 1}M`);
-      instance.stdin.write(`\u001b[<0;8;${firstUserRow + 1}m`);
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledTimes(1);
-
-    // Mixed drag from indented assistant line into wrapped user bubble preserves assistant indentation
-    // while stripping user bubble left margin.
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;1;${assistantRow + 1}M`);
-      instance.stdin.write(`\u001b[<32;49;${secondUserRow + 1}M`);
-      instance.stdin.write(`\u001b[<0;49;${secondUserRow + 1}m`);
-      await tick();
-    });
+    // Each Escape cancelled its drag; a final drag proves releases are still handled.
+    await press(inst, "\u001b[<0;3;2M", "\u001b[<32;7;2M", "\u001b[<0;7;2m");
     expect(onCopy).toHaveBeenCalledTimes(2);
-    const mixedCopied = (onCopy.mock.calls[1]?.[0] as string).split("\n");
-    expect(mixedCopied[0]).toBe("◆ Assistant reply line");
-    expect(mixedCopied[mixedCopied.length - 1]?.startsWith(" ")).toBe(false);
+    expect(onCopy).toHaveBeenLastCalledWith("Hello");
+  });
+
+  it("mouse drag motion over unchanged cells does not re-extract viewport lines or re-render", async () => {
+    const getVisibleLines = vi.fn(() => ["  First row", "  HelloWorld123"]);
+    const onSelectCopy = vi.fn();
+    let renders = 0;
+    function DragHarness(): React.JSX.Element {
+      renders += 1;
+      const viewportRef = React.useRef<DOMElement>(null);
+      const { stdin } = useStdin();
+      const { selection } = useChatMouseSelection({ enabled: true, stdin, viewportRef, getVisibleLines, onSelectCopy });
+      return (
+        <Box ref={viewportRef} width={40} height={6}>
+          <Text>{selection ? `${selection.startCol}-${selection.endCol}` : "idle"}</Text>
+        </Box>
+      );
+    }
+    const inst = await mount(<DragHarness />);
+    expect(getVisibleLines).toHaveBeenCalledTimes(0);
+    await press(inst, "\u001b[<0;3;2M");
+    expect(getVisibleLines).toHaveBeenCalledTimes(1);
+    await press(inst, "\u001b[<32;12;2M");
+    const rendersAfterMove = renders;
+    await press(inst, "\u001b[<32;12;2M".repeat(20));
+    expect(renders).toBe(rendersAfterMove);
+    await press(inst, "\u001b[<0;12;2m");
+    expect(getVisibleLines).toHaveBeenCalledTimes(1);
+    expect(onSelectCopy).toHaveBeenCalledTimes(1);
+    expect(onSelectCopy).toHaveBeenCalledWith("HelloWorld");
+  });
+
+  it.each([
+    {
+      name: "wheel down during a drag",
+      steps: ["\u001b[<0;3;2M", "\u001b[<32;6;3M", "\u001b[<65;10;3M", "\u001b[<0;9;5m"],
+      expected: "Line 02\n  Line 03\n  Line 04\n  Line 05\n  Line 06\n  Line 07\n  Line 08",
+    },
+    {
+      name: "wheel down with the button held still",
+      steps: ["\u001b[<0;3;2M", "\u001b[<65;10;3M", "\u001b[<0;3;2m"],
+      expected: "Line 02\n  Line 03\n  Line 04\n  L",
+    },
+  ])("anchors the selection to its content row: $name", async ({ steps, expected }) => {
+    const onCopy = vi.fn();
+    const inst = await chat({ entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy }, { height: 6, width: 60 });
+    await press(inst, ...Array<string>(5).fill(WHEEL_UP));
+    await until(inst, (f) => f.includes("Line 01"));
+    await press(inst, ...steps);
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    expect(onCopy).toHaveBeenCalledWith(expected);
+  });
+
+  it("anchors the selection when wheeling up in reverse during a drag", async () => {
+    const onCopy = vi.fn();
+    const inst = await chat({ entries: lineEntries("Line", 14), mouseScrollActive: true, onCopySelection: onCopy }, { height: 6, width: 60 });
+    // Press near the bottom at the tail, wheel up, release at the top row.
+    await press(inst, "\u001b[<0;9;5M", WHEEL_UP, "\u001b[<0;3;1m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const lines = (onCopy.mock.calls[0]?.[0] as string).split("\n");
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    expect(lines[0]).toMatch(/^Line /);
+  });
+
+  it("anchors the selection to original content rows on a same-chunk wheel-up + release", async () => {
+    const onCopy = vi.fn();
+    const entries = [assistantEntry({ id: "anchor-1", text: Array.from({ length: 14 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_TEXT`).join("\n") })];
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { width: 50, height: 6 });
+    const row14 = plainLines(inst).findIndex((l) => l.includes("Row_14_TEXT"));
+    expect(row14).toBeGreaterThanOrEqual(0);
+    await press(inst, `\u001b[<0;13;${row14 + 1}M`, "\u001b[<64;3;1M\u001b[<0;3;1m");
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const copied = onCopy.mock.calls[0]?.[0] as string;
+    expect(copied).toContain("Row_14_TEXT");
+    expect(copied.split("\n").length).toBeGreaterThan(2);
   });
 
   it("pairs same-chunk wheel + drag clipping with the committed visibleLines offset", async () => {
     let liveOffset = 0;
-    const snapshots: Array<{
-      selection: ReturnType<typeof useChatMouseSelection>["selection"];
-      visibleLines: ReturnType<typeof useChatMouseSelection>["visibleLines"];
-    }> = [];
+    const snapshots: Array<Pick<ReturnType<typeof useChatMouseSelection>, "selection" | "visibleLines">> = [];
     const allRows = Array.from({ length: 12 }, (_, i) => `Row ${String(i).padStart(2, "0")}`);
-
     function Harness({ scrollOffset }: { scrollOffset: number }) {
       const { stdin } = useStdin();
       const vpRef = React.useRef<DOMElement>(null);
@@ -2301,26 +1136,14 @@ describe("chat-selection and mouse drag selection", () => {
         </Box>
       );
     }
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(<Harness scrollOffset={0} />);
-    });
-
-    // Press at row 0 col 0 while committed scrollOffset === 0.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;1;1M");
-    });
-
-    // Simulate same-chunk wheel (advancing liveOffset to 3 before React commits scrollOffset=3) + drag to viewport row 1 col 5.
+    const inst = await mount(<Harness scrollOffset={0} />);
+    await press(inst, "\u001b[<0;1;1M");
     snapshots.length = 0;
+    // The wheel advances the live offset to 3 before React commits scrollOffset=3; the drag lands in the same chunk.
     await act(async () => {
       liveOffset = 3;
-      instance.stdin.write("\u001b[<65;5;2M\u001b[<32;6;2M");
+      inst.stdin.write("\u001b[<65;5;2M\u001b[<32;6;2M");
     });
-
-    // The latest snapshot before scrollOffset=3 commits must pair its selection with visibleLines at offset 0
-    // (Rows 00..03), so startRow must be 0 (Row 00), NOT clipped against offset 3.
     const latest = snapshots[snapshots.length - 1];
     expect(latest?.selection).not.toBeNull();
     expect(latest?.visibleLines[0]).toBe("Row 00");
@@ -2329,9 +1152,8 @@ describe("chat-selection and mouse drag selection", () => {
   });
 
   it("avoids redundant drag re-renders while activeTurn streams unchanged visible selection lines", async () => {
-    let selectionRenders = 0;
+    let renders = 0;
     const baseLines = ["Line A", "Line B", "Line C", "Line D"];
-
     function Harness({ cacheKey }: { cacheKey: number }) {
       const { stdin } = useStdin();
       const vpRef = React.useRef<DOMElement>(null);
@@ -2343,531 +1165,277 @@ describe("chat-selection and mouse drag selection", () => {
         scrollOffset: 0,
         cacheKey,
       });
-      selectionRenders += 1;
+      renders += 1;
       return (
         <Box ref={vpRef} height={4} width={20} flexDirection="column">
           <Text>{res.selection ? `${res.selection.startRow}-${res.selection.endRow}` : "none"}</Text>
         </Box>
       );
     }
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(<Harness cacheKey={0} />);
-    });
-
-    // Start dragging across rows 0..1.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;1;1M\u001b[<32;6;2M");
-    });
-
-    const rendersBeforeStream = selectionRenders;
-    // Simulate 5 streamed token updates (cacheKey changes each time, but visible lines 0..1 are unchanged).
+    const inst = await mount(<Harness cacheKey={0} />);
+    await press(inst, "\u001b[<0;1;1M\u001b[<32;6;2M");
+    expect(frameOf(inst)).toContain("0-1");
+    const before = renders;
     for (let i = 1; i <= 5; i += 1) {
       await act(async () => {
-        instance.rerender(<Harness cacheKey={i} />);
+        inst.rerender(<Harness cacheKey={i} />);
       });
     }
-    // Each rerender causes 1 render from the parent prop change, and ZERO extra setResult re-renders.
-    expect(selectionRenders - rendersBeforeStream).toBe(5);
+    // One render per parent prop change and no extra selection re-renders.
+    expect(renders - before).toBe(5);
   });
 
-  it("preserves text of unmounted virtualized entries when dragging and scrolling across a long transcript", async () => {
+  it("excludes the empty left margin of right-aligned user bubbles, alone and in mixed drags", async () => {
+    withChalkColor();
     const onCopy = vi.fn();
-    const entries: TranscriptEntry[] = Array.from({ length: 24 }, (_, i) =>
-      assistantEntry({
-        id: `virt-sel-${i}`,
-        role: "assistant",
-        text: `Entry ${String(i).padStart(2, "0")} unique payload`,
-        toolCalls: [],
+    const entries: TranscriptEntry[] = [
+      assistantEntry({ id: "mix-a", text: "Assistant reply line" }),
+      userEntry("mix-u", "User first wrapped line and user second line", {
+        blocks: [{ kind: "text", text: "User first wrapped line and user second line" }],
       }),
+    ];
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { height: 10, width: 50 });
+    const lines = plainLines(inst);
+    const firstUserRow = lines.findIndex((l) => l.includes("User first"));
+    const secondUserRow = firstUserRow + 1;
+    const assistantRow = lines.findIndex((l) => l.includes("Assistant reply line"));
+    expect(firstUserRow).toBeGreaterThan(assistantRow);
+
+    // Drag from column 0 (left margin) across both wrapped bubble lines.
+    await press(inst, `\u001b[<0;1;${firstUserRow + 1}M`, `\u001b[<32;49;${secondUserRow + 1}M`);
+    // The overlay leaves the text in place and its highlight (inverse video) starts inside the bubble border.
+    expect(plainLines(inst)[secondUserRow]).toBe(lines[secondUserRow]);
+    const dragRow = frameOf(inst).split("\n")[secondUserRow] ?? "";
+    expect(dragRow.indexOf("│")).toBeGreaterThan(0);
+    expect(dragRow.indexOf("\u001b[7m")).toBeGreaterThan(dragRow.indexOf("│"));
+    await press(inst, `\u001b[<0;49;${secondUserRow + 1}m`);
+    expect(onCopy).toHaveBeenCalledTimes(1);
+    const bubble = (onCopy.mock.calls[0]?.[0] as string).split("\n");
+    expect(bubble).toHaveLength(2);
+    expect(bubble[0]?.startsWith("User first")).toBe(true);
+    expect(bubble[1]?.startsWith(" ")).toBe(false);
+
+    // A drag inside the margin only copies nothing; a mixed drag keeps assistant indentation.
+    await press(inst, `\u001b[<0;2;${firstUserRow + 1}M`, `\u001b[<32;8;${firstUserRow + 1}M`, `\u001b[<0;8;${firstUserRow + 1}m`);
+    await press(inst, `\u001b[<0;1;${assistantRow + 1}M`, `\u001b[<32;49;${secondUserRow + 1}M`, `\u001b[<0;49;${secondUserRow + 1}m`);
+    expect(onCopy).toHaveBeenCalledTimes(2);
+    const mixed = (onCopy.mock.calls[1]?.[0] as string).split("\n");
+    expect(mixed[0]).toBe("◆ Assistant reply line");
+    expect(mixed[mixed.length - 1]?.startsWith(" ")).toBe(false);
+  });
+
+  it("aligns the selection overlay with Ink-wrapped indented markdown and wide Unicode cells", async () => {
+    const onCopy = vi.fn();
+    const entries = [assistantEntry({ id: "indent-1", text: "  - item one wrapped across two lines cleanly" })];
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { width: 30, height: 6 });
+    const firstBulletLine = plainLines(inst)[0] ?? "";
+    const dashCol = firstBulletLine.indexOf("•");
+    expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2)
+    await press(inst, `\u001b[<0;${dashCol + 1};1M`, `\u001b[<32;${dashCol + 10};1M`);
+    // The overlay must not shift or duplicate characters.
+    expect(plainLines(inst)[0]).toBe(firstBulletLine);
+    await press(inst, `\u001b[<0;${dashCol + 10};1m`);
+    expect(onCopy).toHaveBeenCalledWith("• item one");
+
+    // Two-cell CJK characters align by terminal cell, not UTF-16 offset: a(0) 界(1-2) b(3) 界(4-5) c(6).
+    const wideRange = normalizeSelection({ row: 0, col: 3 }, { row: 0, col: 6 });
+    expect(extractSelectedText(["a界b界c"], wideRange)).toBe("b界c");
+    expect(getSelectionOverlaySlices(["a界b界c"], wideRange)).toEqual([{ row: 0, col: 3, text: "b界c" }]);
+  });
+
+  it("keeps the selection highlight above the scroll indicator, which owns a full row", async () => {
+    withChalkColor();
+    const entries = [
+      assistantEntry({
+        id: "clip-1",
+        text: Array.from({ length: 18 }, (_, i) => `Line_${String(i + 1).padStart(2, "0")}_content ${"BLEED_MARKER_".repeat(5)}`).join("\n"),
+      }),
+    ];
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: vi.fn() }, { width: 90, height: 8 });
+    await press(inst, "\u001b[<64;10;4M");
+    await until(inst, (f) => f.includes("more lines"));
+    const indicator = plainLines(inst).find((l) => l.includes("more lines"));
+    expect(indicator).not.toContain("BLEED_MARKER");
+    // Drag from the top row down onto the indicator row (y=8).
+    await press(inst, "\u001b[<0;3;1M", "\u001b[<32;20;8M");
+    const during = frameOf(inst).split("\n");
+    expect(during).toHaveLength(8);
+    expect(stripAnsi(during[7]!)).toBe(indicator);
+    expect(during.slice(0, 7).join("\n")).toContain("\u001b[7m");
+    expect(during[7]).not.toContain("\u001b[7m");
+  });
+
+  it("avoids leaking unmounted entries when a drag scrolls far past them", async () => {
+    const onCopy = vi.fn();
+    const entries = Array.from({ length: 24 }, (_, i) =>
+      assistantEntry({ id: `virt-sel-${i}`, text: `Entry ${String(i).padStart(2, "0")} unique payload` }),
     );
-    const tick = () => new Promise((r) => setTimeout(r, 25));
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Box height={8} width={60} flexDirection="column">
-          <ChatStream
-            entries={entries}
-            activeTurn={null}
-            hideTrailingChoices={false}
-            mouseScrollActive={true}
-            onCopySelection={onCopy}
-          />
-        </Box>,
-      );
-      await tick();
-    });
-
-    // Scroll all the way to the top so Entry 00 is visible.
-    await act(async () => {
-      for (let i = 0; i < 20; i += 1) {
-        instance.stdin.write("\u001b[<64;10;3M");
-      }
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").toContain("Entry 00 unique payload");
-
-    // Press on Entry 00 (row 0, col 0), then rapidly wheel down far enough that Entry 00..10 unmount
-    // and intermediate entries are skipped in a single jump.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;1;1M");
-      await tick();
-    });
-    await act(async () => {
-      // 12 wheel-down notches = 36 rows in one burst so intermediate entries never render in viewport.
-      instance.stdin.write("\u001b[<65;10;3M".repeat(12));
-      await tick();
-    });
-    // Release near the bottom of the viewport.
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;30;7m");
-      await tick();
-    });
-
+    const inst = await chat({ entries, mouseScrollActive: true, onCopySelection: onCopy }, { height: 8, width: 60 });
+    await press(inst, ...Array<string>(20).fill(WHEEL_UP));
+    await until(inst, (f) => f.includes("Entry 00 unique payload"));
+    // Press on Entry 00, then jump 36 rows in one burst so the entries in between never mount.
+    await press(inst, "\u001b[<0;1;1M", WHEEL_DOWN.repeat(12), "\u001b[<0;30;7m");
     expect(onCopy).toHaveBeenCalledTimes(1);
     const copied = onCopy.mock.calls[0]?.[0] as string;
-    expect(copied).toContain("Entry 00 unique payload");
-    expect(copied).toContain("Entry 05 unique payload");
-    expect(copied).toContain("Entry 10 unique payload");
-    expect(copied).toContain("Entry 18 unique payload");
-  });
-
-  it("matches Ink word-wrap row count in estimateEntryRows for user and thought blocks", async () => {
-    const wrappedUser: TranscriptEntry = {
-      id: "u-wordwrap",
-      role: "user",
-      // Ink fills "abc defghijk" before hard-wrapping the long word; a
-      // word-first wrapper would use three rows here.
-      text: "abc defghijklmnopq rs",
-      toolCalls: [],
-      blocks: [],
-    };
-    const width = 20; // computeUserBubbleMaxWidth(20) = 16 -> innerWidth = 12
-    const estimated = estimateEntryRows(wrappedUser, width, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Box width={width} flexDirection="column">
-          <ChatStream
-            entries={[wrappedUser]}
-            activeTurn={null}
-            hideTrailingChoices={false}
-            columns={width}
-          />
-        </Box>,
-      );
-    });
-    const renderedLines = (instance.lastFrame() ?? "").trimEnd().split("\n");
-    // The frame omits the trailing marginBottom(1) row.
-    expect(estimated).toBe(renderedLines.length + 1);
-  });
-
-  it("keeps narrow table card spacer rows in sync between mounted and virtual text", async () => {
-    const entry = assistantEntry({ text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|" });
-    const width = 34;
-    const rows = extractUnmountedVirtualRows(
-      [entry],
-      {
-        viewportHeight: 8,
-        headerRows: 0,
-        width,
-        chatDetail: "detailed",
-        fileIcons: "unicode",
-        holdLastEntry: false,
-        cache: new WeakMap(),
-      },
-      { startIndex: 1, endIndex: 1, virtualized: true },
-      0,
-      100,
-    );
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Box width={width} flexDirection="column">
-          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
-        </Box>,
-      );
-    });
-    const copied = [...rows.values()].map((row) => row.text.trim());
-    const shown = (instance.lastFrame() ?? "").trimEnd().split("\n").map((row) => row.trim());
-    const expectedBoundary = ["▎ F: f", "", "▎ A: g"];
-    for (const lines of [copied, shown]) {
-      const lastRecord = lines.findIndex((line) => line.includes("F: f"));
-      expect(lastRecord).toBeGreaterThanOrEqual(0);
-      expect(lines.slice(lastRecord, lastRecord + expectedBoundary.length)).toEqual(expectedBoundary);
-    }
-  });
-
-  it("copies the displayed table rows and linked labels when selection skips an unmounted entry", () => {
-    const entry = assistantEntry({
-      id: "unmounted-markdown",
-      role: "assistant",
-      text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)",
-      toolCalls: [],
-    });
-    const rows = extractUnmountedVirtualRows(
-      [entry],
-      {
-        viewportHeight: 8,
-        headerRows: 0,
-        width: 60,
-        chatDetail: "detailed",
-        fileIcons: "unicode",
-        holdLastEntry: false,
-        hyperlinksEnabled: true,
-        cache: new WeakMap(),
-      },
-      { startIndex: 1, endIndex: 1, virtualized: true },
-      0,
-      9,
-    );
-
-    const copied = [...rows.values()].map(({ text }) => text).join("\n");
-    expect(copied).toMatch(/│ Item\s+│ 42\s+│/);
-    expect(copied).toContain("Details");
-    expect(copied).not.toContain("https://example.com");
-  });
-
-  it("preserves blank lines in unmounted fenced code blocks", async () => {
-    const entry = assistantEntry({ text: "```ts\nconst first = 1;\n\nconst second = 2;\n```" });
-    const width = 60;
-    const rows = extractUnmountedVirtualRows(
-      [entry],
-      {
-        viewportHeight: 8,
-        headerRows: 0,
-        width,
-        chatDetail: "detailed",
-        fileIcons: "unicode",
-        holdLastEntry: false,
-        cache: new WeakMap(),
-      },
-      { startIndex: 1, endIndex: 1, virtualized: true },
-      0,
-      9,
-    );
-
-    const copied = extractSelectedText([...rows.values()], {
-      startRow: 0,
-      startCol: 0,
-      endRow: rows.size - 1,
-      endCol: width - 1,
-    });
-    expect(copied).toMatch(/const first = 1;\n\n +const second = 2;/);
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Box width={width} flexDirection="column">
-          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={width} />
-        </Box>,
-      );
-    });
-    expect(rows.size).toBe((instance.lastFrame() ?? "").trimEnd().split("\n").length + 1);
+    for (const n of ["00", "05", "10", "18"]) expect(copied).toContain(`Entry ${n} unique payload`);
   });
 });
 
-describe("message HH:MM timestamps", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+describe("virtual rows and height estimates", () => {
+  const virtualOpts = (width: number, extra: Record<string, unknown> = {}) => ({
+    viewportHeight: 8,
+    headerRows: 0,
+    width,
+    chatDetail: "detailed" as const,
+    fileIcons: "unicode" as const,
+    holdLastEntry: false,
+    cache: new WeakMap(),
+    ...extra,
+  });
+  /** Rendered rows of a lone entry; the frame omits the trailing marginBottom row. */
+  const renderedRows = async (entry: TranscriptEntry, width: number, props: Partial<ChatStreamProps> = {}) =>
+    stripAnsi(frameOf(await chat({ entries: [entry], columns: width, ...props }, { width }))).trimEnd().split("\n");
+
+  const execCall = tool("x1", {
+    name: "run_command",
+    title: "npm test",
+    kind: "execute",
+    rawInput: { CommandLine: "npm test" },
+    rawOutput: { output: "one\ntwo" },
+  });
+  const readCall = tool("r1", { name: "read_file", title: "Read a.ts", kind: "read", locations: ["/ws/a.ts"] });
+
+  it.each([
+    {
+      name: "fenced code keeps its blank lines",
+      entry: assistantEntry({ text: "```ts\nconst first = 1;\n\nconst second = 2;\n```" }),
+      width: 60,
+      copied: /const first = 1;\n\n +const second = 2;/,
+    },
+    {
+      name: "table and link label (not the URL)",
+      entry: assistantEntry({ text: "| Label | Value |\n| --- | --- |\n| Item | 42 |\n\n[Details](https://example.com)" }),
+      width: 60,
+      extra: { hyperlinksEnabled: true },
+      props: { hyperlinksEnabled: true },
+      copied: /│ Item\s+│ 42\s+│[\s\S]*Details/,
+      notCopied: "https://example.com",
+    },
+    {
+      name: "narrow table card spacer rows",
+      entry: assistantEntry({ text: "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|a|b|c|d|e|f|\n|g|h|i|j|k|l|" }),
+      width: 34,
+      copied: /▎ F: f\n\s*\n\s*▎ A: g/,
+      alsoShown: true,
+    },
+    { name: "user bubble", entry: userEntry("u", "Please summarise the repository layout for me"), width: 40, copied: /Please summarise/ },
+    { name: "system notice", entry: { ...userEntry("s", "Model switched"), role: "system" as const }, width: 40, copied: /\[system\] Model switched/ },
+    {
+      name: "minimal tool tally",
+      entry: assistantEntry({ text: "Done.", toolCalls: [readCall, execCall] }),
+      width: 60,
+      extra: { chatDetail: "minimal" },
+      props: { chatDetail: "minimal" as const },
+      copied: /Read 1 file, ran 1 shell command[\s\S]*Done\./,
+    },
+    {
+      name: "balanced groups",
+      entry: assistantEntry({ thought: "hmm", text: "Done.", toolCalls: [readCall, execCall] }),
+      width: 60,
+      extra: { chatDetail: "balanced" },
+      props: { chatDetail: "balanced" as const },
+      copied: /Thought[\s\S]*Done\.[\s\S]*Explored 1 file \(a\.ts\)[\s\S]*Ran 1 command \(npm test\)/,
+    },
+  ])("unmounted rows match the mounted render: $name", async ({ entry, width, extra, props, copied, notCopied, alsoShown }) => {
+    const rows = extractUnmountedVirtualRows([entry], virtualOpts(width, extra), { startIndex: 1, endIndex: 1, virtualized: true }, 0, 100);
+    const text = extractSelectedText([...rows.values()], { startRow: 0, startCol: 0, endRow: rows.size - 1, endCol: width - 1 });
+    expect(text).toMatch(copied);
+    if (notCopied) expect(text).not.toContain(notCopied);
+    const shown = await renderedRows(entry, width, props);
+    expect(rows.size).toBe(shown.length + 1);
+    if (alsoShown) expect(shown.join("\n")).toMatch(copied);
   });
 
-  it("formatMessageTime formats zero-padded 24h local HH:MM and returns empty for non-finite values", () => {
-    expect(formatMessageTime(new Date(2026, 0, 1, 9, 5).getTime())).toBe("09:05");
-    expect(formatMessageTime(new Date(2026, 0, 1, 17, 42).getTime())).toBe("17:42");
-    expect(formatMessageTime(Number.NaN)).toBe("");
-    expect(formatMessageTime(Number.POSITIVE_INFINITY)).toBe("");
+  it.each([
+    // Ink fills "abc defghijk" before hard-wrapping the long word; a word-first wrapper would use three rows.
+    { name: "word-wrapped user bubble", entry: userEntry("u-wordwrap", "abc defghijklmnopq rs"), width: 20 },
+    { name: "thought and answer", entry: assistantEntry({ thought: "a thought that wraps past twenty columns", text: "answer" }), width: 20 },
+    {
+      name: "heading, blockquote, table and code",
+      entry: assistantEntry({ text: "#### Summary\n> Important note\n\n| File | Status |\n| --- | --- |\n| App.tsx | Ready |\n\n```ts\nconst ok = true;\n```" }),
+      width: 72,
+    },
+    { name: "narrow table cards", entry: assistantEntry({ text: "| A | B | C | D |\n| - | - | - | - |\n| 1 | 2 | 3 | 4 |" }), width: 22 },
+  ])("estimateEntryRows matches the mounted render: $name", async ({ entry, width }) => {
+    const estimated = estimateEntryRows(entry, width, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false });
+    expect(estimated).toBe((await renderedRows(entry, width)).length + 1);
   });
 
-  it("renders HH:MM on user and completed assistant entries, omits on streaming/replayed/system, and adjusts estimateEntryRows", async () => {
-    const tUser = new Date(2026, 0, 1, 9, 5).getTime();
-    const tAsst = new Date(2026, 0, 1, 17, 42).getTime();
-    const onCopy = vi.fn();
-
-    const userWithTs: TranscriptEntry = {
-      id: "ts-u",
-      role: "user",
-      text: "Hello timestamp",
-      blocks: [{ kind: "text", text: "Hello timestamp" }],
-      toolCalls: [],
-      timestamp: tUser,
-    };
-    const asstWithTs: TranscriptEntry = {
-      id: "ts-a",
-      role: "assistant",
-      text: "Done here",
-      blocks: [{ kind: "text", text: "Done here" }],
-      toolCalls: [],
-      timestamp: tAsst,
-    };
-    const replayedNoTs: TranscriptEntry = {
-      id: "ts-r",
-      role: "assistant",
-      text: "Replayed reply",
-      blocks: [{ kind: "text", text: "Replayed reply" }],
-      toolCalls: [],
-    };
-    const sysEntry: TranscriptEntry = {
-      id: "ts-s",
-      role: "system",
-      text: "System notice",
-      blocks: [],
-      toolCalls: [],
-      timestamp: tUser,
-    };
-    const activeTurn: TranscriptEntry = {
-      id: "ts-live",
-      role: "assistant",
-      text: "Streaming now",
-      blocks: [{ kind: "text", text: "Streaming now" }],
-      toolCalls: [],
-      timestamp: tAsst,
-    };
-
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { height: 24, width: 60 },
-          React.createElement(ChatStream, {
-            entries: [userWithTs, asstWithTs, replayedNoTs, sysEntry],
-            activeTurn,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    const plain = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    const lines = plain.split("\n");
-    const tsUserLine = lines.find((l) => l.includes("09:05")) ?? "";
-    expect(tsUserLine.trim()).toBe("09:05");
-    expect(tsUserLine.indexOf("09:05")).toBeGreaterThan(30); // right-aligned under bubble
-
-    expect(plain).toContain("17:42");
-    // 17:42 appears only once (completed assistant, not streaming activeTurn)
-    expect(plain.match(/17:42/g)).toHaveLength(1);
-    // 09:05 appears only once (user entry, not system entry)
-    expect(plain.match(/09:05/g)).toHaveLength(1);
-
-    // User bubble selection still excludes left margin when timestamp is present
-    const bubbleTextRow = lines.findIndex((l) => l.includes("Hello timestamp"));
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;1;${bubbleTextRow + 1}M`);
-      instance.stdin.write(`\u001b[<32;60;${bubbleTextRow + 1}M`);
-      instance.stdin.write(`\u001b[<0;60;${bubbleTextRow + 1}m`);
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledWith("Hello timestamp");
-
-    const baseOpts = {
-      stripChoices: false,
-      chatDetail: "detailed" as const,
-      fileIcons: "unicode" as const,
-    };
-    expect(estimateEntryRows(userWithTs, 80, baseOpts)).toBe(
-      estimateEntryRows({ ...userWithTs, timestamp: undefined }, 80, baseOpts) + 1,
-    );
-    expect(estimateEntryRows(asstWithTs, 80, baseOpts)).toBe(
-      estimateEntryRows({ ...asstWithTs, timestamp: undefined }, 80, baseOpts) + 1,
-    );
-    expect(estimateEntryRows(sysEntry, 80, baseOpts)).toBe(
-      estimateEntryRows({ ...sysEntry, timestamp: undefined }, 80, baseOpts),
-    );
-  });
-});
-
-describe("ChatStream viewport virtualization", () => {
-  const makeAssistantEntry = (id: string, text: string): TranscriptEntry =>
-    assistantEntry({ id, text });
-
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  test("computeVirtualWindow mounts only visible entries + overscan in a 200-entry transcript", () => {
-    const entries = Array.from({ length: 200 }, (_, i) =>
-      makeAssistantEntry(`e${i}`, `Line ${i}\nDetail ${i}`),
-    );
-    const win = computeVirtualWindow(entries, {
-      viewportHeight: 20,
-      scrollTop: null,
-      headerRows: 0,
-      width: 80,
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      holdLastEntry: false,
-      cache: new WeakMap(),
-    });
-    expect(win.endIndex - win.startIndex).toBeLessThan(20);
-    expect(win.endIndex).toBe(200);
-    expect(win.topSpacerRows).toBeGreaterThan(0);
-    expect(win.bottomSpacerRows).toBe(0);
-    expect(win.virtualized).toBe(true);
-  });
-
-  test("bypasses virtualization for tiny chats (entries.length <= 12)", () => {
-    const entries = Array.from({ length: 12 }, (_, i) =>
-      makeAssistantEntry(`tiny-${i}`, `Entry ${i}\nSecond line ${i}`),
-    );
-    const win = computeVirtualWindow(entries, {
-      viewportHeight: 6,
-      scrollTop: null,
-      headerRows: 0,
-      width: 80,
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      holdLastEntry: false,
-      cache: new WeakMap(),
-    });
-    expect(win.virtualized).toBe(false);
-    expect(win.startIndex).toBe(0);
-    expect(win.endIndex).toBe(12);
-    expect(win.topSpacerRows).toBe(0);
-    expect(win.bottomSpacerRows).toBe(0);
-  });
-
-  test("estimateEntryRows accounts for wrapping, markdown/code, thought, tool pills, checklists, and cache invalidation", () => {
-    const cache = new WeakMap<TranscriptEntry, Map<string, number>>();
+  it("estimateEntryRows accounts for wrapping, detail level and expansion, with a per-option cache", () => {
+    const opts = { fileIcons: "unicode" as const, stripChoices: false };
     const richEntry: TranscriptEntry = {
       id: "rich-1",
       role: "assistant",
       text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```",
-      toolCalls: [
-        {
-          toolCallId: "tc-1",
-          name: "run_command",
-          title: "npm test",
-          summary: "Run unit tests",
-          status: "completed",
-          kind: "execute",
-          locations: ["/ws/src/app.ts"],
-          rawInput: { CommandLine: "npm test -- --run" },
-          rawOutput: { output: "line 1\nline 2\nline 3\nline 4" },
-        },
-      ],
+      toolCalls: [{ ...execCall, toolCallId: "tc-1", locations: ["/ws/src/app.ts"], rawOutput: { output: "line 1\nline 2\nline 3\nline 4" } }],
       blocks: [
         { kind: "thought", text: "Reasoning line 1\nReasoning line 2" },
         { kind: "tool_call", toolCallId: "tc-1" },
         { kind: "text", text: "Here is code:\n```ts\nconst x = 1;\nconst y = 2;\n```" },
-        {
-          kind: "steps",
-          steps: [
-            { title: "Step 1", status: "done" },
-            { title: "Step 2", status: "in_progress" },
-          ],
-        },
+        { kind: "steps", steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "in_progress" }] },
       ],
     };
+    expect(estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(
+      estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "minimal" }),
+    );
+    expect(estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: true })).toBeGreaterThan(
+      estimateEntryRows(richEntry, 80, { ...opts, chatDetail: "balanced", transcriptExpanded: false }),
+    );
+    const longUser = userEntry("u-wrap", "This is a deliberately long prompt that wraps across multiple lines inside narrow terminals");
+    expect(estimateEntryRows(longUser, 30, { ...opts, chatDetail: "detailed" })).toBeGreaterThan(
+      estimateEntryRows(longUser, 100, { ...opts, chatDetail: "detailed" }),
+    );
 
-    const detailedWide = estimateEntryRows(richEntry, 80, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    const focusedWide = estimateEntryRows(richEntry, 80, {
-      chatDetail: "minimal",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    expect(detailedWide).toBeGreaterThan(focusedWide);
-
-    const userEntry: TranscriptEntry = {
-      id: "u-wrap",
-      role: "user",
-      text: "This is a deliberately long prompt that wraps across multiple lines inside narrow terminals",
-      toolCalls: [],
-      blocks: [],
-    };
-    const userWide = estimateEntryRows(userEntry, 100, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    const userNarrow = estimateEntryRows(userEntry, 30, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    expect(userNarrow).toBeGreaterThan(userWide);
-
-    // computeVirtualWindow populates and invalidates cache across width/chatDetail/fileIcons
-    const entries = Array.from({ length: 20 }, (_, i) => (i === 10 ? richEntry : makeAssistantEntry(`e-${i}`, `Row ${i}`)));
-    const winDetailed = computeVirtualWindow(entries, {
-      viewportHeight: 10,
-      scrollTop: 0,
-      headerRows: 0,
-      width: 80,
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      holdLastEntry: false,
-      cache,
-    });
-    const winFocused = computeVirtualWindow(entries, {
-      viewportHeight: 10,
-      scrollTop: 0,
-      headerRows: 0,
-      width: 80,
-      chatDetail: "minimal",
-      fileIcons: "unicode",
-      holdLastEntry: false,
-      cache,
-    });
-    expect(winDetailed.totalEntryRows).toBeGreaterThan(winFocused.totalEntryRows);
+    const cache = new WeakMap<TranscriptEntry, Map<string, number>>();
+    const entries = Array.from({ length: 20 }, (_, i) => (i === 10 ? richEntry : assistantEntry({ id: `e-${i}`, text: `Row ${i}` })));
+    const win = (chatDetail: "detailed" | "minimal") =>
+      computeVirtualWindow(entries, { ...virtualOpts(80), viewportHeight: 10, scrollTop: 0, chatDetail, cache });
+    expect(win("detailed").totalEntryRows).toBeGreaterThan(win("minimal").totalEntryRows);
     expect(cache.get(richEntry)?.size).toBeGreaterThanOrEqual(2);
   });
 
-  test("Review Focus #4: resizing width or toggling chatDetail invalidates cached heights and keeps tail pinned", async () => {
-    const entries: TranscriptEntry[] = Array.from({ length: 60 }, (_, i) => ({
-      id: `rf-${i}`,
-      role: "assistant",
-      text: `Entry ${i}: This response contains enough words to wrap across narrow terminal columns cleanly`,
-      toolCalls: [
-        {
-          toolCallId: `tc-${i}`,
-          name: "run_command",
-          title: `echo ${i}`,
-          summary: `Command ${i}`,
-          status: "completed",
-          kind: "execute",
-          locations: [`/ws/file-${i}.ts`],
-          rawInput: { CommandLine: `echo ${i}` },
-          rawOutput: { output: `out-a-${i}\nout-b-${i}` },
-        },
-      ],
-      blocks: [
-        { kind: "thought", text: `Thought ${i} reasoning` },
-        { kind: "tool_call", toolCallId: `tc-${i}` },
-        {
-          kind: "text",
-          text: `Entry ${i}: This response contains enough words to wrap across narrow terminal columns cleanly`,
-        },
-      ],
-    }));
+  it.each([
+    { count: 12, virtualized: false },
+    { count: 13, virtualized: true },
+    { count: 200, virtualized: true },
+  ])("computeVirtualWindow over $count entries: virtualized=$virtualized", ({ count, virtualized }) => {
+    const entries = Array.from({ length: count }, (_, i) => assistantEntry({ id: `e${i}`, text: `Line ${i}\nDetail ${i}` }));
+    const win = computeVirtualWindow(entries, { ...virtualOpts(80), viewportHeight: 6, scrollTop: null });
+    expect(win.virtualized).toBe(virtualized);
+    expect(win.endIndex).toBe(count);
+    expect(win.bottomSpacerRows).toBe(0);
+    if (virtualized) {
+      // Only the visible tail plus overscan is mounted.
+      expect(win.endIndex - win.startIndex).toBeLessThan(Math.min(count, 8));
+      expect(win.topSpacerRows).toBeGreaterThan(0);
+    } else {
+      expect(win.startIndex).toBe(0);
+      expect(win.topSpacerRows).toBe(0);
+    }
+  });
 
-    const tick = () => new Promise((r) => setTimeout(r, 30));
-    const renderAt = (opts: {
-      width: number;
-      chatDetail: "detailed" | "minimal";
-      fileIcons?: "unicode" | "nerd" | "off";
-      headerNode?: React.ReactNode;
-      activeTurn?: TranscriptEntry | null;
-    }) =>
+  it("resizing width or toggling chatDetail invalidates cached heights and keeps the tail pinned", async () => {
+    const entries: TranscriptEntry[] = Array.from({ length: 60 }, (_, i) => {
+      const text = `Entry ${i}: This response contains enough words to wrap across narrow terminal columns cleanly`;
+      return {
+        id: `rf-${i}`,
+        role: "assistant",
+        text,
+        toolCalls: [tool(`tc-${i}`, { name: "run_command", title: `echo ${i}`, summary: `Command ${i}`, kind: "execute", locations: [`/ws/file-${i}.ts`], rawInput: { CommandLine: `echo ${i}` }, rawOutput: { output: `out-a-${i}\nout-b-${i}` } })],
+        blocks: [{ kind: "thought", text: `Thought ${i} reasoning` }, { kind: "tool_call", toolCallId: `tc-${i}` }, { kind: "text", text }],
+      };
+    });
+    const view = (opts: { width: number; chatDetail: "detailed" | "minimal"; fileIcons?: "unicode" | "off"; headerNode?: React.ReactNode; activeTurn?: TranscriptEntry | null }) =>
       React.createElement(
         Box,
         { width: opts.width, height: 20, flexDirection: "column" },
@@ -2881,385 +1449,155 @@ describe("ChatStream viewport virtualization", () => {
           workspaceRoot: "/ws",
         }),
       );
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(renderAt({ width: 100, chatDetail: "detailed" }));
-      await tick();
-    });
-
-    const assertTailPinned = (expectedMarker: string, height = 20) => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain(expectedMarker);
+    const inst = await mount(view({ width: 100, chatDetail: "detailed" }));
+    const rerender = async (node: React.ReactElement, marker = "Entry 59:") => {
+      await act(async () => {
+        inst.rerender(node);
+      });
+      return tailPinned(marker);
+    };
+    const tailPinned = async (marker: string) => {
+      const frame = await until(inst, (f) => f.includes(marker));
       expect(frame).not.toMatch(/more lines/);
       const lines = frame.split("\n");
-      expect(lines.length).toBeLessThanOrEqual(height);
-      const lastNonEmpty = lines.findLastIndex((l) => l.trim().length > 0);
-      expect(lastNonEmpty).toBeGreaterThanOrEqual(height - 3);
+      expect(lines.length).toBeLessThanOrEqual(20);
+      expect(lines.findLastIndex((l) => l.trim().length > 0)).toBeGreaterThanOrEqual(17);
       return frame;
     };
-
-    assertTailPinned("Entry 59:");
-
-    // Resize width from 100 to 40 (wrapped lines expand entry heights)
-    await act(async () => {
-      instance.rerender(renderAt({ width: 40, chatDetail: "detailed" }));
-      await tick();
+    await tailPinned("Entry 59:");
+    const narrow = await rerender(view({ width: 40, chatDetail: "detailed" }));
+    expect(narrow).toContain("columns cleanly");
+    expect(narrow).toContain("Thought 59 reasoning");
+    expect(await rerender(view({ width: 40, chatDetail: "minimal" }))).not.toContain("Thought 59 reasoning");
+    const headerNode = React.createElement(Header, { session: makeSession({ title: "Non-sticky Header" }), showMascot: false, compact: true });
+    await rerender(view({ width: 40, chatDetail: "minimal", fileIcons: "off", headerNode }));
+    // A streaming turn growing across wrapped lines stays pinned to the true bottom.
+    const activeTurn = assistantEntry({
+      id: "live-turn",
+      text: "Streaming reply that grows across several wrapped lines in a narrow 40-column viewport ending with TAIL_END_MARKER",
     });
-    const narrowFrame = assertTailPinned("Entry 59:");
-    expect(narrowFrame).toContain("columns cleanly");
-    expect(narrowFrame).toContain("Thought 59 reasoning");
+    await rerender(view({ width: 40, chatDetail: "minimal", activeTurn }), "TAIL_END_MARKER");
+    await rerender(view({ width: 80, chatDetail: "minimal" }));
 
-    // Toggle chatDetail to "focused" (collapses thoughts & tool details)
-    await act(async () => {
-      instance.rerender(renderAt({ width: 40, chatDetail: "minimal" }));
-      await tick();
-    });
-    const focusedFrame = assertTailPinned("Entry 59:");
-    expect(focusedFrame).not.toContain("Thought 59 reasoning");
-
-    // Toggle fileIcons and headerNode (simulating stickyHeader toggle)
-    await act(async () => {
-      instance.rerender(
-        renderAt({
-          width: 40,
-          chatDetail: "minimal",
-          fileIcons: "off",
-          headerNode: React.createElement(Header, {
-            session: makeSession({ title: "Non-sticky Header" }),
-            showMascot: false,
-            compact: true,
-          }),
-        }),
-      );
-      await tick();
-    });
-    assertTailPinned("Entry 59:");
-
-    // Streaming activeTurn growing across wrapped lines stays pinned at true bottom
-    await act(async () => {
-      instance.rerender(
-        renderAt({
-          width: 40,
-          chatDetail: "minimal",
-          activeTurn: makeAssistantEntry(
-            "live-turn",
-            "Streaming reply that grows across several wrapped lines in a narrow 40-column viewport ending with TAIL_END_MARKER",
-          ),
-        }),
-      );
-      await tick();
-    });
-    assertTailPinned("TAIL_END_MARKER");
-
-    // Scrolling up in a 60-entry virtualized stream reveals earlier entries and returns to tail on PgDn
-    await act(async () => {
-      instance.rerender(renderAt({ width: 80, chatDetail: "minimal" }));
-      await tick();
-    });
-    assertTailPinned("Entry 59:");
-
-    for (let i = 0; i < 4; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[5~");
-        await tick();
-      });
-    }
-    const scrolledUpFrame = instance.lastFrame() ?? "";
-    expect(scrolledUpFrame).toMatch(/↓ \d+ more lines/);
-    expect(scrolledUpFrame).not.toContain("Entry 59:");
-
-    for (let i = 0; i < 6; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[6~");
-        await tick();
-      });
-    }
-    assertTailPinned("Entry 59:");
+    await press(inst, ...Array<string>(4).fill(PAGE_UP));
+    expect(await until(inst, (f) => /↓ \d+ more lines/.test(f))).not.toContain("Entry 59:");
+    await press(inst, ...Array<string>(6).fill(PAGE_DOWN));
+    await tailPinned("Entry 59:");
   });
 
   it("wraps long assistant and system messages inside the viewport without clipping trailing characters", async () => {
     const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "wrap-1",
-        role: "assistant",
-        text: "8. Footer at ~30 / 60 / 80 / 120 columns, with sticky header on and off (effort moves to prompt border when off)",
-        toolCalls: [],
-      }),
-      {
-        id: "wrap-sys",
-        role: "system",
-        text: "This is a long system message that wraps cleanly inside a narrow viewport",
-        toolCalls: [],
-        blocks: [],
-      },
+      assistantEntry({ id: "wrap-1", text: "8. Footer at ~30 / 60 / 80 / 120 columns, with sticky header on and off (effort moves to prompt border when off)" }),
+      { ...userEntry("wrap-sys", "This is a long system message that wraps cleanly inside a narrow viewport"), role: "system" },
     ];
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { flexDirection: "column", width: 89, height: 10 },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-          }),
-        ),
-      );
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    const collapsed = (instance.lastFrame() ?? "").replace(/\s+/g, " ");
+    const collapsed = frameOf(await chat({ entries }, { width: 89, height: 10 })).replace(/\s+/g, " ");
     expect(collapsed).toContain("(effort moves to prompt border when off)");
-    expect(collapsed).toContain(
-      "[system] This is a long system message that wraps cleanly inside a narrow viewport",
-    );
-  });
-
-  it("aligns selection overlay with Ink-wrapped indented markdown and wide Unicode cells", async () => {
-    // 1. Indented markdown bullet wrapped across two lines
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "indent-1",
-        role: "assistant",
-        text: "  - item one wrapped across two lines cleanly",
-        toolCalls: [],
-      }),
-    ];
-    const onCopy = vi.fn();
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 30, height: 6, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    const baseLines = (instance.lastFrame() ?? "")
-      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
-      .split("\n");
-    const firstBulletLine = baseLines[0] ?? "";
-    const dashCol = firstBulletLine.indexOf("•");
-    expect(dashCol).toBeGreaterThanOrEqual(4); // "◆ " (2) + "  " (2) = col 4
-
-    // Drag across the indented bullet on row 0 (1-based x = dashCol+1 .. dashCol+10)
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;${dashCol + 1};1M`);
-      instance.stdin.write(`\u001b[<32;${dashCol + 10};1M`);
-      await tick();
-    });
-    const dragFrame = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    const dragFirstLine = dragFrame.split("\n")[0] ?? "";
-    // Must match the exact underlying text with no shifted/duplicated characters
-    expect(dragFirstLine).toBe(firstBulletLine);
-
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;${dashCol + 10};1m`);
-      await tick();
-    });
-    expect(onCopy).toHaveBeenCalledWith("• item one");
-
-    // 2. Wide Unicode characters (2-cell CJK) align by terminal cell column, not UTF-16 offset
-    const wideLines = ["a界b界c"];
-    // Cells: a(0), 界(1-2), b(3), 界(4-5), c(6)
-    const wideRange = normalizeSelection({ row: 0, col: 3 }, { row: 0, col: 6 });
-    expect(extractSelectedText(wideLines, wideRange)).toBe("b界c");
-    expect(getSelectionOverlaySlices(wideLines, wideRange)).toEqual([
-      { row: 0, col: 3, text: "b界c" },
-    ]);
-  });
-
-  it("keeps selection highlight strictly above the scroll-below indicator when rowsBelow > 0", async () => {
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "clip-1",
-        role: "assistant",
-        text: Array.from({ length: 16 }, (_, i) => `Line_${String(i + 1).padStart(2, "0")}_content`).join("\n"),
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 60, height: 8, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: vi.fn(),
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // Scroll up so the "↓ N more lines" bar occupies the bottom row (row 7, 1-based y=8)
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;4M");
-      await tick();
-    });
-    expect(instance.lastFrame() ?? "").toContain("more lines");
-
-    // Drag from top row down past the bottom row (y=8)
-    await act(async () => {
-      instance.stdin.write("\u001b[<0;3;1M");
-      instance.stdin.write("\u001b[<32;20;8M");
-      await tick();
-    });
-    const rawLines = (instance.lastFrame() ?? "").split("\n");
-    const lastLineRaw = rawLines[rawLines.length - 1] ?? "";
-    const lastLinePlain = lastLineRaw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    expect(lastLinePlain).toContain("more lines");
-    // The scroll indicator row must NEVER contain inverse video (\x1b[7m)
-    expect(lastLineRaw).not.toContain("\u001b[7m");
-  });
-
-  it("anchors selection to original content rows on same-chunk wheel-up + release", async () => {
-    const onCopy = vi.fn();
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "anchor-1",
-        role: "assistant",
-        text: Array.from({ length: 14 }, (_, i) => `Row_${String(i + 1).padStart(2, "0")}_TEXT`).join("\n"),
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 50, height: 6, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-            onCopySelection: onCopy,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    // At tail: Row_14_TEXT is near the bottom of the 6-row viewport.
-    const tailPlain = (instance.lastFrame() ?? "").replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    const tailRows = tailPlain.split("\n");
-    const row14Idx = tailRows.findIndex((l) => l.includes("Row_14_TEXT"));
-    expect(row14Idx).toBeGreaterThanOrEqual(0);
-    const yPress = row14Idx + 1;
-
-    // Press on Row_14_TEXT, then in a SINGLE chunk wheel-up + release at top of viewport.
-    await act(async () => {
-      instance.stdin.write(`\u001b[<0;13;${yPress}M`);
-      await tick();
-    });
-    await act(async () => {
-      instance.stdin.write(`\u001b[<64;3;1M\u001b[<0;3;1m`);
-      await tick();
-    });
-
-    expect(onCopy).toHaveBeenCalledTimes(1);
-    const copied = onCopy.mock.calls[0]?.[0] as string;
-    // Must include original anchored Row_14_TEXT and earlier scrolled-in rows
-    expect(copied).toContain("Row_14_TEXT");
-    expect(copied.split("\n").length).toBeGreaterThan(2);
-  });
-
-  it("renders the scroll indicator on its own full-width row without transcript bleed-through", async () => {
-    const entries: TranscriptEntry[] = [
-      assistantEntry({
-        id: "scroll-bar-bleed",
-        role: "assistant",
-        text: Array.from(
-          { length: 18 },
-          (_, i) => `Line ${String(i + 1).padStart(2, "0")}: ${"BLEED_MARKER_".repeat(6)}`,
-        ).join("\n"),
-        toolCalls: [],
-      }),
-    ];
-    const tick = () => new Promise((r) => setTimeout(r, 20));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 90, height: 8, flexDirection: "column" },
-          React.createElement(ChatStream, {
-            entries,
-            activeTurn: null,
-            hideTrailingChoices: false,
-            mouseScrollActive: true,
-          }),
-        ),
-      );
-      await tick();
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[<64;10;4M");
-      await tick();
-    });
-
-    const plainLines = (instance.lastFrame() ?? "")
-      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
-      .split("\n");
-    const indicatorLine = plainLines.find((line) => line.includes("more lines"));
-    expect(indicatorLine).toBeDefined();
-    expect(indicatorLine).not.toContain("BLEED_MARKER");
+    expect(collapsed).toContain("[system] This is a long system message that wraps cleanly inside a narrow viewport");
   });
 });
 
-describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => {
-  it("tokenizes multi-language code blocks, threads block comments, and short-circuits on colorMode=none", () => {
-    const tsLines = [
-      "/* multi-line",
-      "   comment */ const count = 42;",
-      'function greet(name: string) { return "hi"; }',
-    ];
-    const colored = tokenizeCodeLines(tsLines, "ts", "truecolor");
-    expect(colored[0]).toEqual([{ kind: "comment", text: "/* multi-line" }]);
-    expect(colored[1]?.[0]).toEqual({ kind: "comment", text: "   comment */" });
-    expect(colored[1]?.some((t) => t.kind === "keyword" && t.text === "const")).toBe(true);
-    expect(colored[1]?.some((t) => t.kind === "number" && t.text === "42")).toBe(true);
-    expect(colored[2]?.some((t) => t.kind === "function" && t.text === "greet")).toBe(true);
-    expect(colored[2]?.some((t) => t.kind === "type" && t.text === "string")).toBe(true);
-    expect(colored[2]?.some((t) => t.kind === "string" && t.text === '"hi"')).toBe(true);
-
-    const diffLines = tokenizeCodeLines(
-      ["--- a/x.ts", "+++ b/x.ts", "@@ -1,2 +1,2 @@", "-old", "+new"],
-      "diff",
-      "ansi16",
-    );
-    expect(diffLines[2]?.[0]?.kind).toBe("diffHunk");
-    expect(diffLines[3]?.[0]?.kind).toBe("diffRemove");
-    expect(diffLines[4]?.[0]?.kind).toBe("diffAdd");
-
-    const plain = tokenizeCodeLines(tsLines, "ts", "none");
-    expect(plain[1]).toEqual([{ kind: "plain", text: tsLines[1] }]);
-
-    expect(langFromFilePath("src/ui/App.tsx")).toBe("tsx");
-    expect(langFromFilePath("scripts/run.py")).toBe("py");
-    expect(langFromFilePath("README.unknown")).toBe("");
+describe("message HH:MM timestamps", () => {
+  it.each([
+    [new Date(2026, 0, 1, 9, 5).getTime(), "09:05"],
+    [new Date(2026, 0, 1, 17, 42).getTime(), "17:42"],
+    [Number.NaN, ""],
+    [Number.POSITIVE_INFINITY, ""],
+  ])("formatMessageTime(%s) = %j", (ms, expected) => {
+    expect(formatMessageTime(ms)).toBe(expected);
   });
 
-  it("parses headings h1-h6, italic, strike, blockquotes, and lists without italicizing snake_case", () => {
+  it("renders HH:MM on user and completed assistant entries only, and counts its row in estimateEntryRows", async () => {
+    const tUser = new Date(2026, 0, 1, 9, 5).getTime();
+    const tAsst = new Date(2026, 0, 1, 17, 42).getTime();
+    const onCopy = vi.fn();
+    const withText = (id: string, role: TranscriptEntry["role"], text: string, timestamp?: number): TranscriptEntry => ({
+      id,
+      role,
+      text,
+      blocks: role === "system" ? [] : [{ kind: "text", text }],
+      toolCalls: [],
+      ...(timestamp !== undefined ? { timestamp } : {}),
+    });
+    const user = withText("ts-u", "user", "Hello timestamp", tUser);
+    const asst = withText("ts-a", "assistant", "Done here", tAsst);
+    const sys = withText("ts-s", "system", "System notice", tUser);
+    const inst = await chat(
+      {
+        entries: [user, asst, withText("ts-r", "assistant", "Replayed reply"), sys],
+        activeTurn: withText("ts-live", "assistant", "Streaming now", tAsst),
+        mouseScrollActive: true,
+        onCopySelection: onCopy,
+      },
+      { height: 24, width: 60 },
+    );
+    const lines = plainLines(inst);
+    const plain = lines.join("\n");
+    const userTs = lines.find((l) => l.includes("09:05")) ?? "";
+    expect(userTs.trim()).toBe("09:05");
+    expect(userTs.indexOf("09:05")).toBeGreaterThan(30); // right-aligned under the bubble
+    expect(plain.match(/17:42/g)).toHaveLength(1); // completed assistant, not the streaming turn
+    expect(plain.match(/09:05/g)).toHaveLength(1); // user, not system
+
+    // Selecting the bubble row still excludes the left margin.
+    const row = lines.findIndex((l) => l.includes("Hello timestamp")) + 1;
+    await press(inst, `\u001b[<0;1;${row}M`, `\u001b[<32;60;${row}M`, `\u001b[<0;60;${row}m`);
+    expect(onCopy).toHaveBeenCalledWith("Hello timestamp");
+
+    const opts = { stripChoices: false, chatDetail: "detailed" as const, fileIcons: "unicode" as const };
+    for (const [entry, extra] of [[user, 1], [asst, 1], [sys, 0]] as const) {
+      expect(estimateEntryRows(entry, 80, opts)).toBe(estimateEntryRows({ ...entry, timestamp: undefined }, 80, opts) + extra);
+    }
+  });
+});
+
+describe("syntax highlighting, inline markdown and GFM tables", () => {
+  type Expect = [line: number, kind: string, text: string];
+  it.each<[string, string, string[], Expect[]]>([
+    [
+      "ts keywords, numbers, calls, types and strings",
+      "ts",
+      ['function greet(name: string) { return "hi"; } const count = 42;'],
+      [[0, "keyword", "function"], [0, "function", "greet"], [0, "type", "string"], [0, "string", '"hi"'], [0, "keyword", "const"], [0, "number", "42"]],
+    ],
+    ["string escapes stay inside the string", "js", ['const s = "a\\"b" + `t`;'], [[0, "string", '"a\\"b"'], [0, "string", "`t`"]]],
+    ["python", "py", ["def greet(): return None  # done"], [[0, "keyword", "def"], [0, "function", "greet"], [0, "keyword", "None"], [0, "comment", "# done"]]],
+    ["shell", "bash", ['echo "hi" # note'], [[0, "keyword", "echo"], [0, "string", '"hi"'], [0, "comment", "# note"]]],
+    ["sql keywords in any case and -- comments", "sql", ["select id FROM users -- all rows"], [[0, "keyword", "select"], [0, "keyword", "FROM"], [0, "comment", "-- all rows"]]],
+    ["yaml keys and literals", "yaml", ["port: 8080", "debug: on # dev"], [[0, "type", "port"], [0, "number", "8080"], [1, "type", "debug"], [1, "keyword", "on"], [1, "comment", "# dev"]]],
+    ["toml keys", "toml", ["name = 'app'"], [[0, "type", "name"], [0, "string", "'app'"]]],
+    ["json keys and literals", "json", ['{"name": "x", "ok": true, "n": null}'], [[0, "type", '"name"'], [0, "string", '"x"'], [0, "keyword", "true"], [0, "keyword", "null"]]],
+    ["html tags", "html", ['<div class="a"></div>'], [[0, "keyword", "<div"], [0, "string", '"a"'], [0, "keyword", "</div"]]],
+    ["css block comments", "css", ["/* c */ display: flex;"], [[0, "comment", "/* c */"], [0, "keyword", "flex"]]],
+    ["rust", "rs", ["fn main() -> Vec<u8> {"], [[0, "keyword", "fn"], [0, "function", "main"], [0, "type", "Vec"], [0, "type", "u8"]]],
+    ["diff", "diff", ["--- a/x.ts", "+++ b/x.ts", "@@ -1,2 +1,2 @@", "-old", "+new"], [[0, "comment", "--- a/x.ts"], [2, "diffHunk", "@@ -1,2 +1,2 @@"], [3, "diffRemove", "-old"], [4, "diffAdd", "+new"]]],
+    ["unknown fence tags stay plain", "brainfuck", ["const x = 1;"], [[0, "plain", "const x = 1;"]]],
+  ])("tokenizes %s", (_name, lang, lines, expected) => {
+    const tokens = tokenizeCodeLines(lines, lang, "truecolor");
+    for (const [line, kind, text] of expected) {
+      expect(tokens[line]).toContainEqual({ kind, text });
+    }
+  });
+
+  it("threads block comments across lines and short-circuits when color is off", () => {
+    const lines = ["/* multi-line", "   comment */ const count = 42;"];
+    const colored = tokenizeCodeLines(lines, "ts", "ansi16");
+    expect(colored[0]).toEqual([{ kind: "comment", text: "/* multi-line" }]);
+    expect(colored[1]?.[0]).toEqual({ kind: "comment", text: "   comment */" });
+    expect(colored[1]).toContainEqual({ kind: "keyword", text: "const" });
+    expect(tokenizeCodeLines(lines, "ts", "none")[1]).toEqual([{ kind: "plain", text: lines[1] }]);
+  });
+
+  it.each([
+    ["src/ui/App.tsx", "tsx"],
+    ["scripts/run.py", "py"],
+    ["deploy/Dockerfile", "shell"],
+    ["Makefile", "shell"],
+    ["README.unknown", ""],
+  ])("langFromFilePath(%s) = %j", (file, lang) => {
+    expect(langFromFilePath(file)).toBe(lang);
+  });
+
+  it("parses headings h1-h6, italic, strike, blockquotes and lists without italicizing snake_case", () => {
     expect(parseInlineSegments("use *italic* and _also_ and ~~gone~~ with foo_bar_baz")).toEqual([
       { kind: "plain", value: "use " },
       { kind: "italic", value: "italic" },
@@ -3269,7 +1607,6 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
       { kind: "strike", value: "gone" },
       { kind: "plain", value: " with foo_bar_baz" },
     ]);
-
     const linkOpts = { hyperlinksEnabled: false };
     expect(formatInlineLineText("#### Heading 4", linkOpts)).toBe("Heading 4");
     expect(formatInlineLineText("> quoted *prose*", linkOpts)).toBe("▎ quoted prose");
@@ -3277,313 +1614,158 @@ describe("Track 2: syntax highlighting, inline markdown, and GFM tables", () => 
     expect(formatInlineLineText("1. ordered item", linkOpts)).toBe("1. ordered item");
   });
 
-  it("parses and lays out GFM tables as Unicode grids on wide terminals and stacked cards on narrow terminals", () => {
-    const md = [
-      "| Name | Score | Notes |",
-      "| :--- | ---: | :---: |",
-      "| `a | b` | 99 | A\\|B |",
-      "| Beta | 85 | OK |",
-    ].join("\n");
-
+  it("lays out GFM tables as grids when wide, shrinks the widest column with wrapping, and stacks cards when narrow", () => {
+    const md = ["| Name | Score | Notes |", "| :--- | ---: | :---: |", "| `a | b` | 99 | A\\|B |", "| Beta | 85 | OK |"].join("\n");
     const blocks = splitMarkdownBlocks(md);
     expect(blocks).toHaveLength(1);
     const table = blocks[0]!;
-    expect(table.kind).toBe("table");
-    if (table.kind === "table") {
-      expect(table.headers).toEqual(["Name", "Score", "Notes"]);
-      expect(table.alignments).toEqual(["left", "right", "center"]);
-      expect(table.rows[0]).toEqual(["`a | b`", "99", "A|B"]);
+    if (table.kind !== "table") throw new Error(`expected a table block, got ${table.kind}`);
+    expect(table.headers).toEqual(["Name", "Score", "Notes"]);
+    expect(table.alignments).toEqual(["left", "right", "center"]);
+    expect(table.rows[0]).toEqual(["`a | b`", "99", "A|B"]);
+    const wide = layoutMarkdownTable(table.headers, table.alignments, table.rows, 60);
+    expect(wide.mode).toBe("grid");
+    expect(wide.totalRows).toBe(6);
+    const narrow = layoutMarkdownTable(table.headers, table.alignments, table.rows, 18);
+    expect(narrow.mode).toBe("cards");
+    expect(narrow.totalRows).toBeGreaterThan(0);
 
-      const wide = layoutMarkdownTable(table.headers, table.alignments, table.rows, 60);
-      expect(wide.mode).toBe("grid");
-      expect(wide.totalRows).toBe(6);
+    // Just too wide for natural widths: the long column shrinks and wraps, the short one keeps its width.
+    const long = "a long description that needs wrapping inside a narrower column";
+    const shrunk = layoutMarkdownTable(["Status", "Description"], ["left", "left"], [["ok", long]], 40);
+    if (shrunk.mode !== "grid") throw new Error("expected a grid");
+    expect(shrunk.colWidths[0]).toBe("Status".length);
+    expect(shrunk.colWidths[0]! + shrunk.colWidths[1]!).toBeLessThanOrEqual(40 - 7);
+    const bodyLines = shrunk.lines.filter((l) => l.kind === "row");
+    expect(bodyLines.length).toBeGreaterThan(1);
+    expect(bodyLines.map((l) => (l.kind === "row" ? l.cells[1]!.trim() : "")).join(" ")).toBe(long);
 
-      const narrow = layoutMarkdownTable(table.headers, table.alignments, table.rows, 18);
-      expect(narrow.mode).toBe("cards");
-      expect(narrow.totalRows).toBeGreaterThan(0);
-    }
-
-    // Mid-stream incomplete table (no separator row yet) stays plain text
+    // A table still missing its separator row mid-stream stays plain text.
     const partial = splitMarkdownBlocks("| ColA | ColB |\n| val1 | val2 |");
     expect(partial).toHaveLength(1);
     expect(partial[0]?.kind).toBe("text");
   });
-
-  it("renders syntax-highlighted code, tables, and blockquotes and matches estimateEntryRows", () => {
-    const md = [
-      "#### Summary",
-      "> Important note",
-      "",
-      "| File | Status |",
-      "| --- | --- |",
-      "| App.tsx | Ready |",
-      "",
-      "```ts",
-      "const ok = true;",
-      "```",
-    ].join("\n");
-
-    const entry = assistantEntry({ id: "md-1", role: "assistant", text: md, toolCalls: [] });
-    const wideInst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-        <FormattedMarkdown
-          text={md}
-          contentWidth={70}
-          linkOptions={{
-            hyperlinksEnabled: false,
-            fileIcons: "unicode",
-            chatDetail: "detailed",
-          }}
-        />
-      </ThemeProvider>,
-    );
-    const wideFrame = wideInst.lastFrame() ?? "";
-    expect(wideFrame).toContain("Summary");
-    expect(wideFrame).toContain("▎ Important note");
-    expect(wideFrame).toContain("┌");
-    expect(wideFrame).toContain("App.tsx");
-    expect(wideFrame).toContain("const ok = true;");
-
-    const narrowInst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <FormattedMarkdown
-          text={"| A | B | C | D |\n| - | - | - | - |\n| 1 | 2 | 3 | 4 |"}
-          contentWidth={20}
-          linkOptions={{
-            hyperlinksEnabled: false,
-            fileIcons: "unicode",
-            chatDetail: "detailed",
-          }}
-        />
-      </ThemeProvider>,
-    );
-    expect(narrowInst.lastFrame() ?? "").toContain("▎ A: 1");
-
-    const estimated = estimateEntryRows(entry, 72, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-    });
-    expect(estimated).toBeGreaterThan(8);
-  });
 });
 
-describe("Inline diffs in transcript (Track 3)", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
+describe("inline diffs", () => {
+  const oldLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i};`).join("\n");
+  const newLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i + 100};`).join("\n");
+  const entry: TranscriptEntry = {
+    id: "diff-1",
+    role: "assistant",
+    text: "Updated values.",
+    blocks: [{ kind: "tool_call", toolCallId: "tc-edit" }, { kind: "text", text: "Updated values." }],
+    toolCalls: [
+      tool("tc-edit", {
+        name: "edit_file",
+        title: "Edit values.ts",
+        kind: "edit",
+        locations: ["/repo/src/values.ts"],
+        diffPaths: ["/repo/src/values.ts"],
+        diffs: [{ path: "/repo/src/values.ts", oldText: oldLines, newText: newLines }],
+      }),
+    ],
+  };
 
-  it("renders +N -M counts, syntax-colored context, intra-line emphasis, and collapses >8 lines", () => {
-    const oldLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i};`).join("\n");
-    const newLines = Array.from({ length: 12 }, (_, i) => `const value_${i} = ${i + 100};`).join("\n");
-
-    const entry: TranscriptEntry = {
-      id: "diff-1",
-      role: "assistant",
-      text: "Updated values.",
-      blocks: [
-        { kind: "tool_call", toolCallId: "tc-edit" },
-        { kind: "text", text: "Updated values." },
-      ],
-      toolCalls: [
-        {
-          toolCallId: "tc-edit",
-          name: "edit_file",
-          title: "Edit values.ts",
-          kind: "edit",
-          status: "completed",
-          locations: ["/repo/src/values.ts"],
-          diffPaths: ["/repo/src/values.ts"],
-          diffs: [
-            {
-              path: "/repo/src/values.ts",
-              oldText: oldLines,
-              newText: newLines,
-            },
-          ],
-        },
-      ],
-    };
-
-    const inst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-        <ChatStream
-          entries={[entry]}
-          activeTurn={null}
-          hideTrailingChoices={false}
-          workspaceRoot="/repo"
-          chatDetail="detailed"
-        />
-      </ThemeProvider>,
-    );
-    const frame = inst.lastFrame() ?? "";
-    expect(frame).toContain("+12");
-    expect(frame).toContain("−12");
+  it.each([
+    { chatDetail: "detailed" as const, transcriptExpanded: false, shown: 8, hidden: 16 },
+    { chatDetail: "balanced" as const, transcriptExpanded: false, shown: 4, hidden: 20 },
+    { chatDetail: "detailed" as const, transcriptExpanded: true, shown: 24, hidden: 0 },
+  ])("$chatDetail (expanded=$transcriptExpanded) shows +N −M and $shown of 24 diff lines", async ({ chatDetail, transcriptExpanded, shown, hidden }) => {
+    const inst = await chat({ entries: [entry], workspaceRoot: "/repo", chatDetail, transcriptExpanded, columns: 80 }, { width: 80 }, "truecolor");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toContain("+12 −12");
     expect(frame).toContain("- const value_0 = 0;");
-    expect(frame).toContain("more diff lines (ctrl+o to expand)");
-
-    const estimated = estimateEntryRows(entry, 80, {
-      chatDetail: "detailed",
-      fileIcons: "unicode",
-      stripChoices: false,
-      workspaceRoot: "/repo",
-    });
-    // Header(1) + 8 diff lines + 1 omitted hint + gap(1) + text(1) + marginBottom(1) = 13
-    expect(estimated).toBeGreaterThanOrEqual(12);
+    expect(frame.match(/[-+] const value_\d+/g)).toHaveLength(shown);
+    if (hidden > 0) expect(frame).toContain(`+${hidden} more diff lines (ctrl+o to expand)`);
+    else expect(frame).not.toContain("more diff lines");
+    const estimated = estimateEntryRows(entry, 80, { chatDetail, fileIcons: "unicode", stripChoices: false, workspaceRoot: "/repo", transcriptExpanded });
+    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
   });
 });
 
-describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+describe("balanced view grouping", () => {
+  const read = (id: string, file: string) => tool(id, { name: "read_file", title: `Read ${file}`, kind: "read", locations: [`/repo/src/${file}`] });
+  const cmd = (id: string, command: string, extra: Partial<ToolCallRecord> = {}) =>
+    tool(id, { name: "run_command", title: `Run ${id}`, kind: "execute", rawInput: { CommandLine: command }, ...extra });
+  const other = (id: string, title: string, extra: Partial<ToolCallRecord> = {}) => tool(id, { name: "lookup", title, kind: "other", ...extra });
+  const edit = tool("ed", {
+    name: "edit_file",
+    title: "Edit Header.tsx",
+    kind: "edit",
+    locations: ["/repo/src/Header.tsx"],
+    diffPaths: ["/repo/src/Header.tsx"],
+    diffs: [{ path: "/repo/src/Header.tsx", oldText: "const a = 1;", newText: "const a = 2;" }],
   });
-
-  it("groups thoughts, reads/searches, and commands in balanced mode while keeping edits and failures visible", () => {
-    const entry: TranscriptEntry = {
-      id: "bal-1",
+  /** Blocks follow the given order; strings are text blocks, numbers are thought durations in ms. */
+  const turn = (...items: Array<ToolCallRecord | string | number | null>): TranscriptEntry => {
+    const calls = items.filter((i): i is ToolCallRecord => typeof i === "object" && i !== null);
+    return {
+      id: "bal",
       role: "assistant",
-      text: "Fixed the bug.",
-      blocks: [
-        { kind: "thought", text: "Analyzing code", startedAt: 1000, endedAt: 19_000 },
-        { kind: "tool_call", toolCallId: "r1" },
-        { kind: "tool_call", toolCallId: "r2" },
-        { kind: "tool_call", toolCallId: "s1" },
-        { kind: "tool_call", toolCallId: "e1" },
-        { kind: "tool_call", toolCallId: "c1" },
-        { kind: "tool_call", toolCallId: "c2" },
-        { kind: "tool_call", toolCallId: "f1" },
-        { kind: "text", text: "Fixed the bug." },
-      ],
-      toolCalls: [
-        { toolCallId: "r1", name: "read_file", title: "Read Header.tsx", kind: "read", status: "completed", locations: ["/repo/src/Header.tsx"] },
-        { toolCallId: "r2", name: "read_file", title: "Read Footer.tsx", kind: "read", status: "completed", locations: ["/repo/src/Footer.tsx"] },
-        { toolCallId: "s1", name: "grep", title: "Search", kind: "search", status: "completed", locations: [] },
-        {
-          toolCallId: "e1",
-          name: "edit_file",
-          title: "Edit Header.tsx",
-          kind: "edit",
-          status: "completed",
-          locations: ["/repo/src/Header.tsx"],
-          diffPaths: ["/repo/src/Header.tsx"],
-          diffs: [{ path: "/repo/src/Header.tsx", oldText: "const a = 1;", newText: "const a = 2;" }],
-        },
-        { toolCallId: "c1", name: "run_command", title: "Run build", kind: "execute", status: "completed", locations: [], rawInput: { CommandLine: "npm run build" } },
-        { toolCallId: "c2", name: "run_command", title: "Run test", kind: "execute", status: "completed", locations: [], rawInput: { CommandLine: "npm test" } },
-        { toolCallId: "f1", name: "run_command", title: "Lint failed", kind: "execute", status: "failed", exitCode: 1, locations: [] },
-      ],
+      text: items.filter((i): i is string => typeof i === "string").join("\n"),
+      toolCalls: calls,
+      blocks: items.map((i) =>
+        typeof i === "string"
+          ? { kind: "text" as const, text: i }
+          : typeof i === "number"
+            ? { kind: "thought" as const, text: "Analyzing code", startedAt: 1000, endedAt: 1000 + i }
+            : i === null
+              ? { kind: "thought" as const, text: "Analyzing code" }
+              : { kind: "tool_call" as const, toolCallId: i.toolCallId },
+      ),
     };
+  };
+  const longCommand = "npm run build -- --filter=@scope/package-name";
 
-    const balancedInst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream
-          entries={[entry]}
-          activeTurn={null}
-          hideTrailingChoices={false}
-          workspaceRoot="/repo"
-          chatDetail="balanced"
-        />
-      </ThemeProvider>,
-    );
-    const balFrame = balancedInst.lastFrame() ?? "";
-    expect(balFrame).toContain("Thought for 18s");
-    expect(balFrame).toContain("Explored 2 files, 1 search (Header.tsx, +1)");
-    expect(balFrame).toContain("Edit Header.tsx");
-    expect(balFrame).toContain("+1 −1");
-    expect(balFrame).toContain("Ran 2 commands (+1 · npm test)");
-    expect(balFrame).toContain("Lint failed");
-    expect(balFrame).toContain("Fixed the bug.");
-
-    // Ctrl+O expanded view reveals full thought text and individual tool calls
-    const expandedInst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream
-          entries={[entry]}
-          activeTurn={null}
-          hideTrailingChoices={false}
-          workspaceRoot="/repo"
-          chatDetail="balanced"
-          transcriptExpanded={true}
-        />
-      </ThemeProvider>,
-    );
-    const expFrame = expandedInst.lastFrame() ?? "";
-    expect(expFrame).toContain("Analyzing code");
-    expect(expFrame).toContain("Read Header.tsx");
-    expect(expFrame).toContain("Read Footer.tsx");
-
-    const balancedEst = estimateEntryRows(entry, 80, {
-      chatDetail: "balanced",
-      fileIcons: "unicode",
-      stripChoices: false,
-      workspaceRoot: "/repo",
-      transcriptExpanded: false,
-    });
-    const expandedEst = estimateEntryRows(entry, 80, {
-      chatDetail: "balanced",
-      fileIcons: "unicode",
-      stripChoices: false,
-      workspaceRoot: "/repo",
-      transcriptExpanded: true,
-    });
-    expect(expandedEst).toBeGreaterThan(balancedEst);
-  });
-
-  it("omits hidden transcript entries and hidden active turns from the rendered chat stream", () => {
-    const visibleUser: TranscriptEntry = {
-      id: "u1",
-      role: "user",
-      text: "Visible user prompt",
-      toolCalls: [],
-      blocks: [],
-    };
-    const hiddenKeepaliveUser: TranscriptEntry = {
-      id: "u-ka",
-      role: "user",
-      text: "KEEPALIVE_DOT_SECRET",
-      toolCalls: [],
-      blocks: [],
-      hidden: true,
-    };
-    const hiddenKeepaliveAssistant: TranscriptEntry = assistantEntry({
-      id: "a-ka",
-      text: "KEEPALIVE_REPLY_SECRET",
-      hidden: true,
-    });
-    const visibleAssistant = assistantEntry({
-      id: "a1",
-      text: "Visible assistant answer",
-    });
-    const hiddenActiveTurn: TranscriptEntry = assistantEntry({
-      id: "a-live-ka",
-      text: "KEEPALIVE_STREAMING_SECRET",
-      hidden: true,
-    });
-
-    const inst = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ChatStream
-          entries={[
-            visibleUser,
-            hiddenKeepaliveUser,
-            hiddenKeepaliveAssistant,
-            visibleAssistant,
-          ]}
-          activeTurn={hiddenActiveTurn}
-          hideTrailingChoices={false}
-          workspaceRoot="/repo"
-        />
-      </ThemeProvider>,
-    );
-    const frame = inst.lastFrame() ?? "";
-    expect(frame).toContain("Visible user prompt");
-    expect(frame).toContain("Visible assistant answer");
-    expect(frame).not.toContain("KEEPALIVE_DOT_SECRET");
-    expect(frame).not.toContain("KEEPALIVE_REPLY_SECRET");
-    expect(frame).not.toContain("KEEPALIVE_STREAMING_SECRET");
+  it.each([
+    {
+      name: "thoughts, explores and commands group; edits and failures stay visible",
+      entry: turn(18_000, read("r1", "Header.tsx"), read("r2", "Footer.tsx"), tool("s1", { name: "grep", title: "Search", kind: "search" }), edit, cmd("c1", "npm run build"), cmd("c2", "npm test"), tool("f1", { name: "run_command", title: "Lint failed", kind: "execute", status: "failed", exitCode: 1 }), "Fixed the bug."),
+      shows: ["◦ Thought for 18s", "Explored 2 files, 1 search (Header.tsx, +1)", "Edit Header.tsx", "+1 −1", "Ran 2 commands (+1 · npm test)", "Lint failed", "Fixed the bug."],
+      hides: ["Analyzing code", "Read Header.tsx"],
+    },
+    {
+      name: "Ctrl+O expanded shows thought text and every call",
+      entry: turn(18_000, read("r1", "Header.tsx"), read("r2", "Footer.tsx"), "Done."),
+      expanded: true,
+      shows: ["Analyzing code", "Read Header.tsx", "Read Footer.tsx"],
+      hides: ["Explored"],
+    },
+    {
+      name: "a middle run of 4 groups collapses",
+      entry: turn(edit, read("r1", "a.ts"), cmd("c1", "make"), other("o1", "Lookup docs"), read("r2", "b.ts"), "Done."),
+      shows: ["Edit Header.tsx", "… 4 more actions (2 reads, 1 command, 1 tool) · ctrl+o to expand", "Done."],
+      hides: ["Explored", "Ran 1 command", "Lookup docs"],
+    },
+    {
+      name: "a middle run of 3 groups stays expanded",
+      entry: turn(edit, read("r1", "a.ts"), cmd("c1", "make"), other("o1", "Lookup docs"), "Done."),
+      shows: ["Explored 1 file (a.ts)", "Ran 1 command (make)", "• Lookup docs"],
+      hides: ["more actions"],
+    },
+    {
+      name: "other tools group under the last label, subagents by role",
+      entry: turn(other("o1", "Lookup docs"), other("o2", "Fetch issue", { summary: "Fetch issue #12" }), edit, cmd("sa", "x", { subagent: { role: "Code Reviewer" } }), "Done."),
+      shows: ["• Ran 2 actions (+1 · Fetch issue #12)", "• Code Reviewer"],
+      hides: ["Lookup docs"],
+    },
+    {
+      name: "command labels cut at 32 characters",
+      entry: turn(cmd("c1", longCommand), "Done."),
+      shows: [`Ran 1 command (${longCommand.slice(0, 31)}…)`],
+      hides: [longCommand],
+    },
+    { name: "sub-second thought", entry: turn(400, "Done."), shows: ["◦ Thought for <1s"] },
+    { name: "thought over a minute", entry: turn(65_000, "Done."), shows: ["◦ Thought for 1m 5s"] },
+    { name: "whole-minute thought", entry: turn(120_000, "Done."), shows: ["◦ Thought for 2m"], hides: ["2m 0s"] },
+    { name: "untimed thought", entry: turn(null, "Done."), shows: ["◦ Thought\n"] },
+    { name: "a live trailing thought", entry: turn(read("r1", "a.ts"), null), live: true, shows: ["Explored 1 file (a.ts)", "Thinking…"], hides: ["◦ Thought"] },
+  ])("$name", async ({ entry, expanded = false, live = false, shows, hides = [] }) => {
+    const props = live ? { activeTurn: entry } : { entries: [entry] };
+    const inst = await chat({ ...props, workspaceRoot: "/repo", chatDetail: "balanced", transcriptExpanded: expanded }, undefined, "none");
+    const frame = stripAnsi(frameOf(inst));
+    for (const text of shows) expect(frame).toContain(text);
+    for (const text of hides) expect(frame).not.toContain(text);
   });
 });

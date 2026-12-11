@@ -205,3 +205,17 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | A6 | A folded paste survives queue recall, history and a failed send when the prompt also holds an image; the `[Pasted N lines]` label no longer replaces the text. | `ec018b9` |
 | A7 | A permission answer carries the `requestId` the modal showed and is dropped when that request is no longer the head of the queue. | `46d46fe` |
 | A8 | Titles from `session/list` and from `sessions.json` are stripped of terminal controls before the Resume picker shows them. | `d8b4cc9` |
+
+## Batch: found by the test rewrite (PR #4)
+| # | Fix | Commit |
+|---|---|---|
+| T1 | Ctrl+O sent in the kitty keyboard protocol toggled details twice, so it did nothing. Ink already decodes it; the raw-byte match is gone. | `c859b9a` |
+| T2 | h1/h2 markdown headings used the model accent. They are now the default foreground, as `PROJECT_SCOPE.md` says. | `1944886` |
+| T3 | At 100×12 a long permission modal pushed the prompt and footer off screen. The modal now has a compact form that scrolls. | `0c4df85` |
+| T4 | The Agents view could render one line more than the terminal (14 rows with a draft hint). Optional rows now give way first. | `c5e7faa` |
+| T5 | `listWorkspaceEntries` returned its cached array on a cache miss, so a caller could change the cache. | `8a4683f` |
+| T6 | `chalk` was imported by UI tests but not declared in `package.json`. | `d7b0081` |
+| T7 | The compact permission modal still overflowed at 100×12 with three or four options, and the title row count missed the `◆` prefix and the queue label. | `e000d44` |
+| T8 | Backspace, Delete and ←/→ split emoji into lone surrogates, which could be sent to agy. | `84de407` |
+| T9 | Agents view optional rows appeared and vanished as the terminal grew, and the Ctrl+X confirmation line could be off screen. | `b6d2076`, `05c69d0` |
+| T10 | The Agents view kept a blank row for a draft hint that typing had already hidden. | `62acf24` |

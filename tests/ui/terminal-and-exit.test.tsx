@@ -4,27 +4,19 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import React from "react";
-import { act, createRef, type RefObject } from "react";
-import { describe, expect, it, test, vi, afterEach, beforeEach } from "vitest";
+import { act, createRef } from "react";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { INK_RENDER_OPTIONS } from "../../src/cli.js";
 import { type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptInput, type PromptInputHandle } from "../../src/ui/PromptInput.js";
-import {
-  AnimationClock,
-  DEFAULT_ANIMATION_INTERVAL_MS,
-  animationsEnabled,
-  sharedAnimationClock,
-  useAnimationTick,
-} from "../../src/ui/animation-clock.js";
+import { AnimationClock, animationsEnabled, useAnimationTick } from "../../src/ui/animation-clock.js";
 import { useCtrlCExit } from "../../src/ui/app/use-ctrl-c-exit.js";
 import {
   BEGIN_SYNC_OUTPUT,
   CURSOR_HOME,
   DEFAULT_RESIZE_THROTTLE_MS,
   DISABLE_AUTOWRAP,
-  DISABLE_SGR_MOUSE,
   ENABLE_AUTOWRAP,
-  ENABLE_SGR_MOUSE,
   END_SYNC_OUTPUT,
   RESIZE_SUBSCRIBE_SYMBOL,
   createSmoothResizeStdout,
@@ -39,7 +31,6 @@ import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 
-// ---- terminal ----
 class FakeStdout extends EventEmitter {
   isTTY = true;
   columns = 80;
@@ -49,6 +40,25 @@ class FakeStdout extends EventEmitter {
     this.writes.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
     return true;
   }
+}
+
+/** Fake TTY streams for a real Ink render; `written()` is every byte Ink wrote. */
+function fakeTty() {
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+  const chunks: string[] = [];
+  stdout.on("data", (c: Buffer) => chunks.push(c.toString()));
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: () => stdin,
+    ref: () => stdin,
+    unref: () => stdin,
+  });
+  return {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as PassThrough & NodeJS.ReadStream,
+    written: () => chunks.join(""),
+    lastChunk: () => chunks.at(-1) ?? "",
+  };
 }
 
 describe("createSmoothResizeStdout", () => {
@@ -256,8 +266,13 @@ describe("createSmoothResizeStdout", () => {
         expect(joined).toContain("FOOTER 110x32");
       });
 
-      // Wait past any pending timers to confirm no delayed clear/flash arrives.
-      await new Promise((r) => setTimeout(r, 80));
+      // One more resize is a sync point: any clear or flash still pending from the
+      // drags would be written before this frame.
+      realStdout.rows = 33;
+      realStdout.emit("resize");
+      await vi.waitFor(() => {
+        expect(stripVTControlCharacters(rawChunks.join(""))).toContain("FOOTER 110x33");
+      });
 
       const frameWrites = rawChunks.filter((c) => c.length > 0);
       expect(frameWrites.length).toBeGreaterThan(0);
@@ -281,116 +296,128 @@ describe("createSmoothResizeStdout", () => {
   });
 });
 
-describe("SGR mouse reporting helpers (#45)", () => {
-  it("exports enable/disable sequences and recognizes SGR mouse sequences", () => {
-    expect(ENABLE_SGR_MOUSE).toBe("\u001b[?1000h\u001b[?1002h\u001b[?1006h");
-    expect(DISABLE_SGR_MOUSE).toBe("\u001b[?1002l\u001b[?1000l\u001b[?1006l");
-    expect(ENABLE_SGR_MOUSE).toContain("?1002h");
-    expect(DISABLE_SGR_MOUSE).toContain("?1002l");
-
-    expect(isSgrMouseSequence("[<0;10;5M")).toBe(true);
-    expect(isSgrMouseSequence("[<64;10;5M")).toBe(true);
-    expect(isSgrMouseSequence("abc")).toBe(false);
-  });
-
-  it("extracts SGR left-button clicks and ignores releases, wheel, right-click, and plain text", () => {
-    expect(extractSgrMouseClicks("\x1b[<0;12;5M")).toEqual([{ x: 12, y: 5 }]);
-    expect(extractSgrMouseClicks("\x1b[<0;12;5m")).toEqual([]);
-    expect(extractSgrMouseClicks("\x1b[<64;12;5M")).toEqual([]);
-    expect(extractSgrMouseClicks("\x1b[<65;12;5M")).toEqual([]);
-    expect(extractSgrMouseClicks("\x1b[<2;12;5M")).toEqual([]);
-    expect(extractSgrMouseClicks("hello world")).toEqual([]);
-    expect(
-      extractSgrMouseClicks("abc\x1b[<0;3;4M\x1b[<64;3;4M\x1b[<0;8;9M\x1b[<0;8;9m"),
-    ).toEqual([
-      { x: 3, y: 4 },
-      { x: 8, y: 9 },
-    ]);
-  });
-
-  it("extracts SGR pointer press/drag/release events and ignores wheel events", () => {
-    expect(extractSgrMousePointerEvents("\u001b[<0;5;3M")).toEqual([
-      { kind: "press", button: 0, x: 5, y: 3 },
-    ]);
-    expect(extractSgrMousePointerEvents("\u001b[<32;10;3M")).toEqual([
-      { kind: "drag", button: 32, x: 10, y: 3 },
-    ]);
-    expect(extractSgrMousePointerEvents("\u001b[<0;10;3m")).toEqual([
-      { kind: "release", button: 0, x: 10, y: 3 },
-    ]);
-    expect(extractSgrMousePointerEvents("\u001b[<64;5;3M\u001b[<65;5;3Mhello")).toEqual([]);
-    expect(
-      extractSgrMousePointerEvents("\u001b[<0;5;3M\u001b[<64;5;3M\u001b[<32;10;3M\u001b[<0;10;3m"),
-    ).toEqual([
-      { kind: "press", button: 0, x: 5, y: 3 },
-      { kind: "drag", button: 32, x: 10, y: 3 },
-      { kind: "release", button: 0, x: 10, y: 3 },
-    ]);
-
-    expect(isSgrMouseSequence("[<32;10;3M")).toBe(true);
-    expect(isSgrMouseSequence("[<0;10;3m")).toBe(true);
-    expect(isSgrMouseSequence("[<32;10;3M[<0;10;3m")).toBe(true);
-  });
-
-  it("ignores Shift-modified wheel events in extractSgrMouseWheelEvents", () => {
-    expect(extractSgrMouseWheelEvents("\u001b[<64;10;10M")).toEqual(["up"]);
-    expect(extractSgrMouseWheelEvents("\u001b[<65;10;10M")).toEqual(["down"]);
-    // Shift (bit 2 = 4) + wheel up (64) = 68; Shift + wheel down (65) = 69.
-    expect(extractSgrMouseWheelEvents("\u001b[<68;10;10M")).toEqual([]);
-    expect(extractSgrMouseWheelEvents("\u001b[<69;10;10M")).toEqual([]);
-    expect(extractSgrMouseWheelEvents("\u001b[<68;10;10M\u001b[<64;10;10M")).toEqual(["up"]);
-  });
-});
-
-describe("supportsHyperlinks (#11)", () => {
-  it("does not assume OSC 8 from truecolor alone", () => {
-    expect(supportsHyperlinks({ COLORTERM: "truecolor" })).toBe(false);
-    expect(supportsHyperlinks({ COLORTERM: "24bit" })).toBe(false);
-  });
-
-  it("detects known hyperlink-capable terminals", () => {
-    expect(supportsHyperlinks({ WT_SESSION: "1" })).toBe(true);
-    expect(supportsHyperlinks({ KITTY_WINDOW_ID: "1" })).toBe(true);
-    expect(supportsHyperlinks({ VTE_VERSION: "5000" })).toBe(true);
-    expect(supportsHyperlinks({ TERM_PROGRAM: "WezTerm" })).toBe(true);
-    expect(supportsHyperlinks({ FORCE_HYPERLINK: "1" })).toBe(true);
-  });
-
-  it("honours opt-outs", () => {
-    expect(supportsHyperlinks({ NO_HYPERLINKS: "1", WT_SESSION: "1" })).toBe(false);
-    expect(supportsHyperlinks({ TERM: "dumb", WT_SESSION: "1" })).toBe(false);
-  });
-});
-
-describe("resolveColorMode", () => {
+describe("terminal capabilities", () => {
+  // env (+ whether stdout is a TTY) -> color mode, OSC 8 hyperlinks, animations.
   it.each([
-    [{ NO_COLOR: "1", COLORTERM: "truecolor" }, "none"],
-    [{ NO_COLOR: "", COLORTERM: "truecolor" }, "truecolor"],
-    [{ NO_COLOR: "" }, "ansi16"],
-    [{ TERM: "dumb", COLORTERM: "truecolor" }, "none"],
-    [{ COLORTERM: "24bit" }, "truecolor"],
-    [{}, "ansi16"],
-  ] as const)("%o -> %s", (env, mode) => {
-    expect(resolveColorMode(env)).toBe(mode);
+    [{ COLORTERM: "truecolor" }, true, "truecolor", false, true],
+    [{ COLORTERM: "24bit" }, true, "truecolor", false, true],
+    [{ WT_SESSION: "1" }, true, "truecolor", true, true],
+    [{ KITTY_WINDOW_ID: "1" }, true, "ansi16", true, true],
+    [{ VTE_VERSION: "5000" }, true, "ansi16", true, true],
+    [{ TERM_PROGRAM: "WezTerm" }, true, "ansi16", true, true],
+    [{ FORCE_HYPERLINK: "1" }, true, "ansi16", true, true],
+    [{ NO_HYPERLINKS: "1", WT_SESSION: "1" }, true, "truecolor", false, true],
+    [{ TERM: "dumb", WT_SESSION: "1" }, true, "none", false, false],
+    [{ NO_COLOR: "1", COLORTERM: "truecolor" }, true, "none", false, false],
+    [{ NO_COLOR: "", COLORTERM: "truecolor" }, true, "truecolor", false, true],
+    [{ NO_COLOR: "" }, true, "ansi16", false, true],
+    [{ TERM: "dumb", COLORTERM: "truecolor" }, true, "none", false, false],
+    [{}, true, "ansi16", false, true],
+    [{ TERM: "xterm-256color" }, true, "ansi16", false, true],
+    [{ TERM: "xterm-256color" }, false, "ansi16", false, false],
+    [{ NO_COLOR: "1", TERM: "xterm-256color" }, true, "none", false, false],
+    [{ TERM: "dumb" }, true, "none", false, false],
+  ] as const)("%o (tty %s) -> %s, hyperlinks %s, animations %s", (env, tty, colorMode, hyperlinks, animations) => {
+    expect(resolveColorMode(env)).toBe(colorMode);
+    expect(supportsHyperlinks(env)).toBe(hyperlinks);
+    expect(animationsEnabled(env, tty)).toBe(animations);
   });
 });
 
-// ---- animation-clock ----
-describe("animationsEnabled", () => {
-  it("returns true when color is supported and stdout is a TTY", () => {
-    expect(animationsEnabled({ TERM: "xterm-256color" }, true)).toBe(true);
+describe("SGR mouse decoding", () => {
+  const press = (button: number, x: number, y: number) => ({ kind: "press", button, x, y });
+  const drag = (button: number, x: number, y: number) => ({ kind: "drag", button, x, y });
+  const release = (button: number, x: number, y: number) => ({ kind: "release", button, x, y });
+
+  // chunk -> left clicks, pointer press/drag/release events, wheel directions.
+  it.each([
+    ["\x1b[<0;12;5M", [{ x: 12, y: 5 }], [press(0, 12, 5)], []],
+    ["\x1b[<0;12;5m", [], [release(0, 12, 5)], []],
+    ["\x1b[<32;10;3M", [], [drag(32, 10, 3)], []],
+    ["\x1b[<2;12;5M", [], [press(2, 12, 5)], []],
+    ["\x1b[<64;10;10M", [], [], ["up"]],
+    ["\x1b[<65;10;10M", [], [], ["down"]],
+    // Shift (+4) turns the wheel into a different gesture: ignored.
+    ["\x1b[<68;10;10M", [], [], []],
+    ["\x1b[<69;10;10M", [], [], []],
+    ["\x1b[<68;10;10M\x1b[<64;10;10M", [], [], ["up"]],
+    ["\x1b[<64;5;3M\x1b[<65;5;3Mhello", [], [], ["up", "down"]],
+    ["hello world", [], [], []],
+    [
+      "abc\x1b[<0;3;4M\x1b[<64;3;4M\x1b[<0;8;9M\x1b[<0;8;9m",
+      [{ x: 3, y: 4 }, { x: 8, y: 9 }],
+      [press(0, 3, 4), press(0, 8, 9), release(0, 8, 9)],
+      ["up"],
+    ],
+    [
+      "\x1b[<0;5;3M\x1b[<64;5;3M\x1b[<32;10;3M\x1b[<0;10;3m",
+      [{ x: 5, y: 3 }],
+      [press(0, 5, 3), drag(32, 10, 3), release(0, 10, 3)],
+      ["up"],
+    ],
+  ] as const)("%j", (chunk, clicks, pointer, wheel) => {
+    expect(extractSgrMouseClicks(chunk)).toEqual(clicks);
+    expect(extractSgrMousePointerEvents(chunk)).toEqual(pointer);
+    expect(extractSgrMouseWheelEvents(chunk)).toEqual(wheel);
   });
 
-  it("returns false when NO_COLOR is set (non-empty)", () => {
-    expect(animationsEnabled({ NO_COLOR: "1", TERM: "xterm-256color" }, true)).toBe(false);
+  // Ink strips the leading ESC before useInput sees a sequence.
+  it.each([
+    ["[<0;10;5M", true],
+    ["[<64;10;5M", true],
+    ["[<32;10;3M", true],
+    ["[<0;10;3m", true],
+    ["[<32;10;3M[<0;10;3m", true],
+    ["abc", false],
+  ] as const)("isSgrMouseSequence(%j) -> %s", (input, expected) => {
+    expect(isSgrMouseSequence(input)).toBe(expected);
   });
 
-  it("returns false when TERM is dumb", () => {
-    expect(animationsEnabled({ TERM: "dumb" }, true)).toBe(false);
-  });
+  it("subscribeSgrMouse shares one stdin listener and only decodes chunks that contain ESC", () => {
+    const emitter = new EventEmitter();
+    const received: string[] = [];
+    const unsubscribers = [
+      subscribeSgrMouse(emitter, (chunk) => received.push(chunk)),
+      subscribeSgrMouse(emitter, () => {}),
+      subscribeSgrMouse(emitter, () => {}),
+    ];
+    expect(emitter.listenerCount("data")).toBe(1);
 
-  it("returns false when stdout is not a TTY", () => {
-    expect(animationsEnabled({ TERM: "xterm-256color" }, false)).toBe(false);
+    const plainBuf = Buffer.from("hello world");
+    const toStringSpy = vi.spyOn(plainBuf, "toString");
+    emitter.emit("data", plainBuf);
+    emitter.emit("data", "plain string");
+    expect(toStringSpy).not.toHaveBeenCalled();
+    expect(received).toEqual([]);
+
+    emitter.emit("data", Buffer.from("\u001b[<0;5;3M"));
+    emitter.emit("data", "\u001b");
+    expect(received).toEqual(["\u001b[<0;5;3M", "\u001b"]);
+
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    expect(emitter.listenerCount("data")).toBe(0);
+  });
+});
+
+describe("extractPrintableInput", () => {
+  it.each([
+    ["hello", "hello"],
+    ["", ""],
+    ["a\u0000b\u001fc\u007fd", "abcd"],
+    ["\u001b[A", ""],
+    ["hello\u001b[A", "hello"],
+    ["[<0;10;5M", ""],
+    ["\u001b[<32;10;5M", ""],
+    [
+      "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
+      "leftmiddlegreenlinkright",
+    ],
+    // C1 controls and 8-bit CSI / OSC (with ST) are stripped like their 7-bit forms.
+    ["ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend", "okredend"],
+    // DCS payloads (7-bit and 8-bit) are dropped up to their string terminator.
+    ["a\u001bPq#0;payload\u001b\\b\u0090payload\u009cc", "abc"],
+  ])("%j -> %j", (input, expected) => {
+    expect(extractPrintableInput(input)).toBe(expected);
   });
 });
 
@@ -528,233 +555,253 @@ describe("useAnimationTick", () => {
   });
 });
 
-// ---- use-ctrl-c-exit ----
-function Harness(props: {
-  overlayOpen: boolean;
-  askOpen?: boolean;
-  promptRef: RefObject<PromptInputHandle | null>;
-  askRef: RefObject<AskQuestionPickerHandle | null>;
-}): React.JSX.Element {
-  const { exitNotice } = useCtrlCExit({
-    exitWindowMs: 1000,
-    overlayOpen: props.overlayOpen,
-    askOpen: props.askOpen ?? false,
-    promptRef: props.promptRef,
-    askRef: props.askRef,
+describe("Ctrl+C: copy, clear, then double press to exit", () => {
+  const NOTICE = "Press Ctrl+C again to exit";
+  const CTRL_C = "\u0003";
+  const KITTY_CTRL_C = "\u001b[99;5u";
+  const KITTY_CTRL_SHIFT_C = "\u001b[99;6u";
+  const WINDOW_MS = 2000;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
-  return <Text>{exitNotice ?? "no notice"}</Text>;
-}
 
-function refs() {
-  const clear = vi.fn(() => true);
-  const copySelection = vi.fn(() => false);
-  const promptRef = createRef<PromptInputHandle>() as {
-    current: PromptInputHandle | null;
-  };
-  promptRef.current = { clear, copySelection } as unknown as PromptInputHandle;
-  const askRef = createRef<AskQuestionPickerHandle>();
-  return { clear, promptRef, askRef };
-}
+  type Step = string | { advanceMs: number };
+  const row = (
+    name: string,
+    opts: {
+      overlay?: boolean;
+      ask?: boolean;
+      clearOther?: boolean;
+      draft?: boolean;
+      steps: Step[];
+      /** Times the hook asked the prompt to clear (the stub says whether it had a draft). */
+      cleared: number;
+      clearedOther?: number;
+      notice: boolean;
+      exited: boolean;
+    },
+  ) => [name, opts] as const;
 
-describe("useCtrlCExit draft guard", () => {
-  afterEach(async () => {
+  it.each([
+    row("an open overlay never clears the draft: the first press arms exit", {
+      overlay: true, draft: true, steps: [CTRL_C], cleared: 0, notice: true, exited: false,
+    }),
+    row("with no overlay the first press clears a non-empty draft", {
+      draft: true, steps: [CTRL_C], cleared: 1, notice: false, exited: false,
+    }),
+    row("Ctrl+Shift+C (kitty) never clears or arms", {
+      draft: true, steps: [KITTY_CTRL_SHIFT_C], cleared: 0, notice: false, exited: false,
+    }),
+    row("ask_question open: the press clears typed Other text instead of the draft", {
+      ask: true, clearOther: true, draft: true, steps: [CTRL_C], cleared: 0, clearedOther: 1, notice: false, exited: false,
+    }),
+    row("ask_question open with nothing typed: the press arms exit", {
+      ask: true, clearOther: false, draft: true, steps: [CTRL_C], cleared: 0, clearedOther: 1, notice: true, exited: false,
+    }),
+    row("empty draft: a second press inside the window exits", {
+      steps: [CTRL_C, { advanceMs: WINDOW_MS - 1 }, CTRL_C], cleared: 2, notice: false, exited: true,
+    }),
+    row("kitty-encoded Ctrl+C counts like \\x03", {
+      steps: [KITTY_CTRL_C, KITTY_CTRL_C], cleared: 2, notice: false, exited: true,
+    }),
+    row("a second press after the window re-arms instead of exiting", {
+      steps: [CTRL_C, { advanceMs: WINDOW_MS + 1 }, CTRL_C], cleared: 2, notice: true, exited: false,
+    }),
+    row("a re-armed window still exits on the next press inside it", {
+      steps: [CTRL_C, { advanceMs: WINDOW_MS + 1 }, CTRL_C, { advanceMs: WINDOW_MS - 1 }, CTRL_C],
+      cleared: 3, notice: false, exited: true,
+    }),
+  ])("%s", async (_name, opts) => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const clear = vi.fn(() => opts.draft === true);
+    const copySelection = vi.fn(() => false);
+    const clearOther = vi.fn(() => opts.clearOther === true);
+    const promptRef = { current: { clear, copySelection } as unknown as PromptInputHandle };
+    const askRef = { current: { clearOther } as unknown as AskQuestionPickerHandle };
+    const app = { exited: false };
+    function Harness(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: WINDOW_MS,
+        overlayOpen: opts.overlay ?? false,
+        askOpen: opts.ask ?? false,
+        promptRef,
+        askRef,
+      });
+      // exit(130) unmounts the tree: that is the observable exit.
+      React.useEffect(() => () => {
+        app.exited = true;
+      }, []);
+      return <Text>{exitNotice ?? "no notice"}</Text>;
+    }
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<Harness />);
+    });
+    for (const step of opts.steps) {
+      if (typeof step === "string") {
+        await act(async () => {
+          instance.stdin.write(step);
+        });
+      } else {
+        now += step.advanceMs;
+      }
+    }
+    expect(app.exited).toBe(opts.exited);
+    expect(clear).toHaveBeenCalledTimes(opts.cleared);
+    expect(clearOther).toHaveBeenCalledTimes(opts.clearedOther ?? 0);
+    if (!opts.exited) {
+      expect(instance.lastFrame()).toContain(opts.notice ? NOTICE : "no notice");
+    }
     await act(async () => {
       cleanup();
     });
   });
 
-  it("does not clear the prompt draft while an overlay is open and arms exit instead", async () => {
-    const { clear, promptRef, askRef } = refs();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Harness overlayOpen promptRef={promptRef} askRef={askRef} />,
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u0003");
-    });
-    expect(clear).not.toHaveBeenCalled();
-    expect(instance.lastFrame()).toContain("Press Ctrl+C again to exit");
-  });
-
-  it("clears the prompt draft first when no overlay is open", async () => {
-    const { clear, promptRef, askRef } = refs();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Harness overlayOpen={false} promptRef={promptRef} askRef={askRef} />,
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u0003");
-    });
-    expect(clear).toHaveBeenCalledTimes(1);
-    expect(instance.lastFrame()).toContain("no notice");
-  });
-
-  it("ignores Ctrl+Shift+C so clipboard copy does not clear the prompt or arm exit", async () => {
-    const { clear, promptRef, askRef } = refs();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <Harness overlayOpen={false} promptRef={promptRef} askRef={askRef} />,
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[99;6u");
-    });
-    expect(clear).not.toHaveBeenCalled();
-    expect(instance.lastFrame()).toContain("no notice");
-  });
-
-  describe("with a real PromptInput", () => {
+  it("with a real PromptInput: copies a selection, clears the draft, then arms exit", async () => {
     const SHIFT_LEFT = "\u001b[1;2D";
     const RIGHT = "\u001b[C";
-
-    async function mountPrompt() {
-      const copied: string[] = [];
-      const promptRef = createRef<PromptInputHandle>();
-      const askRef = createRef<AskQuestionPickerHandle>();
-      function Real(): React.JSX.Element {
-        const { exitNotice } = useCtrlCExit({
-          exitWindowMs: 1000,
-          overlayOpen: false,
-          askOpen: false,
-          promptRef,
-          askRef,
-        });
-        return (
-          <>
-            <PromptInput
-              ref={promptRef}
-              isTurnRunning={false}
-              availableCommands={[]}
-              onSubmit={vi.fn()}
-              onCancel={vi.fn()}
-              onOpenSwitcher={vi.fn()}
-              imagesSupported
-              onCopySelection={(text) => copied.push(text)}
-            />
-            <Text>{exitNotice ?? "no notice"}</Text>
-          </>
-        );
-      }
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(<Real />);
+    const copied: string[] = [];
+    const promptRef = createRef<PromptInputHandle>();
+    const askRef = createRef<AskQuestionPickerHandle>();
+    function Real(): React.JSX.Element {
+      const { exitNotice } = useCtrlCExit({
+        exitWindowMs: 1000,
+        overlayOpen: false,
+        askOpen: false,
+        promptRef,
+        askRef,
       });
-      const type = async (text: string) => {
-        await act(async () => {
-          instance.stdin.write(text);
-        });
-      };
-      return { instance, type, copied };
+      return (
+        <>
+          <PromptInput
+            ref={promptRef}
+            isTurnRunning={false}
+            availableCommands={[]}
+            onSubmit={vi.fn()}
+            onCancel={vi.fn()}
+            onOpenSwitcher={vi.fn()}
+            imagesSupported
+            onCopySelection={(text) => copied.push(text)}
+          />
+          <Text>{exitNotice ?? "no notice"}</Text>
+        </>
+      );
     }
-
-    it("copies the selection on legacy Ctrl+C without clearing, then clears once nothing is selected", async () => {
-      const { instance, type, copied } = await mountPrompt();
-      await type("hello world");
-      for (let i = 0; i < 5; i += 1) {
-        await type(SHIFT_LEFT);
-      }
-      await type("\u0003");
-      expect(copied).toEqual(["world"]);
-      expect(instance.lastFrame()).toContain("hello world");
-      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
-
-      await type(RIGHT);
-      await type("\u0003");
-      expect(copied).toEqual(["world"]);
-      expect(instance.lastFrame()).not.toContain("hello world");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<Real />);
     });
+    const type = async (text: string) => {
+      await act(async () => {
+        instance.stdin.write(text);
+      });
+    };
 
-    it("kitty Ctrl+Shift+C with no selection leaves the prompt and shows no notice", async () => {
-      const { instance, type, copied } = await mountPrompt();
-      await type("hello world");
-      await type("\u001b[99;6u");
-      expect(copied).toEqual([]);
-      expect(instance.lastFrame()).toContain("hello world");
-      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
-    });
+    // Legacy terminals send \x03 for Ctrl+Shift+C: with a selection it copies and keeps the draft.
+    await type("hello world");
+    for (let i = 0; i < 5; i += 1) await type(SHIFT_LEFT);
+    await type(CTRL_C);
+    expect(copied).toEqual(["world"]);
+    expect(instance.lastFrame()).toContain("hello world");
+    expect(instance.lastFrame()).not.toContain(NOTICE);
 
-    it("kitty-encoded Ctrl+C behaves like \\x03", async () => {
-      const { instance, type } = await mountPrompt();
-      await type("hello");
-      await type("\u001b[99;5u");
-      expect(instance.lastFrame()).not.toContain("hello");
-      expect(instance.lastFrame()).not.toContain("Press Ctrl+C again to exit");
-      await type("\u001b[99;5u");
-      expect(instance.lastFrame()).toContain("Press Ctrl+C again to exit");
+    // Kitty Ctrl+Shift+C with no selection does nothing at all.
+    await type(RIGHT);
+    await type(KITTY_CTRL_SHIFT_C);
+    expect(copied).toEqual(["world"]);
+    expect(instance.lastFrame()).toContain("hello world");
+    expect(instance.lastFrame()).not.toContain(NOTICE);
+
+    // Nothing selected: the first Ctrl+C (kitty-encoded) clears, the next one arms exit.
+    await type(KITTY_CTRL_C);
+    expect(instance.lastFrame()).not.toContain("hello world");
+    expect(instance.lastFrame()).not.toContain(NOTICE);
+    await type(CTRL_C);
+    expect(copied).toEqual(["world"]);
+    expect(instance.lastFrame()).toContain(NOTICE);
+    await act(async () => {
+      cleanup();
     });
   });
 });
 
-test("INK_RENDER_OPTIONS enables Ink incrementalRendering", () => {
-  expect(INK_RENDER_OPTIONS.incrementalRendering).toBe(true);
-});
-
-test("subscribeSgrMouse shares a single stdin data listener across multiple subscribers", () => {
-  const emitter = new EventEmitter();
-  const u1 = subscribeSgrMouse(emitter, () => {});
-  const u2 = subscribeSgrMouse(emitter, () => {});
-  const u3 = subscribeSgrMouse(emitter, () => {});
-  expect(emitter.listenerCount("data")).toBe(1);
-  u1();
-  u2();
-  u3();
-  expect(emitter.listenerCount("data")).toBe(0);
-});
-
-test("subscribeSgrMouse skips buffers without 0x1b before decoding and dispatches ESC chunks", () => {
-  const emitter = new EventEmitter();
-  const received: string[] = [];
-  const unsub = subscribeSgrMouse(emitter, (chunk) => {
-    received.push(chunk);
+describe("kitty keyboard negotiation", () => {
+  const renderOptions = (tty: ReturnType<typeof fakeTty>) => ({
+    ...INK_RENDER_OPTIONS,
+    alternateScreen: false,
+    interactive: true,
+    stdout: tty.stdout,
+    stdin: tty.stdin,
+    patchConsole: false,
   });
 
-  const plainBuf = Buffer.from("hello world");
-  const toStringSpy = vi.spyOn(plainBuf, "toString");
-  emitter.emit("data", plainBuf);
-  expect(toStringSpy).not.toHaveBeenCalled();
-  expect(received).toEqual([]);
+  it("queries the terminal, enables the protocol on an answer, delivers CSI-u keys and pops it on exit", async () => {
+    const tty = fakeTty();
+    const copied: string[] = [];
+    let instance!: ReturnType<typeof inkRender>;
+    await act(async () => {
+      instance = inkRender(
+        <PromptInput
+          isTurnRunning={false}
+          availableCommands={[]}
+          onSubmit={vi.fn()}
+          onCancel={vi.fn()}
+          onOpenSwitcher={vi.fn()}
+          onCopySelection={(text) => copied.push(text)}
+        />,
+        renderOptions(tty),
+      );
+    });
+    await vi.waitFor(() => expect(tty.written()).toContain("\u001b[?u"));
+    expect(tty.written()).not.toContain("\u001b[>1u");
 
-  emitter.emit("data", "plain string");
-  expect(received).toEqual([]);
+    // The terminal answers "kitty supported, flags 0": Ink pushes disambiguate mode.
+    await act(async () => {
+      tty.stdin.write("\u001b[?0u");
+    });
+    await vi.waitFor(() => expect(tty.written()).toContain("\u001b[>1u"));
 
-  emitter.emit("data", Buffer.from("\u001b[<0;5;3M"));
-  emitter.emit("data", "\u001b");
-  expect(received).toEqual(["\u001b[<0;5;3M", "\u001b"]);
+    await act(async () => {
+      tty.stdin.write("hello");
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        tty.stdin.write("\u001b[1;2D");
+      });
+    }
+    await act(async () => {
+      tty.stdin.write("\u001b[99;6u");
+    });
+    await vi.waitFor(() => expect(copied).toEqual(["hello"]));
 
-  unsub();
-  expect(emitter.listenerCount("data")).toBe(0);
-});
+    await act(async () => {
+      instance.unmount();
+    });
+    await vi.waitFor(() => expect(tty.written()).toContain("\u001b[<u"));
+  });
 
-test("extractPrintableInput filters escape sequences, SGR mouse reports, and control characters", () => {
-  expect(extractPrintableInput("hello")).toBe("hello");
-  expect(extractPrintableInput("a\u0000b\u001fc\u007fd")).toBe("abcd");
-  expect(extractPrintableInput("\u001b[A")).toBe("");
-  expect(extractPrintableInput("[<0;10;5M")).toBe("");
-  expect(extractPrintableInput("\u001b[<32;10;5M")).toBe("");
-  expect(extractPrintableInput("")).toBe("");
-});
-
-test("extractPrintableInput preserves printable text around escape sequences", () => {
-  expect(extractPrintableInput("hello\u001b[A")).toBe("hello");
-});
-
-test("extractPrintableInput removes single-character ESC sequences and preserves other text", () => {
-  expect(
-    extractPrintableInput(
-      "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
-    ),
-  ).toBe("leftmiddlegreenlinkright");
-});
-
-test("extractPrintableInput strips C1 controls and 8-bit CSI/OSC sequences", () => {
-  expect(
-    extractPrintableInput(
-      "ok\u0080\u0085\u009b31mred\u009d52;c;aGVsbG8=\u009c\u009fend",
-    ),
-  ).toBe("okredend");
+  it("leaves the protocol off when the terminal never answers the query", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const tty = fakeTty();
+    let instance!: ReturnType<typeof inkRender>;
+    try {
+      await act(async () => {
+        instance = inkRender(<Text>x</Text>, renderOptions(tty));
+      });
+      expect(tty.written()).toContain("\u001b[?u");
+      // Past Ink's wait for an answer: the query is abandoned.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(tty.written()).not.toContain("\u001b[>1u");
+      await act(async () => {
+        instance.unmount();
+      });
+      expect(tty.written()).not.toContain("\u001b[<u");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

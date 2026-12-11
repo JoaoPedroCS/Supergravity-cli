@@ -11,6 +11,11 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
   hint?: string | null;
+  /** Controlled "hint hidden by typing" flag, so the parent can give its row back. */
+  hintDismissed?: boolean;
+  onHintDismissedChange?: (dismissed: boolean) => void;
+  /** The 1-line default mode and effort strip; dropped on short terminals. */
+  showDefaults?: boolean;
   draft?: string;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
@@ -23,6 +28,9 @@ export interface AgentsDraftBarProps {
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   defaultPreview,
   hint,
+  hintDismissed: controlledHintDismissed,
+  onHintDismissedChange,
+  showDefaults = true,
   draft: controlledDraft,
   onDraftChange,
   onSubmitPrompt,
@@ -32,7 +40,16 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   onActivity,
 }: AgentsDraftBarProps): React.JSX.Element {
   const [localDraft, setLocalDraft] = useState("");
-  const [hintDismissed, setHintDismissed] = useState(false);
+  const [localHintDismissed, setLocalHintDismissed] = useState(false);
+  const hintDismissed = controlledHintDismissed ?? localHintDismissed;
+  const setHintDismissed = (next: boolean): void => {
+    if (next === hintDismissed) return;
+    if (onHintDismissedChange) {
+      onHintDismissedChange(next);
+    } else {
+      setLocalHintDismissed(next);
+    }
+  };
   const draft = controlledDraft ?? localDraft;
   const setDraft = (next: string): void => {
     if (onDraftChange) {
@@ -148,19 +165,21 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {hint}
         </Text>
       ) : null}
-      <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-        <Text
-          color={modeDisplay.color}
-          dimColor={modeDisplay.dim}
-          bold={!modeDisplay.dim}
-          wrap="truncate"
-        >
-          {`${modeDisplay.prefix} ${modeDisplay.label}`}
-        </Text>
-        <Text dimColor wrap="truncate">
-          {` · effort: ${effortLabel}`}
-        </Text>
-      </Box>
+      {showDefaults ? (
+        <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+          <Text
+            color={modeDisplay.color}
+            dimColor={modeDisplay.dim}
+            bold={!modeDisplay.dim}
+            wrap="truncate"
+          >
+            {`${modeDisplay.prefix} ${modeDisplay.label}`}
+          </Text>
+          <Text dimColor wrap="truncate">
+            {` · effort: ${effortLabel}`}
+          </Text>
+        </Box>
+      ) : null}
     </>
   );
 });

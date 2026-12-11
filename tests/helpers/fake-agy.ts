@@ -229,6 +229,16 @@ export class FakeAgyServer {
       }
     }
 
+    const meta = (msg.params as { _meta?: { antigravity?: Record<string, unknown> } } | undefined)
+      ?._meta?.antigravity;
+    if (meta && typeof meta === "object") {
+      for (const key of ["systemPrompt", "autoReview"]) {
+        if (key in meta) {
+          return `Client sent excluded _meta.antigravity.${key} in ${msg.method ?? "response"}`;
+        }
+      }
+    }
+
     if (msg.method === "session/prompt" && msg.params) {
       const sessionId = String(msg.params.sessionId ?? "");
       const blocks = Array.isArray(msg.params.prompt)

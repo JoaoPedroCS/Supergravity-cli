@@ -329,7 +329,7 @@ export async function listWorkspaceEntries(
         expiresAt: Date.now() + CACHE_TTL_MS,
       });
     }
-    return entries;
+    return entries.slice();
   } catch {
     return [];
   }

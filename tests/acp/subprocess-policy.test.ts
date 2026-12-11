@@ -4,17 +4,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  checkAgyAvailability,
   markWrappedChild,
   resolveAgySpawn,
   runAgyCommand,
   terminateChildProcess,
+  type AgyAvailabilityResult,
+  type AgyCommandOptions,
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
-import { checkAgyAvailability } from "../../src/acp/client.js";
 import { AgyTransport, teardownChildAndConnection } from "../../src/acp/transport.js";
-import { createDebugLogger, debugLogDirectory, isDebugEnabled } from "../../src/acp/debug-log.js";
+import { createDebugLogger, isDebugEnabled } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
   filterSessionsByRoot,
@@ -23,8 +25,11 @@ import {
   resolveWorkspaceRoot,
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
+import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
 
 vi.mock(import("node:child_process"), { spy: true });
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 // ---- agy-command ----
 class FakeChild extends EventEmitter {
@@ -37,149 +42,173 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function fakeSpawn(child: FakeChild): typeof spawn {
-  return (() => child as unknown as ChildProcess) as unknown as typeof spawn;
+type SpawnCall = { cmd: string; args: readonly string[]; opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean } };
+
+/** A spawn seam that records every call and hands out `child`, or throws `error`. */
+function recordingSpawn(child: FakeChild, error?: Error) {
+  const calls: SpawnCall[] = [];
+  const spawnImpl = ((cmd: string, args: readonly string[], opts: SpawnCall["opts"]) => {
+    calls.push({ cmd, args, opts });
+    if (error) throw error;
+    return child as unknown as ChildProcess;
+  }) as unknown as typeof spawn;
+  return { calls, spawnImpl };
+}
+
+const tmpDirs: string[] = [];
+function tmpDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
 }
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.mocked(execFile).mockReset();
+  vi.mocked(execFileSync).mockReset();
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 describe("runAgyCommand", () => {
-  it("settles with stdout on exit 0 and spawns agy with the given args", async () => {
-    const child = new FakeChild();
-    const calls: Array<{ cmd: string; args: readonly string[]; opts: unknown }> = [];
-    const spawnImpl = ((cmd: string, args: readonly string[], opts: unknown) => {
-      calls.push({ cmd, args, opts });
-      return child as unknown as ChildProcess;
-    }) as unknown as typeof spawn;
-    const { promise } = runAgyCommand(["usage", "--json"], {
+  const ENOENT = new Error("ENOENT");
+  const BOOM = new Error("boom");
+  it.each<{
+    name: string;
+    throws?: Error;
+    output: AgyCommandOptions["output"];
+    act: (child: FakeChild, run: { abort(): void }) => void;
+    expected: AgyCommandResult;
+    kills: NodeJS.Signals[];
+  }>([
+    {
+      name: "exit 0 with stdout",
       output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl,
-    });
-    child.stdout.write("hello");
-    child.emit("close", 0, null);
-    await expect(promise).resolves.toEqual({
-      kind: "exit",
-      code: 0,
-      signal: null,
-      stdout: "hello",
-      stderr: "",
-    });
-    expect(calls[0]?.cmd).toBe("agy");
-    expect(calls[0]?.args).toEqual(["usage", "--json"]);
-    expect(calls[0]?.opts).toMatchObject({ stdio: ["ignore", "pipe", "pipe"] });
+      act: (c) => { c.stdout.write("hello"); c.emit("close", 0, null); },
+      expected: { kind: "exit", code: 0, signal: null, stdout: "hello", stderr: "" },
+      kills: [],
+    },
+    {
+      name: "non-zero exit with stderr",
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      act: (c) => { c.stderr.write("bad flag"); c.emit("close", 2, null); },
+      expected: { kind: "exit", code: 2, signal: null, stdout: "", stderr: "bad flag" },
+      kills: [],
+    },
+    {
+      name: "killed by a signal",
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      act: (c) => c.emit("close", null, "SIGKILL"),
+      expected: { kind: "exit", code: null, signal: "SIGKILL", stdout: "", stderr: "" },
+      kills: [],
+    },
+    {
+      name: "stdout over the cap with onOverflow fail",
+      output: { maxBytes: 4, onOverflow: "fail" },
+      act: (c) => c.stdout.write("12345"),
+      expected: { kind: "overflow" },
+      kills: ["SIGTERM"],
+    },
+    {
+      name: "stderr over the cap with onOverflow fail",
+      output: { maxBytes: 4, onOverflow: "fail" },
+      act: (c) => c.stderr.write("12345"),
+      expected: { kind: "overflow" },
+      kills: ["SIGTERM"],
+    },
+    {
+      name: "onOverflow tail keeps the last maxBytes of each stream",
+      output: { maxBytes: 4, onOverflow: "tail" },
+      act: (c) => { c.stdout.write("abcdefgh"); c.stderr.write("zzxyz"); c.emit("close", 0, null); },
+      expected: { kind: "exit", code: 0, signal: null, stdout: "efgh", stderr: "zxyz" },
+      kills: [],
+    },
+    {
+      name: "onOverflow tail trims across chunks",
+      output: { maxBytes: 4, onOverflow: "tail" },
+      act: (c) => { c.stdout.write("ab"); c.stdout.write("cde"); c.stdout.write("f"); c.emit("close", 0, null); },
+      expected: { kind: "exit", code: 0, signal: null, stdout: "cdef", stderr: "" },
+      kills: [],
+    },
+    {
+      name: "onOverflow tail with maxBytes 0 keeps nothing",
+      output: { maxBytes: 0, onOverflow: "tail" },
+      act: (c) => { c.stdout.write("abc"); c.stderr.write("def"); c.emit("close", 0, null); },
+      expected: { kind: "exit", code: 0, signal: null, stdout: "", stderr: "" },
+      kills: [],
+    },
+    {
+      name: "spawn throwing",
+      throws: BOOM,
+      output: { maxBytes: 4, onOverflow: "tail" },
+      act: () => {},
+      expected: { kind: "spawn_error", error: BOOM, sync: true },
+      kills: [],
+    },
+    {
+      name: "child error event",
+      output: { maxBytes: 4, onOverflow: "tail" },
+      act: (c) => c.emit("error", ENOENT),
+      expected: { kind: "spawn_error", error: ENOENT },
+      kills: [],
+    },
+    {
+      name: "abort",
+      output: { maxBytes: 64, onOverflow: "tail" },
+      act: (_c, run) => run.abort(),
+      expected: { kind: "spawn_error", error: new Error("aborted") },
+      kills: ["SIGTERM"],
+    },
+  ])("$name", async ({ throws, output, act, expected, kills }) => {
+    const child = new FakeChild();
+    const { calls, spawnImpl } = recordingSpawn(child, throws);
+    const run = runAgyCommand(["usage", "--json"], { output, spawnImpl });
+    act(child, run);
+    await expect(run.promise).resolves.toEqual(expected);
+    expect(calls).toEqual([
+      { cmd: "agy", args: ["usage", "--json"], opts: expect.objectContaining({ stdio: ["ignore", "pipe", "pipe"] }) },
+    ]);
+    run.abort(); // settles once: a late abort neither re-settles nor signals again
+    expect(child.killCalls).toEqual(kills);
+    if (kills.length > 0) {
+      child.emit("exit", null, "SIGTERM");
+      await vi.waitFor(() => expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true), { interval: 1 });
+    }
   });
 
-  it("times out, then escalates to SIGKILL after the grace period", async () => {
+  it.each([
+    { exitsInGrace: false, kills: ["SIGTERM", "SIGKILL"] },
+    { exitsInGrace: true, kills: ["SIGTERM"] },
+  ])("times out with SIGTERM, then SIGKILL after the grace period (exits in grace: $exitsInGrace)", async ({ exitsInGrace, kills }) => {
     vi.useFakeTimers();
     const child = new FakeChild();
     const { promise } = runAgyCommand(["x"], {
       timeoutMs: 100,
       killGraceMs: 50,
       output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
+      spawnImpl: recordingSpawn(child).spawnImpl,
     });
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(child.killCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(promise).resolves.toEqual({ kind: "timeout" });
     expect(child.killCalls).toEqual(["SIGTERM"]);
-    await vi.advanceTimersByTimeAsync(50);
-    expect(child.killCalls).toEqual(["SIGTERM", "SIGKILL"]);
-  });
-
-  it("does not SIGKILL when the child exits within the grace period", async () => {
-    vi.useFakeTimers();
-    const child = new FakeChild();
-    const { promise } = runAgyCommand(["x"], {
-      timeoutMs: 100,
-      killGraceMs: 50,
-      output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
-    });
+    if (exitsInGrace) child.emit("close", null, "SIGTERM");
     await vi.advanceTimersByTimeAsync(100);
-    await promise;
-    child.emit("close", null, "SIGTERM");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(child.killCalls).toEqual(["SIGTERM"]);
-  });
-
-  it("settles with overflow when onOverflow is fail", async () => {
-    const child = new FakeChild();
-    const { promise } = runAgyCommand(["x"], {
-      output: { maxBytes: 4, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
-    });
-    child.stdout.write("12345");
-    await expect(promise).resolves.toEqual({ kind: "overflow" });
-    expect(child.killCalls[0]).toBe("SIGTERM");
-  });
-
-  it("keeps the last maxBytes characters when onOverflow is tail", async () => {
-    const child = new FakeChild();
-    const { promise } = runAgyCommand(["x"], {
-      output: { maxBytes: 4, onOverflow: "tail" },
-      spawnImpl: fakeSpawn(child),
-    });
-    child.stdout.write("abcdefgh");
-    child.stderr.write("zzxyz");
-    child.emit("close", 0, null);
-    await expect(promise).resolves.toMatchObject({
-      kind: "exit",
-      stdout: "efgh",
-      stderr: "zxyz",
-    });
-  });
-
-  it("reports spawn_error when spawn throws or the child emits error", async () => {
-    const boom = new Error("boom");
-    const throwing = (() => {
-      throw boom;
-    }) as unknown as typeof spawn;
-    const thrown = runAgyCommand(["x"], {
-      output: { maxBytes: 4, onOverflow: "tail" },
-      spawnImpl: throwing,
-    });
-    await expect(thrown.promise).resolves.toEqual({ kind: "spawn_error", error: boom, sync: true });
-
-    const child = new FakeChild();
-    const { promise } = runAgyCommand(["x"], {
-      output: { maxBytes: 4, onOverflow: "tail" },
-      spawnImpl: fakeSpawn(child),
-    });
-    const enoent = new Error("ENOENT");
-    child.emit("error", enoent);
-    await expect(promise).resolves.toEqual({ kind: "spawn_error", error: enoent });
-  });
-
-  it("abort terminates the child and settles once", async () => {
-    const child = new FakeChild();
-    const run = runAgyCommand(["x"], {
-      output: { maxBytes: 64, onOverflow: "tail" },
-      spawnImpl: fakeSpawn(child),
-    });
-    run.abort();
-    const result = await run.promise;
-    expect(result.kind).toBe("spawn_error");
-    expect(child.killCalls).toEqual(["SIGTERM"]);
-    child.emit("exit", null, "SIGTERM");
-    await vi.waitFor(() => expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true));
+    expect(child.killCalls).toEqual(kills);
   });
 
   it("preserves multi-byte UTF-8 characters split across pipe chunks", async () => {
     const child = new FakeChild();
     const { promise } = runAgyCommand(["x"], {
       output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
+      spawnImpl: recordingSpawn(child).spawnImpl,
     });
     const emoji = Buffer.from("🚀ok", "utf8"); // 4-byte emoji + ASCII
     child.stdout.write(emoji.subarray(0, 2));
     child.stdout.write(emoji.subarray(2));
     child.emit("close", 0, null);
-    const result = await promise;
-    expect(result).toMatchObject({ kind: "exit", stdout: "🚀ok" });
-    if (result.kind === "exit") {
-      expect(result.stdout).not.toContain("\uFFFD");
-    }
+    await expect(promise).resolves.toMatchObject({ kind: "exit", stdout: "🚀ok" });
   });
 
   it("drains both pipes after process exit within the command deadline", async () => {
@@ -189,7 +218,7 @@ describe("runAgyCommand", () => {
     const { promise } = runAgyCommand(["usage", "--json"], {
       timeoutMs: 5_000,
       output: { maxBytes: 2 * 1024 * 1024, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
+      spawnImpl: recordingSpawn(child).spawnImpl,
     });
     child.stdout.write("{");
     child.emit("exit", 0, null);
@@ -201,10 +230,8 @@ describe("runAgyCommand", () => {
     child.stderr.end("late warning");
     child.emit("close", 0, null);
     const result = await promise;
-    expect(result.kind).toBe("exit");
-    if (result.kind !== "exit") return;
-    expect(result.stdout.length).toBe(payload.length + 1);
-    expect(result.stderr).toBe("late warning");
+    expect(result).toMatchObject({ kind: "exit", stderr: "late warning" });
+    expect(result.kind === "exit" && result.stdout.length).toBe(payload.length + 1);
   });
 
   it.each([undefined, 30_000])("returns the exit result when inherited pipes stay open (timeout %s)", async (timeoutMs) => {
@@ -213,7 +240,7 @@ describe("runAgyCommand", () => {
     const run = runAgyCommand(["remote-control", "start"], {
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       output: { maxBytes: 1024, onOverflow: "fail" },
-      spawnImpl: fakeSpawn(child),
+      spawnImpl: recordingSpawn(child).spawnImpl,
     });
     child.emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(200);
@@ -230,221 +257,182 @@ describe("runAgyCommand", () => {
   });
 });
 
-describe("terminateChildProcess", () => {
-  it("waits for taskkill before terminating a Windows batch wrapper", async () => {
-    const fakeChild = Object.assign(new FakeChild(), { pid: 1234 });
-    const child = fakeChild as unknown as ChildProcess;
-    const taskkill = vi.mocked(execFile);
-    await taskkill.withImplementation(() => child, async () => {
-      markWrappedChild(child);
-      const done = vi.fn();
-      const pending = terminateChildProcess(child, 50, "win32").then(done);
+describe("Windows termination", () => {
+  type TaskkillCallback = (error: Error | null, stdout: string, stderr: string) => void;
+  const TASKKILL = ["taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Object), expect.any(Function)];
 
-      expect(taskkill).toHaveBeenCalledWith(
-        "taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Object), expect.any(Function),
-      );
-      expect(fakeChild.killCalls).toEqual([]);
-      await Promise.resolve();
-      expect(done).not.toHaveBeenCalled();
+  it.each<{ name: string; wrapped: boolean; taskkill: "ok" | "fails" | "throws"; calls: number; kills: string[] }>([
+    { name: "wrapped batch shim: waits for taskkill /T /F and sends no signal", wrapped: true, taskkill: "ok", calls: 1, kills: [] },
+    { name: "wrapped batch shim: taskkill error falls back to SIGTERM, then SIGKILL", wrapped: true, taskkill: "fails", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
+    { name: "wrapped batch shim: taskkill that cannot start falls back to SIGTERM, then SIGKILL", wrapped: true, taskkill: "throws", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
+    { name: "plain exe: SIGTERM, then taskkill /T /F after the grace period", wrapped: false, taskkill: "ok", calls: 1, kills: ["SIGTERM"] },
+    { name: "plain exe: SIGTERM, then SIGKILL when taskkill fails after the grace period", wrapped: false, taskkill: "fails", calls: 1, kills: ["SIGTERM", "SIGKILL"] },
+  ])("terminateChildProcess $name", async ({ wrapped, taskkill, calls, kills }) => {
+    vi.useFakeTimers();
+    const callbacks: TaskkillCallback[] = [];
+    const exec = vi.mocked(execFile).mockImplementation(((...args: unknown[]) => {
+      if (taskkill === "throws") throw new Error("spawn taskkill ENOENT");
+      callbacks.push(args[3] as TaskkillCallback);
+      return {} as ChildProcess;
+    }) as unknown as typeof execFile);
+    const fake = Object.assign(new FakeChild(), { pid: 1234 });
+    const child = fake as unknown as ChildProcess;
+    if (wrapped) markWrappedChild(child);
+    const done = vi.fn();
+    // The platform default is read synchronously, so it can be restored before awaiting.
+    const { pending } = withPlatform("win32", () => ({ pending: terminateChildProcess(child, 50) }));
+    void pending.then(done);
+    const answerTaskkill = async () => {
+      for (const cb of callbacks.splice(0)) cb(taskkill === "ok" ? null : new Error("Access denied"), "", "");
+      await vi.advanceTimersByTimeAsync(0);
+    };
 
-      taskkill.mock.lastCall![3]!(null, "", "");
-      await pending;
-      expect(fakeChild.killCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).not.toHaveBeenCalled();
+    await answerTaskkill();
+    await vi.advanceTimersByTimeAsync(50);
+    await answerTaskkill();
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(fake.killCalls).toEqual(kills);
+    expect(exec.mock.calls).toEqual(Array.from({ length: calls }, () => TASKKILL));
+  });
+
+  it.each<{ name: string; platform: NodeJS.Platform; wrapped: boolean; taskkillThrows: boolean; taskkill: boolean; kills: string[] }>([
+    { name: "POSIX with a simulated wrapper signals the child directly", platform: "linux", wrapped: true, taskkillThrows: false, taskkill: false, kills: ["SIGTERM"] },
+    { name: "Windows wrapper is ended with taskkill /T /F and no signal", platform: "win32", wrapped: true, taskkillThrows: false, taskkill: true, kills: [] },
+    { name: "Windows wrapper falls back to SIGTERM when taskkill throws", platform: "win32", wrapped: true, taskkillThrows: true, taskkill: true, kills: ["SIGTERM"] },
+    { name: "Windows unwrapped child is signalled without taskkill", platform: "win32", wrapped: false, taskkillThrows: false, taskkill: false, kills: ["SIGTERM"] },
+  ])("transport teardown: $name", ({ platform, wrapped, taskkillThrows, taskkill, kills }) => {
+    const execSync = vi.mocked(execFileSync).mockImplementation(() => {
+      if (taskkillThrows) throw new Error("taskkill failed");
+      return Buffer.alloc(0);
     });
+    const child = Object.assign(new FakeChild(), { pid: 4321 });
+    withPlatform(platform, () => teardownChildAndConnection(child as unknown as ChildProcess, null, { wrapped }));
+    expect(execSync.mock.calls).toEqual(
+      taskkill ? [["taskkill", ["/PID", "4321", "/T", "/F"], expect.objectContaining({ windowsHide: true })]] : [],
+    );
+    expect(child.killCalls).toEqual(kills);
   });
 });
 
 describe("resolveAgySpawn (Windows PATH & PATHEXT)", () => {
-  it("returns direct agy on POSIX without modifying args", () => {
-    expect(resolveAgySpawn(["acp"], { platform: "linux", env: { PATH: "/usr/bin" } })).toEqual({
-      cmd: "agy",
-      args: ["acp"],
-      wrapped: false,
-      windowsHide: false,
-    });
+  it.each([
+    ["a shim path with %", "%build%", ["acp"]],
+    ["a shim path with !", "bang!dir", ["acp"]],
+    ...["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\rb", "a\nb", "a\0b"].map(
+      (bad) => [`argument ${JSON.stringify(bad)}`, "bin", ["remote-control", "start", "--name", bad]],
+    ),
+  ] as Array<[string, string, string[]]>)("rejects a batch shim call with cmd.exe metacharacters: %s", (_name, dirName, args) => {
+    const bin = path.join(tmpDir("sgy-win-path-"), dirName);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
+    expect(() => resolveAgySpawn(args, { platform: "win32", env: { PATH: bin } })).toThrow(/cmd\.exe/);
   });
 
-  it("rejects Windows batch shim paths subject to cmd variable expansion", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-path-"));
-    try {
-      const bin = path.join(tmp, "%build%");
-      fs.mkdirSync(bin);
-      fs.writeFileSync(path.join(bin, "agy.cmd"), "@echo off\n");
-      expect(() =>
-        resolveAgySpawn(["acp"], { platform: "win32", env: { PATH: bin } }),
-      ).toThrow(/cmd\.exe/);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("prefers agy.exe over agy.cmd, resolves .cmd/.bat via ComSpec, and respects case-insensitive Path", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-path-"));
-    try {
-      const binExe = path.join(tmp, "bin-exe");
-      const binCmd = path.join(tmp, "bin-cmd");
-      const binBat = path.join(tmp, "bin-bat");
-      fs.mkdirSync(binExe);
-      fs.mkdirSync(binCmd);
-      fs.mkdirSync(binBat);
-
-      fs.writeFileSync(path.join(binExe, "agy.cmd"), "@echo off\n");
-      fs.writeFileSync(path.join(binExe, "agy.exe"), "");
-      expect(
-        resolveAgySpawn(["usage", "--json"], {
-          platform: "win32",
-          env: { Path: binExe },
-        }),
-      ).toEqual({
-        cmd: path.join(binExe, "agy.exe"),
-        args: ["usage", "--json"],
-        wrapped: false,
-        windowsHide: true,
-      });
-
-      fs.writeFileSync(path.join(binCmd, "agy.cmd"), "@echo off\n");
-      expect(
-        resolveAgySpawn(["acp"], {
-          platform: "win32",
-          env: { Path: binCmd, ComSpec: "C:\\Windows\\System32\\cmd.exe" },
-        }),
-      ).toEqual({
+  it.each<{ name: string; platform: NodeJS.Platform; files: string[]; env: (dir: string) => NodeJS.ProcessEnv; args: string[]; expected: (dir: string) => unknown }>([
+    {
+      name: "POSIX spawns agy directly with args untouched",
+      platform: "linux", files: [], env: () => ({ PATH: "/usr/bin" }), args: ["acp"],
+      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: false }),
+    },
+    {
+      name: "agy.exe wins over agy.cmd and the Path key is case-insensitive",
+      platform: "win32", files: ["agy.cmd", "agy.exe"], env: (dir) => ({ Path: dir }), args: ["usage", "--json"],
+      expected: (dir) => ({ cmd: path.join(dir, "agy.exe"), args: ["usage", "--json"], wrapped: false, windowsHide: true }),
+    },
+    {
+      name: "agy.cmd runs through ComSpec /d /s /c with a quoted command line",
+      platform: "win32", files: ["agy.cmd"], env: (dir) => ({ Path: dir, ComSpec: "C:\\Windows\\System32\\cmd.exe" }), args: ["acp"],
+      expected: (dir) => ({
         cmd: "C:\\Windows\\System32\\cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(binCmd, "agy.cmd")}" "acp""`],
-        wrapped: true,
-        windowsHide: true,
-        windowsVerbatimArguments: true,
-      });
-
-      fs.writeFileSync(path.join(binBat, "agy.bat"), "@echo off\n");
-      expect(
-        resolveAgySpawn(["acp"], {
-          platform: "win32",
-          env: { PATH: binBat },
-        }),
-      ).toEqual({
+        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.cmd")}" "acp""`],
+        wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
+      }),
+    },
+    {
+      name: "agy.bat without ComSpec uses cmd.exe",
+      platform: "win32", files: ["agy.bat"], env: (dir) => ({ PATH: dir }), args: ["acp"],
+      expected: (dir) => ({
         cmd: "cmd.exe",
-        args: ["/d", "/s", "/c", `""${path.join(binBat, "agy.bat")}" "acp""`],
-        wrapped: true,
-        windowsHide: true,
-        windowsVerbatimArguments: true,
-      });
-
-      // cmd.exe metacharacters can never reach a batch shim.
-      for (const bad of ["a&calc", "a|b", "%PATH%", "a^b", "a>b", "a<b", "a!b", 'a"b', "a\nb"]) {
-        expect(() =>
-          resolveAgySpawn(["remote-control", "start", "--name", bad], {
-            platform: "win32",
-            env: { PATH: binBat },
-          }),
-        ).toThrow(/cmd\.exe/);
-      }
-
-      expect(
-        resolveAgySpawn(["acp"], {
-          platform: "win32",
-          env: { PATH: path.join(tmp, "empty") },
-        }),
-      ).toEqual({
-        cmd: "agy",
-        args: ["acp"],
-        wrapped: false,
-        windowsHide: true,
-      });
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+        args: ["/d", "/s", "/c", `""${path.join(dir, "agy.bat")}" "acp""`],
+        wrapped: true, windowsHide: true, windowsVerbatimArguments: true,
+      }),
+    },
+    {
+      name: "nothing on PATH falls back to plain agy with a hidden window",
+      platform: "win32", files: [], env: (dir) => ({ PATH: path.join(dir, "empty") }), args: ["acp"],
+      expected: () => ({ cmd: "agy", args: ["acp"], wrapped: false, windowsHide: true }),
+    },
+  ])("$name", ({ platform, files, env, args, expected }) => {
+    const dir = tmpDir("sgy-win-path-");
+    for (const file of files) fs.writeFileSync(path.join(dir, file), "");
+    expect(resolveAgySpawn(args, { platform, env: env(dir) })).toEqual(expected(dir));
   });
 
   it("wires resolveAgySpawn into runAgyCommand and AgyTransport.spawnAndInitialize", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-win-spawn-"));
-    try {
-      const cmdPath = path.join(tmp, "agy.cmd");
-      fs.writeFileSync(cmdPath, "@echo off\n");
+    const tmp = tmpDir("sgy-win-spawn-");
+    const cmdPath = path.join(tmp, "agy.cmd");
+    fs.writeFileSync(cmdPath, "@echo off\n");
 
-      const child = new FakeChild();
-      const calls: Array<{ cmd: string; args: readonly string[]; opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean } }> = [];
-      const spawnImpl = ((cmd: string, args: readonly string[], opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean }) => {
-        calls.push({ cmd, args, opts });
-        return child as unknown as ChildProcess;
-      }) as unknown as typeof spawn;
+    const child = new FakeChild();
+    const { calls, spawnImpl } = recordingSpawn(child);
+    const { promise } = runAgyCommand(["usage", "--json"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
+      platform: "win32",
+      spawnImpl,
+    });
+    child.emit("close", 0, null);
+    await promise;
+    expect(calls[0]?.cmd).toBe("C:\\cmd.exe");
+    expect(calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "usage" "--json""`]);
+    expect(calls[0]?.opts).toMatchObject({ windowsHide: true, windowsVerbatimArguments: true });
 
-      const { promise } = runAgyCommand(["usage", "--json"], {
-        output: { maxBytes: 1024, onOverflow: "fail" },
-        env: { Path: tmp, ComSpec: "C:\\cmd.exe", browser: "true", agy_cli_disable_auto_update: "false" },
+    const unsafe = await runAgyCommand(["remote-control", "start", "--name", "x&calc"], {
+      output: { maxBytes: 1024, onOverflow: "fail" },
+      env: { Path: tmp },
+      platform: "win32",
+      spawnImpl,
+    }).promise;
+    expect(unsafe).toMatchObject({ kind: "spawn_error", sync: true });
+    expect(calls).toHaveLength(1);
+    // mergeEnv overrides keys case-insensitively on win32.
+    expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(calls[0]?.opts.env?.BROWSER).toBe("false");
+    expect(calls[0]?.opts.env).not.toHaveProperty("browser");
+    expect(calls[0]?.opts.env).not.toHaveProperty("agy_cli_disable_auto_update");
+
+    const transport = recordingSpawn(new FakeChild());
+    await expect(
+      new AgyTransport().spawnAndInitialize({
+        isolated: false,
+        spawnFn: transport.spawnImpl,
+        debugLogger: createDebugLogger({ enabled: false }),
+        appVersion: "0.1.0",
+        onSessionUpdate: () => {},
+        onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+        onUnexpectedExit: () => {},
+        isStopped: () => true,
+        env: {
+          Path: tmp,
+          ComSpec: "C:\\cmd.exe",
+          Browser: "true",
+          agy_cli_auto_compact_override: "90000",
+        },
+        autoCompactOverride: "140000",
         platform: "win32",
-        spawnImpl,
-      });
-      child.emit("close", 0, null);
-      await promise;
-      expect(calls[0]?.cmd).toBe("C:\\cmd.exe");
-      expect(calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "usage" "--json""`]);
-      expect(calls[0]?.opts.windowsHide).toBe(true);
-      expect((calls[0]?.opts as { windowsVerbatimArguments?: boolean }).windowsVerbatimArguments).toBe(true);
-
-      const unsafe = await runAgyCommand(["remote-control", "start", "--name", "x&calc"], {
-        output: { maxBytes: 1024, onOverflow: "fail" },
-        env: { Path: tmp },
-        platform: "win32",
-        spawnImpl,
-      }).promise;
-      expect(unsafe).toMatchObject({ kind: "spawn_error", sync: true });
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
-      expect(calls[0]?.opts.env?.BROWSER).toBe("false");
-      expect(calls[0]?.opts.env).not.toHaveProperty("browser");
-      expect(calls[0]?.opts.env).not.toHaveProperty("agy_cli_disable_auto_update");
-
-      const transportCalls: typeof calls = [];
-      const transport = new AgyTransport();
-      const fakeTransportChild = new FakeChild();
-      const transportSpawn = ((cmd: string, args: readonly string[], opts: typeof calls[number]["opts"]) => {
-        transportCalls.push({ cmd, args, opts });
-        return fakeTransportChild as unknown as ChildProcess;
-      }) as unknown as typeof spawn;
-      await expect(
-        transport.spawnAndInitialize({
-          isolated: false,
-          spawnFn: transportSpawn,
-          debugLogger: createDebugLogger({ enabled: false }),
-          appVersion: "0.1.0",
-          onSessionUpdate: () => {},
-          onRequestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
-          onUnexpectedExit: () => {},
-          isStopped: () => true,
-          env: {
-            Path: tmp,
-            ComSpec: "C:\\cmd.exe",
-            Browser: "true",
-            agy_cli_auto_compact_override: "90000",
-          },
-          autoCompactOverride: "140000",
-          platform: "win32",
-        }),
-      ).rejects.toThrow();
-      expect(transportCalls[0]?.cmd).toBe("C:\\cmd.exe");
-      expect(transportCalls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
-      expect(transportCalls[0]?.opts.windowsHide).toBe(true);
-      expect(transportCalls[0]?.opts.env).toEqual({
-        Path: tmp,
-        ComSpec: "C:\\cmd.exe",
-        BROWSER: "false",
-        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-        AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
-      });
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("signals the child directly when batch wrapping is simulated on POSIX", () => {
-    const child = Object.assign(new FakeChild(), { pid: 1234 });
-    const taskkill = vi.mocked(execFileSync);
-    taskkill.mockClear();
-    taskkill.withImplementation(() => Buffer.alloc(0), () => {
-      teardownChildAndConnection(child as unknown as ChildProcess, null, { wrapped: true });
-      expect(taskkill).not.toHaveBeenCalled();
-      expect(child.killCalls).toEqual(["SIGTERM"]);
+      }),
+    ).rejects.toThrow();
+    expect(transport.calls[0]?.cmd).toBe("C:\\cmd.exe");
+    expect(transport.calls[0]?.args).toEqual(["/d", "/s", "/c", `""${cmdPath}" "acp""`]);
+    expect(transport.calls[0]?.opts.windowsHide).toBe(true);
+    expect(transport.calls[0]?.opts.env).toEqual({
+      Path: tmp,
+      ComSpec: "C:\\cmd.exe",
+      BROWSER: "false",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      AGY_CLI_AUTO_COMPACT_OVERRIDE: "140000",
     });
   });
 });
@@ -465,23 +453,51 @@ describe("semver & checkAgyAvailability policy", () => {
     expect(extractVersion("example: --since 1.2.3")).toBeUndefined();
   });
 
-  it("checkAgyAvailability enforces policy env vars and finite timeout", async () => {
+  const close = (stdout: string, stderr: string, code: number | null, signal: NodeJS.Signals | null = null) =>
+    (child: FakeChild) => {
+      child.stdout.write(stdout);
+      child.stderr.write(stderr);
+      child.emit("close", code, signal);
+    };
+
+  it.each<{ name: string; act?: (child: FakeChild) => void; spawnThrows?: boolean; hang?: boolean; expected: AgyAvailabilityResult }>([
+    { name: "agy >= 1.5.0 is ok with its version", act: close("agy 1.5.25\n", "", 0), expected: { ok: true, version: "1.5.25" } },
+    { name: "an unparseable version is ok without a version", act: close("no version here\n", "", 0), expected: { ok: true } },
+    { name: "agy < 1.5.0 fails", act: close("agy 1.4.0\n", "", 0), expected: { ok: false, error: expect.stringMatching(/v1\.4\.0.*1\.5\.0/) } },
+    {
+      name: "only the last 4 KiB of output is read",
+      act: close(`agy 1.4.0\n${"x".repeat(5000)}`, "", 0),
+      expected: { ok: true },
+    },
+    { name: "a non-zero exit reports stderr", act: close("", "boom on stderr", 2), expected: { ok: false, error: expect.stringMatching(/failed \(boom on stderr\)/) } },
+    { name: "a signal is reported", act: close("", "", null, "SIGKILL"), expected: { ok: false, error: expect.stringMatching(/failed \(signal SIGKILL\)/) } },
+    { name: "a bare exit code is reported", act: close("", "", 3), expected: { ok: false, error: expect.stringMatching(/failed \(exit code 3\)/) } },
+    { name: "spawn throwing cannot launch agy", spawnThrows: true, expected: { ok: false, error: expect.stringMatching(/Unable to launch.*spawn EACCES/) } },
+    {
+      name: "a child error means agy could not be executed",
+      act: (child) => child.emit("error", new Error("spawn agy ENOENT")),
+      expected: { ok: false, error: expect.stringMatching(/could not be executed \(spawn agy ENOENT\)/) },
+    },
+    { name: "a hang times out after 10 s", hang: true, expected: { ok: false, error: expect.stringMatching(/did not complete/) } },
+  ])("checkAgyAvailability: $name", async ({ act, spawnThrows, hang, expected }) => {
     vi.useFakeTimers();
-    const captured: Array<{ opts: { env?: NodeJS.ProcessEnv } }> = [];
     const child = new FakeChild();
-    const spawnImpl = ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
-      captured.push({ opts });
-      return child as unknown as ChildProcess;
-    }) as unknown as typeof spawn;
-
-    const pending = checkAgyAvailability(spawnImpl);
-    expect(captured[0]?.opts.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
-    expect(captured[0]?.opts.env?.BROWSER).toBe("false");
-
-    await vi.advanceTimersByTimeAsync(15_000);
-    const result = await pending;
-    expect(result.ok).toBe(false);
-    expect(child.killCalls).toContain("SIGTERM");
+    const { calls, spawnImpl } = recordingSpawn(child, spawnThrows ? new Error("spawn EACCES") : undefined);
+    let settled = false;
+    const pending = checkAgyAvailability(spawnImpl).finally(() => (settled = true));
+    expect(calls).toEqual([{
+      cmd: "agy",
+      args: ["acp", "--help"],
+      opts: expect.objectContaining({ env: expect.objectContaining({ AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" }) }),
+    }]);
+    act?.(child);
+    if (hang) {
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(child.killCalls).toEqual(["SIGTERM"]);
+    }
+    await expect(pending).resolves.toEqual(expected);
   });
 });
 
@@ -493,92 +509,93 @@ Instance name: not assigned yet; the daemon generates one on its first start.
 `;
 const ACTIVE = "Daemon status: active\nInstance name: laptop\n";
 
-function exit(stdout: string, code = 0): AgyCommandResult {
-  return { kind: "exit", code, signal: null, stdout, stderr: "" };
+function exit(stdout: string, code = 0, stderr = ""): AgyCommandResult {
+  return { kind: "exit", code, signal: null, stdout, stderr };
 }
 
 function fakeRun(results: AgyCommandResult[]) {
-  const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv; opts: unknown }> = [];
+  const calls: Array<{ args: string[]; opts: { env?: NodeJS.ProcessEnv } }> = [];
   const run = ((args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
-    calls.push({ args: [...args], ...(opts.env ? { env: opts.env } : {}), opts });
+    calls.push({ args: [...args], opts });
     return { promise: Promise.resolve(results.shift() ?? exit("")), abort() {} };
   }) as unknown as typeof runAgyCommand;
   return { run, calls };
 }
 
+type Rc = ReturnType<typeof createRemoteControl>;
+
 describe("parseRemoteControlStatus", () => {
-  it("parses the inactive sample", () => {
-    expect(parseRemoteControlStatus(INACTIVE, 5)).toEqual({ state: "inactive", checkedAt: 5 });
-  });
-  it("parses active with an instance name", () => {
-    expect(parseRemoteControlStatus(ACTIVE, 7)).toEqual({
-      state: "active",
-      instanceName: "laptop",
-      checkedAt: 7,
-    });
-  });
-  it("maps running/stopped and garbage", () => {
-    expect(parseRemoteControlStatus("Daemon status: running", 1).state).toBe("active");
-    expect(parseRemoteControlStatus("Daemon status: stopped", 1).state).toBe("inactive");
-    expect(parseRemoteControlStatus("Daemon status: weird", 1).state).toBe("unknown");
-    expect(parseRemoteControlStatus("???", 1).state).toBe("unknown");
+  it.each([
+    ["the inactive sample", INACTIVE, { state: "inactive", checkedAt: 5 }],
+    ["active with an instance name", ACTIVE, { state: "active", instanceName: "laptop", checkedAt: 5 }],
+    ["running", "Daemon status: running", { state: "active", checkedAt: 5 }],
+    ["stopped", "Daemon status: stopped", { state: "inactive", checkedAt: 5 }],
+    ["an unknown daemon word", "Daemon status: weird", { state: "unknown", checkedAt: 5 }],
+    ["garbage", "???", { state: "unknown", checkedAt: 5 }],
+  ])("parses %s", (_name, stdout, expected) => {
+    expect(parseRemoteControlStatus(stdout, 5)).toEqual(expected);
   });
 });
 
 describe("createRemoteControl", () => {
-  it("rejects instance names outside the allowlist without running agy", async () => {
-    const { run, calls } = fakeRun([exit(""), exit(ACTIVE)]);
-    const rc = createRemoteControl({ run });
-    for (const name of ["foo&calc", "-h", "--help", "my machine", "a|b", "%X%", "x".repeat(65)]) {
-      await expect(rc.start({ name })).rejects.toThrow(/name/i);
-    }
-    expect(calls).toHaveLength(0);
-    await rc.start({ name: "Dev-Box_1.local" });
-    expect(calls[0]?.args).toEqual(["remote-control", "start", "--name", "Dev-Box_1.local"]);
-  });
+  it.each(["foo&calc", "-h", "--help", "my machine", "a|b", "%X%", "x".repeat(65)])(
+    "rejects the instance name %j without running agy",
+    async (name) => {
+      const { run, calls } = fakeRun([]);
+      await expect(createRemoteControl({ run }).start({ name })).rejects.toThrow(/name/i);
+      expect(calls).toHaveLength(0);
+    },
+  );
 
-  it("start passes flags then runs status", async () => {
-    const { run, calls } = fakeRun([exit(""), exit(ACTIVE)]);
+  it.each<{ name: string; act: (rc: Rc) => Promise<unknown>; status: string; args: string[][]; state: string }>([
+    {
+      name: "start with a name and --session",
+      act: (rc) => rc.start({ name: "laptop", session: true }), status: ACTIVE,
+      args: [["remote-control", "start", "--name", "laptop", "--session"], ["remote-control", "status"]], state: "active",
+    },
+    {
+      name: "start with an allowlisted dotted name",
+      act: (rc) => rc.start({ name: "Dev-Box_1.local" }), status: ACTIVE,
+      args: [["remote-control", "start", "--name", "Dev-Box_1.local"], ["remote-control", "status"]], state: "active",
+    },
+    {
+      name: "start without options",
+      act: (rc) => rc.start({}), status: ACTIVE,
+      args: [["remote-control", "start"], ["remote-control", "status"]], state: "active",
+    },
+    {
+      name: "stop",
+      act: (rc) => rc.stop(), status: INACTIVE,
+      args: [["remote-control", "stop"], ["remote-control", "status"]], state: "inactive",
+    },
+  ])("$name runs its flags, then status", async ({ act, status, args, state }) => {
+    const { run, calls } = fakeRun([exit(""), exit(status)]);
     const rc = createRemoteControl({ run, now: () => 9 });
-    const status = await rc.start({ name: "laptop", session: true });
-    expect(calls.map((c) => c.args)).toEqual([
-      ["remote-control", "start", "--name", "laptop", "--session"],
-      ["remote-control", "status"],
-    ]);
-    expect(status.state).toBe("active");
-    expect(rc.getLast()).toEqual(status);
+    const result = await act(rc);
+    expect(calls.map((c) => c.args)).toEqual(args);
+    expect(result).toMatchObject({ state, checkedAt: 9 });
+    expect(rc.getLast()).toEqual(result);
   });
 
-  it("start without options sends no flags; stop runs status after", async () => {
-    const { run, calls } = fakeRun([exit(""), exit(ACTIVE), exit(""), exit(INACTIVE)]);
-    const rc = createRemoteControl({ run });
-    await rc.start({});
-    await rc.stop();
-    expect(calls.map((c) => c.args)).toEqual([
-      ["remote-control", "start"],
-      ["remote-control", "status"],
-      ["remote-control", "stop"],
-      ["remote-control", "status"],
-    ]);
-    expect(rc.getLast()?.state).toBe("inactive");
-  });
-
-  it("uses the global env and limits", async () => {
-    const { run, calls } = fakeRun([exit(INACTIVE)]);
-    await createRemoteControl({ run }).status();
-    expect(calls[0]?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
-    expect(calls[0]?.env?.BROWSER).toBe("false");
+  it.each<[string, AgyCommandResult, RegExp | null]>([
+    ["a status", exit(INACTIVE), null],
+    ["a timeout", { kind: "timeout" }, /timed out/],
+    ["an overflow", { kind: "overflow" }, /too large/],
+    ["a spawn error", { kind: "spawn_error", error: new Error("spawn agy ENOENT") }, /^spawn agy ENOENT$/],
+    ["a non-Error spawn error", { kind: "spawn_error", error: "weird" }, /Failed to run agy/],
+    ["a failed exit with stderr", exit("ignored", 1, "status failed\nsecond line"), /^status failed$/],
+    ["a failed exit with stdout only", exit("only stdout\n", 1), /^only stdout$/],
+    ["a failed exit with no output", exit("", 2), /exited with code 2/],
+  ])("status() runs with the policy env and limits and maps %s", async (_name, result, error) => {
+    const { run, calls } = fakeRun([result]);
+    const pending = createRemoteControl({ run }).status();
+    if (error) await expect(pending).rejects.toThrow(error);
+    else await expect(pending).resolves.toMatchObject({ state: "inactive" });
     expect(calls[0]?.opts).toMatchObject({
+      env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" },
       timeoutMs: 30_000,
       output: { maxBytes: 64 * 1024, onOverflow: "fail" },
     });
-  });
-
-  it("rejects on timeout", async () => {
-    const { run } = fakeRun([{ kind: "timeout" }]);
-    await expect(createRemoteControl({ run }).status()).rejects.toThrow(
-      "agy remote-control timed out",
-    );
   });
 
   it("rejects a concurrent call as busy, then frees up", async () => {
@@ -595,10 +612,10 @@ describe("createRemoteControl", () => {
 
   it("notifies subscribers and refreshIfStale throttles", async () => {
     let t = 1000;
-    const { run, calls } = fakeRun([exit(INACTIVE), exit(ACTIVE)]);
+    const { run, calls } = fakeRun([exit(INACTIVE), exit(ACTIVE), exit(ACTIVE)]);
     const rc = createRemoteControl({ run, now: () => t });
     const fn = vi.fn();
-    rc.subscribe(fn);
+    const unsubscribe = rc.subscribe(fn);
     await rc.refreshIfStale(30_000);
     await rc.refreshIfStale(30_000);
     expect(calls).toHaveLength(1);
@@ -606,76 +623,76 @@ describe("createRemoteControl", () => {
     await rc.refreshIfStale(30_000);
     expect(calls).toHaveLength(2);
     expect(fn).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    t += 31_000;
+    await rc.refreshIfStale(30_000);
+    expect(calls).toHaveLength(3);
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it("stop transitions state from active to unknown and notifies subscribers when follow-up status fails", async () => {
-    const { run } = fakeRun([
-      exit(ACTIVE),
-      exit(""),
-      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
-    ]);
+  it.each<[string, (rc: Rc) => Promise<unknown>]>([
+    ["start", (rc) => rc.start({})],
+    ["stop", (rc) => rc.stop()],
+  ])("%s turns an active state unknown and notifies subscribers when the follow-up status fails", async (_name, act) => {
+    const { run } = fakeRun([exit(ACTIVE), exit(""), exit("", 1, "status failed")]);
     const rc = createRemoteControl({ run, now: () => 42 });
     await rc.status();
     expect(rc.getLast()?.state).toBe("active");
     const fn = vi.fn();
     rc.subscribe(fn);
-    await expect(rc.stop()).rejects.toThrow("status failed");
+    await expect(act(rc)).rejects.toThrow("status failed");
     expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 42 });
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
-  it("start transitions state to unknown and notifies subscribers when follow-up status fails", async () => {
-    const { run } = fakeRun([
-      exit(""),
-      { kind: "exit", code: 1, signal: null, stdout: "", stderr: "status failed" },
-    ]);
-    const rc = createRemoteControl({ run, now: () => 99 });
-    const fn = vi.fn();
-    rc.subscribe(fn);
-    await expect(rc.start({})).rejects.toThrow("status failed");
-    expect(rc.getLast()).toEqual({ state: "unknown", checkedAt: 99 });
-    expect(fn).toHaveBeenCalledTimes(1);
-  });
-
-  it("dispose() aborts an in-flight command", async () => {
+  it.each<[string, AgyCommandResult, boolean]>([
+    ["the aborted command rejects", { kind: "spawn_error", error: new Error("aborted") }, false],
+    ["a late success publishes nothing", exit(ACTIVE), true],
+  ])("dispose() aborts an in-flight command and guards later calls: %s", async (_name, late, resolves) => {
     const abort = vi.fn();
     let resolveCmd!: (r: AgyCommandResult) => void;
-    const run = (() => ({
-      promise: new Promise<AgyCommandResult>((r) => {
-        resolveCmd = r;
-      }),
-      abort,
-    })) as unknown as typeof runAgyCommand;
+    let runs = 0;
+    const run = (() => {
+      runs += 1;
+      return { promise: new Promise<AgyCommandResult>((r) => (resolveCmd = r)), abort };
+    }) as unknown as typeof runAgyCommand;
     const rc = createRemoteControl({ run });
+    const fn = vi.fn();
+    rc.subscribe(fn);
     const pending = rc.status();
     rc.dispose();
+    rc.dispose();
     expect(abort).toHaveBeenCalledTimes(1);
-    resolveCmd({ kind: "spawn_error", error: new Error("aborted") });
-    await expect(pending).rejects.toThrow("aborted");
+    resolveCmd(late);
+    if (resolves) await expect(pending).resolves.toMatchObject({ state: "active" });
+    else await expect(pending).rejects.toThrow("aborted");
+    expect(rc.getLast()).toBeNull();
+    expect(fn).not.toHaveBeenCalled();
+    await expect(rc.status()).rejects.toThrow(/disposed/);
+    await rc.refreshIfStale(0);
+    expect(runs).toBe(1);
   });
 });
 
 // ---- debug-log ----
 describe("debug-log", () => {
-  it("flushes the latest frames before synchronous shutdown returns", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-close-"));
-    try {
-      const target = path.join(dir, "debug.jsonl");
-      const logger = createDebugLogger({ enabled: true, filePath: target });
-      logger.log("out", { id: 1 });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      logger.log("in", { id: 2 });
-      logger.close();
-      const frames = fs.readFileSync(target, "utf8").trim().split("\n").filter(Boolean);
-      expect(frames.map((line) => JSON.parse(line).payload)).toEqual([{ id: 1 }, { id: 2 }]);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it("flushes every buffered frame, in order, before synchronous shutdown returns", async () => {
+    const target = path.join(tmpDir("sgy-debug-close-"), "debug.jsonl");
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    logger.log("out", { id: 0 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const writeSync = vi.spyOn(fs, "writeSync");
+    for (let id = 1; id <= 50; id += 1) logger.log("in", { id });
+    expect(writeSync).not.toHaveBeenCalled();
+    logger.close();
+    writeSync.mockRestore();
+    const frames = fs.readFileSync(target, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(frames.map((frame) => frame.payload.id)).toEqual(Array.from({ length: 51 }, (_, id) => id));
+    expect(frames[0]).toMatchObject({ direction: "out" });
   });
 
   it("suppresses a write error during synchronous shutdown", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-debug-failure-"));
-    const logger = createDebugLogger({ enabled: true, filePath: path.join(dir, "debug.jsonl") });
+    const logger = createDebugLogger({ enabled: true, filePath: path.join(tmpDir("sgy-debug-failure-"), "debug.jsonl") });
     logger.log("in", { id: 1 });
     const write = vi.spyOn(fs, "writeSync").mockImplementationOnce(() => {
       throw new Error("disk full");
@@ -684,89 +701,65 @@ describe("debug-log", () => {
       expect(() => logger.close()).not.toThrow();
     } finally {
       write.mockRestore();
-      fs.rmSync(dir, { recursive: true });
     }
   });
 
-  it("is disabled by default and writes nothing", () => {
-    expect(isDebugEnabled([], {})).toBe(false);
-    const target = path.join(os.tmpdir(), `af-noop-${Date.now()}.jsonl`);
-    const logger = createDebugLogger({ enabled: false, filePath: target });
-    logger.log("out", { method: "initialize" });
+  it.each<[string[], NodeJS.ProcessEnv, boolean]>([
+    [[], {}, false],
+    [["--debug"], {}, true],
+    [[], { SUPERGRAVITY_DEBUG: "1" }, true],
+    [[], { ANTI_FRICTION_DEBUG: "1" }, true],
+  ])("isDebugEnabled(%j, %j) is %s", (argv, env, expected) => {
+    expect(isDebugEnabled(argv, env)).toBe(expected);
+  });
+
+  it.runIf(isPosix)("writes nothing when disabled; when enabled, defaults to the XDG state dir (0700) with a 0600 file and ignores log after close", () => {
+    const stateHome = tmpDir("af-state-");
+    const disabledTarget = path.join(stateHome, "disabled.jsonl");
+    const disabled = createDebugLogger({ enabled: false, filePath: disabledTarget });
+    disabled.log("out", { method: "initialize" });
+    disabled.close();
+    expect(disabled.filePath).toBeNull();
+    expect(fs.existsSync(disabledTarget)).toBe(false);
+
+    const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
+    const generatedPath = logger.filePath!;
+    expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
+    expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
+    logger.log("out", { method: "session/new" });
     logger.close();
-    expect(fs.existsSync(target)).toBe(false);
-    expect(logger.filePath).toBeNull();
-  });
-
-  it("enables via --debug or ANTI_FRICTION_DEBUG=1 and creates file with 0600 permissions", () => {
-    expect(isDebugEnabled(["--debug"], {})).toBe(true);
-    expect(isDebugEnabled([], { ANTI_FRICTION_DEBUG: "1" })).toBe(true);
-    expect(isDebugEnabled([], { SUPERGRAVITY_DEBUG: "1" })).toBe(true);
-    expect(isDebugEnabled([], {})).toBe(false);
-    const target = path.join(os.tmpdir(), `af-debug-${Date.now()}.jsonl`);
-    const logger = createDebugLogger({ enabled: true, filePath: target });
-    logger.log("in", { jsonrpc: "2.0", id: 1 });
     logger.close();
-    const stat = fs.statSync(target);
-    if (process.platform !== "win32") {
-      expect(stat.mode & 0o777).toBe(0o600);
-    }
-    expect(fs.readFileSync(target, "utf8")).toContain('"direction":"in"');
-    fs.unlinkSync(target);
+    logger.log("in", { ignored: true });
+    const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ direction: "out", payload: { method: "session/new" } }),
+    ]);
   });
 
-  it("defaults to the XDG state directory, creates the file 0600, and ignores log after close", () => {
-    const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "af-state-"));
-    try {
-      const logger = createDebugLogger({ enabled: true, env: { XDG_STATE_HOME: stateHome } });
-      const generatedPath = logger.filePath!;
-      expect(path.dirname(generatedPath)).toBe(path.join(stateHome, "supergravity"));
-      if (process.platform !== "win32") {
-        expect(fs.statSync(path.dirname(generatedPath)).mode & 0o777).toBe(0o700);
-        expect(fs.statSync(generatedPath).mode & 0o777).toBe(0o600);
-      }
-      logger.log("out", { method: "session/new" });
-      logger.close();
-      logger.close();
-      logger.log("in", { ignored: true });
-      const lines = fs.readFileSync(generatedPath, "utf8").trim().split("\n");
-      expect(lines).toHaveLength(1);
-    } finally {
-      fs.rmSync(stateHome, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses to reuse an existing file or symlink at the log path (O_EXCL)", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-excl-"));
-    try {
+  describe.runIf(isPosix)("refuses to reuse an existing path (O_EXCL)", () => {
+    it.each<[NodeJS.Platform, "file" | "symlink"]>([
+      ["linux", "file"],
+      ["linux", "symlink"],
+      ["win32", "file"],
+      ["win32", "symlink"],
+    ])("on %s: an existing %s", (platform, kind) => {
+      const dir = tmpDir("af-excl-");
       const existing = path.join(dir, "existing.jsonl");
-      fs.writeFileSync(existing, "", { mode: 0o644 });
-      expect(() => createDebugLogger({ enabled: true, filePath: existing })).toThrow(/EEXIST/);
-      if (process.platform !== "win32") {
-        expect(fs.statSync(existing).mode & 0o777).toBe(0o644);
-      }
-
-      const link = path.join(dir, "link.jsonl");
-      let symlinkCreated = false;
-      try {
-        fs.symlinkSync(path.join(dir, "target"), link);
-        symlinkCreated = true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EPERM" || process.platform !== "win32") {
-          throw err;
-        }
-      }
-      if (symlinkCreated) {
-        expect(() => createDebugLogger({ enabled: true, filePath: link })).toThrow(/EEXIST/);
-        expect(fs.existsSync(path.join(dir, "target"))).toBe(false);
-      }
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+      const target = path.join(dir, "target");
+      if (kind === "file") fs.writeFileSync(existing, "", { mode: 0o644 });
+      else fs.symlinkSync(target, existing);
+      expect(() => withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: existing }))).toThrow(/EEXIST/);
+      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.lstatSync(existing).isSymbolicLink() || (fs.statSync(existing).mode & 0o777) === 0o644).toBe(true);
+      const fresh = path.join(dir, "fresh.jsonl");
+      withPlatform(platform, () => createDebugLogger({ enabled: true, filePath: fresh })).close();
+      expect(fs.existsSync(fresh)).toBe(true);
+    });
   });
 
-  it("elides base64 image data in logged payloads without mutating the input", () => {
-    const target = path.join(os.tmpdir(), `af-redact-${Date.now()}.jsonl`);
+  it("elides base64 image data in outgoing prompts without mutating the input", () => {
+    const target = path.join(tmpDir("af-redact-"), "debug.jsonl");
     const logger = createDebugLogger({ enabled: true, filePath: target });
     const data = "AAAA".repeat(1000);
     const payload = {
@@ -776,109 +769,127 @@ describe("debug-log", () => {
     logger.log("out", payload);
     logger.close();
     const written = fs.readFileSync(target, "utf8");
-    fs.unlinkSync(target);
     expect(written).toContain("[4000 chars base64 omitted]");
     expect(written).not.toContain(data);
     expect(payload.params.prompt[0]!.data).toBe(data);
   });
-
-  it("Review Focus #3: debugLogger buffered writes flush completely on close() with mode 0600 and image redaction", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-buf-"));
-    try {
-      const target = path.join(dir, "debug.jsonl");
-      const writeSyncSpy = vi.spyOn(fs, "writeSync");
-      const logger = createDebugLogger({ enabled: true, filePath: target });
-      for (let i = 0; i < 50; i += 1) {
-        logger.log("in", { jsonrpc: "2.0", method: "session/update", params: { i } });
-      }
-      const imgData = "BBBB".repeat(500);
-      logger.log("out", {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "session/prompt",
-        params: { prompt: [{ type: "image", mimeType: "image/png", data: imgData }] },
-      });
-      expect(writeSyncSpy).not.toHaveBeenCalled();
-
-      logger.close();
-      if (process.platform !== "win32") {
-        expect(fs.statSync(target).mode & 0o777).toBe(0o600);
-      }
-      const content = fs.readFileSync(target, "utf8");
-      const lines = content.trim().split("\n");
-      expect(lines).toHaveLength(51);
-      expect(content).toContain("[2000 chars base64 omitted]");
-      expect(content).not.toContain(imgData);
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 // ---- workspace ----
+/** True when `dir` or an ancestor holds `.git`, so "outside any repository" can't be staged under it. */
+function insideGitCheckout(dir: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  for (let current = fs.realpathSync(dir); ; current = path.dirname(current)) {
+    if (fs.existsSync(path.join(current, ".git"))) return true;
+    if (path.dirname(current) === current) return false;
+  }
+}
+
 describe("workspace root & filtering", () => {
-  it("resolves git toplevel inside repo and falls back to cwd outside git", async () => {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "af-repo-"));
-    try {
-      execFileSync("git", ["init", "-q"], { cwd: repo });
-      const nested = path.join(repo, "docs", "deep");
-      fs.mkdirSync(nested, { recursive: true });
-      expect(await resolveWorkspaceRoot(nested)).toBe(fs.realpathSync(repo));
-    } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
-    }
-    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "af-nongit-"));
-    expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
-    fs.rmSync(nonGit, { recursive: true, force: true });
-  });
+  it.runIf(hasCommand("git"))("resolves the toplevel with real git for a .git file and falls back to cwd when git fails", async () => {
+    // .native expands Windows 8.3 short names (RUNNER~1), as git does.
+    const tmp = fs.realpathSync.native(tmpDir("af-repo-"));
+    // Keep git inside the temp dir even when TMPDIR lives in a repository; src inherits process.env.
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", gitEnvFor(tmp).GIT_CEILING_DIRECTORIES);
+    vi.stubEnv("GIT_DIR", undefined);
+    vi.stubEnv("GIT_WORK_TREE", undefined);
+    const store = path.join(tmp, "store");
+    execFileSync("git", ["init", "-q", store], { env: gitEnvFor(tmp), stdio: "ignore" });
 
-  it("treats a symlinked session cwd as under its real workspace root", () => {
-    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-real-")));
-    const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-link-"));
-    const link = path.join(linkParent, "ws");
-    try {
-      fs.mkdirSync(path.join(real, "sub"));
-      fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
-      expect(isUnderRoot(path.join(link, "sub"), real)).toBe(true);
-      expect(isUnderRoot(real, link)).toBe(true);
-      expect(isUnderRoot(path.join(linkParent, "missing"), real)).toBe(false);
-    } finally {
-      fs.rmSync(real, { recursive: true, force: true });
-      fs.rmSync(linkParent, { recursive: true, force: true });
-    }
-  });
+    const linked = path.join(tmp, "linked");
+    fs.mkdirSync(path.join(linked, "docs", "deep"), { recursive: true });
+    fs.writeFileSync(path.join(linked, ".git"), `gitdir: ${path.join(store, ".git")}\n`);
+    expect(await resolveWorkspaceRoot(path.join(linked, "docs", "deep"))).toBe(linked);
 
-  it("matches exact root and nested paths while rejecting prefix collisions", () => {
-    const root = "/proj/Supergravity-cli";
-    expect(isUnderRoot("/proj/Supergravity-cli", root)).toBe(true);
-    expect(isUnderRoot("/proj/Supergravity-cli/src", root)).toBe(true);
-    expect(isUnderRoot("/proj/Supergravity-cli-other", root)).toBe(false);
-    expect(isUnderRoot("/proj", root)).toBe(false);
-    const filtered = filterSessionsByRoot(
-      [{ cwd: "/proj/Supergravity-cli" }, { cwd: "/proj/Supergravity-cli-other" }, { cwd: "/proj/Supergravity-cli/sub" }],
-      root
-    );
-    expect(filtered).toHaveLength(2);
-  });
+    const broken = path.join(tmp, "broken");
+    fs.mkdirSync(path.join(broken, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(broken, ".git"), `gitdir: ${path.join(tmp, "missing")}\n`);
+    expect(await resolveWorkspaceRoot(path.join(broken, "sub"))).toBe(path.join(broken, "sub"));
 
-  it("handles default cwd, trailing slashes, dot-prefixed subdirs, and preserves session fields", async () => {
     expect(await resolveWorkspaceRoot()).toBe(await resolveWorkspaceRoot(process.cwd()));
-    const root = "/proj/Supergravity-cli/";
-    expect(isUnderRoot("/proj/Supergravity-cli/..foo", root)).toBe(true);
-    expect(isUnderRoot("/proj/Supergravity-cli/", "/proj/Supergravity-cli")).toBe(true);
-    const sessions = [
-      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
-      { id: "s2", cwd: "/proj/other", title: "Other" },
-    ];
-    expect(filterSessionsByRoot(sessions, root)).toEqual([
-      { id: "s1", cwd: "/proj/Supergravity-cli", title: "Root" },
-    ]);
   });
 
-  it("matches Windows drive letters case-insensitively in isResolvedPathUnderRoot", () => {
-    expect(isResolvedPathUnderRoot("c:\\proj\\src", "C:\\proj", "win32")).toBe(true);
-    expect(isResolvedPathUnderRoot("C:\\proj", "c:\\proj", "win32")).toBe(true);
-    expect(isResolvedPathUnderRoot("c:\\proj-other", "C:\\proj", "win32")).toBe(false);
+  it.runIf(!insideGitCheckout(os.tmpdir()))("falls back to the real cwd outside any repository", async () => {
+    const nonGit = tmpDir("af-nongit-");
+    expect(await resolveWorkspaceRoot(nonGit)).toBe(fs.realpathSync(nonGit));
+  });
+
+  describe("session filtering by root", () => {
+    let real = "";
+    let link = "";
+    beforeAll(() => {
+      real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-real-")));
+      fs.mkdirSync(path.join(real, "sub"));
+      link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sgy-link-")), "ws");
+      fs.symlinkSync(real, link, isPosix ? "dir" : "junction");
+    });
+    afterAll(() => {
+      fs.rmSync(real, { recursive: true, force: true });
+      fs.rmSync(path.dirname(link), { recursive: true, force: true });
+    });
+
+    it.each<[string, () => [cwd: string, root: string], boolean]>([
+      ["the exact root", () => ["/proj/Supergravity-cli", "/proj/Supergravity-cli"], true],
+      ["a nested path", () => ["/proj/Supergravity-cli/src", "/proj/Supergravity-cli"], true],
+      ["a sibling with the same prefix", () => ["/proj/Supergravity-cli-other", "/proj/Supergravity-cli"], false],
+      ["the parent", () => ["/proj", "/proj/Supergravity-cli"], false],
+      ["a dot-prefixed child under a root with a trailing slash", () => ["/proj/Supergravity-cli/..foo", "/proj/Supergravity-cli/"], true],
+      ["a cwd with a trailing slash", () => ["/proj/Supergravity-cli/", "/proj/Supergravity-cli"], true],
+      ["a symlinked cwd under its real root", () => [path.join(link, "sub"), real], true],
+      ["the real root under a symlinked root", () => [real, link], true],
+      ["a missing sibling of the symlink", () => [path.join(path.dirname(link), "missing"), real], false],
+    ])("%s", (_name, paths, expected) => {
+      const [cwd, root] = paths();
+      expect(isUnderRoot(cwd, root)).toBe(expected);
+      const session = { id: "s1", cwd, title: "Root" };
+      const filtered = filterSessionsByRoot([session, { id: "s2", cwd: "/elsewhere/x", title: "Other" }], root);
+      expect(filtered).toEqual(expected ? [session] : []);
+      expect(filtered[0] ?? session).toBe(session);
+    });
+
+    it.each([
+      ["c:\\proj\\src", "C:\\proj", true],
+      ["C:\\proj", "c:\\proj", true],
+      ["c:\\proj-other", "C:\\proj", false],
+    ])("on Windows %s under %s is %s (drive letters case-insensitive)", (cwd, root, expected) => {
+      expect(isResolvedPathUnderRoot(cwd, root, "win32")).toBe(expected);
+    });
+  });
+});
+
+// ---- policy static checks (AGENTS.md "Layering" and "Policy-safe agy access") ----
+describe("policy static checks over src/", () => {
+  const SRC = path.join(REPO_ROOT, "src");
+  const files = (fs.readdirSync(SRC, { recursive: true }) as string[])
+    .filter((rel) => /\.(ts|tsx|mts|mjs|js)$/.test(rel))
+    .map((rel) => ({ rel: rel.split(path.sep).join("/"), text: fs.readFileSync(path.join(SRC, rel), "utf8") }));
+  /** `ui → store/acp → domain/util`: a file may import its own layer or a lower one, never a higher one. */
+  const LAYER: Record<string, number> = { ui: 2, store: 1, acp: 1, domain: 0, util: 0 };
+  const topDir = (rel: string) => rel.split("/")[0]!;
+
+  it("keeps every src file under 1000 lines, keeps the layering, and never names ~/.gemini or a keyring", () => {
+    expect(files.length).toBeGreaterThan(50);
+    const tooLong = files
+      .map(({ rel, text }) => ({ rel, lines: text.replace(/\n$/, "").split("\n").length }))
+      .filter(({ lines }) => lines >= 1000);
+    expect(tooLong).toEqual([]);
+
+    const upward: string[] = [];
+    for (const { rel, text } of files) {
+      const from = LAYER[topDir(rel)];
+      if (from === undefined) continue;
+      for (const [, spec] of text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm)) {
+        if (!spec!.startsWith(".")) continue;
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec!));
+        const to = LAYER[topDir(target)];
+        if (to !== undefined && to > from) upward.push(`${rel} -> ${target}`);
+      }
+    }
+    expect(upward).toEqual([]);
+
+    // Whole-line and block comments may explain the rule; code and strings may not name these.
+    const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const forbidden = files.filter(({ text }) => /\.gemini\b|keytar|keyring|libsecret|secret-tool|find-generic-password/i.test(code(text)));
+    expect(forbidden.map(({ rel }) => rel)).toEqual([]);
   });
 });
