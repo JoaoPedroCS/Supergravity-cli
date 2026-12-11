@@ -138,6 +138,8 @@ export function parseCliFlags(argv: string[]): CliFlags {
   };
 }
 
+const ERASE_LINE = "\r\u001b[2K";
+
 const NOT_A_TTY_ERROR = [
   "sgy: needs an interactive terminal (stdin and stdout must be a TTY).",
   "Run sgy directly in a terminal; piping into or out of it is not supported.",
@@ -221,8 +223,19 @@ export async function main(
   deps: MainDeps = {},
 ): Promise<void> {
   const flags = parseCliFlags(argv);
-  const logError = deps.stderr ?? ((msg: string) => console.error(msg));
   const outStream = deps.stdout ?? process.stdout;
+  let startingLineShown = false;
+  const clearStartingLine = (): void => {
+    if (startingLineShown) {
+      startingLineShown = false;
+      outStream.write(ERASE_LINE);
+    }
+  };
+  const writeError = deps.stderr ?? ((msg: string) => console.error(msg));
+  const logError = (message: string): void => {
+    clearStartingLine();
+    writeError(message);
+  };
   const mouseEnabled = !flags.noMouse;
 
   if (flags.unknown.length > 0) {
@@ -247,6 +260,8 @@ export async function main(
   if (env.NO_COLOR && env.FORCE_COLOR === undefined) {
     process.env.FORCE_COLOR = "0";
   }
+  outStream.write("\u001b[2mStarting agy acp…\u001b[22m");
+  startingLineShown = true;
 
   const [
     availability,
@@ -507,6 +522,7 @@ export async function main(
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
 
+    clearStartingLine();
     resizeController = createSmoothResizeStdout(outStream);
     inkInstance = renderApp(makeAppElement(), {
       ...INK_RENDER_OPTIONS,

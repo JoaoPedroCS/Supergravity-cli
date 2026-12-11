@@ -659,6 +659,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       written.lastIndexOf("\u001b[?1049l"),
     );
     expect(written.slice(written.lastIndexOf("\u001b[?1049l"))).toContain("/resume");
+    // The boot status line is erased before Ink takes over the screen.
+    const altScreen = written.indexOf("\u001b[?1049h");
+    const starting = written.indexOf("Starting agy acp");
+    expect(starting).toBeGreaterThanOrEqual(0);
+    expect(written.lastIndexOf("\r\u001b[2K", altScreen)).toBeGreaterThan(starting);
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
 
     // Throwing statsStore must not break completeTurn
