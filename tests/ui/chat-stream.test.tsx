@@ -3700,4 +3700,41 @@ describe("W3 transcript viewport and markdown", () => {
     expect(copied.slice(0, shown.length)).toEqual(shown);
     expect(estimateEntryRows(entry, width, detailedOptions)).toBe(shown.length + 1);
   });
+
+  const renderSqueezed = async (chatRows: number): Promise<string[]> => {
+    const entries = [userEntry("u", "please refactor the thing")];
+    const activeTurn = assistantEntry({ id: "a", thought: "The user wants a refactor", text: "", toolCalls: [] });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box flexDirection="column" width={60} height={chatRows + 1}>
+          <Box flexDirection="column" height={chatRows}>
+            <ChatStream entries={entries} activeTurn={activeTurn} hideTrailingChoices={false} columns={60} />
+          </Box>
+          <Text>FOOTER</Text>
+        </Box>,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    return (instance.lastFrame() ?? "").split("\n");
+  };
+
+  it("renders nothing in a chat viewport under three rows", async () => {
+    for (const chatRows of [1, 2]) {
+      const lines = await renderSqueezed(chatRows);
+      expect(lines.slice(0, chatRows).every((line) => line.trim() === "")).toBe(true);
+      expect(lines[chatRows]).toBe("FOOTER");
+    }
+    expect((await renderSqueezed(3)).join("\n")).toContain("Thinking");
+  });
+
+  it("never shows the bottom border of a prompt bubble without its text", async () => {
+    for (const chatRows of [3, 4, 5, 6, 7]) {
+      const lines = await renderSqueezed(chatRows);
+      lines.forEach((line, row) => {
+        if (line.includes("╰")) expect(lines[row - 1] ?? "").toContain("please refactor");
+      });
+      expect(lines.join("\n")).toContain("Thinking");
+    }
+  });
 });

@@ -40,6 +40,36 @@ export {
 
 /** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;
+/** Below this many rows the transcript is hidden rather than shown as a sliver. */
+const MIN_VISIBLE_CHAT_ROWS = 3;
+
+/**
+ * Rows at the top of the viewport that show only the bottom border (and timestamp) of a
+ * prompt bubble whose text is scrolled out, read from the last Yoga layout.
+ */
+function countOrphanBubbleRows(
+  contentNode: DOMElement | null,
+  userEntryNodeIndexes: readonly number[],
+  offsetTop: number,
+): number {
+  if (!contentNode) return 0;
+  const elements = contentNode.childNodes.filter(
+    (child): child is DOMElement => child.nodeName !== "#text",
+  );
+  for (const index of userEntryNodeIndexes) {
+    const entryNode = elements[index];
+    const bubble = entryNode?.childNodes[0];
+    if (!entryNode?.yogaNode || !bubble || bubble.nodeName === "#text" || !bubble.yogaNode) {
+      continue;
+    }
+    const top = Math.round(entryNode.yogaNode.getComputedTop());
+    const bubbleBottom = top + Math.round(bubble.yogaNode.getComputedHeight()) - 1;
+    if (bubbleBottom === offsetTop) {
+      return top + Math.round(entryNode.yogaNode.getComputedHeight()) - offsetTop;
+    }
+  }
+  return 0;
+}
 
 export interface ChatStreamProps {
   entries: TranscriptEntry[];
@@ -243,6 +273,20 @@ export const ChatStream = memo(function ChatStream({
     virtualWindow.startIndex === 0 && virtualWindow.endIndex === visibleTranscriptEntries.length
       ? visibleTranscriptEntries
       : visibleTranscriptEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+  const firstEntryNodeIndex = (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
+  const orphanBubbleRows = Math.min(
+    viewportHeight,
+    countOrphanBubbleRows(
+      contentRef.current,
+      visibleEntries.flatMap((entry, i) =>
+        entry.role === "user" ? [firstEntryNodeIndex + i] : [],
+      ),
+      offsetTop,
+    ),
+  );
+  const tooShort =
+    viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
+  const maskedRows = tooShort ? viewport.height : orphanBubbleRows;
 
   // Record actual Yoga-measured heights of mounted entries so unmounting them into
   // topSpacerRows/bottomSpacerRows preserves row alignment without estimation drift.
@@ -260,10 +304,8 @@ export const ChatStream = memo(function ChatStream({
     const elementChildren = contentNode.childNodes.filter(
       (child): child is DOMElement => child.nodeName !== "#text",
     );
-    const startChildIdx =
-      (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
     for (let i = 0; i < visibleEntries.length; i += 1) {
-      const child = elementChildren[startChildIdx + i];
+      const child = elementChildren[firstEntryNodeIndex + i];
       const yoga = child?.yogaNode;
       if (!child || !yoga) continue;
       const height = Math.round(yoga.getComputedHeight());
@@ -295,8 +337,7 @@ export const ChatStream = memo(function ChatStream({
     content.height,
     visibleEntries,
     virtualWindow.startIndex,
-    virtualWindow.topSpacerRows,
-    headerNode,
+    firstEntryNodeIndex,
     contentWidth,
     chatDetail,
     fileIcons,
@@ -449,6 +490,13 @@ export const ChatStream = memo(function ChatStream({
             ) : null}
           </Box>
         </Box>
+        {maskedRows > 0 ? (
+          <Box position="absolute" top={0} left={0} width="100%" flexDirection="column">
+            {Array.from({ length: maskedRows }, (_, row) => (
+              <Text key={row}>{" ".repeat(contentWidth)}</Text>
+            ))}
+          </Box>
+        ) : null}
         {selectionSlices.map((slice) => (
           <Box
             key={`sel-${slice.row}`}
@@ -460,7 +508,7 @@ export const ChatStream = memo(function ChatStream({
           </Box>
         ))}
       </Box>
-      {rowsBelow > 0 ? (
+      {rowsBelow > 0 && !tooShort ? (
         <Box
           position="absolute"
           bottom={0}
