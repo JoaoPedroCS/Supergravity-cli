@@ -18,6 +18,7 @@ import {
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
+import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 
 // ---- workspace-files ----
 const tempDirs: string[] = [];
@@ -465,5 +466,19 @@ describe("stripTerminalControls", () => {
     expect(stripTerminalControls("Edit \u001b]x src/evil.ts\u0007 README.md")).toBe(
       "Edit x src/evil.ts README.md",
     );
+  });
+});
+
+describe("workspaceRelativePath", () => {
+  it("leaves a relative path alone instead of resolving it against the process cwd", () => {
+    expect(workspaceRelativePath("src/a.ts", path.dirname(process.cwd()))).toBe("src/a.ts");
+  });
+
+  it("shortens absolute paths inside the workspace and keeps the rest", () => {
+    const root = path.resolve("/work/repo");
+    expect(workspaceRelativePath(path.join(root, "src", "a.ts"), root)).toBe(path.join("src", "a.ts"));
+    expect(workspaceRelativePath(path.resolve("/other/b.ts"), root)).toBe(path.resolve("/other/b.ts"));
+    expect(workspaceRelativePath(root, root)).toBe(root);
+    expect(workspaceRelativePath(path.join(root, "c.ts"))).toBe(path.join(root, "c.ts"));
   });
 });

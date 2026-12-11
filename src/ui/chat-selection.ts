@@ -7,7 +7,7 @@ import {
   extractSgrMousePointerEvents,
   extractSgrMouseWheelEventsWithCoords,
 } from "./terminal.js";
-import { cellWidth, truncateCells } from "./text-layout.js";
+import { cellWidth, expandTabsInkCompat, truncateCells } from "./text-layout.js";
 
 export interface SelectionPoint {
   row: number;
@@ -269,7 +269,8 @@ export function wrapTextInkCompat(text: string, maxWidth: number): string[] {
   return formatTextLines(text, maxWidth);
 }
 
-function formatTextLines(text: string, maxWidth: number, textWrap?: string): string[] {
+function formatTextLines(source: string, maxWidth: number, textWrap?: string): string[] {
+  const text = expandTabsInkCompat(source);
   const rawLines = text.split("\n");
   if (maxWidth <= 0) {
     return rawLines;
@@ -346,7 +347,7 @@ function paintNodeToGrid(
   }
 
   if (node.nodeName === "ink-text") {
-    const plain = squashPlainText(node);
+    const plain = expandTabsInkCompat(squashPlainText(node));
     if (plain.length === 0) {
       return;
     }

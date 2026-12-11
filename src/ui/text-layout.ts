@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStdout } from "ink";
 import stringWidth from "string-width";
+import wrapAnsi from "wrap-ansi";
 import { isRecord } from "../util/guards.js";
 import { RESIZE_SUBSCRIBE_SYMBOL } from "./terminal.js";
 
@@ -16,6 +17,14 @@ function segmentWidth(segment: string): number {
 export function cellWidth(text: string): number {
   if (text.length === 0) return 0;
   return PRINTABLE_ASCII_RE.test(text) ? text.length : stringWidth(text);
+}
+
+/**
+ * Expand tabs to 8-column stops exactly as Ink does before it measures and draws a text node
+ * (wrap-ansi with an infinite width), so row estimates and selection columns match the screen.
+ */
+export function expandTabsInkCompat(text: string): string {
+  return text.includes("\t") ? wrapAnsi(text, Infinity, { trim: false }) : text;
 }
 
 /**
