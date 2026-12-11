@@ -122,25 +122,20 @@ function trimmedNonRepeating(texts: Iterable<string>): string[] {
  * Combine persisted workspace history (oldest → newest) with current session user
  * prompts (oldest → newest, as the transcript shows them). Their `[Image #N]` chips are
  * dropped: history recalls text only, and like `record` it skips prompts over
- * MAX_HISTORY_ENTRY_LENGTH. Session prompts are usually already recorded at
- * the persisted tail, so the longest such overlap is merged instead of repeated.
+ * MAX_HISTORY_ENTRY_LENGTH. `record` persists every sent prompt, so a session prompt
+ * already in the persisted list (possibly interleaved with another session's prompts in
+ * the same workspace) is not repeated; only never-recorded ones are appended.
  */
 export function mergePromptHistory(
   persisted: readonly PromptHistoryEntry[],
   sessionPrompts: readonly string[],
 ): string[] {
   const history = trimmedNonRepeating(persisted.map((entry) => entry.text));
+  const known = new Set(history);
   const session = trimmedNonRepeating(
     sessionPrompts.map((text) => text.replace(IMAGE_CHIP_TEXT_RE, "")),
-  );
-  let overlap = Math.min(history.length, session.length);
-  while (
-    overlap > 0 &&
-    !session.slice(0, overlap).every((text, i) => text === history[history.length - overlap + i])
-  ) {
-    overlap -= 1;
-  }
-  return trimmedNonRepeating([...history, ...session.slice(overlap)]);
+  ).filter((text) => !known.has(text));
+  return session.length === 0 ? history : trimmedNonRepeating([...history, ...session]);
 }
 
 export function createLocalHistoryStore(

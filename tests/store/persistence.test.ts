@@ -1184,11 +1184,14 @@ describe("local-history (history.json)", () => {
       "B",
     ]);
     expect(mergePromptHistory([entry("old"), entry("A")], ["A", "B"])).toEqual(["old", "A", "B"]);
-    expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual([
-      "A",
-      "old",
-      "A",
-      "B",
+    expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual(["A", "old", "B"]);
+  });
+
+  it("does not repeat this session's prompts when another session in the workspace recorded in between", () => {
+    expect(mergePromptHistory([entry("a"), entry("c"), entry("b")], ["a", "b"])).toEqual([
+      "a",
+      "c",
+      "b",
     ]);
   });
 

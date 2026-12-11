@@ -347,7 +347,8 @@ export interface ParsedSlashCommand {
 
 /**
  * Parse an input string starting with `/` into its command name and arguments.
- * Returns `null` if the trimmed input does not begin with `/`.
+ * Returns `null` if the trimmed input does not begin with `/`, or if its first word
+ * is a path (contains `/` or `.`), which makes it a normal prompt.
  */
 export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   const trimmed = text.trim();
@@ -356,6 +357,11 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   }
   const withoutSlash = trimmed.slice(1);
   const spaceIdx = withoutSlash.search(/\s/);
+  // `/etc/hosts …` or `/tmp/x.log` is a path at the start of a normal prompt, not a command.
+  const firstWord = spaceIdx === -1 ? withoutSlash : withoutSlash.slice(0, spaceIdx);
+  if (/[/.]/.test(firstWord)) {
+    return null;
+  }
   if (spaceIdx === -1) {
     return {
       name: withoutSlash.toLowerCase(),

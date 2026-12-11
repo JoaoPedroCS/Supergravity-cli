@@ -13,6 +13,7 @@ import {
   sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 interface PromptPasteOptions {
   stateRef: RefObject<InputState>;
@@ -69,7 +70,8 @@ export function usePromptPaste({
   };
 
   const insertPastedText = (raw: string): void => {
-    const text = sanitizeInput(normalizeNewlines(raw));
+    // Pasted logs carry colour codes and BEL/BS; keep only text, newlines and tabs.
+    const text = sanitizeInput(stripTerminalControls(normalizeNewlines(raw), { keepLayout: true }));
     if (text.length === 0) {
       return;
     }
