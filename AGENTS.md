@@ -9,6 +9,8 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `ROADMAP.md` | You pick up or plan work: open bugs, unscheduled future ideas (when you pick one up, move it into a shipped batch), shipped batches and the agy watch list. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
 | `*_PLAN.md` | Draft plans for roadmap items (flat in `docs/`). |
+| `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
+| `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
 When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` with its commit. When you change a behavior or decision, update `PROJECT_SCOPE.md`.
 
