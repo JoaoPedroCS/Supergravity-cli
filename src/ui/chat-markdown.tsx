@@ -480,7 +480,7 @@ export function renderInlineLine(
         underline={level === 1}
         color={level <= 2 ? accent : level === 3 ? undefined : semantic.textMuted}
       >
-        {renderSegments(segments, linkOptions, semantic)}
+        {segments.length === 0 ? " " : renderSegments(segments, linkOptions, semantic)}
       </Text>
     );
   }

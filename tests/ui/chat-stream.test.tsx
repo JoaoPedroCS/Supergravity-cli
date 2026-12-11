@@ -3642,6 +3642,10 @@ describe("W3 transcript viewport and markdown", () => {
     return (instance.lastFrame() ?? "").trimEnd().split("\n");
   };
   const detailedOptions = { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false } as const;
+  // The frame is trimmed, so the blank row that separates entries is not in it.
+  const ENTRY_GAP_ROWS = 1;
+  const expectEstimateMatchesFrame = (entry: TranscriptEntry, width: number, frameRows: readonly string[]) =>
+    expect(estimateEntryRows(entry, width, detailedOptions)).toBe(frameRows.length + ENTRY_GAP_ROWS);
 
   it("keeps one blank row between paragraphs, lists and code blocks, and the estimate agrees", async () => {
     const text = [
@@ -3666,7 +3670,7 @@ describe("W3 transcript viewport and markdown", () => {
     expect(lines[rowOf("item") + 1]!.trim()).toBe("");
     expect(rowOf("end") - rowOf("const a = 1;")).toBe(2);
     expect(rowOf("Para one line.")).toBe(0);
-    expect(estimateEntryRows(entry, 40, detailedOptions)).toBe(lines.length + 1);
+    expectEstimateMatchesFrame(entry, 40, lines);
   });
 
   it("keeps drag-copied text over unmounted rows identical to the mounted text with blank rows", async () => {
@@ -3694,7 +3698,7 @@ describe("W3 transcript viewport and markdown", () => {
     const copied = [...rows.values()].map((row) => row.text.trim());
     const shown = (await renderEntryFrame(entry, width)).map((row) => row.trim());
     expect(copied.slice(0, shown.length)).toEqual(shown);
-    expect(estimateEntryRows(entry, width, detailedOptions)).toBe(shown.length + 1);
+    expectEstimateMatchesFrame(entry, width, shown);
   });
 
   const renderSqueezed = async (chatRows: number): Promise<string[]> => {
@@ -3877,14 +3881,21 @@ describe("W3 transcript viewport and markdown", () => {
     expect(frame).toContain("◦ nested");
     expect(frame).not.toContain("---");
     expect(frame).toMatch(/─{20}/);
-    expect(estimateEntryRows(entry, 40, detailedOptions)).toBe(lines.length + 1);
+    expectEstimateMatchesFrame(entry, 40, lines);
+  });
+
+  it("estimates an empty heading as the one row it renders", async () => {
+    const entry = assistantEntry({ id: "empty-heading", text: "#\n\n## \ntext", toolCalls: [] });
+    for (const width of [24, 40]) {
+      expectEstimateMatchesFrame(entry, width, await renderEntryFrame(entry, width));
+    }
   });
 
   it("starts wrapped prose rows without a stray leading space", async () => {
     const entry = assistantEntry({ id: "wrap", text: "aaaa bbbbbb  cccc dddd", toolCalls: [] });
     const lines = await renderEntryFrame(entry, 14);
     expect(lines.slice(0, 2).map((line) => line.trimEnd())).toEqual(["◆ aaaa bbbbbb", "  cccc dddd"]);
-    expect(estimateEntryRows(entry, 14, detailedOptions)).toBe(lines.length + 1);
+    expectEstimateMatchesFrame(entry, 14, lines);
     expect(parseInlineSegments("    indented  `a  b`")).toEqual([{ text: "    indented " }, { text: "a  b", code: true }]);
   });
 
@@ -3895,7 +3906,7 @@ describe("W3 transcript viewport and markdown", () => {
     const entry = assistantEntry({ id: "cards", text, toolCalls: [] });
     const lines = await renderEntryFrame(entry, 24);
     expect(lines.join("\n")).toContain("Status: ✅ done");
-    expect(estimateEntryRows(entry, 24, detailedOptions)).toBe(lines.length + 1);
+    expectEstimateMatchesFrame(entry, 24, lines);
   });
 
   it("joins soft-wrapped rows when drag-copying but keeps real line breaks", async () => {
