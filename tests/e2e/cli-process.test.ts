@@ -849,6 +849,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       written.lastIndexOf("\u001b[?1049l"),
     );
     expect(events.indexOf("quota.dispose")).toBeLessThan(events.indexOf("client.stop"));
+    expect(server.invariantErrors).toEqual([]);
 
     // Throwing statsStore must not break completeTurn
     const throwingStats: LocalStatsStore = {
@@ -897,6 +898,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       }),
     ).not.toThrow();
     expect(store2.getSession("s-x")?.status).toBe("done");
+    expect(server2.invariantErrors).toEqual([]);
   });
 });
 
