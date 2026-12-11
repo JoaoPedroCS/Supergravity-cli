@@ -1,15 +1,60 @@
 # Supergravity — Roadmap
 
-**Status:** Batches 1–10 and the UI performance/code-size review are shipped. Pick work from **Open Bugs** or **Future Ideas** below. When you pick up an idea, move it into a batch here. Every item must keep the invariants in `AGENTS.md`.
+**Status:** Batches 1–21, the UI performance/code-size review and the TUI UX overhaul are shipped. Pick work from **Open Bugs** or **Future Ideas** below. When you pick up an idea, move it into a batch here. Every item must keep the invariants in `AGENTS.md`.
 
 ## Open Bugs
 When you fix one, move it to [BUGS_FIXED.md](./BUGS_FIXED.md) with its commit.
 
 - **Orchestrator model spawning native `invoke_subagent` alongside `delegate_task`:** When running in Custom Orchestrator mode (`Orchestrator · Planner → Builder`), the Planner can still invoke native `invoke_subagent` calls (shown as `◇ ... · working` alongside `● Builder ...` in `<SubagentStrip />`) instead of sticking strictly to the `delegate_task` orchestrator workflow and configured builder model/effort. Ensure the orchestrator instructions/routing keep the Planner on the orchestrator `delegate_task` workflow only (without spawning extra native subagents unless explicitly requested).
 
+### Open decisions from the TUI UX overhaul
+These were left out of the overhaul on purpose. Each needs an owner decision before anyone builds it.
+- **Key remaps:** move force-send off `Ctrl+G`, make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E`/`Ctrl+X Ctrl+S` fallbacks. `Ctrl+G` and `Ctrl+C` keep their current meaning.
+- **External editor:** open the draft in `$EDITOR`/`$VISUAL` (would need `Ctrl+G` freed).
+- **Esc Esc on the prompt:** clear the draft or offer a rewind-style menu.
+- **`Ctrl+D` on an empty prompt exits, `Ctrl+Z` suspends:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt; `Ctrl+Z` needs a SIGTSTP/SIGCONT handler that keeps the restore invariant.
+- **`←` on an empty prompt opens the Agents view,** and `←` means different things across overlays: keep, or move behind another key.
+- **`Ctrl+W`** deletes a word like `Alt+Backspace` instead of readline's whitespace rubout.
+- **`Ctrl+C` inside an overlay** arms exit instead of closing the overlay.
+- **Number keys in the permission modal** to pick an option directly.
+- **Paste chips:** collapse large pastes into a `[Pasted N lines]` chip (the prompt is height-capped instead).
+- **Agents draft bar parity** with the main prompt editor (history, readline keys, selection).
+- **Asynchronous history writes:** `history.json` is still rewritten synchronously on submit (now capped).
+- **Booting phase:** a startup screen beyond the `Starting agy acp…` line.
+- **Light, daltonized and background-aware palettes.**
+- **ASCII / no-Unicode fallback** independent of `NO_COLOR`.
+- **Width caps** for chrome and prose on very wide terminals.
+- **File icons default** (`unicode` today; icons can read as cryptic at narrow widths).
+- **Timestamp format** (`HH:MM`, one row per assistant turn).
+- **A persistent mouse config key** (only `--no-mouse` today).
+- **Refusing `TERM=dumb`:** dropped; sgy still starts there with plain colors.
+- **Focus-aware bell and OSC 2 title:** alert only when the terminal is unfocused, and set the window title.
+- **`!` shell mode** run locally and never sent to agy. (Injecting shell output into the context and a rewind command are rejected: prompt overhead and no ACP RPC.)
+- **Exit code 1 always shows as failed:** any non-zero exit marks the call failed, so `grep` with no match reads as a failure. Kept on purpose; a per-command exception is open.
+- **Collapsing runs of spaces in prose** so wrapped rows start flush: kept, but it also collapses spaces someone wrote on purpose outside code.
+- **A new permission request cancels the pending one** for that session (the broker answers the older one `cancelled`): kept as is; queueing requests instead is open.
+- **`defaultMode` `auto`** for new sessions: not touched.
+- **Later ideas:** screen-reader/linear mode, mouse polish, a native-scrollback escape hatch, rebindable keys, prompt undo, `Ctrl+S` draft stash, vim mode, a configurable status line, a command palette, `@path#L20-45` line ranges, inline dimmed queued prompts.
+
+### Follow-ups left from the TUI UX overhaul
+- Prompt undo (`Ctrl+_`) was not started.
+- Prose rows can still start with one space when a word exactly fills the width; a full fix needs pre-wrapped lines in the renderer.
+- Rows copied from virtualized (unmounted) entries copy one row per line, without soft-wrap joining.
+- Shared `KeyHints` component and sentence-case overlay titles (`Select Model`, `Resume Past Session`, …).
+- Resume picker: an error state with `r` to retry when `session/list` fails.
+- The footer doesn't name the compaction threshold yet; the header title can still jump when the model tile appears or hides; session titles are cut at a fixed character count instead of the render width.
+- Agents view: a group heading can disagree with an `[Interrupted]` tag, and blank rows can sit above `+ New session`.
+- One mode vocabulary (`auto` vs `default`) across Settings and the footer.
+- `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier.
+- A pending permission modal taller than a very short terminal (around 7 rows) still overflows over the prompt; the footer stays last.
+- `formatChecklistSummary`, `summarizeToolActivity` and `systemGutter` still live in component files that `chat-virtual.ts` imports.
+
 ### Needs a person at a real terminal
 These can't be checked in a pty:
 - Ctrl+V image paste on X11 (verified on Wayland).
+- `Ctrl+S` in history search with terminal flow control, and `Alt+←`/`Alt+→` across terminals.
+- Copy inside tmux (`load-buffer`, with `set-clipboard` and `allow-passthrough` on and off) and OSC 52 over SSH.
+- The `Terminal too small` screen and header modes while resizing, and reduced motion in a live session.
 
 Verified on a real terminal (Konsole and Zed on Arch/Wayland):
 - `Ctrl+V` image paste on Wayland, dragging image files into the prompt (`[Image #N]` chip), usage gradient in truecolor and 16-color (`COLORTERM= TERM=xterm sgy`), mouse wheel scrolling, clicking model art tiles, footer at narrow/wide widths, `/resume` preserving model/effort/mode, `/config` default model + `/new`, Agents view draft bar, Konsole Kitty keyboard protocol (`Shift+Tab`, `Ctrl+Enter`, `Esc`, double `Ctrl+C`), and Konsole `Shift+Arrow` + `Ctrl+Shift+C` (in Zed, `Ctrl+Shift+C` is intercepted by Zed's `terminal::Copy`; `Ctrl+C` with a prompt selection copies without clearing the prompt).
@@ -60,6 +105,7 @@ Per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md). Behavior is in [PROJECT
 | 20: Everyday UX & transcript upgrade | `3930470` | Persistent workspace prompt history (`history.json`, `↑`/`↓` at visual boundaries with draft/image preservation, inline `Ctrl+R` reverse search), zero-dep syntax highlighting (`syntax-highlight.ts`), full inline markdown (`#`–`######`, italic, strikethrough, blockquotes, lists) and responsive GFM tables (`markdown-table.ts` with narrow stacked cards), inline edit diffs in transcript (`+N −M`, syntax-colored context, intra-line emphasis, 64 KB memory guardrail), 3-level `/focus` (`minimal` / `balanced` / `detailed` with deterministic action grouping, thought duration tracking, and per-session in-place `Ctrl+O` expand/collapse with scroll anchoring), background session attention badges & throttled bell/OSC 9 alerts, and OSC 52 clipboard fallback (with tmux passthrough) |
 | 21: Cache-aware Hybrid Orchestrator & Sub-Agent Runner | `12dfa08..HEAD` | Opt-in `orchestrator` config (`config.json`, `/config` tab + `/config get\|set` with `subagents.maxParallel` alias and builder `xhigh` warning), localhost MCP bridge (`mcp-server.ts`) + zero-dep stdio shim (`mcp-shim.ts`) exposing `delegate_task` with `notifications/tools/list_changed` and Depth Cap = 1 (`mcpServers: []`), `OrchestratorManager` runtime (warm builder reuse, transparent recycling, `maxParallel` FIFO queueing, permission ceiling, 2-failure automatic escalation, cascading cancel/close, compact return payload), 5-minute idle builder reaper (`orchestrator-reaper.ts`: 270 s soft / 300 s hard with busy/approval/focused exemptions) & opt-in Planner cache keepalive, `role`/`parentSessionId` tagging in `sessions.json`, `/resume` builder exclusion, Footer `Orch:` status with cache warmth, live builders with TTL in `SubagentStrip`, and nested builders in the Agents view |
 | Bug audit follow-up | `beb49cc..d8dce8d` | ACP recovery and shutdown, subprocess handling, state persistence, chat selection, CLI arguments, and Orchestrator MCP lifecycle |
+| TUI UX overhaul | `bb14336..f644a7c` | Prompt: one-chunk Enter vs paste rule, grapheme editing, cell widths, height cap with scrolling, visual-row Home/End, readline additions (`Ctrl+B/F/D`, `Alt+D`, `Ctrl+Y`, `Alt+←/→`), `Ctrl+R` both ways, per-workspace history caps, safe slash Enter, one row per command with aliases. Transcript: `Ctrl+Home`/`Ctrl+End`, page overlap, anchored scroll, new-output hint, interrupted and failed turns, one-row tool headers, collapsed checklists, CommonMark fences and inline parsing, spacing rules. Overlays: help overlay, permission modal order/Enter guard/per-request answers, confirm button rows, list keys, layered `ask_question` Esc, resume filter. Chrome: header modes, `Terminal too small`, measured prompt budget, `Ctrl+L`, quota and token labels. Terminal: non-TTY and unknown-flag exit 2, `--help` sections, `sgy:` startup errors, `NO_COLOR`/`FORCE_COLOR`, reduced motion, tmux clipboard order, `/resume` exit hint, control-sequence stripping |
 
 ## Watch list (blocked on agy)
 Re-check on every agy update with an ACP probe:
