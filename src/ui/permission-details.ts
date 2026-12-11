@@ -58,12 +58,20 @@ function splitLines(text: string): string[] {
 
 /** The permission modal's title (shown after "◆ "); the layout budget wraps the same text. */
 export function permissionTitle(permission: Pick<PendingPermission, "title">): string {
-  return stripTerminalControls(permission.title ?? "Approval required");
+  return showControls(permission.title ?? "Approval required");
 }
 
-/** Spell out control characters (as JSON escapes) so an approved command hides nothing. */
+/**
+ * Spell out control characters (as JSON escapes) so an approved command or
+ * edit hides nothing; they are never removed or executed.
+ */
 function showControls(text: string): string {
   return stripTerminalControls(text) === text ? text : JSON.stringify(text).slice(1, -1);
+}
+
+/** A line of file or tool text as shown, with controls spelled out. */
+function displayLine(text: string): string {
+  return showControls(text);
 }
 
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
@@ -144,9 +152,10 @@ function collapsedOpsToDetailLines(
   while (idx < collapsedOps.length) {
     const entry = collapsedOps[idx]!;
     if (entry.op === " ") {
-      const spans = formatContextSpans(entry.line, filePath, semantic, colorMode);
+      const line = displayLine(entry.line);
+      const spans = formatContextSpans(line, filePath, semantic, colorMode);
       lines.push({
-        text: `  ${entry.line}`,
+        text: `  ${line}`,
         dim: true,
         ...(spans ? { spans } : {}),
       });
@@ -155,7 +164,7 @@ function collapsedOpsToDetailLines(
     }
 
     if (entry.op === "…") {
-      lines.push({ text: `  ${entry.line}`, dim: true });
+      lines.push({ text: `  ${displayLine(entry.line)}`, dim: true });
       idx += 1;
       continue;
     }
@@ -164,11 +173,11 @@ function collapsedOpsToDetailLines(
     const removals: string[] = [];
     const additions: string[] = [];
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "-") {
-      removals.push(collapsedOps[idx]!.line);
+      removals.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "+") {
-      additions.push(collapsedOps[idx]!.line);
+      additions.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
 
@@ -223,7 +232,7 @@ function diffToLines(
   const ops = diffLines(oldText, newText);
   const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
   const header: DetailLine = {
-    text: `${oldText === null ? "New file" : "Diff"}: ${relativeDiffPath(filePath, workspaceRoot)}`,
+    text: `${oldText === null ? "New file" : "Diff"}: ${showControls(relativeDiffPath(filePath, workspaceRoot))}`,
     color: semantic.filePath,
     bold: true,
   };
@@ -287,7 +296,7 @@ export function buildCompactDiffPreview(
 
     if (diffs.length > 1) {
       allLines.push({
-        text: relativeDiffPath(diff.path, options.workspaceRoot),
+        text: showControls(relativeDiffPath(diff.path, options.workspaceRoot)),
         color: semantic.filePath,
         bold: true,
       });
@@ -356,7 +365,7 @@ function inputToLines(
     if (text.length > 0) {
       input.push({ text: "Input:", dim: true });
       for (const line of splitLines(text)) {
-        input.push({ text: line });
+        input.push({ text: displayLine(line) });
       }
     }
   }
@@ -380,7 +389,7 @@ function contentToLines(
       );
     } else {
       for (const line of splitLines(block.text)) {
-        lines.push({ text: line });
+        lines.push({ text: displayLine(line) });
       }
     }
   }
