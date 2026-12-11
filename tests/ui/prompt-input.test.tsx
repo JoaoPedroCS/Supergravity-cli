@@ -2579,4 +2579,27 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenLastCalledWith(`${"\t".repeat(2)}X${"\t".repeat(4)}abcdefgh`);
   });
+
+  it("says when @ files are still indexing and when nothing matches", async () => {
+    let resolveEntries!: (entries: WorkspaceEntry[]) => void;
+    const { instance, type } = await renderInput({
+      workspaceRoot: "/workspace",
+      fileIcons: "off",
+      listWorkspaceEntries: () =>
+        new Promise<WorkspaceEntry[]>((resolve) => {
+          resolveEntries = resolve;
+        }),
+    });
+
+    await type("@");
+    expect(instance.lastFrame() ?? "").toContain("Indexing files");
+
+    await act(async () => {
+      resolveEntries([{ path: "src/cli.ts", isDir: false }]);
+    });
+    expect(instance.lastFrame() ?? "").toContain("src/cli.ts");
+
+    await type("zzzz");
+    expect(instance.lastFrame() ?? "").toContain('No files match "zzzz"');
+  });
 });

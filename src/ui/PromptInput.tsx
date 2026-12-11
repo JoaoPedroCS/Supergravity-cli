@@ -718,6 +718,7 @@ export const PromptInput = React.memo(function PromptInput({
           columns={terminalColumns}
           maxHeightRows={Math.max(1, terminalRows - 3)}
           accentColor={caretColor}
+          emptyLabel={dropdown.emptyLabel}
         />
       )}
 
