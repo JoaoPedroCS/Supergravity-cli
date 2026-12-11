@@ -1,6 +1,6 @@
 # Test feature map
 
-Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign in `docs/future-plans/TEST_REDESIGN_PLAN.md`; behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
+Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign (shipped; the plan file was deleted, see git history, and its leftovers are in `docs/future-plans/PENDING.md`); behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
 
 
 > **How to read this file.** Line numbers are as of commit `5146ad6` and drift as code changes; the file and the function or component named next to them are the stable reference. The "current tests" column names tests as they were before the rewrite in PR #4; test IDs such as `P #n` or `PI-nn` refer to the plan's appendices and are historical once the plan is deleted. The behavior rows and their testability verdicts are what stays useful.
@@ -36,8 +36,8 @@ Find the feature's category, extend its owner test file (as an `it.each` row whe
 
 - **From the code:** each area of `src/` was read file by file and every behavior it implements got a row (593 rows).
 - **From the docs:** `README.md`, `AGENTS.md`, `docs/PROJECT_SCOPE.md`, `docs/FEATURES.md`, `docs/ROADMAP.md`, `docs/BUGS_FIXED.md` and `sgy --help` were split into 547 atomic documented behaviors (D-rows), then matched by meaning to the code rows. 505 match a code row, 17 need no test (colors, animation frames, exact copy, constants), and 25 had no code row; those are X-rows, filed under their feature category. Appendix 1 is the full D-row → code-row table.
-- **Current tests:** names are exact. Long names are shortened with `…`. Short test IDs (P #n, S, Q, C, PI-nn, PQ-nn, SR-nn, PM-nn, TA-nn, OT-nn, CS-nn, CL-nn, SS-nn, TE-nn) are defined in Appendix A and B of `TEST_REDESIGN_PLAN.md`.
-- **Owner:** the existing test that should own the behavior after the redesign, or `NEW: <name>`. Names like T-EDIT, T-DISPATCH or TRANSCRIPT-SCENARIO are the tables and scenarios described in the plan (section 4 lists the scenarios as S1–S18).
+- **Current tests:** names are exact. Long names are shortened with `…`. Short test IDs (P #n, S, Q, C, PI-nn, PQ-nn, SR-nn, PM-nn, TA-nn, OT-nn, CS-nn, CL-nn, SS-nn, TE-nn) were defined in Appendices A and B of the deleted `docs/TEST_REDESIGN_PLAN.md` (last at commit `34901f3`, path `docs/future-plans/TEST_REDESIGN_PLAN.md`; recover it with `git show 34901f3:docs/future-plans/TEST_REDESIGN_PLAN.md`).
+- **Owner:** the existing test that should own the behavior after the redesign, or `NEW: <name>`. Names like T-EDIT, T-DISPATCH or TRANSCRIPT-SCENARIO are the tables and scenarios described in that plan (its section 4 lists the scenarios as S1–S18).
 - **X-rows:** "Current test" names are exact `file › name` from test-inventory.tsv. "none" means grep over `tests/` found no assertion of this behavior.
 
 ## Test levels

@@ -2,7 +2,7 @@
 
 Behaviors that automated tests can't prove, or can prove only on some systems. Every entry here was tried during the test redesign research (on Linux, Node 22, 4 CPUs, no `agy` binary, no display server), not guessed. When you change code in one of these areas, check it by hand as the last column says.
 
-See `docs/future-plans/TEST_REDESIGN_PLAN.md` for the plan and `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test.
+See `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test. The redesign plan is shipped and deleted; leftovers are in `docs/future-plans/PENDING.md`.
 
 ## 1. Can't be tested automatically: check by hand
 
@@ -41,7 +41,7 @@ These tests are worth having, but they skip on some machines. Mark them with `de
 
 ## 3. Tests that depend on speed today
 
-These pass on a quiet machine and fail under load. The plan replaces each with a deterministic check.
+These pass on a quiet machine and fail under load. The redesign replaced each with a deterministic check.
 
 | Test | Threshold | Failure rate seen | Replacement |
 |---|---|---|---|
@@ -60,7 +60,7 @@ No other order dependence was found (2 full and 6 targeted shuffled runs).
 
 ## 4. Hidden environment dependencies
 
-| Dependency | Effect today | Fix in the plan |
+| Dependency | Effect today | Fix |
 |---|---|---|
 | `dist/` built by `npm run build` | `npm test` alone fails the `--version` test, and a stale `dist/` tests old code | `globalSetup` builds, or the test stops needing `dist/` |
 | `git` on PATH | 2 tests fail without it | Skip guard |
