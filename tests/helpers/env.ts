@@ -7,7 +7,7 @@ export const isPosix = process.platform !== "win32";
 const commandCache = new Map<string, boolean>();
 
 /**
- * Whether `name` runs on this machine. Use it in `describe.runIf(...)` /
+ * Whether `name` runs on this machine and exits 0 for `args`. Use it in `describe.runIf(...)` /
  * `it.runIf(...)` so a missing tool shows up as a skip in the report instead
  * of a silently weaker test.
  */
@@ -15,7 +15,9 @@ export function hasCommand(name: string, args: readonly string[] = ["--version"]
   const cached = commandCache.get(name);
   if (cached !== undefined) return cached;
   const result = spawnSync(name, [...args], { stdio: "ignore", timeout: 5000 });
-  const ok = result.error === undefined;
+  // A command that runs but fails (e.g. `false`, or a stub that errors on
+  // `--version`) is not usable, so require a clean exit.
+  const ok = result.error === undefined && result.status === 0;
   commandCache.set(name, ok);
   return ok;
 }
