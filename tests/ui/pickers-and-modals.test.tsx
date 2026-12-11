@@ -13,7 +13,11 @@ import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stat
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
 import { App } from "../../src/ui/App.js";
-import { applySessionSettings, resetCurrentSessionInPlace } from "../../src/ui/new-session.js";
+import {
+  applySessionSettings,
+  createAndActivateSession,
+  resetCurrentSessionInPlace,
+} from "../../src/ui/new-session.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
@@ -800,6 +804,26 @@ describe("new-session settings", () => {
       await client.stop();
     }
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("createAndActivateSession activates the new session and reports every refused default in one warning", async () => {
+    const client = {
+      createSession: vi.fn(async () => "s-new"),
+      setModel: vi.fn(async () => {
+        throw new Error("model down");
+      }),
+      setConfigOption: vi.fn(async () => {
+        throw new Error("mode down");
+      }),
+    };
+    const store = { getSession: vi.fn(() => undefined), setActiveSession: vi.fn() };
+    const onWarning = vi.fn();
+    await expect(
+      createAndActivateSession(client, store, "/w", { modelId: "m-x", modeId: "plan" }, onWarning),
+    ).resolves.toBe("s-new");
+    expect(store.setActiveSession).toHaveBeenCalledWith("s-new");
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/model down · .*mode down/));
   });
 
   it("resetCurrentSessionInPlace reconciles replacement role with the cleared session", async () => {
