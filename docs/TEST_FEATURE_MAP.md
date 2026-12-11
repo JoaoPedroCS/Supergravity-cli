@@ -762,7 +762,7 @@ Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test
 | UIV-025 | Sticky header (default) stays pinned while PgUp/PgDn scroll a long chat | src/ui/App.tsx:579,834 | CL-01 | yes | APP | LAYOUT-MATRIX |
 | UIV-026 | stickyHeader=false: header renders as headerNode at top of scrollable chat once messages exist | src/ui/App.tsx:579,824; src/ui/ChatStream.tsx (headerNode) | CS-09, TA-15 (/config stickyHeader) | yes | APP | LAYOUT-MATRIX |
 | UIV-027 | Effort shown once: on prompt border only when header scrolls; in header while fixed | src/ui/App.tsx:630-636 | TA-03 | yes | APP | LAYOUT-MATRIX |
-| UIV-028 | Permission modal at 50x16 and 12 rows: title/prompt untruncated; short request -> one-line dock; long request -> dock hidden | src/ui/App.tsx:887-890; use-layout-budget.ts | CL-17, CL-32, CL-33 | yes | APP | LAYOUT-MATRIX |
+| UIV-028 | Permission modal at 50x16 and 12 rows: title/prompt untruncated; short request -> one-line dock; long request -> dock hidden, compact modal keeps prompt and footer on screen and PgDn reaches the last detail line | src/ui/App.tsx:887-890; use-layout-budget.ts | CL-17, CL-32, CL-33 | yes | APP | LAYOUT-MATRIX |
 | UIV-029 | Footer stays one row at 30 columns with a notice + Ctx | src/ui/Footer.tsx:171,265 | CL-59 | yes | APP | LAYOUT-MATRIX |
 
 ### Header, welcome screen and model art

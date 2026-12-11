@@ -642,6 +642,28 @@ describe("PermissionModal", () => {
     expect(permissionModalRows(longPerm, 0, 3, 50)).toBeGreaterThanOrEqual(
       permissionModalRows(shortPerm, 0, 3, 50) + 1,
     );
+
+    // Compact (a short terminal): no spacer rows, and two detail rows still scroll
+    // through every line with one combined indicator.
+    const detailLines = Array.from({ length: 8 }, (_, i) => ({ text: `detail ${i}` }));
+    const tight = await mount(
+      React.createElement(
+        Box,
+        { width: 50, flexDirection: "column" },
+        React.createElement(PermissionModal, {
+          permission,
+          detailLines,
+          maxDetailRows: 2,
+          compact: true,
+          onSelect: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      ),
+    );
+    const compactRows = permissionModalRows(permission, detailLines.length, 2, 50, true);
+    expect(compactRows).toBeLessThan(permissionModalRows(permission, detailLines.length, 3, 50));
+    await tight.run({ sees: ["detail 0", "Reject always"] }, END, { sees: ["detail 7", "Reject always"] });
+    expect(tight.frame().split("\n").length).toBe(compactRows);
   });
 });
 
