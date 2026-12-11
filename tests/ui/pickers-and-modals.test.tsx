@@ -4047,3 +4047,39 @@ describe("AskQuestionPicker in a few rows", () => {
     expect(lines.join(" ")).toContain("Which package manager");
   });
 });
+
+describe("SettingsModal Config tab keys in one chunk", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  for (const [label, activate] of [
+    ["Space", " "],
+    ["Enter", "\r"],
+  ] as const) {
+    it(`${label} after two downs in the same chunk acts on the third row`, async () => {
+      const props = makeProps({
+        initialTab: "config",
+        localConfig: {
+          fileIcons: "unicode",
+          chatDetail: "detailed",
+          defaultMode: "auto",
+          quotaEnabled: true,
+          stickyHeader: true,
+          headerSize: "full",
+        },
+      });
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(React.createElement(SettingsModal, props));
+      });
+      await act(async () => {
+        instance.stdin.write(`\u001b[B\u001b[B${activate}`);
+      });
+      expect(props.onUpdateConfig).toHaveBeenCalledTimes(1);
+      expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
+    });
+  }
+});
