@@ -475,9 +475,9 @@ export function ModelPicker({
       {confirmState ? (
         <ConfirmPrompt
           title={confirmTitle}
-          detail={"Next reply re-reads history uncached and may consume more quota.\nEnter / y Confirm · Esc / n Back"}
-          confirmHint="y"
-          confirmOnEnter
+          detail="Next reply re-reads history uncached and may consume more quota."
+          confirmLabel="Switch"
+          focusConfirm
           onConfirm={() => {
             if (confirmState.kind === "model") {
               onSelect(confirmState.model.modelId, confirmState.effort);

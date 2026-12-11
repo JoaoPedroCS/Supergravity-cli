@@ -263,9 +263,8 @@ function OverlayHostContent({
       return (
         <LazyConfirmPrompt
           key="logout"
-          title="Log out of agy? y/N"
-          detail="y Log out · n/Esc Cancel"
-          confirmHint="y"
+          title="Log out of agy?"
+          confirmLabel="Log out"
           onConfirm={() => {
             handlers.onClose();
             if (!client.logout) {
@@ -288,9 +287,8 @@ function OverlayHostContent({
       return (
         <LazyConfirmPrompt
           key="init_confirm"
-          title="AGENTS.md already exists. Update it with /init? y/N"
-          detail="y Update · n/Esc Cancel"
-          confirmHint="y"
+          title="AGENTS.md already exists. Update it with /init?"
+          confirmLabel="Update"
           onConfirm={handlers.onConfirmInit}
           onCancel={handlers.onClose}
         />
@@ -303,9 +301,8 @@ function OverlayHostContent({
       return (
         <LazyConfirmPrompt
           key="restart_confirm"
-          title={`${turnLabel}. Interrupt and restart agy acp? y/N`}
-          detail="y Restart · n/Esc Cancel"
-          confirmHint="y"
+          title={`${turnLabel}. Interrupt and restart agy acp?`}
+          confirmLabel="Restart"
           onConfirm={() => {
             handlers.onClose();
             handlers.onConfirmRestart();

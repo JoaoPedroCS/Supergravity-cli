@@ -199,7 +199,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/init");
     await waitForFrame(
       () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("AGENTS.md already exists. Update it with /init? y/N"),
+      (frame) => frame.includes("AGENTS.md already exists. Update it with /init?"),
     );
     await writeKeys(instance, ["n"]);
     expect(server.prompts).toHaveLength(5);
@@ -936,7 +936,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await typeAndSubmit(instance, "/logout");
     await waitForFrame(
       () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Log out of agy? y/N"),
+      (frame) => frame.includes("Log out of agy?"),
     );
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Logged out of agy"));
@@ -1484,17 +1484,17 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"),
     );
     await writeKeys(instance, ["n"]);
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").not.toContain("Interrupt and restart agy acp?"),
     );
     expect(server.spawnCalls).toHaveLength(2);
 
     await typeAndSubmit(instance, "/restart");
     await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp? y/N"),
+      expect(instance.lastFrame() ?? "").toContain("Interrupt and restart agy acp?"),
     );
     await writeKeys(instance, ["y"]);
     await vi.waitFor(() => expect(server.spawnCalls).toHaveLength(3));

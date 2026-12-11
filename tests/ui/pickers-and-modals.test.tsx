@@ -555,8 +555,7 @@ describe("shared picker primitives", () => {
       instance = render(
         React.createElement(ConfirmPrompt, {
           title: "Log out of agy?",
-          detail: "y Log out · n/Esc Cancel",
-          confirmHint: "y",
+          confirmLabel: "Log out",
           onConfirm,
           onCancel,
         }),
@@ -577,9 +576,8 @@ describe("shared picker primitives", () => {
       enterInstance = render(
         React.createElement(ConfirmPrompt, {
           title: "Switch model?",
-          detail: "Enter / y Confirm · Esc / n Back",
-          confirmHint: "y",
-          confirmOnEnter: true,
+          confirmLabel: "Switch",
+          focusConfirm: true,
           onConfirm: onConfirmEnter,
           onCancel: onCancelEnter,
         }),
@@ -916,7 +914,7 @@ describe("ModelPicker", () => {
     expect(onClose).not.toHaveBeenCalled();
     const confirmFrame = instance.lastFrame() ?? "";
     expect(confirmFrame.toLowerCase()).toContain("uncached");
-    expect(confirmFrame).toContain("Enter / y Confirm · Esc / n Back");
+    expect(confirmFrame).toMatch(/❯ Switch/);
 
     // Pressing 'n' returns to picker list without calling onSelect or onClose
     await act(async () => {
@@ -931,7 +929,7 @@ describe("ModelPicker", () => {
     await act(async () => {
       instance.stdin.write("\r");
     });
-    expect(instance.lastFrame() ?? "").toContain("Enter / y Confirm · Esc / n Back");
+    expect(instance.lastFrame() ?? "").toMatch(/❯ Switch/);
     await act(async () => {
       instance.stdin.write("\u001b");
       await new Promise((resolve) => setTimeout(resolve, 35));
@@ -3498,5 +3496,72 @@ describe("W4 list navigation keys", () => {
     expect(await pressThenSelect("\u0010")).toBe(5);
     expect(await pressThenSelect("\u001b[5~")).toBe(0);
     expect(instance.lastFrame()).toContain("row 0");
+  });
+});
+
+describe("W4 confirm button row", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  async function renderConfirm(focusConfirm: boolean) {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ConfirmPrompt, {
+          title: "Log out of agy?",
+          confirmLabel: "Log out",
+          focusConfirm,
+          onConfirm,
+          onCancel,
+        }),
+      );
+    });
+    return { instance, onConfirm, onCancel };
+  }
+
+  it("focuses Cancel on destructive prompts and Enter runs the focused button", async () => {
+    const { instance, onConfirm, onCancel } = await renderConfirm(false);
+    expect(instance.lastFrame()).toMatch(/❯ Cancel/);
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("moves focus with arrows and Tab, including keys coalesced with Enter", async () => {
+    const { instance, onConfirm } = await renderConfirm(false);
+    await act(async () => {
+      instance.stdin.write("\u001b[C");
+    });
+    expect(instance.lastFrame()).toMatch(/❯ Log out/);
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    expect(instance.lastFrame()).toMatch(/❯ Cancel/);
+    await act(async () => {
+      instance.stdin.write("\u001b[D\r");
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps y and n as shortcuts whatever is focused", async () => {
+    const confirm = await renderConfirm(false);
+    await act(async () => {
+      confirm.instance.stdin.write("y");
+    });
+    expect(confirm.onConfirm).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const cancel = await renderConfirm(true);
+    await act(async () => {
+      cancel.instance.stdin.write("n");
+    });
+    expect(cancel.onCancel).toHaveBeenCalledTimes(1);
   });
 });
