@@ -189,10 +189,57 @@ function solveColumnWidths(
   return widths;
 }
 
+function layoutCards(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  maxWidth: number,
+): MarkdownTableLayout {
+  const cardLines: TableCardLine[] = [];
+  const innerWidth = Math.max(4, maxWidth - 2);
+  for (let r = 0; r < rows.length; r += 1) {
+    if (r > 0) {
+      cardLines.push({ header: "", value: "", isSpacer: true });
+    }
+    const row = rows[r]!;
+    for (let c = 0; c < headers.length; c += 1) {
+      const header = headers[c] ?? "";
+      const value = row[c] ?? "";
+      const combined = header ? `${header}: ${value}` : value;
+      const wrapped = wrapCells(combined, innerWidth);
+      for (let wIdx = 0; wIdx < wrapped.length; wIdx += 1) {
+        if (wIdx === 0 && header) {
+          const prefix = `${header}: `;
+          const line = wrapped[0]!;
+          if (line.startsWith(prefix)) {
+            cardLines.push({ header, value: line.slice(prefix.length) });
+          } else {
+            cardLines.push({ header: "", value: line });
+          }
+        } else {
+          cardLines.push({ header: "", value: wrapped[wIdx] ?? "" });
+        }
+      }
+    }
+  }
+  return {
+    mode: "cards",
+    lines: cardLines,
+    totalRows: cardLines.length,
+  };
+}
+
+function longestWordWidth(text: string): number {
+  let longest = 0;
+  for (const word of text.split(/\s+/)) {
+    longest = Math.max(longest, cellWidth(word));
+  }
+  return longest;
+}
+
 /**
  * Compute responsive layout for a GFM table at `maxWidth` columns.
- * Falls back to stacked key-value cards (`▎ Header: Value`) when the terminal
- * is too narrow to give every column at least 4 cells.
+ * Falls back to stacked key-value cards (`▎ Header: Value`) when the terminal is too
+ * narrow to give every column at least 4 cells or its longest word.
  */
 export function layoutMarkdownTable(
   headers: readonly string[],
@@ -212,51 +259,26 @@ export function layoutMarkdownTable(
   const available = safeMaxWidth - chrome;
 
   if (colCount === 0 || available < colCount * MIN_COL_WIDTH) {
-    const cardLines: TableCardLine[] = [];
-    const innerWidth = Math.max(4, safeMaxWidth - 2);
-    for (let r = 0; r < formattedRows.length; r += 1) {
-      if (r > 0) {
-        cardLines.push({ header: "", value: "", isSpacer: true });
-      }
-      const row = formattedRows[r]!;
-      for (let c = 0; c < colCount; c += 1) {
-        const header = formattedHeaders[c] ?? "";
-        const value = row[c] ?? "";
-        const combined = header ? `${header}: ${value}` : value;
-        const wrapped = wrapCells(combined, innerWidth);
-        for (let wIdx = 0; wIdx < wrapped.length; wIdx += 1) {
-          if (wIdx === 0 && header) {
-            const prefix = `${header}: `;
-            const line = wrapped[0]!;
-            if (line.startsWith(prefix)) {
-              cardLines.push({ header, value: line.slice(prefix.length) });
-            } else {
-              cardLines.push({ header: "", value: line });
-            }
-          } else {
-            cardLines.push({ header: "", value: wrapped[wIdx] ?? "" });
-          }
-        }
-      }
-    }
-    return {
-      mode: "cards",
-      lines: cardLines,
-      totalRows: cardLines.length,
-    };
+    return layoutCards(formattedHeaders, formattedRows, safeMaxWidth);
   }
 
   const naturalWidths = formattedHeaders.map((h) => cellWidth(h));
+  const wordWidths = formattedHeaders.map((h) => longestWordWidth(h));
   for (const row of formattedRows) {
     for (let c = 0; c < colCount; c += 1) {
-      const w = cellWidth(row[c] ?? "");
-      if (w > naturalWidths[c]!) {
-        naturalWidths[c] = w;
-      }
+      naturalWidths[c] = Math.max(naturalWidths[c]!, cellWidth(row[c] ?? ""));
+      wordWidths[c] = Math.max(wordWidths[c]!, longestWordWidth(row[c] ?? ""));
     }
   }
 
   const colWidths = solveColumnWidths(naturalWidths, available);
+  const cardInnerWidth = Math.max(4, safeMaxWidth - 2);
+  const cardsKeepWords = colWidths.some(
+    (width, c) => width < wordWidths[c]! && wordWidths[c]! <= cardInnerWidth,
+  );
+  if (cardsKeepWords) {
+    return layoutCards(formattedHeaders, formattedRows, safeMaxWidth);
+  }
   const lines: TableLayoutLine[] = [];
 
   const pushRow = (kind: "header" | "row", rowCells: readonly string[]) => {
