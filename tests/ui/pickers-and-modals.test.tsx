@@ -3338,3 +3338,86 @@ describe("W4 permission modal decisions", () => {
     expect(onSelect).toHaveBeenCalledWith("once");
   });
 });
+
+describe("W4 ask_question layout and layered Esc", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("wraps a long question instead of truncating it", async () => {
+    const words = Array.from({ length: 30 }, (_, i) => `word${i}`);
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: words.join(" "), options: ["Yes", "No"] }],
+        onSubmit: vi.fn(),
+        onDismiss: vi.fn(),
+      }),
+      { columns: 60, rows: 24 },
+    );
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Yes"));
+    for (const word of words) {
+      expect(frame).toContain(word);
+    }
+    await tty.unmount();
+  });
+
+  it("fits many options into maxHeightRows", async () => {
+    const options = Array.from({ length: 30 }, (_, i) => `Option ${i}`);
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Pick one", options }],
+        onSubmit: vi.fn(),
+        onDismiss: vi.fn(),
+        maxHeightRows: 12,
+      }),
+      { columns: 80, rows: 40 },
+    );
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Option 0"));
+    expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
+    expect(frame).toMatch(/↓ \d+ more/);
+    await tty.unmount();
+  });
+
+  it("Esc leaves Other editing, then steps back a question, then dismisses", async () => {
+    const onDismiss = vi.fn();
+    const onSubmit = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(AskQuestionPicker, {
+          questions: [
+            { question: "First?", options: ["A", "B"] },
+            { question: "Second?", options: ["C"] },
+          ],
+          onSubmit,
+          onDismiss,
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
+    await act(async () => {
+      instance.stdin.write("hi");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Other: hi");
+
+    await pressEsc(instance.stdin);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("Second?");
+    expect(instance.lastFrame() ?? "").toContain("Other: hi");
+
+    await pressEsc(instance.stdin);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("First?");
+
+    await pressEsc(instance.stdin);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
