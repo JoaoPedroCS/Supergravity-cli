@@ -181,7 +181,7 @@ export function formatInlineLineText(
   }
   const quoteMatch = BLOCKQUOTE_RE.exec(line);
   if (quoteMatch) {
-    return `▎ ${formatInlineSegmentsText(quoteMatch[1] ?? "", options)}`;
+    return `│ ${formatInlineSegmentsText(quoteMatch[1] ?? "", options)}`;
   }
   const ulMatch = UNORDERED_LIST_RE.exec(line);
   if (ulMatch) {
@@ -394,7 +394,7 @@ export function renderInlineLine(
     const segments = parseInlineSegments(quoteMatch[1] ?? "");
     return (
       <Text key={keyPrefix}>
-        <Text color={semantic.borderSubtle}>{"▎ "}</Text>
+        <Text color={semantic.borderSubtle}>{"│ "}</Text>
         <Text color={semantic.textMuted}>
           {renderSegments(segments, linkOptions, semantic)}
         </Text>
