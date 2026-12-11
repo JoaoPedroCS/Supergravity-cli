@@ -10,22 +10,24 @@ function needsUser(status: SessionStatus): boolean {
 
 /**
  * Footer attention counts for sessions the user cannot see, plus a rate-limited
- * terminal bell when one of them starts waiting on the user.
+ * terminal bell when one of them starts waiting on the user. The active session
+ * counts too while an overlay covers it.
  */
 export function useAttention(
   badges: readonly BadgeSummary[],
   notifications: boolean | undefined,
+  activeHidden: boolean,
 ): BackgroundAttention {
   const attention = useMemo<BackgroundAttention>(() => {
     let needsApproval = 0;
     let needsInput = 0;
     for (const badge of badges) {
-      if (badge.isActive) continue;
+      if (badge.isActive && !activeHidden) continue;
       if (badge.status === "waiting_approval") needsApproval += 1;
       else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
     }
     return { needsApproval, needsInput };
-  }, [badges]);
+  }, [badges, activeHidden]);
 
   const prevStatusRef = useRef<Map<string, SessionStatus>>(new Map());
   const lastBellAtRef = useRef(0);
@@ -35,7 +37,8 @@ export function useAttention(
     let alert: BadgeSummary | null = null;
     for (const badge of badges) {
       next.set(badge.sessionId, badge.status);
-      if (!badge.isActive && needsUser(badge.status) && prev.get(badge.sessionId) !== badge.status) {
+      const hidden = !badge.isActive || activeHidden;
+      if (hidden && needsUser(badge.status) && prev.get(badge.sessionId) !== badge.status) {
         alert = badge;
       }
     }
@@ -51,7 +54,7 @@ export function useAttention(
     const label = alert.overrideTitle || alert.title || "Background session";
     const reason = alert.status === "waiting_approval" ? "needs approval" : "needs input";
     process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
-  }, [badges, notifications]);
+  }, [badges, notifications, activeHidden]);
 
   return attention;
 }

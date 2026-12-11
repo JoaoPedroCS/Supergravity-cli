@@ -376,7 +376,7 @@ export function App({
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
 
-  const backgroundAttention = useAttention(badges, localConfig.notifications);
+  const backgroundAttention = useAttention(badges, localConfig.notifications, overlay !== null);
   const newSessionDefaults = useMemo(
     () => newSessionDefaultsFromConfig(localConfig),
     [
