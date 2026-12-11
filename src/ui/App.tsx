@@ -4,7 +4,6 @@ import React, {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { Box, Text, useInput, useStdin } from "ink";
 import type { AcpClient } from "../acp/client.js";
@@ -21,7 +20,7 @@ import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
-import type { AvailableCommand, PromptImage, SessionState, SessionStatus } from "../types/acp.js";
+import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
@@ -35,7 +34,8 @@ import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
-import { Footer, type BackgroundAttention } from "./Footer.js";
+import { Footer } from "./Footer.js";
+import { ErrorBanner, NoSessionBanner } from "./ErrorBanner.js";
 import {
   buildLiveBuilders,
   buildOrchestratorArtPair,
@@ -47,7 +47,7 @@ import {
   type PromptInputHandle,
 } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { mapStatusToMascot, resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
+import { mapStatusToMascot, resolveModelTheme, ThemeProvider } from "./theme.js";
 import { useTerminalSize } from "./text-layout.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
@@ -61,7 +61,14 @@ import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { usePromptSubmission } from "./app/use-prompt-submission.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
-import { useQuotaState, useRemoteStatus } from "./app/use-store-snapshots.js";
+import { useAttention } from "./app/use-attention.js";
+import {
+  useActiveSession,
+  useBadges,
+  useLocalMeta,
+  useQuotaState,
+  useRemoteStatus,
+} from "./app/use-store-snapshots.js";
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -141,46 +148,6 @@ const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
-function NoSessionBanner(): React.JSX.Element {
-  const { accent, semantic } = useTheme();
-  return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={semantic.borderSubtle}
-      paddingX={1}
-    >
-      <Text bold color={accent}>
-        Supergravity
-      </Text>
-      <Text dimColor>
-        No active session. Press ← to open Sessions or create a new one.
-      </Text>
-    </Box>
-  );
-}
-
-function ErrorBanner({
-  message,
-  fixedHeight = true,
-}: {
-  message: string;
-  /** Keep the banner from shrinking when the terminal is short. */
-  fixedHeight?: boolean;
-}): React.JSX.Element {
-  const { semantic } = useTheme();
-  return (
-    <Box
-      {...(fixedHeight ? { flexShrink: 0 } : {})}
-      borderStyle="round"
-      borderColor={semantic.statusError}
-      paddingX={1}
-    >
-      <Text color={semantic.statusError}>Error: {message}</Text>
-    </Box>
-  );
-}
-
 /**
  * Root Supergravity TUI application wiring `SessionStore`, `AcpClient`, and all UI views.
  */
@@ -204,42 +171,9 @@ export function App({
   agyVersion,
   startupWarning,
 }: AppProps): React.JSX.Element {
-  const subscribeActive = useCallback(
-    (listener: () => void) => store.subscribeActive(listener),
-    [store],
-  );
-  const getActiveSnapshot = useCallback(
-    () => store.getActiveSession(),
-    [store],
-  );
-  const activeSession = useSyncExternalStore(
-    subscribeActive,
-    getActiveSnapshot,
-    getActiveSnapshot,
-  );
-  const subscribeLocalMeta = useCallback(
-    (listener: () => void) => store.subscribeLocalMeta(listener),
-    [store],
-  );
-  const getLocalMetaSnapshot = useCallback(
-    () => store.getAllLocalMeta(),
-    [store],
-  );
-  const localMeta = useSyncExternalStore(
-    subscribeLocalMeta,
-    getLocalMetaSnapshot,
-    getLocalMetaSnapshot,
-  );
-  const subscribeBadges = useCallback(
-    (listener: () => void) => store.subscribeBadges(listener),
-    [store],
-  );
-  const getBadgesSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
-  const badges = useSyncExternalStore(
-    subscribeBadges,
-    getBadgesSnapshot,
-    getBadgesSnapshot,
-  );
+  const activeSession = useActiveSession(store);
+  const localMeta = useLocalMeta(store);
+  const badges = useBadges(store);
 
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
@@ -428,46 +362,7 @@ export function App({
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
 
-  const backgroundAttention = useMemo<BackgroundAttention>(() => {
-    let needsApproval = 0;
-    let needsInput = 0;
-    for (const badge of badges) {
-      if (badge.isActive) continue;
-      if (badge.status === "waiting_approval") needsApproval += 1;
-      else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
-    }
-    return { needsApproval, needsInput };
-  }, [badges]);
-
-  const prevBadgeStatusRef = useRef<Map<string, SessionStatus>>(new Map());
-  const lastBellAtRef = useRef(0);
-  useEffect(() => {
-    const prev = prevBadgeStatusRef.current;
-    const nextMap = new Map<string, SessionStatus>();
-    let alertBadge: (typeof badges)[number] | null = null;
-    for (const b of badges) {
-      nextMap.set(b.sessionId, b.status);
-      if (
-        !b.isActive &&
-        (b.status === "waiting_approval" || b.status === "waiting_input") &&
-        prev.get(b.sessionId) !== b.status
-      ) {
-        alertBadge = b;
-      }
-    }
-    prevBadgeStatusRef.current = nextMap;
-    if (!alertBadge || localConfig.notifications === false || !process.stdout.isTTY) {
-      return;
-    }
-    const now = Date.now();
-    if (now - lastBellAtRef.current < 5_000) {
-      return;
-    }
-    lastBellAtRef.current = now;
-    const label = alertBadge.overrideTitle || alertBadge.title || "Background session";
-    const reason = alertBadge.status === "waiting_approval" ? "needs approval" : "needs input";
-    process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
-  }, [badges, localConfig.notifications]);
+  const backgroundAttention = useAttention(badges, localConfig.notifications);
   const newSessionDefaults = useMemo(
     () => newSessionDefaultsFromConfig(localConfig),
     [
