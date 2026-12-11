@@ -10,6 +10,7 @@ import {
   type ToolActivitySummary,
 } from "./ChatEntryView.js";
 import {
+  formatCodeLangHeader,
   formatInlineLineText,
   splitMarkdownBlocks,
   stripTrailingNumberedChoices,
@@ -79,9 +80,7 @@ function estimateMarkdownRows(
     if (block.kind === "code") {
       // CODE_RAIL_BORDER: left rail (1) + paddingLeft(1) = 2 cols, 0 top/bottom borders.
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        rows += wrapTextInkCompat(block.lang, codeWidth).length;
-      }
+      if (formatCodeLangHeader(block.lang, codeWidth).length > 0) rows += 1;
       for (const line of block.lines) {
         rows += wrapTextInkCompat(line, codeWidth).length;
       }
@@ -498,9 +497,8 @@ function extractMarkdownPlainLines(
   for (const block of mdBlocks) {
     if (block.kind === "code") {
       const codeWidth = Math.max(1, innerWidth - 2);
-      if (block.lang.length > 0) {
-        lines.push(...wrapTextInkCompat(block.lang, codeWidth).map((line) => `  ${line}`));
-      }
+      const langHeader = formatCodeLangHeader(block.lang, codeWidth);
+      if (langHeader.length > 0) lines.push(`  ${langHeader}`);
       for (const line of block.lines) {
         lines.push(...wrapTextInkCompat(line, codeWidth).map((row) => `  ${row}`));
       }
