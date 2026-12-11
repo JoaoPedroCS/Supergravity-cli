@@ -2219,13 +2219,13 @@ describe("W6 Agents view", () => {
       expect(bar.onSubmitPrompt).toHaveBeenCalledWith("ac");
     });
 
-    it("keeps the line breaks of a bracketed paste", async () => {
+    it.each(["\n", "\r", "\r\n"])("keeps the line breaks of a bracketed paste (%j)", async (lineBreak) => {
       let bar!: ReturnType<typeof renderDraftBar>;
       await act(async () => {
         bar = renderDraftBar();
       });
       await act(async () => {
-        bar.instance.stdin.write("\u001b[200~first line\nsecond line\u001b[201~");
+        bar.instance.stdin.write(`\u001b[200~first line${lineBreak}second line\u001b[201~`);
       });
       await act(async () => {
         bar.instance.stdin.write("\r");
