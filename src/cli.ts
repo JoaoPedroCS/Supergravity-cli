@@ -143,7 +143,7 @@ const ERASE_LINE = "\r\u001b[2K";
 const dim = (text: string): string => `\u001b[2m${text}\u001b[22m`;
 
 const NOT_A_TTY_ERROR = [
-  "sgy: needs an interactive terminal (stdin and stdout must be a TTY).",
+  "needs an interactive terminal (stdin and stdout must be a TTY).",
   "Run sgy directly in a terminal; piping into or out of it is not supported.",
   ...(process.platform === "win32" ? ["In Git Bash or mintty, run it as `winpty sgy`."] : []),
 ].join("\n");
@@ -186,7 +186,7 @@ export function formatCliHelp(stateDir: string): string {
 /** Two-line error for unrecognized arguments. */
 export function formatUnknownFlagsError(unknown: readonly string[]): string {
   const list = unknown.map((arg) => `'${arg}'`).join(", ");
-  return `sgy: unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
+  return `unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
 }
 
 const RESUME_HINT_TITLE_MAX_CHARS = 60;
@@ -249,11 +249,15 @@ export async function main(
     clearStartingLine();
     writeError(message);
   };
+  /** Print `sgy: <message>` and set the exit code; the caller returns. */
+  const fail = (message: string, code: 1 | 2): void => {
+    logError(`sgy: ${message}`);
+    process.exitCode = code;
+  };
   const mouseEnabled = !flags.noMouse;
 
   if (flags.unknown.length > 0) {
-    logError(formatUnknownFlagsError(flags.unknown));
-    process.exitCode = 2;
+    fail(formatUnknownFlagsError(flags.unknown), 2);
     return;
   }
   if (flags.help) {
@@ -265,8 +269,7 @@ export async function main(
     return;
   }
   if (!(deps.stdin ?? process.stdin).isTTY || !outStream.isTTY) {
-    logError(NOT_A_TTY_ERROR);
-    process.exitCode = 2;
+    fail(NOT_A_TTY_ERROR, 2);
     return;
   }
   // chalk ignores NO_COLOR; FORCE_COLOR=0 must be set before Ink loads it. An injected env
@@ -332,8 +335,7 @@ export async function main(
 
   if (!availability.ok) {
     removeEarlySignalHandlers();
-    logError(`sgy: ${availability.error}`);
-    process.exitCode = 1;
+    fail(availability.error, 1);
     return;
   }
 
@@ -575,8 +577,7 @@ export async function main(
       resizeController = null;
     }
   } catch (error) {
-    logError(`sgy: ${formatCliStartupError(error)}`);
-    process.exitCode = 1;
+    fail(formatCliStartupError(error), 1);
   } finally {
     restoreTerminal();
     if (resumeHint) {
