@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 import { createSessionState, SessionStore } from "../../src/store/session-store.js";
-import type { SessionState } from "../../src/types/acp.js";
+import type { SessionState, TranscriptEntry } from "../../src/types/acp.js";
 import type { NewSessionDefaults } from "../../src/ui/new-session.js";
 import type { Overlay } from "../../src/ui/app/overlay.js";
 import {
@@ -20,523 +23,708 @@ import {
   formatCompactFeedback,
   formatHelpText,
 } from "../../src/ui/slash-commands.js";
+import { withPlatform } from "../helpers/env.js";
 import { SHORTCUT_GROUPS } from "../../src/ui/shortcuts.js";
-
-// ---- slash-dispatch ----
-function makeCtx(commands: string[] = ["compact"]): {
-  ctx: SlashContext;
-  opened: Overlay[];
-} {
-  const opened: Overlay[] = [];
-  const session = {
-    sessionId: "s-1",
-    cwd: "/w",
-    availableCommands: commands.map((name) => ({ name, description: name })),
-  } as unknown as SessionState;
-  const ctx = {
-    session,
-    store: {
-      appendSystemMessage: vi.fn(),
-      setSessionLocalTitle: vi.fn(),
-      setSessionLocalColor: vi.fn(),
-      setActiveSession: vi.fn(),
-    },
-    client: { createSession: vi.fn(async () => "s-new") },
-    workspaceRoot: "/w",
-    openOverlay: (o: Overlay) => opened.push(o),
-    setBannerError: vi.fn(),
-    setQuotaEnabled: vi.fn(),
-  } as unknown as SlashContext;
-  return { ctx, opened };
-}
 
 function parse(text: string) {
   const slash = parseSlashCommand(text);
-  if (!slash) {
-    throw new Error("not a slash command");
-  }
+  if (!slash) throw new Error(`not a slash command: ${text}`);
   return slash;
 }
 
-describe("LOCAL_SLASH_HANDLERS", () => {
-  it("has a handler for every local command without a pickerKind", () => {
-    for (const cmd of LOCAL_SLASH_COMMANDS.filter((c) => !c.pickerKind)) {
-      expect(typeof LOCAL_SLASH_HANDLERS[cmd.name], cmd.name).toBe("function");
-    }
-  });
+/** Temp workspace: AGENTS.md, plain dirs, a dir named `a\b` (legal on POSIX) and a fake home. */
+let WS = "";
+beforeAll(() => {
+  WS = fs.mkdtempSync(path.join(os.tmpdir(), "sg-slash-"));
+  for (const dir of ["my dir", "sub", "a\\b", "home/proj"]) {
+    fs.mkdirSync(path.join(WS, dir), { recursive: true });
+  }
+  fs.writeFileSync(path.join(WS, "AGENTS.md"), "# agents\n");
+});
+afterAll(() => fs.rmSync(WS, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
-  it("opens the matching picker for every pickerKind command", () => {
-    for (const cmd of LOCAL_SLASH_COMMANDS.filter((c) => c.pickerKind)) {
-      const { ctx, opened } = makeCtx();
-      expect(dispatchSlash(ctx, parse(`/${cmd.name}`))).toBe("handled");
-      expect(opened).toEqual([{ kind: "picker", picker: cmd.pickerKind }]);
-    }
-  });
+type Mode = "idle" | "running" | "none";
 
-  it("does not list /compact as a local handler", () => {
+/** A dispatch context whose collaborators are all spies; `mode: "none"` means no active session. */
+function harness(mode: Mode = "idle", commands: string[] = ["compact"]) {
+  const opened: Overlay[] = [];
+  const session =
+    mode === "none"
+      ? null
+      : ({
+          sessionId: "s-1",
+          cwd: WS,
+          status: mode === "running" ? "working" : "idle",
+          availableCommands: commands.map((name) => ({ name, description: name })),
+          availableModes: [
+            { id: "default", name: "Default" },
+            { id: "plan", name: "Plan" },
+          ],
+          availableModels: [],
+          entries: [],
+          additionalDirectories: [],
+        } as unknown as SessionState);
+  const store = {
+    appendSystemMessage: vi.fn(),
+    setSessionLocalTitle: vi.fn(),
+    setSessionLocalColor: vi.fn(),
+    setActiveSession: vi.fn(),
+    getAgentInfo: vi.fn((): { canLogout?: boolean } | undefined => ({ canLogout: true })),
+    listSessions: vi.fn(() => (session ? [session] : [])),
+  };
+  const client = {
+    createSession: vi.fn(async () => "s-new"),
+    setConfigOption: vi.fn(async () => {}),
+    sendPrompt: vi.fn(async () => {}),
+    reloadSession: vi.fn(async () => {}),
+    forkSession: vi.fn(async () => "s-fork"),
+    addDirectory: vi.fn(async () => {}),
+    isLoggedOut: vi.fn(() => false),
+    restart: vi.fn(async () => {}) as (() => Promise<void>) | undefined,
+  };
+  const quotaManager = {
+    getState: vi.fn(() => ({ enabled: true, snapshot: null as unknown })),
+    refresh: vi.fn(async () => {}),
+  };
+  const remoteControl = {
+    start: vi.fn(async () => ({ state: "active", instanceName: "box" })),
+    stop: vi.fn(async () => ({ state: "inactive" })),
+    status: vi.fn(async () => ({ state: "inactive" })),
+  };
+  const ctx = {
+    session,
+    store,
+    client,
+    quotaManager,
+    remoteControl,
+    workspaceRoot: WS,
+    openOverlay: (o: Overlay) => opened.push(o),
+    setBannerError: vi.fn(),
+    setQuotaEnabled: vi.fn(),
+    toggleChatDetail: vi.fn((explicit?: string) => explicit ?? "detailed"),
+    showStatusNotice: vi.fn(),
+    writeClipboardText: vi.fn(async (_text: string) => false),
+    sendInitPrompt: vi.fn(),
+    restartBackend: vi.fn(),
+    agentsFileExists: (() => false) as (() => boolean) | undefined,
+  };
+  return { ctx, opened, session, store, client, quotaManager, remoteControl };
+}
+type Harness = ReturnType<typeof harness>;
+
+const reply = (id: string, text: string) =>
+  ({ id, role: "assistant", text }) as unknown as TranscriptEntry;
+const fail = (message: string) =>
+  vi.fn(async (..._args: unknown[]): Promise<never> => {
+    throw new Error(message);
+  });
+const throwing = (message: string) => () => {
+  throw new Error(message);
+};
+
+describe("slash catalog", () => {
+  it("has a handler per local command, opens each picker, keeps /compact remote, and knows the sessionless set", () => {
+    for (const cmd of LOCAL_SLASH_COMMANDS) {
+      if (!cmd.pickerKind) {
+        expect(typeof LOCAL_SLASH_HANDLERS[cmd.name], cmd.name).toBe("function");
+        continue;
+      }
+      const h = harness();
+      expect(dispatchSlash(h.ctx as unknown as SlashContext, parse(`/${cmd.name}`))).toBe("handled");
+      expect(h.opened, cmd.name).toEqual([{ kind: "picker", picker: cmd.pickerKind }]);
+    }
     expect(LOCAL_SLASH_HANDLERS.compact).toBeUndefined();
+    expect(["usage", "restart", "fork"].map(isSessionlessSlashCommand)).toEqual([true, true, false]);
   });
 });
+
+interface DispatchRow {
+  input: string;
+  mode?: Mode;
+  commands?: string[];
+  platform?: NodeJS.Platform;
+  setup?: (h: Harness) => void;
+  result?: "handled" | "forward" | "unknown" | "needs_session";
+  opened?: Overlay[];
+  banner?: RegExp;
+  system?: RegExp;
+  notice?: RegExp;
+  check?: (h: Harness) => void;
+}
+
+const usage: Overlay = { kind: "settings", tab: "usage" };
+// os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
+const home = () => {
+  vi.stubEnv("HOME", path.join(WS, "home"));
+  vi.stubEnv("USERPROFILE", path.join(WS, "home"));
+};
+const added = (rel: string) => (h: Harness) =>
+  expect(h.client.addDirectory).toHaveBeenCalledWith("s-1", path.join(WS, rel));
+
+const DISPATCH: DispatchRow[] = [
+  // routing: advertised commands forward; everything else is unknown or needs a session
+  { input: "/foo", result: "unknown" },
+  { input: "/compact keep tests", result: "forward" },
+  { input: "/constructor", commands: [], result: "unknown" },
+  { input: "/toString", commands: [], result: "unknown" },
+  { input: "/model gpt", commands: ["model"], result: "forward" },
+  { input: "/model gpt", commands: [], result: "unknown" },
+  { input: "/fork", mode: "none", result: "needs_session" },
+  { input: "/compact", mode: "none", result: "needs_session" },
+  { input: "/doesnotexist", mode: "none", result: "unknown" },
+  // overlays
+  { input: "/config", opened: [{ kind: "settings", tab: "config" }] },
+  { input: "/usage", opened: [usage] },
+  { input: "/context", opened: [{ kind: "context" }] },
+  { input: "/resume", opened: [{ kind: "sessions", focus: "resume" }] },
+  {
+    input: "/resume auth bug",
+    opened: [{ kind: "sessions", focus: "resume", resumeFilter: "auth bug" }],
+  },
+  { input: "/color", opened: [{ kind: "picker", picker: "color" }] },
+  { input: "/usage", mode: "none", opened: [usage] },
+  { input: "/config", mode: "none", opened: [{ kind: "settings", tab: "config" }] },
+  { input: "/resume", mode: "none", opened: [{ kind: "sessions", focus: "resume" }] },
+  // /quota: refresh only without a snapshot; refresh/on force it; off persists; bad arg → usage
+  { input: "/quota", opened: [usage], check: (h) => expect(h.quotaManager.refresh).toHaveBeenCalledWith() },
+  {
+    input: "/quota",
+    setup: (h) => h.quotaManager.getState.mockReturnValue({ enabled: true, snapshot: {} }),
+    opened: [usage],
+    check: (h) => expect(h.quotaManager.refresh).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/quota refresh",
+    opened: [usage],
+    check: (h) => expect(h.quotaManager.refresh).toHaveBeenCalledWith({ force: true }),
+  },
+  {
+    input: "/quota on",
+    opened: [usage],
+    check: (h) => {
+      expect(h.ctx.setQuotaEnabled).toHaveBeenCalledWith(true);
+      expect(h.quotaManager.refresh).toHaveBeenCalledWith({ force: true });
+    },
+  },
+  {
+    input: "/quota off",
+    mode: "none",
+    opened: [usage],
+    check: (h) => expect(h.ctx.setQuotaEnabled).toHaveBeenCalledWith(false),
+  },
+  {
+    input: "/quota",
+    mode: "none",
+    setup: (h) => delete (h.ctx as Partial<Harness["ctx"]>).quotaManager,
+    opened: [usage],
+  },
+  { input: "/quota sometimes", banner: /Usage: \/quota/ },
+  // /help and /commands open the help overlay, without writing to the transcript
+  { input: "/help", opened: [{ kind: "help" }] },
+  { input: "/commands", opened: [{ kind: "help" }] },
+  { input: "/help", mode: "none", opened: [{ kind: "help" }] },
+  { input: "/commands", mode: "none", opened: [{ kind: "help" }] },
+  // /plan
+  {
+    input: "/plan",
+    commands: [],
+    check: (h) => {
+      expect(h.client.setConfigOption).toHaveBeenCalledWith("s-1", "mode", "plan");
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  {
+    input: "/plan",
+    commands: [],
+    setup: (h) => (h.session!.availableModes = [{ id: "default", name: "Default" }]),
+    banner: /Plan mode isn't available/,
+    check: (h) => {
+      expect(h.client.setConfigOption).not.toHaveBeenCalled();
+      expect(h.client.sendPrompt).not.toHaveBeenCalled();
+    },
+  },
+  { input: "/plan", setup: (h) => (h.client.setConfigOption = fail("mode refused")), banner: /mode refused/ },
+  {
+    input: "/plan refactor auth",
+    commands: ["plan"],
+    result: "forward",
+    check: (h) => expect(h.client.setConfigOption).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/plan refactor auth",
+    commands: [],
+    result: "unknown",
+    check: (h) => expect(h.client.setConfigOption).not.toHaveBeenCalled(),
+  },
+  // /init: no AGENTS.md sends the prompt, an existing one asks first, a running turn refuses
+  { input: "/init", check: (h) => expect(h.ctx.sendInitPrompt).toHaveBeenCalledTimes(1) },
+  {
+    input: "/init",
+    setup: (h) => (h.ctx.agentsFileExists = () => true),
+    opened: [{ kind: "init_confirm" }],
+    check: (h) => expect(h.ctx.sendInitPrompt).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/init",
+    setup: (h) => (h.ctx.agentsFileExists = undefined),
+    opened: [{ kind: "init_confirm" }],
+    check: (h) => expect(h.ctx.sendInitPrompt).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/init",
+    mode: "running",
+    banner: /Wait for the turn to finish/,
+    check: (h) => expect(h.ctx.sendInitPrompt).not.toHaveBeenCalled(),
+  },
+  // /rename
+  {
+    input: "/rename  Auth\nwork ",
+    notice: /Renamed/,
+    check: (h) => expect(h.store.setSessionLocalTitle).toHaveBeenCalledWith("s-1", "Auth work"),
+  },
+  {
+    input: "/rename",
+    system: /Usage: \/rename/,
+    check: (h) => expect(h.store.setSessionLocalTitle).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/rename x",
+    setup: (h) => h.store.setSessionLocalTitle.mockImplementation(throwing("disk full")),
+    banner: /disk full/,
+  },
+  // /color
+  {
+    input: "/color magenta",
+    notice: /lavender/,
+    check: (h) => expect(h.store.setSessionLocalColor).toHaveBeenCalledWith("s-1", "lavender"),
+  },
+  {
+    input: "/color default",
+    notice: /default/,
+    check: (h) => expect(h.store.setSessionLocalColor).toHaveBeenCalledWith("s-1", undefined),
+  },
+  {
+    input: "/color plaid",
+    system: /Unknown color "plaid"/,
+    check: (h) => expect(h.store.setSessionLocalColor).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/color teal",
+    setup: (h) => h.store.setSessionLocalColor.mockImplementation(throwing("disk full")),
+    banner: /disk full/,
+  },
+  // /reload and /fork
+  { input: "/reload", check: (h) => expect(h.client.reloadSession).toHaveBeenCalledWith("s-1") },
+  { input: "/reload", setup: (h) => (h.client.reloadSession = fail("reload broke")), banner: /reload broke/ },
+  { input: "/fork", check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-fork") },
+  { input: "/fork", setup: (h) => (h.client.forkSession = fail("fork broke")), banner: /fork broke/ },
+  // /add-dir: quotes, escapes, ~, relative paths, errors; Windows branches via withPlatform
+  { input: "/add-dir", system: /Usage: \/add-dir/ },
+  { input: `/add-dir "my dir"`, system: /Added folder/, check: added("my dir") },
+  { input: "/add-dir my\\ dir", system: /Added folder/, check: added("my dir") },
+  { input: "/add-dir sub", system: /Added folder/, check: added("sub") },
+  { input: "/add-dir ~/proj", setup: home, system: /Added folder/, check: added("home/proj") },
+  { input: "/add-dir ~", setup: home, system: /Added folder/, check: added("home") },
+  { input: "/add-dir a\\b", platform: "linux", system: /Not a directory: ab$/ },
+  { input: "/add-dir a\\b", platform: "win32", system: /Added folder/, check: added("a\\b") },
+  {
+    input: "/add-dir ~\\proj",
+    platform: "win32",
+    setup: home,
+    system: /Added folder/,
+    check: added("home/proj"),
+  },
+  {
+    input: "/add-dir nowhere",
+    system: /Not a directory: nowhere/,
+    check: (h) => expect(h.client.addDirectory).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/add-dir sub",
+    setup: (h) => (h.session!.additionalDirectories = [path.join(WS, "sub")]),
+    system: /Already added/,
+    check: (h) => expect(h.client.addDirectory).not.toHaveBeenCalled(),
+  },
+  { input: "/add-dir sub", setup: (h) => (h.client.addDirectory = fail("not allowed")), banner: /not allowed/ },
+  // /logout
+  { input: "/logout", opened: [{ kind: "logout" }] },
+  {
+    input: "/logout",
+    setup: (h) => h.store.getAgentInfo.mockReturnValue(undefined),
+    banner: /doesn't support logout/,
+  },
+  {
+    input: "/logout",
+    mode: "none",
+    setup: (h) => h.client.isLoggedOut.mockReturnValue(true),
+    banner: /Logged out/,
+  },
+  // /remote-control
+  {
+    input: "/remote-control",
+    system: /Remote control: inactive/,
+    check: (h) => expect(h.remoteControl.status).toHaveBeenCalled(),
+  },
+  {
+    input: `/remote-control start --name "box" --session`,
+    system: /Remote control: active \(instance box\)/,
+    check: (h) => expect(h.remoteControl.start).toHaveBeenCalledWith({ name: "box", session: true }),
+  },
+  {
+    input: "/remote-control stop",
+    mode: "none",
+    notice: /Remote control: inactive/,
+    check: (h) => expect(h.remoteControl.stop).toHaveBeenCalled(),
+  },
+  { input: "/remote-control status --session", banner: /Usage: \/remote-control/ },
+  { input: "/remote-control launch", banner: /Usage: \/remote-control/ },
+  {
+    input: `/remote-control start --name "bad name"`,
+    banner: /Invalid --name/,
+    check: (h) => expect(h.remoteControl.start).not.toHaveBeenCalled(),
+  },
+  {
+    input: "/remote-control",
+    setup: (h) => delete (h.ctx as Partial<Harness["ctx"]>).remoteControl,
+    banner: /unavailable/,
+  },
+  { input: "/remote-control start", setup: (h) => (h.remoteControl.start = fail("rc crashed")), banner: /rc crashed/ },
+  // /focus
+  {
+    input: "/focus",
+    notice: /detailed/,
+    check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith(undefined),
+  },
+  {
+    input: "/focus focused",
+    notice: /minimal/,
+    check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith("minimal"),
+  },
+  { input: "/focus balanced", notice: /balanced/ },
+  {
+    input: "/focus detailed",
+    notice: /detailed/,
+    check: (h) => expect(h.ctx.toggleChatDetail).toHaveBeenCalledWith("detailed"),
+  },
+  {
+    input: "/focus loud",
+    banner: /Usage: \/focus/,
+    check: (h) => expect(h.ctx.toggleChatDetail).not.toHaveBeenCalled(),
+  },
+  // /copy: nothing to copy, one target (copied at once), several (picker), write failure
+  { input: "/copy", notice: /Nothing to copy/ },
+  {
+    input: "/copy",
+    setup: (h) => (h.session!.entries = [reply("e1", "the answer")]),
+    notice: /Copied(?!.*OSC 52)/,
+    check: (h) => expect(h.ctx.writeClipboardText).toHaveBeenCalledWith("the answer"),
+  },
+  {
+    input: "/copy",
+    setup: (h) => {
+      h.session!.entries = [reply("e1", "the answer")];
+      h.ctx.writeClipboardText = vi.fn(async () => true); // only OSC 52 was emitted
+    },
+    notice: /OSC 52/,
+  },
+  {
+    input: "/copy",
+    setup: (h) => (h.session!.entries = [reply("e1", "old"), reply("e2", "new")]),
+    opened: [
+      {
+        kind: "copy",
+        targets: [expect.objectContaining({ text: "new" }), expect.objectContaining({ text: "old" })],
+      } as unknown as Overlay,
+    ],
+  },
+  {
+    input: "/copy",
+    setup: (h) => {
+      h.session!.entries = [reply("e1", "x")];
+      h.ctx.writeClipboardText = fail("no xclip");
+    },
+    banner: /no xclip/,
+  },
+  // /new
+  { input: "/new", mode: "none", check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-new") },
+  {
+    input: "/new",
+    setup: (h) => (h.client.createSession = fail("spawn failed")),
+    banner: /Failed to create session: spawn failed/,
+    check: (h) => expect(h.store.setActiveSession).not.toHaveBeenCalled(),
+  },
+  {
+    // Every failed default ends up in one banner, in order.
+    input: "/new",
+    mode: "none",
+    setup: (h) => {
+      Object.assign(h.ctx, { newSessionDefaults: { modelId: "m-x", modeId: "plan" } });
+      Object.assign(h.store, { getSession: vi.fn(() => undefined) });
+      Object.assign(h.client, { setModel: fail("model down"), setConfigOption: fail("mode down") });
+    },
+    banner: /model down · .*mode down/,
+    check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-new"),
+  },
+  // /restart: immediate when idle, confirm with the running-turn count, unavailable
+  { input: "/restart", mode: "none", check: (h) => expect(h.ctx.restartBackend).toHaveBeenCalledTimes(1) },
+  {
+    input: "/restart",
+    setup: (h) =>
+      h.store.listSessions.mockReturnValue(
+        (["idle", "working", "thinking"] as const).map((status) => ({ status }) as SessionState),
+      ),
+    opened: [{ kind: "restart_confirm", activeTurnCount: 2 }],
+    check: (h) => expect(h.ctx.restartBackend).not.toHaveBeenCalled(),
+  },
+  { input: "/restart", setup: (h) => (h.client.restart = undefined), banner: /Restart is unavailable/ },
+];
 
 describe("dispatchSlash", () => {
-  it("returns unknown for an unadvertised command and forward for an advertised one", () => {
-    const { ctx } = makeCtx(["compact"]);
-    expect(dispatchSlash(ctx, parse("/foo"))).toBe("unknown");
-    expect(dispatchSlash(ctx, parse("/compact keep tests"))).toBe("forward");
-  });
-
-  it("does not treat inherited object keys as local commands", () => {
-    const { ctx } = makeCtx([]);
-    expect(dispatchSlash(ctx, parse("/constructor"))).toBe("unknown");
-    expect(dispatchSlash(ctx, parse("/toString"))).toBe("unknown");
-  });
-
-  it("opens the settings tabs and context panel through openOverlay", () => {
-    const { ctx, opened } = makeCtx();
-    dispatchSlash(ctx, parse("/config"));
-    dispatchSlash(ctx, parse("/usage"));
-    dispatchSlash(ctx, parse("/context"));
-    expect(opened).toEqual([
-      { kind: "settings", tab: "config" },
-      { kind: "settings", tab: "usage" },
-      { kind: "context" },
-    ]);
-  });
-
-  it("opens the resume sessions overlay with an optional filter", () => {
-    const { ctx, opened } = makeCtx();
-    dispatchSlash(ctx, parse("/resume"));
-    dispatchSlash(ctx, parse("/resume auth bug"));
-    expect(opened).toEqual([
-      { kind: "sessions", focus: "resume" },
-      { kind: "sessions", focus: "resume", resumeFilter: "auth bug" },
-    ]);
-  });
-
-  it("forwards an advertised command that shares a name with a picker command when it has arguments", () => {
-    const { ctx, opened } = makeCtx(["model"]);
-    expect(dispatchSlash(ctx, parse("/model gpt"))).toBe("forward");
-    expect(opened).toEqual([]);
-  });
-
-  it("switches to plan mode on /plan with no args when plan mode is available", () => {
-    const { ctx } = makeCtx([]);
-    ctx.session.availableModes = [
-      { id: "default", name: "Default" },
-      { id: "plan", name: "Plan" },
-    ];
-    ctx.client.setConfigOption = vi.fn(async () => {});
-    ctx.client.sendPrompt = vi.fn(async () => {});
-
-    expect(dispatchSlash(ctx, parse("/plan"))).toBe("handled");
-    expect(ctx.client.setConfigOption).toHaveBeenCalledWith("s-1", "mode", "plan");
-    expect(ctx.client.sendPrompt).not.toHaveBeenCalled();
-  });
-
-  it("sets banner error on /plan when plan mode is unavailable", () => {
-    const { ctx } = makeCtx([]);
-    ctx.session.availableModes = [{ id: "default", name: "Default" }];
-    ctx.client.setConfigOption = vi.fn(async () => {});
-    ctx.client.sendPrompt = vi.fn(async () => {});
-
-    expect(dispatchSlash(ctx, parse("/plan"))).toBe("handled");
-    expect(ctx.setBannerError).toHaveBeenCalledWith("Plan mode isn't available in this session");
-    expect(ctx.client.setConfigOption).not.toHaveBeenCalled();
-    expect(ctx.client.sendPrompt).not.toHaveBeenCalled();
-  });
-
-  it("forwards /plan <task> when advertised and returns unknown when not advertised", () => {
-    const { ctx: advertisedCtx } = makeCtx(["plan"]);
-    advertisedCtx.session.availableModes = [{ id: "plan", name: "Plan" }];
-    advertisedCtx.client.setConfigOption = vi.fn(async () => {});
-    expect(dispatchSlash(advertisedCtx, parse("/plan refactor auth"))).toBe("forward");
-    expect(advertisedCtx.client.setConfigOption).not.toHaveBeenCalled();
-
-    const { ctx: unadvertisedCtx } = makeCtx([]);
-    unadvertisedCtx.session.availableModes = [{ id: "plan", name: "Plan" }];
-    unadvertisedCtx.client.setConfigOption = vi.fn(async () => {});
-    expect(dispatchSlash(unadvertisedCtx, parse("/plan refactor auth"))).toBe("unknown");
-    expect(unadvertisedCtx.client.setConfigOption).not.toHaveBeenCalled();
-  });
-
-  it("handles /init when idle (missing vs existing AGENTS.md) and blocks during a running turn", () => {
-    const { ctx: idleMissing } = makeCtx([]);
-    idleMissing.session.status = "idle";
-    idleMissing.sendInitPrompt = vi.fn();
-    idleMissing.agentsFileExists = () => false;
-    expect(dispatchSlash(idleMissing, parse("/init"))).toBe("handled");
-    expect(idleMissing.sendInitPrompt).toHaveBeenCalledTimes(1);
-
-    const { ctx: idleExisting, opened } = makeCtx([]);
-    idleExisting.session.status = "idle";
-    idleExisting.sendInitPrompt = vi.fn();
-    idleExisting.agentsFileExists = () => true;
-    expect(dispatchSlash(idleExisting, parse("/init"))).toBe("handled");
-    expect(opened).toEqual([{ kind: "init_confirm" }]);
-    expect(idleExisting.sendInitPrompt).not.toHaveBeenCalled();
-
-    const { ctx: busy, opened: busyOpened } = makeCtx([]);
-    busy.session.status = "working";
-    busy.sendInitPrompt = vi.fn();
-    busy.agentsFileExists = () => false;
-    expect(dispatchSlash(busy, parse("/init"))).toBe("handled");
-    expect(busy.setBannerError).toHaveBeenCalledWith("Wait for the turn to finish before /init");
-    expect(busy.sendInitPrompt).not.toHaveBeenCalled();
-    expect(busyOpened).toEqual([]);
-  });
-  it("opens mode picker for /permissions-mode, /permissions, and hidden alias /mode", () => {
-    for (const cmd of ["/permissions-mode", "/permissions", "/mode"]) {
-      const { ctx, opened } = makeCtx();
-      expect(dispatchSlash(ctx, parse(cmd)), cmd).toBe("handled");
-      expect(opened, cmd).toEqual([{ kind: "picker", picker: "mode" }]);
+  it.each(DISPATCH)("$input (session: $mode, platform: $platform)", async (row) => {
+    const h = harness(row.mode, row.commands);
+    row.setup?.(h);
+    const run = () => dispatchSlash(h.ctx as unknown as SessionlessSlashContext, parse(row.input));
+    expect(row.platform ? withPlatform(row.platform, run) : run()).toBe(row.result ?? "handled");
+    await vi.waitFor(() => {
+      if (row.banner) {
+        expect(h.ctx.setBannerError).toHaveBeenCalledWith(expect.stringMatching(row.banner));
+      }
+      if (row.system) {
+        expect(h.store.appendSystemMessage).toHaveBeenCalledWith("s-1", expect.stringMatching(row.system));
+      }
+      if (row.notice) {
+        expect(h.ctx.showStatusNotice).toHaveBeenCalledWith(expect.stringMatching(row.notice));
+      }
+      row.check?.(h);
+    });
+    expect(h.opened).toEqual(row.opened ?? []);
+    if (!row.banner) {
+      expect(h.ctx.setBannerError.mock.calls.filter(([msg]) => msg !== null)).toEqual([]);
     }
-  });
-
-  it("supports /config get and /config set for orchestrator keys and subagents.maxParallel alias", () => {
-    const configStore = createInMemoryConfigStore();
-    const { ctx, opened } = makeCtx();
-    ctx.showStatusNotice = vi.fn();
-    ctx.updateConfig = (patch) => {
-      ctx.localConfig = configStore.update(patch);
-    };
-    ctx.localConfig = configStore.get();
-
-    // /config get defaults
-    expect(dispatchSlash(ctx, parse("/config get orchestrator.enabled"))).toBe("handled");
-    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
-      "s-1",
-      "orchestrator.enabled = false",
-    );
-    expect(dispatchSlash(ctx, parse("/config get subagents.maxParallel"))).toBe("handled");
-    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
-      "s-1",
-      "subagents.maxParallel = 3",
-    );
-
-    // /config set valid values
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.enabled true"))).toBe("handled");
-    expect(configStore.get().orchestrator?.enabled).toBe(true);
-
-    expect(dispatchSlash(ctx, parse("/config set subagents.maxParallel 5"))).toBe("handled");
-    expect(configStore.get().orchestrator?.maxParallel).toBe(5);
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.planner.model claude-opus"))).toBe("handled");
-    expect(configStore.get().orchestrator?.planner.model).toBe("claude-opus");
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.planner.effort high"))).toBe("handled");
-    expect(configStore.get().orchestrator?.planner.effort).toBe("high");
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.model gemini-flash"))).toBe("handled");
-    expect(configStore.get().orchestrator?.builder.model).toBe("gemini-flash");
-
-    // Invalid builder models are rejected, not persisted.
-    for (const bad of ["gemini flash", "orchestrator-hydrogen"]) {
-      expect(dispatchSlash(ctx, parse(`/config set orchestrator.builder.model ${bad}`))).toBe("handled");
-      expect(configStore.get().orchestrator?.builder.model).toBe("gemini-flash");
-    }
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.effort xhigh"))).toBe("handled");
-    expect(configStore.get().orchestrator?.builder.effort).toBe("xhigh");
-    expect(ctx.store.appendSystemMessage).toHaveBeenLastCalledWith(
-      "s-1",
-      expect.stringContaining("tier-spread savings"),
-    );
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.builderIdleTtlSeconds 600"))).toBe("handled");
-    expect(configStore.get().orchestrator?.builderIdleTtlSeconds).toBe(600);
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.plannerCacheKeepalive.enabled on"))).toBe("handled");
-    expect(configStore.get().orchestrator?.plannerCacheKeepalive.enabled).toBe(true);
-
-    // Clearing optional value with "default"
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.builder.model default"))).toBe("handled");
-    expect(configStore.get().orchestrator?.builder.model).toBeUndefined();
-
-    // Validation errors
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.maxParallel 0"))).toBe("handled");
-    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
-      expect.stringContaining("integer >= 1"),
-    );
-    expect(configStore.get().orchestrator?.maxParallel).toBe(5);
-
-    expect(dispatchSlash(ctx, parse("/config set orchestrator.builderIdleTtlSeconds 30"))).toBe("handled");
-    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
-      expect.stringContaining("integer >= 60"),
-    );
-
-    expect(dispatchSlash(ctx, parse("/config get unknown.key"))).toBe("handled");
-    expect(ctx.setBannerError).toHaveBeenLastCalledWith(
-      expect.stringContaining("Unknown config key"),
-    );
-
-    expect(opened).toEqual([]);
+    if (!row.system) expect(h.store.appendSystemMessage).not.toHaveBeenCalled();
+    if (!row.notice && !row.check) expect(h.ctx.showStatusNotice).not.toHaveBeenCalled();
   });
 });
 
-// ---- slash-commands ----
-describe("formatCompactFeedback and /compact help hint", () => {
-  it("formats before -> after auto-compact percentages, after-only percentage, and fallback", () => {
-    expect(
-      formatCompactFeedback(
-        { used: 244_000, size: 1_048_576 },
-        { used: 36_000, size: 1_048_576 },
-        null,
-      ),
-    ).toBe("Conversation compacted · context 61% → 9%");
+describe("/config get|set", () => {
+  const SEED = {
+    orchestrator: {
+      maxParallel: 4,
+      planner: { effort: "medium" },
+      builder: { model: "seed-builder", effort: "low" },
+    },
+  } as const;
+  type ConfigRow = [
+    input: string,
+    expected: { feedback?: RegExp; banner?: RegExp; stored?: Record<string, unknown> },
+    opts?: { mode?: Mode; models?: string[]; noUpdate?: boolean },
+  ];
+  const ROWS: ConfigRow[] = [
+    ["/config get orchestrator.enabled", { feedback: /^orchestrator\.enabled = false$/ }],
+    ["/config get subagents.maxParallel", { feedback: /^subagents\.maxParallel = 4$/ }],
+    ["/config get orchestrator.builder.model", { feedback: /= seed-builder$/ }],
+    ["/config get orchestrator.builder.effort", { feedback: /= low$/ }],
+    ["/config get orchestrator.planner.model", { feedback: /= \(default\)$/ }],
+    ["/config get orchestrator.planner.effort", { feedback: /= medium$/ }],
+    ["/config get orchestrator.builderIdleTtlSeconds", { feedback: /= 300$/ }],
+    ["/config get orchestrator.plannerCacheKeepalive.enabled", { feedback: /= false$/ }],
+    ["/config get orchestrator.enabled", { feedback: /= false$/ }, { mode: "none" }],
+    ["/config set orchestrator.enabled true", { feedback: /^Set orchestrator\.enabled = true$/, stored: { enabled: true } }],
+    ["/config set orchestrator.enabled off", { stored: { enabled: false } }],
+    ["/config set orchestrator.enabled true", { stored: { enabled: true } }, { mode: "none" }],
+    ["/config set orchestrator.enabled maybe", { banner: /expects true\|false/ }],
+    ["/config set subagents.maxParallel 5", { stored: { maxParallel: 5 } }],
+    ["/config set orchestrator.maxParallel 0", { banner: /integer >= 1/ }],
+    ["/config set orchestrator.planner.model claude-opus", { stored: { planner: { model: "claude-opus", effort: "medium" } } }],
+    ["/config set orchestrator.planner.effort high", { stored: { planner: { effort: "high" } } }],
+    ["/config set orchestrator.planner.effort default", { feedback: /\(default\)$/, stored: { planner: {} } }],
+    ["/config set orchestrator.planner.effort ludicrous", { banner: /expects .*\|default/ }],
+    [
+      "/config set orchestrator.builder.model gemini-flash",
+      { stored: { builder: { model: "gemini-flash", effort: "low" } } },
+    ],
+    ["/config set orchestrator.builder.model gemini flash", { banner: /single model id/ }],
+    ["/config set orchestrator.builder.model orchestrator-hydrogen", { banner: /Orchestrator preset/ }],
+    [
+      "/config set orchestrator.builder.model claude-x",
+      { banner: /unknown model "claude-x"/ },
+      { models: ["gemini-flash"] },
+    ],
+    [
+      "/config set orchestrator.builder.model gemini-flash",
+      { stored: { builder: { model: "gemini-flash", effort: "low" } } },
+      { models: ["gemini-flash"] },
+    ],
+    ["/config set orchestrator.builder.model default", { feedback: /\(default\)$/, stored: { builder: { effort: "low" } } }],
+    [
+      "/config set orchestrator.builder.effort xhigh",
+      { feedback: /tier-spread savings/, stored: { builder: { model: "seed-builder", effort: "xhigh" } } },
+    ],
+    ["/config set orchestrator.builderIdleTtlSeconds 600", { stored: { builderIdleTtlSeconds: 600 } }],
+    ["/config set orchestrator.builderIdleTtlSeconds 30", { banner: /integer >= 60/ }],
+    [
+      "/config set orchestrator.plannerCacheKeepalive.enabled on",
+      { stored: { plannerCacheKeepalive: expect.objectContaining({ enabled: true }) } },
+    ],
+    ["/config set orchestrator.plannerCacheKeepalive.enabled sure", { banner: /expects true\|false/ }],
+    ["/config get unknown.key", { banner: /Unknown config key: unknown\.key/ }],
+    ["/config set unknown.key 1", { banner: /Unknown config key/ }],
+    ["/config set orchestrator.enabled true", { banner: /unavailable/ }, { noUpdate: true }],
+    ["/config get", { banner: /Usage: \/config/ }],
+    ["/config delete orchestrator.enabled", { banner: /Usage: \/config/ }],
+  ];
 
-    expect(
-      formatCompactFeedback(null, { used: 36_000, size: 1_048_576 }, null),
-    ).toBe("Conversation compacted · context 9%");
+  it.each(ROWS)("%s", (input, expected, opts = {}) => {
+    const configStore = createInMemoryConfigStore(SEED);
+    const seeded = configStore.get();
+    const h = harness(opts.mode);
+    if (opts.models) {
+      h.session!.availableModels = opts.models.map((modelId) => ({ modelId, name: modelId }));
+    }
+    const ctx = {
+      ...h.ctx,
+      localConfig: seeded,
+      updateConfig: opts.noUpdate ? undefined : configStore.update,
+    } as unknown as SessionlessSlashContext;
 
-    expect(
-      formatCompactFeedback(
-        { used: 244_000, size: 0 },
-        { used: 36_000, size: 1_048_576 },
-        null,
-      ),
-    ).toBe("Conversation compacted · context 9%");
-
-    expect(formatCompactFeedback(null, null, null)).toBe("Conversation compacted.");
-    expect(
-      formatCompactFeedback({ used: 244_000, size: 1_048_576 }, null, null),
-    ).toBe("Conversation compacted.");
+    expect(dispatchSlash(ctx, parse(input))).toBe("handled");
+    const feedback =
+      opts.mode === "none"
+        ? h.ctx.showStatusNotice.mock.calls.map(([m]) => m)
+        : h.store.appendSystemMessage.mock.calls.map(([, m]) => m);
+    if (expected.banner) {
+      expect(h.ctx.setBannerError).toHaveBeenLastCalledWith(expect.stringMatching(expected.banner));
+      expect(feedback).toEqual([]);
+      expect(configStore.get()).toEqual(seeded);
+    } else {
+      expect(h.ctx.setBannerError).toHaveBeenLastCalledWith(null);
+      expect(feedback).toHaveLength(1);
+      if (expected.feedback) expect(feedback[0]).toMatch(expected.feedback);
+    }
+    const stored = configStore.get().orchestrator;
+    if (expected.stored) expect(stored).toMatchObject(expected.stored);
+    for (const role of ["planner", "builder"] as const) {
+      if (expected.stored && role in expected.stored) expect(stored?.[role]).toEqual(expected.stored[role]);
+    }
+    expect(h.opened).toEqual([]);
   });
+});
 
-  it("respects custom autoCompactOverride in formatCompactFeedback", () => {
-    expect(
-      formatCompactFeedback(
-        { used: 300_000, size: 1_048_576 },
-        { used: 60_000, size: 1_048_576 },
-        parseAutoCompactOverride("600K"),
-      ),
-    ).toBe("Conversation compacted · context 50% → 10%");
+describe("formatCompactFeedback", () => {
+  const M = 1_048_576;
+  it.each([
+    [{ used: 244_000, size: M }, { used: 36_000, size: M }, null, /61% → 9%$/],
+    [{ used: 300_000, size: M }, { used: 60_000, size: M }, "600K", /50% → 10%$/],
+    [null, { used: 36_000, size: M }, null, /context 9%$/],
+    [{ used: 244_000, size: 0 }, { used: 36_000, size: M }, null, /context 9%$/],
+    [null, null, null, /^Conversation compacted\.$/],
+    [{ used: 244_000, size: M }, null, null, /^Conversation compacted\.$/],
+    [{ used: 216_000, size: M }, { used: 220_000, size: M }, null, /updates on next turn$/],
+    [{ used: 216_000, size: M }, { used: 216_000, size: M }, null, /updates on next turn$/],
+    [{ used: 0, size: M }, { used: 14_500, size: M }, null, /updates on next turn$/],
+  ] as const)("%j → %j (override %s)", (before, after, override, expected) => {
+    const text = formatCompactFeedback(before, after, override ? parseAutoCompactOverride(override) : null);
+    expect(text).toMatch(expected);
+    if (!expected.source.includes("→")) expect(text).not.toContain("→");
   });
+});
 
-  it("reports next-turn update instead of an increased or unchanged percentage when agy reports summarization usage", () => {
-    expect(
-      formatCompactFeedback(
-        { used: 216_000, size: 1_048_576 },
-        { used: 220_000, size: 1_048_576 },
-        null,
-      ),
-    ).toBe("Conversation compacted · context updates on next turn");
-
-    expect(
-      formatCompactFeedback(
-        { used: 216_000, size: 1_048_576 },
-        { used: 216_000, size: 1_048_576 },
-        null,
-      ),
-    ).toBe("Conversation compacted · context updates on next turn");
-
-    expect(
-      formatCompactFeedback(
-        { used: 0, size: 1_048_576 },
-        { used: 14_500, size: 1_048_576 },
-        null,
-      ),
-    ).toBe("Conversation compacted · context updates on next turn");
-  });
-
-  it("groups formatHelpText into Supergravity, agy, and Skills", () => {
+describe("formatHelpText", () => {
+  it("groups Supergravity → agy → Skills, hides /mode and lists the core shortcut keys", () => {
     const help = formatHelpText([
       { name: "compact", description: "Compact context" },
       { name: "deslop", description: "Remove AI slop" },
     ]);
-    expect(help).toContain("Supergravity:");
-    expect(help).toContain("agy:");
-    expect(help).toContain("Skills:");
-    expect(help.indexOf("Supergravity:")).toBeLessThan(help.indexOf("agy:"));
-    expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
-  });
+    const order = ["Supergravity:", "agy:", "Skills:", "Shortcuts:"].map((label) => help.indexOf(label));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
 
-  it("formatHelpText strips terminal controls from agy commands", () => {
-    const help = formatHelpText([{ name: "evil", description: "do \u001b[31mred\u0007" }]);
-    expect(help).toContain("do red");
-    expect(help).not.toContain("\u001b");
-  });
-
-  it("formatHelpText lists every shortcut", () => {
-    const help = formatHelpText([]);
-    for (const { shortcuts } of SHORTCUT_GROUPS) {
-      for (const { keys } of shortcuts) {
-        expect(help).toContain(keys);
-      }
-    }
-  });
-
-  it("formatHelpText lists /permissions-mode and omits a separate /mode bullet", () => {
-    const help = formatHelpText([]);
-    expect(help).toContain("/permissions-mode");
-    const bullets = help
+    const bullets = formatHelpText([])
       .split("\n")
       .map((line) => line.trimStart())
       .filter((line) => line.startsWith("/"));
     expect(bullets.some((line) => line.startsWith("/permissions-mode"))).toBe(true);
     expect(bullets.some((line) => /^\/mode\b/.test(line))).toBe(false);
-  });
-
-  it("formatHelpText includes a Shortcuts section with all core keybindings", () => {
-    const help = formatHelpText([]);
-    expect(help).toContain("Shortcuts:");
     for (const key of ["?", "←", "→", "Shift+Tab", "Ctrl+G", "Ctrl+Enter", "Ctrl+V", "PgUp/PgDn", "Esc"]) {
-      expect(help).toContain(key);
+      expect(help, key).toContain(key);
     }
-  });
-
-  it("dispatchSlash opens the help overlay for /help and /commands without writing to the transcript", () => {
-    const { ctx, opened } = makeCtx(["compact"]);
-    expect(dispatchSlash(ctx, parse("/help"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/commands"))).toBe("handled");
-    expect(opened).toEqual([{ kind: "help" }, { kind: "help" }]);
-    expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
   });
 });
 
-describe("classifyAgentCommand & buildSlashSuggestions", () => {
+describe("classifyAgentCommand and buildSlashSuggestions", () => {
   const available = [
     { name: "deslop", description: "Remove AI slop" },
     { name: "compact", description: "Compact context" },
     { name: "swarm", description: "Run swarm" },
     { name: "future-unknown-cmd", description: "Unknown advertised command" },
-    { name: "help", description: "Agent help (should be deduplicated by local)" },
+    { name: "help", description: "Agent help (deduplicated by the local one)" },
   ];
+  const names = (query: string, cmds = available) =>
+    buildSlashSuggestions(query, cmds).map((s) => s.name);
 
-  it("classifies built-in agy commands vs skills including unknown future commands", () => {
-    expect(classifyAgentCommand("compact")).toBe("agy");
-    expect(classifyAgentCommand("swarm")).toBe("agy");
-    expect(classifyAgentCommand("deslop")).toBe("skills");
-    expect(classifyAgentCommand("future-unknown-cmd")).toBe("skills");
-  });
-
-  it("groups supergravity -> agy -> skills, keeps unknown commands, and fuzzy-matches", () => {
-    const all = buildSlashSuggestions("", available);
-    const groups = all.map((s) => s.group);
-    const firstAgy = groups.indexOf("agy");
-    const firstSkill = groups.indexOf("skills");
-    expect(firstAgy).toBeGreaterThan(0);
-    expect(firstSkill).toBeGreaterThan(firstAgy);
-    expect(all.some((s) => s.name === "future-unknown-cmd" && s.group === "skills")).toBe(
-      true,
-    );
-    // Local /help wins over agent /help.
-    expect(all.filter((s) => s.name === "help")).toHaveLength(1);
-    expect(all.find((s) => s.name === "help")?.group).toBe("supergravity");
-
-    const fuzzy = buildSlashSuggestions("cmp", available);
-    expect(fuzzy[0]?.name).toBe("compact");
-  });
-
-  it("hoists exact name match to index 0", () => {
-    const matches = buildSlashSuggestions("help", available);
-    expect(matches[0]?.name).toBe("help");
-  });
-
-  it("hides /mode from autocomplete and suppresses advertised mode while keeping /permissions-mode", () => {
-    const moMatches = buildSlashSuggestions("mo", []).map((s) => s.name);
-    expect(moMatches).toContain("model");
-    expect(moMatches).not.toContain("mode");
-
-    const advertisedModeMatches = buildSlashSuggestions("mode", [
-      { name: "mode", description: "agy mode" },
-    ]).map((s) => s.name);
-    expect(advertisedModeMatches).not.toContain("mode");
-
-    const permMatches = buildSlashSuggestions("perm", []).map((s) => s.name);
-    expect(permMatches).toContain("permissions-mode");
-    expect(permMatches).not.toContain("permissions");
-  });
-});
-
-describe("dispatchSlash without an active session", () => {
-  function makeSessionlessCtx(): {
-    ctx: SessionlessSlashContext;
-    opened: Overlay[];
-  } {
-    const opened: Overlay[] = [];
-    const ctx = {
-      session: null,
-      store: {
-        appendSystemMessage: vi.fn(),
-        setSessionLocalTitle: vi.fn(),
-        setSessionLocalColor: vi.fn(),
-        setActiveSession: vi.fn(),
-        getAgentInfo: vi.fn(() => undefined),
-      },
-      client: { createSession: vi.fn(async () => "s-new") },
-      workspaceRoot: "/w",
-      openOverlay: (o: Overlay) => opened.push(o),
-      setBannerError: vi.fn(),
-      setQuotaEnabled: vi.fn(),
-      toggleChatDetail: vi.fn(() => "balanced" as const),
-      showStatusNotice: vi.fn(),
-      sendInitPrompt: vi.fn(),
-    } as unknown as SessionlessSlashContext;
-    return { ctx, opened };
-  }
-
-  it("handles /usage, /quota, /quota off, /config, /resume, and /help with session === null", () => {
-    const { ctx, opened } = makeSessionlessCtx();
-    expect(isSessionlessSlashCommand("usage")).toBe(true);
-    expect(isSessionlessSlashCommand("fork")).toBe(false);
-
-    expect(dispatchSlash(ctx, parse("/usage"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/quota"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/quota off"))).toBe("handled");
-    expect(ctx.setQuotaEnabled).toHaveBeenCalledWith(false);
-    expect(dispatchSlash(ctx, parse("/config"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/resume"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/help"))).toBe("handled");
-    expect(dispatchSlash(ctx, parse("/commands"))).toBe("handled");
-
-    expect(opened).toEqual([
-      { kind: "settings", tab: "usage" },
-      { kind: "settings", tab: "usage" },
-      { kind: "settings", tab: "usage" },
-      { kind: "settings", tab: "config" },
-      { kind: "sessions", focus: "resume" },
-      { kind: "help" },
-      { kind: "help" },
+  it("classifies, groups, dedupes, fuzzy-matches, hoists exact names and hides /mode", () => {
+    expect(["compact", "swarm", "deslop", "future-unknown-cmd"].map(classifyAgentCommand)).toEqual([
+      "agy",
+      "agy",
+      "skills",
+      "skills",
     ]);
-  });
 
-  it("returns needs_session for session-scoped commands and unknown for unrecognized ones", () => {
-    const { ctx, opened } = makeSessionlessCtx();
-    expect(dispatchSlash(ctx, parse("/fork"))).toBe("needs_session");
-    expect(dispatchSlash(ctx, parse("/compact"))).toBe("needs_session");
-    expect(dispatchSlash(ctx, parse("/doesnotexist"))).toBe("unknown");
-    expect(opened).toEqual([]);
+    const groups = buildSlashSuggestions("", available).map((s) => s.group);
+    expect(groups.indexOf("agy")).toBeGreaterThan(0);
+    expect(groups.lastIndexOf("supergravity")).toBeLessThan(groups.indexOf("agy"));
+    expect(groups.indexOf("skills")).toBeGreaterThan(groups.lastIndexOf("agy"));
+    const all = buildSlashSuggestions("", available);
+    expect(all.find((s) => s.name === "future-unknown-cmd")?.group).toBe("skills");
+    expect(all.filter((s) => s.name === "help").map((s) => s.group)).toEqual(["supergravity"]);
+
+    expect(names("cmp")[0]).toBe("compact");
+    expect(names("help")[0]).toBe("help");
+    expect(names("res", [])).toContain("restart");
+
+    expect(names("mo", [])).toContain("model");
+    expect(names("mo", [])).not.toContain("mode");
+    expect(names("mode", [{ name: "mode", description: "agy mode" }])).not.toContain("mode");
+    // Aliases find the main command instead of taking a row of their own.
+    expect(names("perm", [])).toEqual(["permissions-mode"]);
   });
 });
 
-describe("/new vs /clear session lifecycle", () => {
+// The plan moves these three into tests/e2e/tui-acp.test.tsx (TA-24 and the C2 slash
+// matrix); they stay here until that file absorbs them.
+describe("/clear session lifecycle", () => {
   function makeSessionStoreCtx(opts?: {
     session?: SessionState | null;
     newSessionDefaults?: NewSessionDefaults | null;
     createImpl?: (cwd: string) => Promise<string>;
   }) {
     const store = new SessionStore({ badgeThrottleMs: 0 });
+    const catalog = {
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+      availableModes: [
+        { id: "default", name: "Default" },
+        { id: "plan", name: "Plan" },
+      ],
+      availableThoughtLevels: [
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    };
     const oldSession =
       opts?.session === undefined
         ? createSessionState("s-1", "/proj", {
+            ...catalog,
             modelId: "claude-opus-5-5",
-            availableModels: [
-              { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-              { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
-            ],
             modeId: "plan",
-            availableModes: [
-              { id: "default", name: "Default" },
-              { id: "plan", name: "Plan" },
-            ],
             thoughtLevel: "high",
-            availableThoughtLevels: [
-              { value: "medium", name: "Medium" },
-              { value: "high", name: "High" },
-            ],
           })
         : opts.session;
-
     if (oldSession) {
       store.upsertSession(oldSession);
       store.setActiveSession(oldSession.sessionId);
@@ -551,21 +739,10 @@ describe("/new vs /clear session lifecycle", () => {
             const id = `s-${seq}`;
             store.upsertSession(
               createSessionState(id, cwd, {
+                ...catalog,
                 modelId: "gemini-4-neon",
-                availableModels: [
-                  { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-                  { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
-                ],
                 modeId: "default",
-                availableModes: [
-                  { id: "default", name: "Default" },
-                  { id: "plan", name: "Plan" },
-                ],
                 thoughtLevel: "medium",
-                availableThoughtLevels: [
-                  { value: "medium", name: "Medium" },
-                  { value: "high", name: "High" },
-                ],
               }),
             );
             return id;
@@ -604,16 +781,6 @@ describe("/new vs /clear session lifecycle", () => {
     return { ctx, store, client, onRemovePersistedSession, removedWhileAbsent };
   }
 
-  it("/new creates a new session and activates it while keeping the previous session open", async () => {
-    const { ctx, store, client } = makeSessionStoreCtx();
-    expect(dispatchSlash(ctx as SlashContext, parse("/new"))).toBe("handled");
-
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    expect(store.getSession("s-1")).toBeDefined();
-    expect(store.listSessions().map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
-    expect(client.closeSession).not.toHaveBeenCalled();
-  });
-
   it("/clear resets current session in place, carries over config & localMeta, and closes/removes old session", async () => {
     const { ctx, store, client, onRemovePersistedSession, removedWhileAbsent } =
       makeSessionStoreCtx();
@@ -647,6 +814,19 @@ describe("/new vs /clear session lifecycle", () => {
       additionalDirectories: ["/extra"],
     });
     expect(store.listSessions().map((s) => s.sessionId)).toEqual(["s-2"]);
+  });
+
+  it("/clear reports every setting the replacement session refused in one banner", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx();
+    client.setModel.mockRejectedValue(new Error("model down"));
+    client.setConfigOption.mockRejectedValue(new Error("mode down"));
+
+    expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
+
+    await vi.waitFor(() =>
+      expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringMatching(/model down · .*mode down/)),
+    );
+    expect(store.getActiveSession()?.sessionId).toBe("s-2");
   });
 
   it("/clear leaves old session intact and active without closing it when createSession rejects", async () => {
@@ -692,50 +872,21 @@ describe("/new vs /clear session lifecycle", () => {
   });
 });
 
-describe("/restart slash command", () => {
-  function makeRestartCtx(statuses: Array<SessionState["status"]>, activeIndex: number | null) {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    const sessions = statuses.map((status, i) => {
-      const s = createSessionState(`s-${i + 1}`, "/w");
-      s.status = status;
-      store.upsertSession(s);
-      return s;
-    });
-    const active = activeIndex === null ? null : sessions[activeIndex] ?? null;
-    if (active) store.setActiveSession(active.sessionId);
-    const opened: Overlay[] = [];
-    const restartBackend = vi.fn();
-    const ctx = {
-      session: active,
-      store,
-      client: { restart: vi.fn(async () => {}) },
-      workspaceRoot: "/w",
-      openOverlay: (o: Overlay) => opened.push(o),
-      setBannerError: vi.fn(),
-      setQuotaEnabled: vi.fn(),
-      toggleChatDetail: vi.fn(() => "balanced" as const),
-      showStatusNotice: vi.fn(),
-      sendInitPrompt: vi.fn(),
-      restartBackend,
-    } as unknown as SessionlessSlashContext;
-    return { ctx, opened, restartBackend };
-  }
-
-  it("is sessionless, appears in slash suggestions, and restarts immediately when no turn is running", () => {
-    expect(isSessionlessSlashCommand("restart")).toBe(true);
-    expect(buildSlashSuggestions("res", []).map((s) => s.name)).toContain("restart");
-
-    const { ctx, opened, restartBackend } = makeRestartCtx(["idle"], null);
-    expect(dispatchSlash(ctx, parse("/restart"))).toBe("handled");
-    expect(restartBackend).toHaveBeenCalledTimes(1);
-    expect(opened).toEqual([]);
+// ---- slash-dispatch ----
+describe("formatHelpText content", () => {
+  it("formatHelpText strips terminal controls from agy commands", () => {
+    const help = formatHelpText([{ name: "evil", description: "do \u001b[31mred\u0007" }]);
+    expect(help).toContain("do red");
+    expect(help).not.toContain("\u001b");
   });
 
-  it("opens restart_confirm overlay with running turn count when any session has a running turn", () => {
-    const { ctx, opened, restartBackend } = makeRestartCtx(["idle", "working", "thinking"], 0);
-    expect(dispatchSlash(ctx, parse("/restart"))).toBe("handled");
-    expect(restartBackend).not.toHaveBeenCalled();
-    expect(opened).toEqual([{ kind: "restart_confirm", activeTurnCount: 2 }]);
+  it("formatHelpText lists every shortcut", () => {
+    const help = formatHelpText([]);
+    for (const { shortcuts } of SHORTCUT_GROUPS) {
+      for (const { keys } of shortcuts) {
+        expect(help).toContain(keys);
+      }
+    }
   });
 });
 
@@ -762,40 +913,4 @@ describe("slash menu ranking and aliases", () => {
   it("never puts a destructive command in the first row of the full menu", () => {
     expect(buildSlashSuggestions("", advertised)[0]?.destructive).toBeUndefined();
   });
-});
-
-describe("UI-only commands report through the status notice", () => {
-  it("/focus, /rename and /color confirm without writing to the transcript", () => {
-    const { ctx } = makeCtx();
-    ctx.showStatusNotice = vi.fn();
-    ctx.toggleChatDetail = vi.fn(() => "minimal" as const);
-
-    for (const command of ["/focus minimal", "/rename Payments", "/color coral", "/color default"]) {
-      expect(dispatchSlash(ctx, parse(command))).toBe("handled");
-    }
-
-    expect(ctx.showStatusNotice).toHaveBeenCalledTimes(4);
-    expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
-  });
-});
-
-describe("/copy notice", () => {
-  for (const osc52Only of [false, true]) {
-    it(`${osc52Only ? "says" : "does not say"} the copy went by OSC 52 when the writer resolves ${osc52Only}`, async () => {
-      const { ctx } = makeCtx();
-      const showStatusNotice = vi.fn();
-      Object.assign(ctx, {
-        session: {
-          ...ctx.session,
-          entries: [{ id: "a-1", role: "assistant", text: "hello", toolCalls: [], blocks: [] }],
-        },
-        showStatusNotice,
-        writeClipboardText: vi.fn(async () => osc52Only),
-      });
-      expect(dispatchSlash(ctx, parse("/copy"))).toBe("handled");
-      await vi.waitFor(() => expect(showStatusNotice).toHaveBeenCalledTimes(1));
-      const notice = String(showStatusNotice.mock.calls[0]![0]);
-      expect(/OSC 52/.test(notice)).toBe(osc52Only);
-    });
-  }
 });

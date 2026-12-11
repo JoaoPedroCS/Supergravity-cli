@@ -20,6 +20,8 @@ export interface WindowedListState {
   selectedIndex: number;
   /** Selection as of the last handled key, current even before the next render. */
   currentIndex: () => number;
+  /** Move the selection to `index`. */
+  select: (index: number) => void;
   windowStart: number;
   above: number;
   below: number;
@@ -96,6 +98,20 @@ export function useWindowedList({
 
   const currentIndex = (): number => clamp(readNav().selectedIndex);
 
+  const select = (index: number): void => {
+    const next = clamp(index);
+    const currentWindow = adjustScrollWindow(
+      readNav().windowStart,
+      currentIndex(),
+      count,
+      visibleCount,
+    );
+    setNav({
+      selectedIndex: next,
+      windowStart: adjustScrollWindow(currentWindow, next, count, visibleCount),
+    });
+  };
+
   const handleKey = (input: string, key: Key): void => {
     if (key.escape) {
       onCancel();
@@ -107,16 +123,7 @@ export function useWindowedList({
     const current = currentIndex();
     const next = targetIndex(current, count, visibleCount, input, key);
     if (next !== null) {
-      const currentWindow = adjustScrollWindow(
-        readNav().windowStart,
-        current,
-        count,
-        visibleCount,
-      );
-      setNav({
-        selectedIndex: next,
-        windowStart: adjustScrollWindow(currentWindow, next, count, visibleCount),
-      });
+      select(next);
       return;
     }
     if (key.return) {
@@ -130,6 +137,7 @@ export function useWindowedList({
     handleKey,
     selectedIndex: selected,
     currentIndex,
+    select,
     windowStart,
     above: windowStart,
     below: Math.max(0, count - (windowStart + Math.min(count, visibleCount))),

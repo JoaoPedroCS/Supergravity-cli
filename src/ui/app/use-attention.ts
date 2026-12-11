@@ -53,7 +53,9 @@ export function useAttention(
     }
     lastBellAtRef.current = now;
     const label =
-      stripTerminalControls(alert.overrideTitle || alert.title || "") || "Background session";
+      stripTerminalControls(alert.overrideTitle ?? "") ||
+      stripTerminalControls(alert.title ?? "") ||
+      "Background session";
     const reason = alert.status === "waiting_approval" ? "needs approval" : "needs input";
     process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
   }, [badges, notifications, activeHidden]);

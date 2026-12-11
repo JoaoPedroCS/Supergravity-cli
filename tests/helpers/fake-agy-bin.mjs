@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 
@@ -10,7 +12,12 @@ if (args[0] === "acp" && args.includes("--help")) {
 }
 
 if (args[0] === "usage" && args.includes("--json")) {
-  process.stdout.write(JSON.stringify({ buckets: [] }));
+  // Answer with the recorded shape of real `agy usage --json` output.
+  const fixture = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../fixtures/agy-usage-sample.json",
+  );
+  process.stdout.write(process.env.FAKE_AGY_USAGE_JSON ?? fs.readFileSync(fixture, "utf8"));
   process.exit(0);
 }
 
@@ -28,6 +35,7 @@ const record = (entry) => {
 
 record({
   event: "spawn",
+  pid: process.pid,
   args,
   autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null,
 });
@@ -36,6 +44,9 @@ if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
   process.on("SIGTERM", () => {
     record({ event: "sigterm_ignored" });
   });
+  // A real hung agy stays alive after stdin closes; without this timer the
+  // fake would exit on its own and SIGKILL escalation would never be needed.
+  setInterval(() => {}, 1 << 30);
 }
 
 let sessionSeq = 0;

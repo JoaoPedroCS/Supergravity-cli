@@ -168,7 +168,7 @@ export function useSessionActions({
   const selectPermission = useCallback(
     (optionId: string, shown: PendingPermission) => {
       setBannerError(null);
-      client.resolvePermission(shown.sessionId, { outcome: "selected", optionId }, shown);
+      client.resolvePermission(shown.sessionId, { outcome: "selected", optionId }, shown.requestId);
     },
     [client, setBannerError],
   );

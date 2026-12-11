@@ -9,6 +9,7 @@ export interface SavedHistoryDraft {
   value: string;
   cursor: number;
   images: InputState["images"];
+  pastes: InputState["pastes"];
 }
 
 export interface HistorySearchController {

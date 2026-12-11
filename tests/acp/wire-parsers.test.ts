@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { parseAccountTier, parseInitializeResponse } from "../../src/acp/agent-info.js";
 import {
   extractSessionMetadata,
+  parseConfigUpdate,
+  parseModeUpdate,
   parseSessionConfig,
   parseSingleConfigValue,
 } from "../../src/acp/session-config.js";
@@ -27,12 +29,13 @@ import {
 } from "../../src/ui/effort-catalog.js";
 
 // ---- agent-info ----
+const recorded = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8"),
+) as { initialize: { agentCapabilities: { _meta: unknown } }; forkLoadResponse: { _meta: unknown } };
+
 describe("parseInitializeResponse", () => {
   it("parses the recorded agy 1.5.25 initialize response", () => {
-    const fixture = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8"),
-    ) as { initialize: unknown };
-    const info = parseInitializeResponse(fixture.initialize);
+    const info = parseInitializeResponse(recorded.initialize);
     expect(info.version).toBe("1.5.25");
     expect(info.canLogout).toBe(true);
     expect(info.sessionCapabilities).toEqual({
@@ -40,154 +43,104 @@ describe("parseInitializeResponse", () => {
       resume: true,
       additionalDirectories: true,
     });
-    expect(info.authMethods.map((m) => m.id)).toContain("oauth-personal");
     expect(info.authMethods[0]).toEqual({
       id: "oauth-personal",
       name: "Log in with Google",
     });
   });
 
-  it("treats missing, null and false capabilities as not advertised", () => {
-    const info = parseInitializeResponse({
-      agentCapabilities: {
-        sessionCapabilities: {
-          fork: null,
-          resume: false,
-          additionalDirectories: {},
-        },
-      },
-    });
-    expect(info.sessionCapabilities).toEqual({
-      fork: false,
-      resume: false,
-      additionalDirectories: true,
-    });
-    expect(info.canLogout).toBe(false);
-    expect(info.authMethods).toEqual([]);
-    expect(info.version).toBeUndefined();
-  });
-
-  it("never throws on garbage", () => {
-    for (const raw of [
-      undefined,
-      null,
-      5,
-      "x",
-      [],
+  const NOTHING = {
+    authMethods: [],
+    canLogout: false,
+    sessionCapabilities: { fork: false, resume: false, additionalDirectories: false },
+  };
+  it.each<[string, unknown, ReturnType<typeof parseInitializeResponse>]>([
+    [
+      "null and false capabilities are not advertised; an empty object is",
+      { agentCapabilities: { sessionCapabilities: { fork: null, resume: false, additionalDirectories: {} } } },
+      { ...NOTHING, sessionCapabilities: { fork: false, resume: false, additionalDirectories: true } },
+    ],
+    ["undefined", undefined, NOTHING],
+    ["null", null, NOTHING],
+    ["a number", 5, NOTHING],
+    ["a string", "x", NOTHING],
+    ["an array", [], NOTHING],
+    [
+      "malformed capabilities and auth methods (a method without a name uses its id)",
       { agentCapabilities: 3, authMethods: [1, { id: 2 }, { id: "a" }] },
-    ]) {
-      expect(() => parseInitializeResponse(raw)).not.toThrow();
-    }
-    expect(parseInitializeResponse({ authMethods: [1, { id: "a" }] }).authMethods).toEqual([
-      { id: "a", name: "a" },
-    ]);
+      { ...NOTHING, authMethods: [{ id: "a", name: "a" }] },
+    ],
+  ])("never throws and advertises nothing it can't read: %s", (_name, raw, expected) => {
+    expect(parseInitializeResponse(raw)).toEqual(expected);
   });
 });
 
 describe("parseAccountTier", () => {
-  it("reads the tier name and id and ignores upgradeUri", () => {
-    const tier = parseAccountTier({
-      antigravity: {
-        tier: {
-          name: "Google AI Pro",
-          id: "g1-pro-tier",
-          upgradeUri: "https://antigravity.google/g1-upgrade",
-        },
-      },
-    });
-    expect(tier).toEqual({ name: "Google AI Pro", id: "g1-pro-tier" });
-  });
-
-  it("reads the recorded session/new tier and returns null for the initialize shape", () => {
-    const fixture = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "../fixtures/acp/fork-and-resume.json"), "utf8"),
-    ) as {
-      initialize: { agentCapabilities: { _meta: unknown } };
-      forkLoadResponse: { _meta: unknown };
-    };
+  it.each<[string, unknown, ReturnType<typeof parseAccountTier>]>([
+    [
+      "name and id, ignoring upgradeUri",
+      { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" } } },
+      { name: "Google AI Pro", id: "g1-pro-tier" },
+    ],
+    ["the recorded session/load response", recorded.forkLoadResponse._meta, expect.objectContaining({ name: "Google AI Pro" })],
     // initialize only flags tier support ({ tier: true }); the tier itself comes later.
-    expect(fixture.initialize.agentCapabilities._meta).toMatchObject({
-      antigravity: { tier: true },
-    });
-    expect(parseAccountTier(fixture.initialize.agentCapabilities._meta)).toBeNull();
-    expect(parseAccountTier(fixture.forkLoadResponse._meta)?.name).toBe("Google AI Pro");
-  });
-
-  it("returns null for anything without a string name and never throws", () => {
-    for (const meta of [
-      undefined,
-      null,
-      3,
-      { antigravity: { tier: true } },
-      { antigravity: { tier: { id: "x" } } },
-      { antigravity: { tier: { name: 4 } } },
-      { antigravity: 1 },
-    ]) {
-      expect(parseAccountTier(meta)).toBeNull();
-    }
+    ["the recorded initialize response", recorded.initialize.agentCapabilities._meta, null],
+    ["a name without an id", { antigravity: { tier: { name: "Free" } } }, { name: "Free" }],
+    ["undefined", undefined, null],
+    ["null", null, null],
+    ["a number", 3, null],
+    ["tier: true", { antigravity: { tier: true } }, null],
+    ["an id without a name", { antigravity: { tier: { id: "x" } } }, null],
+    ["a non-string name", { antigravity: { tier: { name: 4 } } }, null],
+    ["a blank name", { antigravity: { tier: { name: "  " } } }, null],
+    ["a non-record antigravity", { antigravity: 1 }, null],
+  ])("reads %s", (_name, meta, expected) => {
+    expect(parseAccountTier(meta)).toEqual(expected);
   });
 });
 
 // ---- session-config ----
 describe("parseSessionConfig", () => {
-  it("flattens grouped options for mode, model and thought level", () => {
-    const parsed = parseSessionConfig([
+  it.each<[string, unknown, Partial<ReturnType<typeof parseSessionConfig>>]>([
+    [
+      "grouped options for mode, model and thought level are flattened",
+      [
+        {
+          id: "model",
+          type: "select",
+          currentValue: "m1",
+          options: [{ group: "A", options: [{ value: "m1", name: "M1", description: "first" }] }, { value: "m2", name: "M2" }],
+        },
+        { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+        { category: "mode", id: "whatever", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] },
+      ],
       {
-        id: "model",
-        type: "select",
-        currentValue: "m1",
-        options: [
-          {
-            group: "A",
-            options: [{ value: "m1", name: "M1", description: "first" }],
-          },
-          { value: "m2", name: "M2" },
+        modelId: "m1",
+        availableModels: [
+          { modelId: "m1", name: "M1", description: "first" },
+          { modelId: "m2", name: "M2", description: null },
         ],
+        thoughtLevel: "high",
+        availableThoughtLevels: [{ value: "high", name: "High", description: null }],
+        modeId: "plan",
+        availableModes: [{ id: "plan", name: "Plan", description: null }],
       },
+    ],
+    [
+      // Guards the Orchestrator rule: a preset without thought_level clears effort.
+      "a model option without a thought_level option clears the thought level",
+      [{ id: "model", type: "select", currentValue: "gemini-pro-orchestrator", options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }] }],
       {
-        id: "thought_level",
-        type: "select",
-        currentValue: "high",
-        options: [{ value: "high", name: "High" }],
+        modelId: "gemini-pro-orchestrator",
+        availableModels: [{ modelId: "gemini-pro-orchestrator", name: "Orchestrator", description: null }],
+        thoughtLevel: "",
+        availableThoughtLevels: [],
       },
-      {
-        category: "mode",
-        id: "whatever",
-        type: "select",
-        currentValue: "plan",
-        options: [{ value: "plan", name: "Plan" }],
-      },
-    ]);
-    expect(parsed.modelId).toBe("m1");
-    expect(parsed.availableModels).toEqual([
-      { modelId: "m1", name: "M1", description: "first" },
-      { modelId: "m2", name: "M2", description: null },
-    ]);
-    expect(parsed.thoughtLevel).toBe("high");
-    expect(parsed.availableThoughtLevels).toEqual([
-      { value: "high", name: "High", description: null },
-    ]);
-    expect(parsed.modeId).toBe("plan");
-    expect(parsed.availableModes).toEqual([{ id: "plan", name: "Plan", description: null }]);
-  });
-
-  it("clears thought level when a model option has no thought_level option (Orchestrator preset)", () => {
-    const parsed = parseSessionConfig([
-      {
-        id: "model",
-        type: "select",
-        currentValue: "gemini-pro-orchestrator",
-        options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }],
-      },
-    ]);
-    expect(parsed.modelId).toBe("gemini-pro-orchestrator");
-    expect(parsed.thoughtLevel).toBe("");
-    expect(parsed.availableThoughtLevels).toEqual([]);
-  });
-
-  it("returns an empty patch for non-array input", () => {
-    expect(parseSessionConfig(undefined)).toEqual({});
-    expect(parseSessionConfig("x")).toEqual({});
+    ],
+    ["undefined", undefined, {}],
+    ["a string", "x", {}],
+  ])("%s", (_name, configOptions, expected) => {
+    expect(parseSessionConfig(configOptions)).toEqual(expected);
   });
 });
 
@@ -215,6 +168,29 @@ describe("parseSingleConfigValue", () => {
     });
     expect(parseSingleConfigValue("mode", "plan")).toEqual({ modeId: "plan" });
     expect(parseSingleConfigValue("unknown_option", "x")).toEqual({});
+  });
+});
+
+describe("parseConfigUpdate and parseModeUpdate", () => {
+  it.each<[string, Record<string, unknown>, Partial<ReturnType<typeof parseConfigUpdate>>, string | undefined]>([
+    ["modeId", { modeId: "plan" }, { modeId: "plan" }, "plan"],
+    ["currentModeId", { currentModeId: "plan" }, { modeId: "plan" }, "plan"],
+    ["both mode aliases (config prefers modeId, mode update prefers currentModeId)", { modeId: "a", currentModeId: "b" }, { modeId: "a" }, "b"],
+    ["modelId", { modelId: "m1" }, { modelId: "m1" }, undefined],
+    ["currentModelId", { currentModelId: "m1" }, { modelId: "m1" }, undefined],
+    ["both model aliases", { modelId: "m1", currentModelId: "m2" }, { modelId: "m1" }, undefined],
+    ["thoughtLevel", { thoughtLevel: "low" }, { thoughtLevel: "low" }, undefined],
+    ["a configId/value echo", { configId: "thought_level", value: "high" }, { thoughtLevel: "high" }, undefined],
+    [
+      "configOptions plus a top-level alias",
+      { configOptions: [{ id: "mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] }], modelId: "m1" },
+      { modeId: "plan", availableModes: [{ id: "plan", name: "Plan", description: null }], modelId: "m1" },
+      undefined,
+    ],
+    ["non-string values", { modeId: 1, modelId: null, thoughtLevel: 2, configId: "mode", value: 3 }, {}, undefined],
+  ])("%s", (_name, update, expected, mode) => {
+    expect(parseConfigUpdate(update)).toEqual(expected);
+    expect(parseModeUpdate(update)).toBe(mode);
   });
 });
 

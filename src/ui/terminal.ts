@@ -1,3 +1,5 @@
+import { stripTerminalControls } from "../util/terminal-text.js";
+
 /** Begin Synchronized Output (DEC mode 2026). */
 export const BEGIN_SYNC_OUTPUT = "\u001b[?2026h";
 /** End Synchronized Output (DEC mode 2026). */
@@ -27,8 +29,6 @@ export const DISABLE_SGR_MOUSE = "\u001b[?1002l\u001b[?1000l\u001b[?1006l";
 
 const SGR_MOUSE_MULTI_RE = /^(?:(?:\u001b)?\[<\d+;\d+;\d+[Mm])+$/;
 const SGR_MOUSE_GLOBAL_RE = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
-const ESCAPE_SEQUENCES_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][\s\S]*?(?:\u0007|\u001b\\)|[\x20-\x2f]*[\x30-\x7e])/g;
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
 
 /**
  * Return true if `input` consists solely of one or more SGR mouse event
@@ -40,13 +40,13 @@ export function isSgrMouseSequence(input: string): boolean {
 
 /**
  * Extract printable characters from an Ink `useInput` string, dropping escape
- * sequences, Ink-stripped SGR mouse reports, and ASCII control characters.
+ * sequences, Ink-stripped SGR mouse reports, and C0/C1 control characters.
  */
 export function extractPrintableInput(input: string): string {
   if (!input || isSgrMouseSequence(input)) {
     return "";
   }
-  return input.replace(ESCAPE_SEQUENCES_RE, "").replace(CONTROL_CHARS_RE, "");
+  return stripTerminalControls(input);
 }
 
 export interface SgrMouseWheelEvent {

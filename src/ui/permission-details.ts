@@ -47,6 +47,16 @@ export interface CompactDiffPreview {
   omittedLines: number;
 }
 
+const COMMAND_LABEL = "Command:";
+const INPUT_LABEL = "Input:";
+
+/** Drop the rows that only introduce the details, for a modal too short to spare them. */
+export function withoutLeadingLabel(lines: readonly PermissionDetailLine[]): PermissionDetailLine[] {
+  let start = lines[0]?.text === COMMAND_LABEL || lines[0]?.text === INPUT_LABEL ? 1 : 0;
+  if (start === 1 && lines[1]?.text === "{" && lines.length > 2) start = 2;
+  return lines.slice(start);
+}
+
 const DIFF_CONTEXT_LINES = 3;
 const DIFF_REMOVE_BG = "#3F1D24";
 const DIFF_ADD_BG = "#143322";
@@ -57,8 +67,12 @@ function splitLines(text: string): string[] {
 }
 
 /** The permission modal's title (shown after "◆ "); the layout budget wraps the same text. */
-export function permissionTitle(permission: Pick<PendingPermission, "title">): string {
-  return showControls(permission.title ?? "Approval required");
+export function permissionTitle(
+  permission: Pick<PendingPermission, "title" | "queuePosition" | "queueLength">,
+): string {
+  const { queuePosition = 1, queueLength = 1 } = permission;
+  const queued = queueLength > 1 ? ` (${queuePosition} of ${queueLength})` : "";
+  return `${showControls(permission.title ?? "Approval required")}${queued}`;
 }
 
 // Invisible bidi and zero-width characters that terminals drop or use to reorder text.
@@ -355,7 +369,7 @@ function inputToLines(
   if (isRecord(rawInput)) {
     const commandText = formatCommand(rawInput.command ?? rawInput.cmd);
     if (commandText !== null) {
-      command.push({ text: "Command:", dim: true });
+      command.push({ text: COMMAND_LABEL, dim: true });
       // Only real newlines split the command; a lone `\r` is spelled out instead.
       for (const line of commandText.split(/\r?\n/)) {
         command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
@@ -368,7 +382,7 @@ function inputToLines(
   if (rest !== undefined) {
     const text = stringify(rest).trim();
     if (text.length > 0) {
-      input.push({ text: "Input:", dim: true });
+      input.push({ text: INPUT_LABEL, dim: true });
       for (const line of splitLines(text)) {
         input.push({ text: displayLine(line) });
       }

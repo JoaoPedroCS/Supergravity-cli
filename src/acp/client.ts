@@ -40,7 +40,7 @@ import { AgyTransport } from "./transport.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
 import type { OrchestratorConfig } from "../store/local-config.js";
 import { createSessionState, type SessionStore } from "../store/session-store.js";
-import type { PendingPermission, PromptAttachments } from "../types/acp.js";
+import type { PromptAttachments } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
 
 export { checkAgyAvailability, normalizePermissionContent };
@@ -493,7 +493,7 @@ export class AcpClient {
         !this.intentionallyStopped && conn === this.transport.connection && !conn.signal.aborted,
       store: this.store,
       activeTurns: this.activeTurns,
-      resolvePermission: (sid, outcome) => this.resolvePermission(sid, outcome),
+      cancelPermissions: (sid) => this.permissions.cancelSession(sid),
       sessionId,
       text,
       attachments,
@@ -502,7 +502,7 @@ export class AcpClient {
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
-    this.resolvePermission(sessionId, { outcome: "cancelled" });
+    this.permissions.cancelSession(sessionId);
     const cancelChildren = this.orchestrator.cancelChildrenOf(sessionId);
     const conn = this.transport.connection;
     if (conn && !conn.signal.aborted) {
@@ -519,7 +519,7 @@ export class AcpClient {
       store: this.store,
       activeTurns: this.activeTurns,
       closedSessions: this.closedSessions,
-      resolvePermission: (sid, outcome) => this.resolvePermission(sid, outcome),
+      cancelPermissions: (sid) => this.permissions.cancelSession(sid),
       waitForTransportReady: () => this.waitForTransportReady(),
       requireConnection: () => this.transport.requireConnection(),
     });
@@ -546,9 +546,9 @@ export class AcpClient {
   resolvePermission(
     sessionId: string,
     outcome: RequestPermissionOutcome,
-    shown?: PendingPermission,
+    requestId?: string,
   ): void {
-    this.permissions.resolve(sessionId, outcome, shown);
+    this.permissions.resolve(sessionId, outcome, requestId);
   }
 
   private clearInFlightState(): void {

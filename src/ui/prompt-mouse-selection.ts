@@ -16,6 +16,7 @@ export interface UsePromptMouseSelectionOptions {
   boxRef: RefObject<DOMElement | null>;
   hasTopBorder: boolean;
   stateRef: RefObject<InputState>;
+  viewportOffsetRef?: RefObject<{ startRow: number; topIndicatorRows: number }>;
   commitState: (next: InputState) => void;
   onCopySelection: () => boolean;
   /** Visual row of the draft drawn on the first text row (non-zero once the body scrolls). */
@@ -50,6 +51,7 @@ export function usePromptMouseSelection({
   boxRef,
   hasTopBorder,
   stateRef,
+  viewportOffsetRef,
   commitState,
   onCopySelection,
   firstVisibleRow,
@@ -92,8 +94,6 @@ export function usePromptMouseSelection({
       const textLeft = rect.left + 4;
       const innerWidth = Math.max(1, rect.width - 6);
 
-      const hitOptions = { charWidth: promptCharWidth };
-
       const clampCell = (evX: number, evY: number) => ({
         row:
           latestRef.current.firstVisibleRow +
@@ -103,6 +103,7 @@ export function usePromptMouseSelection({
 
       for (const ev of events) {
         const state = stateRef.current;
+        const hitOptions = { charWidth: promptCharWidth(state.pastes) };
         if (ev.kind === "press") {
           if ((ev.button & 3) !== 0) {
             dragRef.current = { ...IDLE_DRAG };
