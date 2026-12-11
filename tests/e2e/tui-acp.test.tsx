@@ -1649,6 +1649,16 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await writeKeys(instance, ["\u001b[A"]);
       await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> /bogus keep this text"));
     });
+
+    it("never sends a command word with a trailing dot to agy as a prompt", async () => {
+      const { server, instance } = await mountRealApp();
+
+      await typeAndSubmit(instance, "/compact.");
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("Unknown command"));
+      await typeAndSubmit(instance, "/tmp/x.log what is this");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "/tmp/x.log what is this" }]);
+    });
   });
 
   it("ignores keys for a hidden permission and draft while the terminal is too small", async () => {
