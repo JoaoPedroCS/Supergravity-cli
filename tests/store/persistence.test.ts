@@ -1180,3 +1180,22 @@ describe("local-history (history.json)", () => {
     }
   });
 });
+
+describe("W1 prompt history", () => {
+  const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
+
+  it("does not repeat session prompts that already sit at the persisted tail", () => {
+    expect(mergePromptHistory([entry("old"), entry("A"), entry("B")], ["A", "B"])).toEqual([
+      "old",
+      "A",
+      "B",
+    ]);
+    expect(mergePromptHistory([entry("old"), entry("A")], ["A", "B"])).toEqual(["old", "A", "B"]);
+    expect(mergePromptHistory([entry("A"), entry("old")], ["A", "B"])).toEqual([
+      "A",
+      "old",
+      "A",
+      "B",
+    ]);
+  });
+});
