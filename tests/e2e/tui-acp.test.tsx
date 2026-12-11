@@ -12,6 +12,7 @@ import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.
 import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
 import { SessionStore } from "../../src/store/session-store.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
+import { createLocalHistoryStore } from "../../src/store/local-history.js";
 import { getModelBigArtLines } from "../../src/mascot/model-art.generated.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
@@ -1550,5 +1551,31 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       expect(instance.lastFrame() ?? "").not.toContain("Orch:");
     });
     expect(server.invariantErrors).toEqual([]);
+  });
+
+  describe("W1 prompt history", () => {
+    it("recalls an image prompt with ↑ without its [Image #1] chip", async () => {
+      const dir = mkTemp("sgy-e2e-history-");
+      const { server, store, sessionId, instance } = await mountRealApp(
+        {},
+        {
+          localHistoryStore: createLocalHistoryStore(path.join(dir, "history.json")),
+          readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+        },
+      );
+
+      await act(async () => instance.stdin.write("describe "));
+      await act(async () => instance.stdin.write("\u0016"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("[Image #1]"));
+      await writeKeys(instance, ["\r"]);
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+
+      await writeKeys(instance, ["\u001b[A"]);
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> describe"));
+      const promptLine = (instance.lastFrame() ?? "").split("\n").findLast((line) => line.includes("> "));
+      expect(promptLine).toContain("> describe");
+      expect(promptLine).not.toContain("[Image #1]");
+    });
   });
 });
