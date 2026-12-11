@@ -10,7 +10,8 @@ import { useTheme } from "./theme.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
-  onSelect: (optionId: string) => void;
+  /** Receives the id of the request on screen, so a stale answer can be told apart. */
+  onSelect: (optionId: string, requestId?: string) => void;
   onCancel: () => void;
   detailLines?: readonly PermissionDetailLine[];
   /** Rows available for the scrollable detail area (defaults to half the terminal). */
@@ -137,7 +138,7 @@ export function PermissionModal({
       }
       const chosen = options[clampedIndex];
       if (chosen) {
-        onSelect(chosen.optionId);
+        onSelect(chosen.optionId, permission.requestId);
       }
     }
   });

@@ -245,7 +245,7 @@ describe("PermissionModal", () => {
       instance.stdin.write("\r");
     });
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("allow_once");
+    expect(onSelect).toHaveBeenCalledWith("allow_once", "req-1");
 
     // Next queued request resets the confirm guard
     await act(async () => {
@@ -298,7 +298,7 @@ describe("PermissionModal", () => {
       instance.stdin.write("\r");
     });
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith("allow_once");
+    expect(onSelect).toHaveBeenCalledWith("allow_once", undefined);
   });
 });
 

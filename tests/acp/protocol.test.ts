@@ -25,7 +25,7 @@ import * as sessionSettings from "../../src/acp/session-settings.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
 import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
 import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
-import { SessionStore } from "../../src/store/session-store.js";
+import { createSessionState, SessionStore } from "../../src/store/session-store.js";
 import {
   createConnectedClient,
   defaultSessionNewPayload,
@@ -336,6 +336,35 @@ describe("ACP protocol & AcpClient", () => {
     broker.resolve("s-q", { outcome: "selected", optionId: "allow_3" });
     expect(await p3).toEqual({ outcome: { outcome: "selected", optionId: "allow_3" } });
     expect(store.getSession("s-q")?.pendingPermission).toBeNull();
+  });
+
+  it("drops an answer meant for a request that is no longer at the head of the queue", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(createSessionState("s-stale", "/proj"));
+    const broker = new PermissionBroker(store);
+    const ask = (id: string, signal: AbortSignal) =>
+      broker.handleRequest(
+        {
+          sessionId: "s-stale",
+          toolCall: { toolCallId: id, title: id },
+          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+        },
+        signal,
+      );
+    const firstAbort = new AbortController();
+    const first = ask("tc-1", firstAbort.signal);
+    const second = ask("tc-2", new AbortController().signal);
+    const shown = store.getSession("s-stale")!.pendingPermission!.requestId;
+
+    firstAbort.abort();
+    expect(await first).toEqual({ outcome: { outcome: "cancelled" } });
+    broker.resolve("s-stale", { outcome: "selected", optionId: "allow_once" }, shown);
+    expect(await Promise.race([second, Promise.resolve("pending")])).toBe("pending");
+
+    const next = store.getSession("s-stale")!.pendingPermission!;
+    expect(next.toolCallId).toBe("tc-2");
+    broker.resolve("s-stale", { outcome: "selected", optionId: "allow_once" }, next.requestId);
+    expect(await second).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
   });
 
   it("answers overlapping session/request_permission calls independently and cancels all queued requests on cancelTurn", async () => {
