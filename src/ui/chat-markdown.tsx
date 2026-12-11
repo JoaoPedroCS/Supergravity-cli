@@ -294,12 +294,12 @@ export function renderInlineLine(
   keyPrefix: string,
   linkOptions: LinkRenderOptions,
   semantic: SemanticPalette,
-  accent?: string,
 ): React.JSX.Element {
   const headingMatch = HEADING_RE.exec(line);
   if (headingMatch) {
+    // h1/h2 stay in the default foreground (never the model accent); h3–h6 are muted.
     const level = headingMatch[1]?.length ?? 1;
-    const headingColor = level <= 2 ? accent : semantic.textMuted;
+    const headingColor = level <= 2 ? undefined : semantic.textMuted;
     const segments = parseInlineSegments(headingMatch[2] ?? "");
     return (
       <Text key={keyPrefix} bold color={headingColor}>

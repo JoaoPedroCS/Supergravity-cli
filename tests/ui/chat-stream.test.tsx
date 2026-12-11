@@ -622,8 +622,7 @@ describe("tool call pills", () => {
     withChalkColor();
     expect(getModelPaletteEntry("gemini-4-neon").hex).not.toBe(getModelPaletteEntry("claude-opus-5-5").hex);
     const linkOptions = { hyperlinksEnabled: false, fileIcons: "unicode" as const, chatDetail: "detailed" as const };
-    // Headings are left out of the comparison: PROJECT_SCOPE says they stay neutral, but h1/h2 use the accent today.
-    const body = "Use `foo()` and [docs](https://example.com)\n```ts\nconst x = 1;\n```";
+    const body = "# Title\n## Section\nUse `foo()` and [docs](https://example.com)\n```ts\nconst x = 1;\n```";
     const frames: string[] = [];
     for (const modelId of ["gemini-4-neon", "claude-opus-5-5"]) {
       const inst = await mount(
@@ -636,10 +635,12 @@ describe("tool call pills", () => {
     expect(frames[0]).toMatch(/\u001b\[38;2;/); // colors really are on
     expect(frames[0]).toBe(frames[1]);
     const plain = stripAnsi(frames[0]!);
-    for (const shown of ["Heading", "foo()", "docs (https://example.com)", "const x = 1;"]) {
+    for (const shown of ["Heading", "Title", "Section", "foo()", "docs (https://example.com)", "const x = 1;"]) {
       expect(plain).toContain(shown);
     }
-    expect(plain).not.toContain("#### Heading");
+    for (const marker of ["#### Heading", "# Title", "## Section"]) {
+      expect(plain).not.toContain(marker);
+    }
   });
 });
 

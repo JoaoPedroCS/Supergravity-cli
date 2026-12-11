@@ -1357,7 +1357,7 @@ Every D-row from the docs, its code rows, and its status: COVERED-BY-MAP (owned 
 | D-159 | Blockquotes and lists rendered | UIV-120 | COVERED-BY-MAP |  |
 | D-160 | GFM tables render as aligned tables when they fit | UIV-127, UIV-128 | COVERED-BY-MAP |  |
 | D-161 | GFM tables fall back to stacked ▎ Header: Value cards on narrow … | UIV-127 | COVERED-BY-MAP |  |
-| D-162 | Fenced code bodies framed by a ▎ left rail; headings and code … | — | NO-TEST-NEEDED | rail glyph and neutral colors are styling |
+| D-162 | Fenced code bodies framed by a ▎ left rail; headings and code … | UIV-120 | COVERED-BY-MAP | neutral = identical frames across two model accents (chat-stream › renders markdown bodies with semantic colors, independent of the model accent) |
 | D-163 | Markdown links become OSC 8 hyperlinks | UIV-122 | COVERED-BY-MAP |  |
 | D-164 | Without OSC 8 support, links fall back to text (url) (not lost … | UIV-003, UIV-122 | COVERED-BY-MAP |  |
 | D-165 | Control characters are stripped from link URLs (no escape injection) | — | DOC-ONLY | X-008 |
