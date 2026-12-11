@@ -351,7 +351,23 @@ export const PromptInput = React.memo(function PromptInput({
     }
   };
 
-  const submitDraft = (current: InputState): void => {
+  const handleReturn = (current: InputState): void => {
+    if (
+      getSelectionRange(current) === null &&
+      current.cursor > 0 &&
+      current.value[current.cursor - 1] === "\\"
+    ) {
+      // "\" + Enter: replace the backslash with a line break.
+      commitState({
+        ...current,
+        value:
+          current.value.slice(0, current.cursor - 1) + "\n" + current.value.slice(current.cursor),
+        selectionAnchor: null,
+        suggestionIndex: 0,
+        windowStart: 0,
+      });
+      return;
+    }
     if (dropdown.handleEnter(current)) {
       return;
     }
@@ -492,29 +508,8 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if (
-        key.return &&
-        getSelectionRange(current) === null &&
-        current.cursor > 0 &&
-        current.value[current.cursor - 1] === "\\"
-      ) {
-        // "\" + Enter: replace the backslash with a line break.
-        commitState({
-          ...current,
-          value:
-            current.value.slice(0, current.cursor - 1) +
-            "\n" +
-            current.value.slice(current.cursor),
-          cursor: current.cursor,
-          selectionAnchor: null,
-          suggestionIndex: 0,
-          windowStart: 0,
-        });
-        return;
-      }
-
       if (key.return) {
-        submitDraft(current);
+        handleReturn(current);
         return;
       }
 
@@ -659,7 +654,7 @@ export const PromptInput = React.memo(function PromptInput({
           return;
         }
         commitState(insertAt(current, sanitizeInput(extractPrintableInput(typedLine))));
-        submitDraft(stateRef.current);
+        handleReturn(stateRef.current);
         return;
       }
       commitState(insertAt(current, sanitizeInput(printableInput)));

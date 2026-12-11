@@ -2581,6 +2581,15 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
   });
 
+  it("turns a backslash and Enter in one chunk into a line break", async () => {
+    const { props, type } = await renderInput();
+
+    await type("foo\\\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    await type("bar\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("foo\nbar");
+  });
+
   it("keeps line breaks and tabs of an unbracketed paste and never submits it", async () => {
     const { instance, props, type } = await renderInput();
 
