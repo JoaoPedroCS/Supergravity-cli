@@ -1,4 +1,11 @@
-import { EMPTY_STATE, getSelectionRange, moveCursor, type InputState } from "./prompt-editing.js";
+import {
+  EMPTY_STATE,
+  getSelectionRange,
+  moveCursor,
+  normalizeNewlines,
+  type InputState,
+} from "./prompt-editing.js";
+import { extractPrintableInput } from "./terminal.js";
 import type { SavedHistoryDraft } from "./use-history-search.js";
 
 const CTRL_ENTER_SEQ_RE = /^(?:\u001b)?(?:\[(?:13|57414);5(?::[12])?u|\[27;5;13~)$/;
@@ -19,6 +26,22 @@ export function isShiftEnterSequence(input: string): boolean {
 /** Kitty key-release reports for Ctrl+Enter and Shift+Enter, which must be ignored. */
 export function isEnterReleaseSequence(input: string): boolean {
   return CTRL_ENTER_RELEASE_SEQ_RE.test(input) || SHIFT_ENTER_RELEASE_SEQ_RE.test(input);
+}
+
+/**
+ * A chunk holding one line of text and a final `\r` is typed text plus Enter (fast typing,
+ * SSH batching, key replay); returns that text, or null for any other chunk.
+ */
+export function splitTrailingEnter(input: string): string | null {
+  return /^[^\r\n]+\r$/.test(input) ? input.slice(0, -1) : null;
+}
+
+/** Printable text of an unbracketed paste, keeping its line breaks and tabs. */
+export function extractPastedText(input: string): string {
+  return normalizeNewlines(input)
+    .split("\n")
+    .map((line) => line.split("\t").map(extractPrintableInput).join("\t"))
+    .join("\n");
 }
 
 export interface HistoryNav {

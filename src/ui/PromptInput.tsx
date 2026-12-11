@@ -31,9 +31,11 @@ import {
 } from "./prompt-editing.js";
 import {
   IDLE_HISTORY_NAV,
+  extractPastedText,
   isCtrlEnterSequence,
   isEnterReleaseSequence,
   isShiftEnterSequence,
+  splitTrailingEnter,
   stepHistory,
   type HistoryNav,
 } from "./prompt-keys.js";
@@ -307,6 +309,17 @@ export const PromptInput = React.memo(function PromptInput({
     }
   };
 
+  const submitDraft = (current: InputState): void => {
+    if (dropdown.handleEnter(current)) {
+      return;
+    }
+    if (current.value.length === 0 && current.images.length === 0) {
+      onSubmitEmpty?.();
+    } else if (current.value.trim().length > 0) {
+      dispatchWithAttachments(current, onSubmit);
+    }
+  };
+
   const triggerForceSendRef = useRef<() => void>(() => {});
   triggerForceSendRef.current = () => {
     if (!onForceSend) {
@@ -457,18 +470,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if (key.return) {
-        if (dropdown.handleEnter(current)) {
-          return;
-        }
-
-        if (current.value.length === 0 && current.images.length === 0) {
-          onSubmitEmpty?.();
-          return;
-        }
-
-        if (current.value.trim().length > 0) {
-          dispatchWithAttachments(current, onSubmit);
-        }
+        submitDraft(current);
         return;
       }
 
@@ -576,13 +578,19 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      // Terminals without bracketed paste deliver a paste as one raw chunk.
       const printableInput = extractPrintableInput(input);
       if (!printableInput) {
         return;
       }
       if (input.length > 1) {
-        paste.insertPastedText(printableInput);
+        const typedLine = splitTrailingEnter(input);
+        if (typedLine === null) {
+          // Terminals without bracketed paste deliver a paste as one raw chunk.
+          paste.insertPastedText(extractPastedText(input));
+          return;
+        }
+        commitState(insertAt(current, sanitizeInput(extractPrintableInput(typedLine))));
+        submitDraft(stateRef.current);
         return;
       }
       commitState(insertAt(current, sanitizeInput(printableInput)));
