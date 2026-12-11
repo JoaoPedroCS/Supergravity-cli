@@ -1,8 +1,9 @@
 import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
-import { stripTerminalControls } from "../util/sanitize.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile } from "./state-file.js";
 
 export type SessionRole = "planner" | "builder";
 
@@ -368,9 +369,6 @@ export function createInMemorySessionMetaStore(
 export function createLocalSessionMetaStore(
   filePath: string = resolveSessionsMetaPath(),
 ): LocalSessionMetaStore {
-  return buildSessionMetaStore(
-    () => loadSessionMeta(filePath),
-    (nextMap) => saveSessionMeta(nextMap, filePath),
-    loadSessionMeta(filePath),
-  );
+  const file = createStateFile(filePath, loadSessionMeta, saveSessionMeta);
+  return buildSessionMetaStore(file.read, file.write, file.read());
 }

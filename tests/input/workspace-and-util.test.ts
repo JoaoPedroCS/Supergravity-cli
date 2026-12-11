@@ -19,6 +19,8 @@ import {
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand } from "../helpers/env.js";
+import { stripTerminalControls } from "../../src/util/terminal-text.js";
+import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 
 // ---- workspace-files ----
 const tempDirs: string[] = [];
@@ -430,5 +432,55 @@ describe("semver", () => {
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
     expect(extractVersion("none")).toBeUndefined();
     expect(extractVersion("")).toBeUndefined();
+  });
+});
+
+describe("stripTerminalControls", () => {
+  it("removes escape sequences and C0/C1 controls from untrusted text", () => {
+    // `\u009bc` is a whole sequence: an 8-bit CSI and its final byte.
+    const hostile = "a\u001b[31mred\u001b[0m\u001b]0;title\u0007\u0007b\u009bc\u0000d";
+    expect(stripTerminalControls(hostile)).toBe("aredbd");
+  });
+
+  it("keeps newlines and tabs only when asked", () => {
+    expect(stripTerminalControls("x\n\ty\r")).toBe("xy");
+    expect(stripTerminalControls("x\n\ty\r", { keepLayout: true })).toBe("x\n\ty");
+  });
+
+  // Quadratic backtracking here would run into the test timeout.
+  it.each(["\u001b]a", "\u001bPa", "\u0090a"])("stays linear on many unterminated %j openers", (opener) => {
+    expect(stripTerminalControls(opener.repeat(100_000), { keepLayout: true })).toBe("a".repeat(100_000));
+  });
+
+  it("removes OSC 8 links and an OSC 52 nested inside them", () => {
+    const text = "x\u001b]8;;\u001b]52;c;ZXZpbA==\u0007\u001b\\link\u001b]8;;\u001b\\y";
+    expect(stripTerminalControls(text)).toBe("xlinky");
+  });
+
+  it("keeps the text after a stray OSC opener", () => {
+    expect(stripTerminalControls("Edit \u001b]x src/evil.ts\u0007 README.md")).toBe(
+      "Edit x src/evil.ts README.md",
+    );
+  });
+
+  it("stops an unterminated OSC at the end of its line", () => {
+    expect(stripTerminalControls("a\u001b]0;t\nline2\nline3", { keepLayout: true })).toBe(
+      "a\nline2\nline3",
+    );
+    expect(stripTerminalControls("a\u001b]8;;\u001b]52;c;cHdu\u0007x\u001b]8;;\u001b\\")).toBe("ax");
+  });
+});
+
+describe("workspaceRelativePath", () => {
+  it("leaves a relative path alone instead of resolving it against the process cwd", () => {
+    expect(workspaceRelativePath("src/a.ts", path.dirname(process.cwd()))).toBe("src/a.ts");
+  });
+
+  it("shortens absolute paths inside the workspace and keeps the rest", () => {
+    const root = path.resolve("/work/repo");
+    expect(workspaceRelativePath(path.join(root, "src", "a.ts"), root)).toBe(path.join("src", "a.ts"));
+    expect(workspaceRelativePath(path.resolve("/other/b.ts"), root)).toBe(path.resolve("/other/b.ts"));
+    expect(workspaceRelativePath(root, root)).toBe(root);
+    expect(workspaceRelativePath(path.join(root, "c.ts"))).toBe(path.join(root, "c.ts"));
   });
 });

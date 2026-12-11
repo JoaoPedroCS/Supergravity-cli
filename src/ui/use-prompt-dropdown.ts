@@ -8,16 +8,12 @@ import {
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
-import {
-  adjustScrollWindow,
-  MAX_VISIBLE_SUGGESTIONS,
-  formatSlashCommandLabel,
-} from "./slash-menu-layout.js";
+import { formatSlashCommandLabel } from "./slash-menu-layout.js";
 import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
 import {
-  isHiddenLocalSlashCommand,
   buildSlashSuggestions,
   SLASH_GROUP_LABELS,
   type SlashSuggestion,
@@ -54,13 +50,15 @@ export function usePromptDropdown({
 }: PromptDropdownOptions): {
   items: DropdownItem[];
   selectedIndex: number;
-  windowStart: number;
+  /** Shown in place of rows when an `@` mention has none: indexing, or no match. */
+  emptyLabel: string | undefined;
   handleEscape: (current: InputState) => boolean;
   handleEnter: (current: InputState) => boolean;
   handleTab: (current: InputState) => void;
   handleArrow: (current: InputState, direction: -1 | 1, shift: boolean) => boolean;
 } {
   const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
+  const [indexedRoot, setIndexedRoot] = useState<string | null>(null);
   const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
   const loadedRootRef = useRef<string | null>(null);
   const loadedAtRef = useRef(0);
@@ -80,6 +78,7 @@ export function usePromptDropdown({
     loadedAtRef.current = 0;
     workspaceEntriesRef.current = [];
     setWorkspaceEntries([]);
+    setIndexedRoot(null);
   }, [workspaceRoot]);
 
   const suggestions = useMemo(
@@ -114,10 +113,12 @@ export function usePromptDropdown({
         loadedAtRef.current = Date.now();
         workspaceEntriesRef.current = entries;
         setWorkspaceEntries(entries);
+        setIndexedRoot(workspaceRoot);
       },
       () => {
         if (gen === fetchGenRef.current) {
           loadedRootRef.current = null;
+          setIndexedRoot(workspaceRoot);
         }
       },
     );
@@ -159,7 +160,6 @@ export function usePromptDropdown({
       cursor: mention.start + insertion.length,
       selectionAnchor: null,
       suggestionIndex: 0,
-      windowStart: 0,
     });
   };
 
@@ -177,11 +177,6 @@ export function usePromptDropdown({
   };
 
   const handleEnter = (current: InputState): boolean => {
-    if (!current.suggestionNavigated && isHiddenLocalSlashCommand(current.value)) {
-      resetInput(EMPTY_STATE);
-      onSubmit(current.value.trim());
-      return true;
-    }
     const currentSuggestions = getCurrentSuggestions(current);
     const currentMention = getCurrentMention(current, currentSuggestions);
     const selected =
@@ -191,7 +186,19 @@ export function usePromptDropdown({
           ]
         : undefined;
     if (selected) {
-      if (selected.pickerKind || !selected.hint) {
+      const typed = current.value.trim();
+      if (typed === "/" && !current.suggestionNavigated) {
+        return true;
+      }
+      if (!current.suggestionNavigated && selected.aliases?.includes(typed.slice(1).toLowerCase())) {
+        resetInput(EMPTY_STATE);
+        onSubmit(typed);
+        return true;
+      }
+      if (selected.destructive && typed.toLowerCase() !== `/${selected.name}`) {
+        const name = `/${selected.name}`;
+        resetInput({ ...EMPTY_STATE, value: name, cursor: name.length });
+      } else if (selected.pickerKind || !selected.hint) {
         resetInput(EMPTY_STATE);
         onSubmit(`/${selected.name}`);
       } else {
@@ -202,7 +209,6 @@ export function usePromptDropdown({
           cursor: completed.length,
           selectionAnchor: null,
           suggestionIndex: 0,
-          windowStart: 0,
           images: [],
         });
       }
@@ -238,7 +244,6 @@ export function usePromptDropdown({
         cursor: completed.length,
         selectionAnchor: null,
         suggestionIndex: 0,
-        windowStart: 0,
         images: [],
       });
       return;
@@ -276,12 +281,6 @@ export function usePromptDropdown({
       ...current,
       suggestionNavigated: true,
       suggestionIndex: nextIndex,
-      windowStart: adjustScrollWindow(
-        current.windowStart,
-        nextIndex,
-        activeCount,
-        MAX_VISIBLE_SUGGESTIONS,
-      ),
     });
     return true;
   };
@@ -293,35 +292,39 @@ export function usePromptDropdown({
       : (mentionState?.matches ?? []);
   const activeCount =
     activeSuggestions.length > 0 ? activeSuggestions.length : activeMentions.length;
+  const emptyMention =
+    !state.dropdownDismissed && activeSuggestions.length === 0 && mentionState?.matches.length === 0
+      ? mentionState.mention
+      : null;
+  const emptyLabel =
+    emptyMention === null
+      ? undefined
+      : indexedRoot === workspaceRoot
+        ? `No files match "${emptyMention.query}"`
+        : "Indexing files…";
   const selectedIndex =
     activeCount > 0 ? wrapIndex(state.suggestionIndex, activeCount) : 0;
-  const windowStart = adjustScrollWindow(
-    state.windowStart,
-    selectedIndex,
-    activeCount,
-    MAX_VISIBLE_SUGGESTIONS,
-  );
   const items = useMemo<DropdownItem[]>(() => {
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({
         id: command.name,
-        label: formatSlashCommandLabel(command),
-        description: command.description,
-        group: SLASH_GROUP_LABELS[command.group],
-        singleLineDescription: command.group === "skills",
+        label: stripTerminalControls(formatSlashCommandLabel(command)),
+        description: stripTerminalControls(command.description),
+        ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
       }));
     }
     return activeMentions.map((entry) => {
       const icon = iconForPath(entry.path, fileIcons, entry.isDir);
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
-      return { id: displayPath, label: icon.length > 0 ? `${icon} ${displayPath}` : displayPath };
+      const label = stripTerminalControls(icon.length > 0 ? `${icon} ${displayPath}` : displayPath);
+      return { id: displayPath, label };
     });
-  }, [activeSuggestions, activeMentions, fileIcons]);
+  }, [activeSuggestions, activeMentions, fileIcons, state.value]);
 
   return {
     items,
     selectedIndex,
-    windowStart,
+    emptyLabel,
     handleEscape,
     handleEnter,
     handleTab,

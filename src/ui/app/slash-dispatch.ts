@@ -28,14 +28,13 @@ import type { SessionState } from "../../types/acp.js";
 import { errorMessage } from "../../util/guards.js";
 import { fileExistsSync, isDirectorySync } from "../../util/file-system.js";
 import type { AcpClientLike } from "../App.js";
-import { extractCopyTargets } from "../copy-targets.js";
+import { copyNotice, extractCopyTargets, type ClipboardTextWriter } from "../copy-targets.js";
 import {
   normalizeSessionColor,
   SESSION_ACCENT_COLORS,
 } from "../session-colors.js";
 import {
   AGY_BUILTIN_COMMANDS,
-  formatHelpText,
   isAdvertisedCommand,
   LOCAL_SLASH_COMMANDS,
   type ParsedSlashCommand,
@@ -64,7 +63,7 @@ export interface SlashContext {
   /** Show a transient 2 s notice on the status line (never overrides `exitNotice`). */
   showStatusNotice(message: string): void;
   /** Clipboard text writer (injectable for tests). */
-  writeClipboardText?: (text: string) => Promise<void>;
+  writeClipboardText?: ClipboardTextWriter;
   /** In-memory model/effort defaults for new sessions (`/new`, `/clear`). */
   newSessionDefaults?: NewSessionDefaults | null;
   /** Sends `INIT_PROMPT` for `/init`. */
@@ -184,10 +183,7 @@ const renameHandler: SlashHandler = (ctx, args) => {
   }
   try {
     store.setSessionLocalTitle(session.sessionId, nextTitle);
-    store.appendSystemMessage(
-      session.sessionId,
-      `Renamed session to "${nextTitle}".`,
-    );
+    ctx.showStatusNotice(`Renamed session to "${nextTitle}"`);
   } catch (error) {
     ctx.setBannerError(`Failed to save session title: ${errorMessage(error)}`);
   }
@@ -212,16 +208,10 @@ const colorHandler: SlashHandler = (ctx, args) => {
   try {
     if (normalized === "default") {
       store.setSessionLocalColor(session.sessionId, undefined);
-      store.appendSystemMessage(
-        session.sessionId,
-        "Reset session color to default.",
-      );
+      ctx.showStatusNotice("Session color reset to default");
     } else {
       store.setSessionLocalColor(session.sessionId, normalized);
-      store.appendSystemMessage(
-        session.sessionId,
-        `Set session color to ${normalized}.`,
-      );
+      ctx.showStatusNotice(`Session color set to ${normalized}`);
     }
   } catch (error) {
     ctx.setBannerError(`Failed to save session color: ${errorMessage(error)}`);
@@ -364,7 +354,6 @@ const focusHandler: SlashHandler = (ctx, args) => {
   }
   const next = ctx.toggleChatDetail(explicit);
   ctx.showStatusNotice(`Chat detail: ${next} (Ctrl+O to expand)`);
-  ctx.store.appendSystemMessage(ctx.session.sessionId, `Chat view: ${next}`);
 };
 
 const copyHandler: SlashHandler = (ctx) => {
@@ -376,7 +365,7 @@ const copyHandler: SlashHandler = (ctx) => {
   if (targets.length === 1) {
     const write = ctx.writeClipboardText ?? defaultWriteClipboardText;
     void write(targets[0]!.text)
-      .then(() => ctx.showStatusNotice("Copied to clipboard"))
+      .then((osc52Only) => ctx.showStatusNotice(copyNotice(osc52Only, "Copied to clipboard")))
       .catch((error) => ctx.setBannerError(errorMessage(error)));
     return;
   }
@@ -418,14 +407,7 @@ for (const cmd of LOCAL_SLASH_COMMANDS) {
 }
 
 const helpHandler: SessionlessSlashHandler = (ctx) => {
-  if (ctx.session) {
-    ctx.store.appendSystemMessage(
-      ctx.session.sessionId,
-      formatHelpText(ctx.session.availableCommands),
-    );
-  } else {
-    ctx.showStatusNotice(formatHelpText([]));
-  }
+  ctx.openOverlay({ kind: "help" });
 };
 
 const CONFIG_USAGE = "Usage: /config [get <key> | set <key> <value>]";

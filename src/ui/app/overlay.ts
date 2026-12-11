@@ -11,6 +11,7 @@ export type Overlay =
   | { kind: "default_model_picker" }
   | { kind: "copy"; targets: readonly CopyTarget[] }
   | { kind: "context" }
+  | { kind: "help" }
   | { kind: "logout" }
   | { kind: "init_confirm" }
   | { kind: "restart_confirm"; activeTurnCount: number }

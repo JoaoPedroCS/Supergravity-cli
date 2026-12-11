@@ -1,9 +1,10 @@
-import { act } from "react";
+import React, { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App } from "../../src/ui/App.js";
-import { queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
+import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
+import { renderTty } from "../helpers/ui.js";
 
 const UP = "\u001b[A";
 const ESC = "\u001b";
@@ -289,5 +290,22 @@ describe("prompt queue (real App over JSON-RPC)", () => {
 
   it("queuedPromptRows counts the title, up to three prompts and an overflow row", () => {
     expect([0, 1, 3, 7].map(queuedPromptRows)).toEqual([0, 2, 4, 5]);
+  });
+});
+
+describe("prompt queue title", () => {
+  it("shortens the queue title to whole hints on a narrow terminal", async () => {
+    const prompts = [{ text: "first" }, { text: "second" }];
+    for (const paused of [false, true]) {
+      const tty = await renderTty(
+        React.createElement(QueuedPrompts, { prompts, paused, maxRows: 4 }),
+        { columns: 32 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const title = tty.getLastFrame().split("\n")[0] ?? "";
+      expect(title).toContain("2 queued");
+      expect(title).not.toContain("…");
+      await tty.unmount();
+    }
   });
 });

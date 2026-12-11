@@ -76,6 +76,7 @@ export interface ConfigSettingRow {
   id:
     | "quota"
     | "notifications"
+    | "motion"
     | "model"
     | "mode"
     | "effort"
@@ -99,11 +100,23 @@ export interface ConfigCatalog {
   modes: readonly AvailableMode[];
 }
 
+/** The environment setting that already stops animations, whatever the toggle says. */
+export function motionForcedBy(env: NodeJS.ProcessEnv): string | null {
+  const reduced = env.SUPERGRAVITY_REDUCED_MOTION;
+  if (reduced === "1" || reduced === "true") return "SUPERGRAVITY_REDUCED_MOTION";
+  if (env.NO_COLOR) return "NO_COLOR";
+  if (env.TERM === "dumb") return "TERM=dumb";
+  if (env.FORCE_COLOR === "0") return "FORCE_COLOR=0";
+  return null;
+}
+
 export function buildConfigRows(
   localConfig: LocalConfig,
   launchAutoCompact: ParsedAutoCompactOverride | null,
   catalog: ConfigCatalog,
+  env: NodeJS.ProcessEnv = process.env,
 ): ConfigSettingRow[] {
+  const motionForced = motionForcedBy(env);
   const model = catalog.models.find((m) => m.modelId === localConfig.defaultModel);
   const mode = catalog.modes.find((m) => m.id === localConfig.defaultMode);
   const orchestrator = resolveOrchestratorConfig(localConfig);
@@ -184,6 +197,19 @@ export function buildConfigRows(
       value: localConfig.notifications !== false ? "on" : "off",
       note: "Terminal bell/alert when a background session needs attention",
       searchText: "notifications bell alert background attention",
+    },
+    {
+      id: "motion",
+      label: "Reduced motion",
+      value: motionForced
+        ? `on (${motionForced})`
+        : localConfig.reducedMotion === true
+          ? "on"
+          : "off",
+      note: motionForced
+        ? `Forced on by ${motionForced}; the toggle has no effect`
+        : "Stop the mascot pulse and effort shimmer",
+      searchText: "reduced motion animation accessibility",
     },
     {
       id: "orchestrator",
@@ -284,8 +310,9 @@ export function ConfigTabView({
     aboveCount > 0 ? `↑ ${aboveCount} more` : null,
     belowCount > 0 ? `↓ ${belowCount} more` : null,
   ].filter(Boolean);
-  const { accent } = useTheme();
+  const { accent, semantic } = useTheme();
   const indicatorLine = indicatorParts.join(" · ");
+  const labelWidth = Math.max(0, ...rows.map((row) => row.label.length + 1));
 
   return (
     <Box flexDirection="column" overflow="hidden">
@@ -299,7 +326,7 @@ export function ConfigTabView({
               <Text>{editBuffer}</Text>
               <Text inverse> </Text>
               {editError && contentBudget === 1 ? (
-                <Text color="red">{` · ${editError}`}</Text>
+                <Text color={semantic.statusError}>{` · ${editError}`}</Text>
               ) : (
                 <Text dimColor>
                   {"  (Enter save · Esc cancel · Applies on next launch)"}
@@ -307,7 +334,7 @@ export function ConfigTabView({
               )}
             </Text>
             {editError && (contentBudget === null || contentBudget >= 2) ? (
-              <Text color="red" wrap="truncate">
+              <Text color={semantic.statusError} wrap="truncate">
                 {editError}
               </Text>
             ) : null}
@@ -344,9 +371,9 @@ export function ConfigTabView({
               <Box key={item.id} flexDirection="row" gap={1} overflow="hidden">
                 <Box flexShrink={0}>
                   <Text color={isSelected ? accent : undefined} bold={isSelected}>
-                    {`${isSelected ? "❯" : " "} ${item.label}: `}
+                    {`${isSelected ? "❯" : " "} ${`${item.label}:`.padEnd(labelWidth)} `}
                   </Text>
-                  <Text color={isSelected ? "green" : undefined}>{item.value}</Text>
+                  <Text color={isSelected ? semantic.statusSuccess : undefined}>{item.value}</Text>
                 </Box>
                 {showNote && item.note ? (
                   <Box flexShrink={1} overflow="hidden">

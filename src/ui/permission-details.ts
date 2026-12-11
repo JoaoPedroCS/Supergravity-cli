@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   CollapsedDiffOp,
   PendingPermission,
@@ -7,6 +6,8 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
+import { workspaceRelativePath } from "../util/workspace-path.js";
 import { resolveSemanticPalette, type SemanticPalette } from "./semantic-colors.js";
 import {
   langFromFilePath,
@@ -46,6 +47,16 @@ export interface CompactDiffPreview {
   omittedLines: number;
 }
 
+const COMMAND_LABEL = "Command:";
+const INPUT_LABEL = "Input:";
+
+/** Drop the rows that only introduce the details, for a modal too short to spare them. */
+export function withoutLeadingLabel(lines: readonly PermissionDetailLine[]): PermissionDetailLine[] {
+  let start = lines[0]?.text === COMMAND_LABEL || lines[0]?.text === INPUT_LABEL ? 1 : 0;
+  if (start === 1 && lines[1]?.text === "{" && lines.length > 2) start = 2;
+  return lines.slice(start);
+}
+
 const DIFF_CONTEXT_LINES = 3;
 const DIFF_REMOVE_BG = "#3F1D24";
 const DIFF_ADD_BG = "#143322";
@@ -55,10 +66,33 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
-function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
-  if (!workspaceRoot) return filePath;
-  const rel = path.relative(workspaceRoot, filePath);
-  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
+/** The permission modal's title (shown after "◆ "); the layout budget wraps the same text. */
+export function permissionTitle(
+  permission: Pick<PendingPermission, "title" | "queuePosition" | "queueLength">,
+): string {
+  const { queuePosition = 1, queueLength = 1 } = permission;
+  const queued = queueLength > 1 ? ` (${queuePosition} of ${queueLength})` : "";
+  return `${showControls(permission.title ?? "Approval required")}${queued}`;
+}
+
+// Invisible bidi and zero-width characters that terminals drop or use to reorder text.
+const HIDDEN_FORMAT_RE = /[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
+
+/**
+ * Spell out control, bidi and zero-width characters (as JSON escapes) so an
+ * approved command or edit hides nothing; they are never removed or executed.
+ */
+function showControls(text: string): string {
+  HIDDEN_FORMAT_RE.lastIndex = 0;
+  if (stripTerminalControls(text) === text && !HIDDEN_FORMAT_RE.test(text)) return text;
+  return JSON.stringify(text)
+    .slice(1, -1)
+    .replace(HIDDEN_FORMAT_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** A line of file or tool text as shown: tabs expanded as in the transcript, controls spelled out. */
+function displayLine(text: string): string {
+  return showControls(text.replace(/\t/g, "  "));
 }
 
 function commonPrefixSuffix(a: string, b: string): { prefix: number; suffix: number } {
@@ -133,9 +167,10 @@ function collapsedOpsToDetailLines(
   while (idx < collapsedOps.length) {
     const entry = collapsedOps[idx]!;
     if (entry.op === " ") {
-      const spans = formatContextSpans(entry.line, filePath, semantic, colorMode);
+      const line = displayLine(entry.line);
+      const spans = formatContextSpans(line, filePath, semantic, colorMode);
       lines.push({
-        text: `  ${entry.line}`,
+        text: `  ${line}`,
         dim: true,
         ...(spans ? { spans } : {}),
       });
@@ -144,7 +179,7 @@ function collapsedOpsToDetailLines(
     }
 
     if (entry.op === "…") {
-      lines.push({ text: `  ${entry.line}`, dim: true });
+      lines.push({ text: `  ${displayLine(entry.line)}`, dim: true });
       idx += 1;
       continue;
     }
@@ -153,11 +188,11 @@ function collapsedOpsToDetailLines(
     const removals: string[] = [];
     const additions: string[] = [];
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "-") {
-      removals.push(collapsedOps[idx]!.line);
+      removals.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
     while (idx < collapsedOps.length && collapsedOps[idx]!.op === "+") {
-      additions.push(collapsedOps[idx]!.line);
+      additions.push(displayLine(collapsedOps[idx]!.line));
       idx += 1;
     }
 
@@ -207,11 +242,12 @@ function diffToLines(
   newText: string,
   semantic: SemanticPalette,
   colorMode: ColorMode,
+  workspaceRoot: string | undefined,
 ): DetailLine[] {
   const ops = diffLines(oldText, newText);
   const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
   const header: DetailLine = {
-    text: `${oldText === null ? "New file" : "Diff"}: ${filePath}`,
+    text: `${oldText === null ? "New file" : "Diff"}: ${showControls(workspaceRelativePath(filePath, workspaceRoot))}`,
     color: semantic.filePath,
     bold: true,
   };
@@ -275,7 +311,7 @@ export function buildCompactDiffPreview(
 
     if (diffs.length > 1) {
       allLines.push({
-        text: relativeDiffPath(diff.path, options.workspaceRoot),
+        text: showControls(workspaceRelativePath(diff.path, options.workspaceRoot)),
         color: semantic.filePath,
         bold: true,
       });
@@ -295,12 +331,18 @@ export function buildCompactDiffPreview(
   };
 }
 
+/** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */
+const COMMAND_KEYS = ["command", "cmd", "CommandLine"] as const;
+
 function formatCommand(command: unknown): string | null {
   if (typeof command === "string") {
     return command;
   }
   if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    return command.join(" ");
+    // Quote arguments that would otherwise blur where one ends and the next starts.
+    return command
+      .map((part) => (part === "" || /[\s"'\\]/.test(part) ? JSON.stringify(part) : part))
+      .join(" ");
   }
   return null;
 }
@@ -316,41 +358,49 @@ function stringify(value: unknown): string {
   }
 }
 
-function inputToLines(rawInput: unknown, semantic: SemanticPalette): DetailLine[] {
+function inputToLines(
+  rawInput: unknown,
+  semantic: SemanticPalette,
+): { command: DetailLine[]; input: DetailLine[] } {
+  const command: DetailLine[] = [];
+  const input: DetailLine[] = [];
   if (rawInput === undefined || rawInput === null) {
-    return [];
+    return { command, input };
   }
-  const lines: DetailLine[] = [];
   let rest: unknown = rawInput;
 
   if (isRecord(rawInput)) {
-    const command = formatCommand(rawInput.command ?? rawInput.cmd);
-    if (command !== null) {
-      lines.push({ text: "Command:", dim: true });
-      for (const line of splitLines(command)) {
-        lines.push({ text: `$ ${line}`, color: semantic.command, bold: true });
+    const commandKey = COMMAND_KEYS.find((key) => formatCommand(rawInput[key]) !== null);
+    const commandText = commandKey === undefined ? null : formatCommand(rawInput[commandKey]);
+    if (commandText !== null) {
+      command.push({ text: COMMAND_LABEL, dim: true });
+      // Only real newlines split the command; a lone `\r` is spelled out instead.
+      for (const line of commandText.split(/\r?\n/)) {
+        command.push({ text: `$ ${showControls(line)}`, color: semantic.command, bold: true });
       }
-      const { command: _c, cmd: _cmd, ...others } = rawInput;
-      rest = Object.keys(others).length > 0 ? others : undefined;
+      // Only the key shown above is left out, so a request with two of them hides neither.
+      const others = Object.entries(rawInput).filter(([key]) => key !== commandKey);
+      rest = others.length > 0 ? Object.fromEntries(others) : undefined;
     }
   }
 
   if (rest !== undefined) {
     const text = stringify(rest).trim();
     if (text.length > 0) {
-      lines.push({ text: "Input:", dim: true });
+      input.push({ text: INPUT_LABEL, dim: true });
       for (const line of splitLines(text)) {
-        lines.push({ text: line });
+        input.push({ text: displayLine(line) });
       }
     }
   }
-  return lines;
+  return { command, input };
 }
 
 function contentToLines(
   content: PermissionContent[],
   semantic: SemanticPalette,
   colorMode: ColorMode,
+  workspaceRoot: string | undefined,
 ): DetailLine[] {
   const lines: DetailLine[] = [];
   for (const block of content) {
@@ -358,10 +408,12 @@ function contentToLines(
       lines.push({ text: "" });
     }
     if (block.kind === "diff") {
-      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode));
+      lines.push(
+        ...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode, workspaceRoot),
+      );
     } else {
       for (const line of splitLines(block.text)) {
-        lines.push({ text: line });
+        lines.push({ text: displayLine(line) });
       }
     }
   }
@@ -454,21 +506,23 @@ export function wrapText(text: string, width: number): string[] {
 }
 
 /**
- * Build every row of the permission modal's detail area (full command, input and
- * diffs), wrapped to `width`. Nothing is truncated; the modal scrolls instead.
+ * Build every row of the permission modal's detail area, wrapped to `width`:
+ * the command and diffs first, then the raw input. Nothing is truncated; the
+ * modal scrolls instead. Diff headers show paths under `workspaceRoot` relative;
+ * the raw input stays verbatim.
  */
 export function buildPermissionDetailLines(
   permission: Pick<PendingPermission, "rawInput" | "content">,
   width: number,
   colorMode: ColorMode = "truecolor",
+  workspaceRoot?: string,
 ): DetailLine[] {
   const semantic = resolveSemanticPalette(colorMode);
-  const logical = [...inputToLines(permission.rawInput, semantic)];
-  const content = contentToLines(permission.content ?? [], semantic, colorMode);
-  if (logical.length > 0 && content.length > 0) {
-    logical.push({ text: "" });
-  }
-  logical.push(...content);
+  const { command, input } = inputToLines(permission.rawInput, semantic);
+  const content = contentToLines(permission.content ?? [], semantic, colorMode, workspaceRoot);
+  const logical = [command, content, input]
+    .filter((group) => group.length > 0)
+    .flatMap((group, index) => (index === 0 ? group : [{ text: "" }, ...group]));
 
   const rows: DetailLine[] = [];
   for (const line of logical) {

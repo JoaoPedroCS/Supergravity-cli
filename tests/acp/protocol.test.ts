@@ -112,12 +112,12 @@ describe("checkAgyAvailability & startup error mapping", () => {
     const missing = await checkAgyAvailability(
       asSpawn(() => {
         const child = new FakeChildProcess();
-        queueMicrotask(() => child.emit("error", new Error("spawn agy ENOENT")));
+        queueMicrotask(() => child.emit("error", Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" })));
         return child as unknown as ChildProcess;
       }),
     );
     expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.error).toMatch(/ENOENT.*1\.5\.0/);
+    if (!missing.ok) expect(missing.error).toMatch(/not found on PATH[\s\S]*1\.5\.0/);
 
     const syncThrow = await checkAgyAvailability(
       asSpawn(() => {
@@ -125,7 +125,7 @@ describe("checkAgyAvailability & startup error mapping", () => {
       }),
     );
     expect(syncThrow.ok).toBe(false);
-    if (!syncThrow.ok) expect(syncThrow.error).toContain("Unable to launch");
+    if (!syncThrow.ok) expect(syncThrow.error).toContain("could not be started");
   });
 
   const authOnce = formatStartupError({ code: -32000, message: "nope" });
@@ -1254,6 +1254,60 @@ describe("ACP protocol & AcpClient", () => {
     void client.sendPrompt(sid, "hang").catch(() => {});
     await vi.waitFor(() => expect(store.getSession(sid)?.activeTurn).not.toBeNull());
     await expect(client.reloadSession(sid)).rejects.toThrow(/before \/reload/);
+  });
+
+  it.each([
+    ["sends it after the replay", false, "sent"],
+    ["still sends it when the load fails", true, "sent"],
+    ["refuses it when the session is closed meanwhile", false, "closed"],
+  ])("a prompt sent during /reload waits for the replay: %s", async (_name, failLoad, outcome) => {
+    const held: Array<() => void> = [];
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        held.push(() => {
+          if (failLoad) {
+            child.respondError(msg.id!, -32000, "load boom");
+            return;
+          }
+          for (const u of RELOAD_FIXTURE.updates) {
+            child.notify("session/update", { ...u.params, sessionId: msg.params?.sessionId });
+          }
+          child.respond(msg.id!, {});
+        });
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/ws");
+    await client.sendPrompt(sid, "before");
+
+    const reload = client.reloadSession(sid).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const sent = client.sendPrompt(sid, "typed early").then(() => "sent", (error: Error) => error.message);
+    // A later request that agy answers at once: by then an unheld prompt would have reached it too.
+    await client.listSessions();
+    expect(server.prompts).toHaveLength(1);
+    expect(store.getSession(sid)?.entries).toEqual([]);
+
+    if (outcome === "closed") await client.closeSession(sid);
+    held[0]!();
+    await reload;
+    if (outcome === "closed") {
+      expect(await sent).toMatch(/closed/);
+      expect(server.prompts).toHaveLength(1);
+      return;
+    }
+    expect(await sent).toBe("sent");
+    expect(server.prompts.map((p) => p.prompt)).toEqual([
+      [{ type: "text", text: "before" }],
+      [{ type: "text", text: "typed early" }],
+    ]);
+    const users = store.getSession(sid)!.entries.filter((e) => e.role === "user").map((e) => e.text);
+    expect(users).toEqual(
+      failLoad
+        ? ["before", "typed early"]
+        : ["Reply with exactly: ALPHA", "Reply with exactly: BRAVO", "typed early"],
+    );
   });
 
   it("handles /fork, /add-dir, capability omissions, and idempotent /logout using real agy fixture", async () => {
@@ -3372,3 +3426,5 @@ describe("Windows branches on Linux", () => {
     fresh.close();
   });
 });
+
+

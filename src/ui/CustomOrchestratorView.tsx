@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React from "react";
 import { Box, Text, useInput } from "ink";
 import {
   isValidEffortLevel,
@@ -16,6 +16,7 @@ import {
 import { collapseWhitespace } from "./slash-menu-layout.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { PickerFrame } from "./use-windowed-list.js";
 
 export interface CustomOrchestratorSelection {
@@ -43,8 +44,14 @@ export interface CustomOrchestratorViewProps {
 const FAST_BUILDER_RE = /hydrogen|flash|haiku/i;
 const NARROW_TERMINAL_COLUMNS = 76;
 
-type ActiveRow = 0 | 1;
-type ActiveColumn = "model" | "effort";
+interface Draft {
+  plannerModelId: string;
+  plannerEffort: EffortLevel | undefined;
+  builderModelId: string;
+  builderEffort: EffortLevel | undefined;
+  row: 0 | 1;
+  column: "model" | "effort";
+}
 
 function getValidEffortLevels(
   session: SessionState,
@@ -97,6 +104,22 @@ function clampEffort(
     return fallback;
   }
   return levels[0];
+}
+
+function plannerEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
+  return clampEffort(
+    getValidEffortLevels(session, draft.plannerModelId),
+    draft.plannerEffort,
+    getDefaultEffortForModel(draft.plannerModelId),
+  );
+}
+
+function builderEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
+  return clampEffort(
+    getValidEffortLevels(session, draft.builderModelId),
+    draft.builderEffort,
+    "medium",
+  );
 }
 
 function cycleIndex(current: number, length: number, delta: -1 | 1): number {
@@ -201,85 +224,76 @@ export function CustomOrchestratorView({
     initialSelection?.builderModelId ?? orchestratorConfig?.builder.model,
   );
 
-  const [plannerModelId, setPlannerModelId] = useState<string>(initialPlannerModel);
-  const [plannerEffort, setPlannerEffort] = useState<EffortLevel | undefined>(() =>
-    clampEffort(
+  const [draft, readDraft, setDraft] = useChunkSafeState<Draft>({
+    plannerModelId: initialPlannerModel,
+    plannerEffort: clampEffort(
       getValidEffortLevels(session, initialPlannerModel),
       initialSelection?.plannerEffort ?? orchestratorConfig?.planner.effort,
       getDefaultEffortForModel(initialPlannerModel),
     ),
-  );
-  const [builderModelId, setBuilderModelId] = useState<string>(initialBuilderModel);
-  const [builderEffort, setBuilderEffort] = useState<EffortLevel | undefined>(() =>
-    clampEffort(
+    builderModelId: initialBuilderModel,
+    builderEffort: clampEffort(
       getValidEffortLevels(session, initialBuilderModel),
       initialSelection?.builderEffort ?? orchestratorConfig?.builder.effort ?? "medium",
       "medium",
     ),
-  );
-  const [activeRow, setActiveRow] = useState<ActiveRow>(0);
-  const [activeColumn, setActiveColumn] = useState<ActiveColumn>("model");
-
-  const plannerLevels = useMemo(
-    () => getValidEffortLevels(session, plannerModelId),
-    [session, plannerModelId],
-  );
-  const builderLevels = useMemo(
-    () => getValidEffortLevels(session, builderModelId),
-    [session, builderModelId],
-  );
-
-  const effectivePlannerEffort = clampEffort(
-    plannerLevels,
-    plannerEffort,
-    getDefaultEffortForModel(plannerModelId),
-  );
-  const effectiveBuilderEffort = clampEffort(
-    builderLevels,
-    builderEffort,
-    "medium",
-  );
-
-  const buildSelection = (): CustomOrchestratorSelection => ({
-    plannerModelId,
-    ...(effectivePlannerEffort ? { plannerEffort: effectivePlannerEffort } : {}),
-    builderModelId,
-    ...(effectiveBuilderEffort ? { builderEffort: effectiveBuilderEffort } : {}),
+    row: 0,
+    column: "model",
   });
+  const { plannerModelId, builderModelId, row: activeRow, column: activeColumn } = draft;
+  const plannerLevels = getValidEffortLevels(session, plannerModelId);
+  const builderLevels = getValidEffortLevels(session, builderModelId);
+  const effectivePlannerEffort = plannerEffortOf(session, draft);
+  const effectiveBuilderEffort = builderEffortOf(session, draft);
 
-  const cycleRowModel = (row: ActiveRow, delta: -1 | 1) => {
-    if (models.length <= 1) return;
-    if (row === 0) {
-      const idx = models.findIndex((m) => m.modelId === plannerModelId);
-      const nextModel = models[cycleIndex(idx, models.length, delta)]!;
-      setPlannerModelId(nextModel.modelId);
-      const nextLevels = getValidEffortLevels(session, nextModel.modelId);
-      setPlannerEffort((prev) =>
-        clampEffort(nextLevels, prev, getDefaultEffortForModel(nextModel.modelId)),
-      );
-      return;
-    }
-    const idx = models.findIndex((m) => m.modelId === builderModelId);
-    const nextModel = models[cycleIndex(idx, models.length, delta)]!;
-    setBuilderModelId(nextModel.modelId);
-    const nextLevels = getValidEffortLevels(session, nextModel.modelId);
-    setBuilderEffort((prev) => clampEffort(nextLevels, prev, "medium"));
+  const cycleModel = (current: Draft, delta: -1 | 1): Draft => {
+    if (models.length <= 1) return current;
+    const key = current.row === 0 ? "plannerModelId" : "builderModelId";
+    const idx = models.findIndex((m) => m.modelId === current[key]);
+    const nextModelId = models[cycleIndex(idx, models.length, delta)]!.modelId;
+    const nextLevels = getValidEffortLevels(session, nextModelId);
+    return current.row === 0
+      ? {
+          ...current,
+          plannerModelId: nextModelId,
+          plannerEffort: clampEffort(
+            nextLevels,
+            current.plannerEffort,
+            getDefaultEffortForModel(nextModelId),
+          ),
+        }
+      : {
+          ...current,
+          builderModelId: nextModelId,
+          builderEffort: clampEffort(nextLevels, current.builderEffort, "medium"),
+        };
   };
 
-  const cycleRowEffort = (row: ActiveRow, delta: -1 | 1) => {
-    if (row === 0) {
-      if (plannerLevels.length <= 1) return;
-      const idx = effectivePlannerEffort
-        ? plannerLevels.indexOf(effectivePlannerEffort)
-        : 0;
-      setPlannerEffort(plannerLevels[cycleIndex(idx, plannerLevels.length, delta)]);
-      return;
-    }
-    if (builderLevels.length <= 1) return;
-    const idx = effectiveBuilderEffort
-      ? builderLevels.indexOf(effectiveBuilderEffort)
-      : 0;
-    setBuilderEffort(builderLevels[cycleIndex(idx, builderLevels.length, delta)]);
+  const cycleEffort = (current: Draft, delta: -1 | 1): Draft => {
+    const planner = current.row === 0;
+    const levels = getValidEffortLevels(
+      session,
+      planner ? current.plannerModelId : current.builderModelId,
+    );
+    if (levels.length <= 1) return current;
+    const effort = planner ? plannerEffortOf(session, current) : builderEffortOf(session, current);
+    const next = levels[cycleIndex(effort ? levels.indexOf(effort) : 0, levels.length, delta)];
+    return planner ? { ...current, plannerEffort: next } : { ...current, builderEffort: next };
+  };
+
+  const apply = (saveAsDefault: boolean): void => {
+    const current = readDraft();
+    const plannerEffort = plannerEffortOf(session, current);
+    const builderEffort = builderEffortOf(session, current);
+    onApply(
+      {
+        plannerModelId: current.plannerModelId,
+        ...(plannerEffort ? { plannerEffort } : {}),
+        builderModelId: current.builderModelId,
+        ...(builderEffort ? { builderEffort } : {}),
+      },
+      { saveAsDefault },
+    );
   };
 
   useInput((input, key) => {
@@ -288,32 +302,33 @@ export function CustomOrchestratorView({
       return;
     }
     if (key.upArrow || key.downArrow) {
-      setActiveRow((row) => (row === 0 ? 1 : 0));
+      setDraft((current) => ({ ...current, row: current.row === 0 ? 1 : 0 }));
       return;
     }
     if (key.tab) {
-      setActiveColumn((col) => (col === "model" ? "effort" : "model"));
+      setDraft((current) => ({
+        ...current,
+        column: current.column === "model" ? "effort" : "model",
+      }));
       return;
     }
     if (key.leftArrow || key.rightArrow) {
       const delta: -1 | 1 = key.leftArrow ? -1 : 1;
-      if (activeColumn === "model") {
-        cycleRowModel(activeRow, delta);
-      } else {
-        cycleRowEffort(activeRow, delta);
-      }
+      setDraft((current) =>
+        current.column === "model" ? cycleModel(current, delta) : cycleEffort(current, delta),
+      );
       return;
     }
     if (!key.ctrl && !key.meta && (input === "[" || input === "]")) {
-      cycleRowEffort(activeRow, input === "[" ? -1 : 1);
+      setDraft((current) => cycleEffort(current, input === "[" ? -1 : 1));
       return;
     }
     if (key.return) {
-      onApply(buildSelection(), { saveAsDefault: defaultOnly });
+      apply(defaultOnly);
       return;
     }
-    if (!defaultOnly && !key.ctrl && !key.meta && input.toLowerCase() === "d") {
-      onApply(buildSelection(), { saveAsDefault: true });
+    if (!defaultOnly && !key.ctrl && !key.meta && /^[sd]$/i.test(input)) {
+      apply(true);
     }
   });
 
@@ -338,7 +353,7 @@ export function CustomOrchestratorView({
 
   const footerHint = defaultOnly
     ? "↑↓ role · Tab model/effort · ←→ change · Enter save default · Esc back"
-    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · d set default · Esc back";
+    : "↑↓ role · Tab model/effort · ←→ change · Enter apply · s save default · Esc back";
 
   const showXhighWarning = effectiveBuilderEffort === "xhigh";
   const contentRows = (narrow ? 4 : 2) + (showXhighWarning ? 1 : 0);

@@ -1,4 +1,4 @@
-import { stripTerminalControls } from "../util/sanitize.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 /** Begin Synchronized Output (DEC mode 2026). */
 export const BEGIN_SYNC_OUTPUT = "\u001b[?2026h";

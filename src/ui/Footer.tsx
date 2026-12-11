@@ -10,7 +10,12 @@ import {
 import { formatStatusLineQuota } from "./quota-format.js";
 import { cellWidth, truncateCells, useTerminalColumns } from "./text-layout.js";
 import { formatModelWindow, formatTokenCount } from "./token-format.js";
-import { AGY_DEFAULT_BLUE, type ColorMode, useTheme } from "./theme.js";
+import {
+  AGY_DEFAULT_BLUE,
+  resolveSemanticPalette,
+  useTheme,
+  type ColorMode,
+} from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
 const REMOTE_TEXT = "⇄ remote";
@@ -29,17 +34,24 @@ export interface ModeDisplay {
 interface BuiltinModeStyle {
   prefix: string;
   label: string;
-  truecolor?: string;
-  ansi16?: string;
+  tone?: "statusSuccess" | "statusWarning" | "plan";
   dim?: boolean;
 }
 
-const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map([
-  ["accept-edits", { prefix: "▸▸", label: "accept-edits", truecolor: "green", ansi16: "green" }],
-  ["auto", { prefix: "▸▸", label: "auto", truecolor: "#f59e0b", ansi16: "yellow" }],
-  ["plan", { prefix: "▸▸", label: "plan", truecolor: AGY_DEFAULT_BLUE, ansi16: "blue" }],
+const BUILTIN_MODES = new Map<string, BuiltinModeStyle>([
+  ["accept-edits", { prefix: "▸▸", label: "accept-edits", tone: "statusSuccess" }],
+  ["auto", { prefix: "▸▸", label: "auto", tone: "statusWarning" }],
+  ["plan", { prefix: "▸▸", label: "plan", tone: "plan" }],
   ["default", { prefix: "▸", label: "default", dim: true }],
 ]);
+
+function builtinModeColor(
+  tone: NonNullable<BuiltinModeStyle["tone"]>,
+  colorMode: ColorMode,
+): string | undefined {
+  if (tone === "plan") return colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE;
+  return resolveSemanticPalette(colorMode)[tone];
+}
 
 export function formatModeDisplay(
   modeId: string,
@@ -53,11 +65,7 @@ export function formatModeDisplay(
       return { prefix: builtin.prefix, label: builtin.label, dim: true };
     }
     const color =
-      colorMode === "none"
-        ? undefined
-        : colorMode === "ansi16"
-          ? builtin.ansi16
-          : builtin.truecolor;
+      colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode);
     return { prefix: builtin.prefix, label: builtin.label, color };
   }
   const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
@@ -386,7 +394,12 @@ export const Footer = React.memo(function Footer({
             <Text color={sepColor} dimColor={!sepColor}>{SEP}</Text>
           </>
         ) : null}
-        <Text color={contextLevelColor(ctxLevel, theme.colorMode)} dimColor={false}>
+        {/* Bold carries the warning where color cannot (NO_COLOR, ansi16 lookalikes). */}
+        <Text
+          color={contextLevelColor(ctxLevel, theme.colorMode)}
+          bold={ctxLevel >= 2}
+          dimColor={false}
+        >
           {ctxText}
         </Text>
       </Text>

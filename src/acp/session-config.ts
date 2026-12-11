@@ -2,6 +2,7 @@ import type { LoadSessionResponse, NewSessionResponse } from "@agentclientprotoc
 import { extractModelThoughtLevels } from "../domain/models.js";
 import type { PermissionContent, SessionMetadata } from "../types/acp.js";
 import { isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 interface SessionSetupModels {
   currentModelId?: string;
@@ -47,8 +48,9 @@ function flattenSelectOptions(raw: unknown): FlatOption[] {
     if (typeof item.value === "string" && typeof item.name === "string") {
       result.push({
         value: item.value,
-        name: item.name,
-        description: typeof item.description === "string" ? item.description : null,
+        name: stripTerminalControls(item.name),
+        description:
+          typeof item.description === "string" ? stripTerminalControls(item.description) : null,
       });
     }
   }
@@ -204,8 +206,8 @@ export function extractSessionMetadata(
     if (fromConfig.availableModes === undefined && Array.isArray(response.modes.availableModes)) {
       metadata.availableModes = response.modes.availableModes.map((mode) => ({
         id: mode.id,
-        name: mode.name,
-        description: mode.description ?? null,
+        name: stripTerminalControls(mode.name),
+        description: mode.description != null ? stripTerminalControls(mode.description) : null,
       }));
     }
   }
@@ -220,8 +222,8 @@ export function extractSessionMetadata(
       if (fromConfig.availableModels === undefined) {
         metadata.availableModels = response.models.availableModels.map((model) => ({
           modelId: model.modelId,
-          name: model.name,
-          description: model.description ?? null,
+          name: stripTerminalControls(model.name),
+          description: model.description != null ? stripTerminalControls(model.description) : null,
         }));
       }
     }

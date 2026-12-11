@@ -39,11 +39,21 @@ sgy              # start Supergravity
 sgy --isolated   # one agy process per session (--process-per-session)
 sgy --debug      # write JSON-RPC debug log (or set SUPERGRAVITY_DEBUG=1)
 sgy --no-mouse   # disable mouse reporting
-sgy --help
+sgy --help       # requirements, options, environment, files and in-app keys
 sgy --version
 ```
 
-`supergravity-cli` is also installed as a full alias for `sgy`.
+`supergravity-cli` is also installed as a full alias for `sgy`. It needs an interactive terminal: when stdin or stdout is not a TTY, or an option is unknown, it exits with code 2. A setup error prints its own `sgy:` line and exits with code 1.
+
+### Environment
+
+| Variable | Effect |
+|---|---|
+| `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
+| `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
+| `SUPERGRAVITY_DEBUG=1` | Same as `--debug` |
+| `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
+| `XDG_STATE_HOME` | Base directory for the state directory (`%LOCALAPPDATA%` on Windows) |
 
 ## Highlights & Shortcuts
 
@@ -51,15 +61,20 @@ sgy --version
 |---|---|
 | `Shift+Tab` | Cycle permission mode (`default` → `accept-edits` → `auto` → `plan`) |
 | `←` (empty prompt) | Open the Agents view (manage parallel sessions) |
-| `/` · `@` | Fuzzy slash-command menu · workspace file mentions |
+| `/` · `@` | Fuzzy slash-command menu · workspace file mentions (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
 | `Ctrl+V` | Paste text or clipboard images (`[Image #N]` chips) |
 | `PgUp` / `PgDn` · Wheel | Scroll chat history (drag to auto-copy) |
+| `Ctrl+Home` / `Ctrl+End` | Jump to the top of the chat / back to the latest output |
+| `↑` / `↓` · `Ctrl+R` | Prompt history · search it (`Ctrl+S` for newer matches) |
+| `Home` / `End` · `Alt+←` / `Alt+→` | Start / end of the prompt row · move by word |
+| `Ctrl+Y` · `Ctrl+D` · `Alt+D` | Paste the last deleted text · delete forward · delete the next word |
+| `Ctrl+L` | Clear and repaint the screen |
 | `Esc` / `Ctrl+X` | Interrupt the running turn |
 | `/model` · `/effort` | Switch model and reasoning effort mid-session |
 | `/context` · `/usage` | Inspect context breakdown and account quota |
 | `/focus` · `/config` | Toggle compact focus mode or open settings |
 | `/restart` · `/reload` | Restart `agy acp` in place or replay session history |
-| `?` / `/commands` | Show all shortcuts and available commands |
+| `?` / `/help` | Open the help overlay with every command and shortcut |
 
 ## State Directory
 
@@ -69,7 +84,7 @@ Local config, session metadata, and usage stats are stored in `~/.local/state/su
 
 - **Linux:** Tested on Wayland (Konsole, Zed) and X11 (`wl-clipboard`, `xclip`/`xsel`).
 - **macOS & Windows:** First-class support implemented in Batch 18 (`pbpaste`/`pbcopy`/`pngpaste`/`osascript`, PowerShell clipboard, Windows `PATH`/`PATHEXT` spawn resolution, `%LOCALAPPDATA%\supergravity`, and 3-OS CI), pending additional real-terminal verification.
-- **SSH / headless tmux:** Automatic OSC 52 clipboard fallback when native clipboard tools are unavailable.
+- **SSH / tmux:** Copies try the native clipboard tool first, then `tmux load-buffer` inside tmux, then OSC 52 (sent both raw and tmux-wrapped). A copy that only went out by OSC 52 says "Sent to terminal clipboard (OSC 52)", since the terminal can't confirm it.
 
 ## Disclaimers
 

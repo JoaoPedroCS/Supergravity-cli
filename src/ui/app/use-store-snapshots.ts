@@ -2,6 +2,9 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { QuotaManager, QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { LocalStatsStore, TurnStatRecord } from "../../store/local-stats.js";
+import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
+import type { SessionStore } from "../../store/session-store.js";
+import type { BadgeSummary, SessionState } from "../../types/acp.js";
 
 const EMPTY_STATS_TURNS: readonly TurnStatRecord[] = [];
 
@@ -47,5 +50,23 @@ export function useRemoteStatus(
     (): RemoteControlStatus | null => remoteControl?.getLast() ?? null,
     [remoteControl],
   );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useActiveSession(store: SessionStore): SessionState | null {
+  const subscribe = useCallback((listener: () => void) => store.subscribeActive(listener), [store]);
+  const getSnapshot = useCallback(() => store.getActiveSession(), [store]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useLocalMeta(store: SessionStore): SessionLocalMetaMap {
+  const subscribe = useCallback((listener: () => void) => store.subscribeLocalMeta(listener), [store]);
+  const getSnapshot = useCallback(() => store.getAllLocalMeta(), [store]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useBadges(store: SessionStore): readonly BadgeSummary[] {
+  const subscribe = useCallback((listener: () => void) => store.subscribeBadges(listener), [store]);
+  const getSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

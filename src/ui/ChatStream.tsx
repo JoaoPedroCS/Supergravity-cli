@@ -19,27 +19,96 @@ import {
   TranscriptEntryView,
 } from "./ChatEntryView.js";
 import {
-  computeAnchoredScrollTop,
   computeVirtualWindow,
   extractUnmountedVirtualRows,
   recordMeasuredEntryHeight,
   type EntryHeightCache,
 } from "./chat-virtual.js";
-import { useTheme } from "./theme.js";
+import { cellWidth } from "./text-layout.js";
 
 export { stripTrailingNumberedChoices } from "./chat-markdown.js";
+export { computeUserBubbleMaxWidth, formatToolActivitySummary } from "./ChatEntryView.js";
 export {
   classifyToolCallCategory,
-  computeUserBubbleMaxWidth,
-  formatToolActivitySummary,
   outputPreviewLines,
   resolveToolCallPillStyle,
   type ToolCallCategory,
   type ToolCallPillStyle,
-} from "./ChatEntryView.js";
+} from "./ToolCallRow.js";
 
 /** Lines scrolled per mouse wheel notch. */
 const MOUSE_WHEEL_STEP = 3;
+/** Below this many rows the transcript is hidden rather than shown as a sliver. */
+const MIN_VISIBLE_CHAT_ROWS = 3;
+
+interface ScrollAnchor {
+  entryId: string;
+  rowOffset: number;
+}
+
+function elementChildren(node: DOMElement): DOMElement[] {
+  return node.childNodes.filter((child): child is DOMElement => child.nodeName !== "#text");
+}
+
+/** The mounted entry that holds content row `row`, and how far into it that row is. */
+function findScrollAnchor(
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
+  row: number,
+): ScrollAnchor | null {
+  const nodes = elementChildren(contentNode);
+  let anchor: ScrollAnchor | null = null;
+  for (let i = 0; i < entries.length; i += 1) {
+    const yoga = nodes[firstEntryNodeIndex + i]?.yogaNode;
+    if (!yoga) continue;
+    const top = Math.round(yoga.getComputedTop());
+    if (top > row) break;
+    anchor = { entryId: entries[i]!.id, rowOffset: row - top };
+  }
+  return anchor;
+}
+
+/** The content row of `anchor` in the current layout, or null when its entry is unmounted. */
+function locateScrollAnchor(
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
+  anchor: ScrollAnchor,
+): number | null {
+  const index = entries.findIndex((entry) => entry.id === anchor.entryId);
+  if (index === -1) return null;
+  const yoga = elementChildren(contentNode)[firstEntryNodeIndex + index]?.yogaNode;
+  if (!yoga) return null;
+  const height = Math.round(yoga.getComputedHeight());
+  return Math.round(yoga.getComputedTop()) + Math.min(anchor.rowOffset, Math.max(0, height - 1));
+}
+
+/**
+ * Rows at the top of the viewport that show only the bottom border (and timestamp) of a
+ * prompt bubble whose text is scrolled out. The bubble is the first child of a user entry
+ * (ChatEntryView's layout).
+ */
+function countOrphanBubbleRows(
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
+  offsetTop: number,
+): number {
+  const nodes = elementChildren(contentNode);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i]!.role !== "user") continue;
+    const entryNode = nodes[firstEntryNodeIndex + i];
+    const bubble = entryNode && elementChildren(entryNode)[0];
+    if (!entryNode?.yogaNode || !bubble?.yogaNode) continue;
+    const top = Math.round(entryNode.yogaNode.getComputedTop());
+    const bubbleBottom = top + Math.round(bubble.yogaNode.getComputedHeight()) - 1;
+    if (bubbleBottom === offsetTop) {
+      return top + Math.round(entryNode.yogaNode.getComputedHeight()) - offsetTop;
+    }
+  }
+  return 0;
+}
 
 export interface ChatStreamProps {
   entries: TranscriptEntry[];
@@ -91,7 +160,6 @@ export const ChatStream = memo(function ChatStream({
   columns,
   onCopySelection,
 }: ChatStreamProps): React.JSX.Element {
-  const { semantic } = useTheme();
   const visibleTranscriptEntries = useMemo(
     () => entries.filter((entry) => !entry.hidden),
     [entries],
@@ -116,6 +184,13 @@ export const ChatStream = memo(function ChatStream({
 
   // null = follow the tail; otherwise the pinned top row of the viewport.
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
+  // A newly submitted prompt always brings the view back to the tail.
+  const lastUserEntryId = visibleTranscriptEntries.findLast((entry) => entry.role === "user")?.id;
+  const [followedUserEntryId, setFollowedUserEntryId] = useState(lastUserEntryId);
+  if (lastUserEntryId !== followedUserEntryId) {
+    setFollowedUserEntryId(lastUserEntryId);
+    setPinnedTop(null);
+  }
 
   const { stdin } = useStdin();
   const { stdout } = useStdout();
@@ -138,6 +213,23 @@ export const ChatStream = memo(function ChatStream({
   const liveOffsetRef = useRef(offsetTop);
   liveOffsetRef.current = offsetTop;
   const rowsBelow = maxScroll - offsetTop;
+  // The transcript when the view was pinned, to tell the reader that output arrived since.
+  const [pinnedTranscript, setPinnedTranscript] = useState<{
+    entryCount: number;
+    activeTurn: TranscriptEntry | null;
+  } | null>(null);
+  if ((pinnedTop === null) !== (pinnedTranscript === null)) {
+    setPinnedTranscript(
+      pinnedTop === null
+        ? null
+        : { entryCount: visibleTranscriptEntries.length, activeTurn: visibleActiveTurn },
+    );
+  }
+  const hasNewOutput =
+    pinnedTranscript !== null &&
+    (pinnedTranscript.entryCount !== visibleTranscriptEntries.length ||
+      pinnedTranscript.activeTurn !== visibleActiveTurn);
+  const scrollHint = ` ↓ ${rowsBelow} more lines${hasNewOutput ? " · new output" : ""} · Ctrl+End for latest `;
   const virtualScrollTop = pinnedTop === null ? null : offsetTop;
 
   // Ink drops unrecognized CSI sequences (including SGR mouse reports) before `useInput`,
@@ -163,35 +255,6 @@ export const ChatStream = memo(function ChatStream({
       setPinnedTop(next >= limit ? null : next);
     });
   }, [stdin, scrollKeysActive, mouseScrollActive]);
-
-  // Anchor scroll on the top visible entry when toggling Ctrl+O while scrolled up.
-  const prevExpandedRef = useRef(transcriptExpanded);
-  useEffect(() => {
-    const prevExpanded = prevExpandedRef.current;
-    prevExpandedRef.current = transcriptExpanded;
-    if (prevExpanded === transcriptExpanded || pinnedTop === null) {
-      return;
-    }
-    const anchored = computeAnchoredScrollTop(visibleTranscriptEntries, {
-      viewportHeight,
-      headerRows,
-      width: contentWidth,
-      chatDetail,
-      fileIcons,
-      holdLastEntry:
-        hideTrailingChoices &&
-        visibleActiveTurn === null &&
-        visibleTranscriptEntries.length > 0 &&
-        visibleTranscriptEntries[visibleTranscriptEntries.length - 1]!.role === "assistant",
-      cache: entryHeightCacheRef.current,
-      workspaceRoot,
-      hyperlinksEnabled: linkOptions.hyperlinksEnabled,
-      scrollTop: pinnedTop,
-      prevExpanded,
-      nextExpanded: transcriptExpanded,
-    });
-    setPinnedTop(anchored);
-  }, [transcriptExpanded]);
 
   const lastEntry =
     visibleTranscriptEntries.length > 0
@@ -236,6 +299,59 @@ export const ChatStream = memo(function ChatStream({
     virtualWindow.startIndex === 0 && virtualWindow.endIndex === visibleTranscriptEntries.length
       ? visibleTranscriptEntries
       : visibleTranscriptEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+  const firstEntryNodeIndex = (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
+  const [orphanBubbleRows, setOrphanBubbleRows] = useState(0);
+  useEffect(() => {
+    const contentNode = contentRef.current;
+    const rows = contentNode
+      ? Math.min(
+          viewportHeight,
+          countOrphanBubbleRows(contentNode, visibleEntries, firstEntryNodeIndex, offsetTop),
+        )
+      : 0;
+    if (rows !== orphanBubbleRows) setOrphanBubbleRows(rows);
+  });
+  // Keep the entry at the top of a scrolled-up view in place when a width, detail or
+  // Ctrl+O change reflows every row above it.
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  const layoutKey = `${contentWidth}|${chatDetail}|${transcriptExpanded}`;
+  const anchoredLayoutKeyRef = useRef(layoutKey);
+  useEffect(() => {
+    const contentNode = contentRef.current;
+    if (pinnedTop === null || !contentNode) {
+      scrollAnchorRef.current = null;
+      anchoredLayoutKeyRef.current = layoutKey;
+      return;
+    }
+    const laidOut =
+      Math.round(contentNode.yogaNode?.getComputedWidth() ?? 0) === contentWidth;
+    const anchor = scrollAnchorRef.current;
+    if (anchoredLayoutKeyRef.current !== layoutKey) {
+      if (!laidOut) return;
+      anchoredLayoutKeyRef.current = layoutKey;
+      const top = anchor
+        ? locateScrollAnchor(contentNode, visibleEntries, firstEntryNodeIndex, anchor)
+        : null;
+      if (top !== null && top !== pinnedTop) {
+        // The measured content height still reflects the old width here; bound by the live layout.
+        const liveMaxScroll = Math.max(
+          0,
+          Math.round(contentNode.yogaNode?.getComputedHeight() ?? 0) - viewport.height,
+        );
+        setPinnedTop(top >= liveMaxScroll ? null : top);
+        return;
+      }
+    }
+    scrollAnchorRef.current = findScrollAnchor(
+      contentNode,
+      visibleEntries,
+      firstEntryNodeIndex,
+      offsetTop,
+    );
+  });
+  const tooShort =
+    viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
+  const maskedRows = tooShort ? viewport.height : orphanBubbleRows;
 
   // Record actual Yoga-measured heights of mounted entries so unmounting them into
   // topSpacerRows/bottomSpacerRows preserves row alignment without estimation drift.
@@ -250,13 +366,9 @@ export const ChatStream = memo(function ChatStream({
     if (contentYogaWidth !== contentWidth) {
       return;
     }
-    const elementChildren = contentNode.childNodes.filter(
-      (child): child is DOMElement => child.nodeName !== "#text",
-    );
-    const startChildIdx =
-      (headerNode ? 1 : 0) + (virtualWindow.topSpacerRows > 0 ? 1 : 0);
+    const entryNodes = elementChildren(contentNode);
     for (let i = 0; i < visibleEntries.length; i += 1) {
-      const child = elementChildren[startChildIdx + i];
+      const child = entryNodes[firstEntryNodeIndex + i];
       const yoga = child?.yogaNode;
       if (!child || !yoga) continue;
       const height = Math.round(yoga.getComputedHeight());
@@ -288,8 +400,7 @@ export const ChatStream = memo(function ChatStream({
     content.height,
     visibleEntries,
     virtualWindow.startIndex,
-    virtualWindow.topSpacerRows,
-    headerNode,
+    firstEntryNodeIndex,
     contentWidth,
     chatDetail,
     fileIcons,
@@ -319,7 +430,10 @@ export const ChatStream = memo(function ChatStream({
     enabled: scrollKeysActive && mouseScrollActive,
     stdin,
     viewportRef,
-    getVisibleLines: () => extractVisibleRowsFromViewport(viewportRef.current),
+    getVisibleLines: () =>
+      extractVisibleRowsFromViewport(viewportRef.current).map((line, row) =>
+        row < maskedRows ? { text: "" } : line,
+      ),
     scrollOffset: offsetTop,
     getScrollOffset: () => liveOffsetRef.current,
     getFallbackContentRows: (startRow, endRow) =>
@@ -349,18 +463,22 @@ export const ChatStream = memo(function ChatStream({
     () =>
       selection
         ? getSelectionOverlaySlices(visibleLines, selection).filter(
-            (slice) => slice.row < maxOverlayRows,
+            (slice) => slice.row >= maskedRows && slice.row < maxOverlayRows,
           )
         : [],
-    [selection, visibleLines, maxOverlayRows],
+    [selection, visibleLines, maskedRows, maxOverlayRows],
   );
 
   useInput(
     (_input, key) => {
+      if (key.ctrl && (key.home || key.end)) {
+        setPinnedTop(key.home && maxScroll > 0 ? 0 : null);
+        return;
+      }
       if (!key.pageUp && !key.pageDown) {
         return;
       }
-      const page = Math.max(1, viewport.height - 1);
+      const page = Math.max(1, viewport.height - 2);
       if (key.pageUp) {
         setPinnedTop(Math.max(0, offsetTop - page));
         return;
@@ -442,6 +560,13 @@ export const ChatStream = memo(function ChatStream({
             ) : null}
           </Box>
         </Box>
+        {maskedRows > 0 ? (
+          <Box position="absolute" top={0} left={0} width="100%" flexDirection="column">
+            {Array.from({ length: maskedRows }, (_, row) => (
+              <Text key={row}>{" ".repeat(contentWidth)}</Text>
+            ))}
+          </Box>
+        ) : null}
         {selectionSlices.map((slice) => (
           <Box
             key={`sel-${slice.row}`}
@@ -453,21 +578,11 @@ export const ChatStream = memo(function ChatStream({
           </Box>
         ))}
       </Box>
-      {rowsBelow > 0 ? (
-        <Box
-          position="absolute"
-          bottom={0}
-          left={0}
-          width="100%"
-          height={1}
-          backgroundColor="black"
-        >
-          <Text
-            color={semantic.statusWarning}
-            backgroundColor="black"
-            wrap="truncate"
-          >
-            ↓ {rowsBelow} more lines · PgDn to scroll, PgUp for earlier
+      {rowsBelow > 0 && !tooShort ? (
+        <Box position="absolute" bottom={0} left={0} width="100%" height={1}>
+          <Text wrap="truncate">
+            <Text inverse>{scrollHint}</Text>
+            {" ".repeat(Math.max(0, contentWidth - cellWidth(scrollHint)))}
           </Text>
         </Box>
       ) : null}

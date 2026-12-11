@@ -18,6 +18,7 @@ import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
 import { ResumePicker, type PastSessionSummary } from "../ResumePicker.js";
 import { stepProgress } from "../../store/task-steps.js";
+import { resolveSessionDisplayTitle } from "../../store/session-title.js";
 import {
   buildBuilderTtlMap,
   buildOrchestratorArtPair,
@@ -198,8 +199,17 @@ export function SessionsOverlay({
     return [...badges, ...restored];
   }, [badges, unloadedSessions, localMeta]);
 
+  const [loadingTitle, setLoadingTitle] = useState<string | null>(null);
+  // The session whose `session/load` is in flight. A ref, not state, so two Enters in one
+  // stdin chunk see it; any other choice clears it so a late load cannot switch sessions.
+  const loadingSessionIdRef = useRef<string | null>(null);
   const handleSelectSession = useCallback(
     (sessionId: string) => {
+      if (loadingSessionIdRef.current === sessionId) {
+        return;
+      }
+      loadingSessionIdRef.current = null;
+      setLoadingTitle(null);
       if (store.getSession(sessionId)) {
         store.setActiveSession(sessionId);
         onClose();
@@ -218,17 +228,37 @@ export function SessionsOverlay({
         ...(unloaded.modeId ? { modeId: unloaded.modeId } : {}),
         ...localSaved,
       };
-      onClose();
+      setLoadingTitle(
+        resolveSessionDisplayTitle({
+          sessionId,
+          title: unloaded.title,
+          overrideTitle: localSaved?.title,
+        }).text,
+      );
+      loadingSessionIdRef.current = sessionId;
+      const activeAtStart = store.getActiveSessionId();
+      const stillWanted = () =>
+        mountedRef.current &&
+        loadingSessionIdRef.current === sessionId &&
+        store.getActiveSessionId() === activeAtStart;
       void client
         .loadSession(sessionId, unloaded.cwd)
         .then(async () => {
           const warnings = await restoreSessionSettings(client, store, sessionId, saved);
-          store.setActiveSession(sessionId);
+          if (stillWanted()) {
+            loadingSessionIdRef.current = null;
+            store.setActiveSession(sessionId);
+            onClose();
+          }
           if (warnings.length > 0) {
             onError(warnings.join(" · "));
           }
         })
         .catch((error) => {
+          if (stillWanted()) {
+            loadingSessionIdRef.current = null;
+            onClose();
+          }
           onError(`Failed to restore session: ${errorMessage(error)}`);
         });
     },
@@ -562,6 +592,7 @@ export function SessionsOverlay({
       effort={defaultEffort}
       quotaState={quotaState ?? null}
       draftHint={agentsDraft.hint}
+      draftNotice={loadingTitle !== null ? `Loading "${loadingTitle}"…` : null}
       onSubmitPrompt={(text) => agentsDraft.submit(text)}
       onSelectSession={handleSelectSession}
       onNewSession={handleNewSession}
