@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
-import { chipId, expandChips, type InputState } from "./prompt-editing.js";
+import { promptCharWidth, type InputState } from "./prompt-editing.js";
 import {
   computeMouseSelection,
   visualPointToHit,
@@ -92,10 +92,7 @@ export function usePromptMouseSelection({
       const textLeft = rect.left + 4;
       const innerWidth = Math.max(1, rect.width - 6);
 
-      const getHitOptions = (state: InputState) =>
-        state.images.length > 0
-          ? { charWidth: (ch: string) => (chipId(ch) !== null ? expandChips(ch).length : 1) }
-          : undefined;
+      const hitOptions = { charWidth: promptCharWidth };
 
       const clampCell = (evX: number, evY: number) => ({
         row:
@@ -128,7 +125,7 @@ export function usePromptMouseSelection({
             continue;
           }
           const cell = clampCell(ev.x, ev.y);
-          const hit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, getHitOptions(state));
+          const hit = visualPointToHit(state.value, cell.row, cell.col, innerWidth, hitOptions);
           dragRef.current = {
             anchorHit: hit,
             anchorCell: cell,
@@ -158,7 +155,7 @@ export function usePromptMouseSelection({
             cell.row,
             cell.col,
             innerWidth,
-            getHitOptions(state),
+            hitOptions,
           );
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, drag.isDragging);
           latestRef.current.commitState({
@@ -180,7 +177,7 @@ export function usePromptMouseSelection({
             cell.row,
             cell.col,
             innerWidth,
-            getHitOptions(state),
+            hitOptions,
           );
           const nextSel = computeMouseSelection(state.value, drag.anchorHit, currentHit, didDrag);
           dragRef.current = { ...IDLE_DRAG };

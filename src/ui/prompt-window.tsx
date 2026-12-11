@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { SelectionRange } from "./prompt-editing.js";
+import { displayDraft, type SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
 
 /** Most visual rows the prompt body shows before it scrolls. */
@@ -32,7 +32,6 @@ interface PromptWindowProps {
   cursorEnd: number;
   selection: SelectionRange | null;
   inverse: boolean;
-  display: (text: string) => string;
 }
 
 /** A scrolled slice of the draft's visual rows, with a dim count of the rows hidden above and below. */
@@ -46,7 +45,6 @@ export function PromptWindow({
   cursorEnd,
   selection,
   inverse,
-  display,
 }: PromptWindowProps): React.JSX.Element {
   const end = Math.min(rows.length, start + height);
   const hidden = [
@@ -67,9 +65,9 @@ export function PromptWindow({
           to = Math.min(cursorEnd, row.end);
         }
         const caret = !selection && index === cursorRow;
-        const before = display(value.slice(row.start, from));
-        const marked = from < to ? display(value.slice(from, to)) : caret ? " " : "";
-        const after = display(value.slice(to, row.end));
+        const before = displayDraft(value.slice(row.start, from));
+        const marked = from < to ? displayDraft(value.slice(from, to)) : caret ? " " : "";
+        const after = displayDraft(value.slice(to, row.end));
         return (
           <Text key={index} wrap="truncate">
             {before}

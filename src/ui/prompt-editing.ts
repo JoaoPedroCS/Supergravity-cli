@@ -1,4 +1,5 @@
 import type { PromptImage } from "../types/acp.js";
+import { cellWidth } from "./text-layout.js";
 
 interface ImageAttachment {
   id: number;
@@ -63,6 +64,22 @@ export function chipId(char: string | undefined): number | null {
 /** Drop private-use characters from typed or pasted text so they can't pose as chips. */
 export function sanitizeInput(text: string): string {
   return text.replace(PRIVATE_USE_REGEX, "");
+}
+
+/** Width a tab takes in the prompt, which draws it as this many spaces. */
+const PROMPT_TAB_WIDTH = 4;
+
+/** Terminal cells one code point of the draft takes: chips as their label, tabs fixed. */
+export function promptCharWidth(ch: string): number {
+  if (ch === "\t") {
+    return PROMPT_TAB_WIDTH;
+  }
+  return chipId(ch) !== null ? expandChips(ch).length : cellWidth(ch);
+}
+
+/** The draft as drawn: chips expanded to `[Image #N]`, tabs as spaces. */
+export function displayDraft(text: string): string {
+  return expandChips(text).replace(/\t/g, " ".repeat(PROMPT_TAB_WIDTH));
 }
 
 /** Expand chip characters to the `[Image #N]` text the user sees. */
