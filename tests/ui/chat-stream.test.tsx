@@ -3876,6 +3876,33 @@ describe("W2 failure reasons", () => {
       expect(frame).not.toContain("fourth line");
     },
   );
+
+  it("strips terminal controls from failed command output", () => {
+    const failedRun = {
+      toolCallId: "r",
+      name: "bash",
+      title: "npm test",
+      kind: "execute" as const,
+      status: "completed" as const,
+      exitCode: 1,
+      rawOutput: { output: "\u001b[31mFAIL\u001b[0m\u009b2J src/a.test.ts\n\u001b]8;;http://x\u0007link\u001b]8;;\u0007" },
+      locations: [],
+    };
+    const frame =
+      render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+          <ChatStream
+            entries={[assistantEntry({ text: "Tests failed.", toolCalls: [failedRun] })]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            chatDetail="balanced"
+          />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(frame).toContain("FAIL");
+    expect(frame).toContain("link");
+    expect(frame).not.toMatch(/[\u001b\u009b]/);
+  });
 });
 
 describe("W2 finished checklist", () => {
