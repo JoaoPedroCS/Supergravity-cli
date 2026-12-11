@@ -264,11 +264,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   }
 
   // The PTY can echo input before Ink enables raw mode. Wait for the prompt itself
-  // before typing, then require the draft to appear inside the rendered prompt.
+  // before typing. Ink can then repaint just the draft without repeating the marker.
   async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
     await vi.waitFor(() => {
       const frame = stripVTControlCharacters(proc.getStdout());
-      if (draft) expect(frame).toContain(`> ${draft}`);
+      if (draft) expect(frame).toContain(draft);
       else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
     }, { timeout: 10_000 });
   }
