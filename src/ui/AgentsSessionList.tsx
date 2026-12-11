@@ -1,7 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
-import { isSessionBusy } from "../store/session-transitions.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, SessionBadge } from "../types/acp.js";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -14,7 +13,7 @@ import { useTheme, type SemanticPalette } from "./theme.js";
 export type AgentListLine =
   | { kind: "heading"; label: string }
   | { kind: "open"; badge: BadgeSummary; nested?: boolean; isBuilder?: boolean }
-  | { kind: "pending"; badge: BadgeSummary };
+  | { kind: "pending"; badge: BadgeSummary; wasBusy: boolean };
 
 export type AgentGroupKey = "needsInput" | "working" | "idle";
 
@@ -173,9 +172,9 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
             return (
               <Box key={`p-${start + idx}`} marginLeft={2}>
                 <Text color={semantic.statusWarning} wrap="truncate">
-                  {isSessionBusy(line.badge.status)
+                  {line.wasBusy
                     ? "Turn cancelled. Ctrl+X again within 2s closes and removes the session; Esc keeps it"
-                    : `Close "${badgeTitle(line.badge, localMeta).text}"? Ctrl+X again · Esc keeps it`}
+                    : `Close "${badgeTitle(line.badge, localMeta).text}"? Ctrl+X again within 2s · Esc keeps it`}
                 </Text>
               </Box>
             );

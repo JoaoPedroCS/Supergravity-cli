@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useInput } from "ink";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { BadgeSummary } from "../../types/acp.js";
+import { isSessionBusy } from "../../store/session-transitions.js";
 import {
   groupAgentBadges,
   type AgentGroupKey,
@@ -37,6 +38,8 @@ export function useAgentsSelection({
   groups: Array<{ key: AgentGroupKey; badges: BadgeSummary[] }>;
   resolvedKey: string;
   pendingRemoveSessionId: string | null;
+  /** Whether the pending session had a running turn when the first Ctrl+X cancelled it. */
+  pendingRemoveWasBusy: boolean;
   hoveredPreview: SessionPreviewInfo;
   getSelectedKey: () => string;
   clearConfirm: () => void;
@@ -59,6 +62,7 @@ export function useAgentsSelection({
   const [pendingRemoveSessionId, setPendingRemoveSessionId] = useState<
     string | null
   >(null);
+  const [pendingRemoveWasBusy, setPendingRemoveWasBusy] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHoveredPreviewRef = useRef<SessionPreviewInfo | null>(null);
   const shouldAdvanceToFirstSession =
@@ -179,6 +183,8 @@ export function useAgentsSelection({
       }
 
       clearConfirm();
+      const target = badges.find((badge) => badge.sessionId === targetId);
+      setPendingRemoveWasBusy(target ? isSessionBusy(target.status) : false);
       onCancelSession(targetId);
       setPendingRemoveSessionId(targetId);
       confirmTimerRef.current = setTimeout(() => {
@@ -192,6 +198,7 @@ export function useAgentsSelection({
     groups,
     resolvedKey,
     pendingRemoveSessionId,
+    pendingRemoveWasBusy,
     hoveredPreview,
     getSelectedKey,
     clearConfirm,

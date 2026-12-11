@@ -2083,6 +2083,31 @@ describe("Agents view input, scrolling and loading", () => {
     expect(frame).not.toContain("Turn cancelled");
   });
 
+  it("keeps saying the turn was cancelled after the cancelled session turns idle", async () => {
+    const working = makeBadges().find((badge) => badge.sessionId === "s-working")!;
+    const element = (badge: BadgeSummary) =>
+      React.createElement(SessionSwitcher, {
+        draft: "",
+        onDraftChange: vi.fn(),
+        onSubmitPrompt: vi.fn(),
+        badges: [badge],
+        activeSessionId: null,
+        onSelectSession: vi.fn(),
+        onNewSession: vi.fn(),
+        onCancelSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClose: vi.fn(),
+      });
+    const instance = await act(async () => render(element(working)));
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    await act(async () => {
+      instance.rerender(element({ ...working, status: "idle" }));
+    });
+    expect(instance.lastFrame() ?? "").toContain("Turn cancelled");
+  });
+
   it("shows how many sessions are above and below the visible list", async () => {
     const many: BadgeSummary[] = Array.from({ length: 20 }, (_, i) => ({
       sessionId: `s-${i}`,
