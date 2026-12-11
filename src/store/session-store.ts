@@ -269,7 +269,9 @@ export class SessionStore {
 
   /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
-    this.commitBatch((session) => applySessionError(session, message));
+    this.commitBatch((session) =>
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
+    );
   }
 
   getActiveSessionId(): string | null {
@@ -455,7 +457,10 @@ export class SessionStore {
       return;
     }
     const ts = this.now();
-    this.commitSession(session, applyCompleteTurn(session, stopReason, usage, ts));
+    this.commitSession(
+      session,
+      applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
+    );
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
         this.onTurnCompleted({
@@ -486,7 +491,7 @@ export class SessionStore {
   markAllInFlightInterrupted(reason: string): string[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
-        ? applyInterruptTurn(session, reason, this.nextEntryId())
+        ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now())
         : null,
     );
   }
@@ -498,7 +503,9 @@ export class SessionStore {
   }
 
   setSessionError(sessionId: string, message: string): void {
-    this.transitionSession(sessionId, (session) => applySessionError(session, message));
+    this.transitionSession(sessionId, (session) =>
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
+    );
   }
 
   /** Synchronously deliver any pending coalesced active-session notification. */

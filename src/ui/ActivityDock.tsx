@@ -64,7 +64,7 @@ function formatDockSummary(
   const parts: string[] = [];
   if (taskSteps && taskSteps.length > 0) {
     const { done, total } = stepProgress(taskSteps);
-    parts.push(`${done}/${total} steps`);
+    parts.push(`Tasks ${done}/${total}`);
   }
   if (liveBuilders.length > 0) {
     parts.push(
@@ -83,7 +83,7 @@ function formatDockSummary(
   return parts.join(" · ");
 }
 
-/** `3/8 steps · 2 subagents`, the one-line form when rows are short. */
+/** `Tasks 3/8 · 2 subagents`, the one-line form when rows are short. */
 export function dockSummary(
   session: SessionState,
   liveBuilders: readonly LiveBuilderItem[] = [],

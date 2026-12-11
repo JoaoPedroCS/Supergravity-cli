@@ -611,7 +611,7 @@ describe("TaskChecklist", () => {
     expect(out.split("\n")).toEqual([
       "▎ Tasks  ━━━━━━╺━  6/8 steps",
       "▎ ⋮ 6 earlier",
-      "▎ ⠋ s7",
+      "▎ ◌ s7",
       "▎ ○ s8",
     ]);
   });
@@ -620,7 +620,7 @@ describe("TaskChecklist", () => {
     const out = await checklistFrame(<TaskChecklist maxRows={2} steps={eight} />);
     expect(out.split("\n")).toEqual([
       "▎ Tasks  ━━━━━━╺━  6/8 steps · +7 hidden",
-      "▎ ⠋ s7",
+      "▎ ◌ s7",
     ]);
   });
 
@@ -632,14 +632,14 @@ describe("TaskChecklist", () => {
     const out2 = await checklistFrame(<TaskChecklist maxRows={2} steps={five} />);
     expect(out2.split("\n")).toEqual([
       "▎ Tasks  ━━━╺━━━━  2/5 steps · +4 hidden",
-      "▎ ⠋ step-3",
+      "▎ ◌ step-3",
     ]);
 
     const out3 = await checklistFrame(<TaskChecklist maxRows={3} steps={five} />);
     expect(out3.split("\n")).toEqual([
       "▎ Tasks  ━━━╺━━━━  2/5 steps",
       "▎ ⋮ 2 earlier · 2 more",
-      "▎ ⠋ step-3",
+      "▎ ◌ step-3",
     ]);
   });
 });
@@ -660,7 +660,7 @@ describe("TaskChecklist row cap", () => {
     expect(lines).toEqual([
       "▎ Tasks  ━━━━━━━━  1/20 steps",
       "▎ ⋮ 1 earlier",
-      "▎ ⠋ p1",
+      "▎ ◌ p1",
       "▎ ○ p2",
       "▎ ○ p3",
       "▎ ⋮ 16 more",
@@ -671,7 +671,7 @@ describe("TaskChecklist row cap", () => {
     for (let rows = 1; rows <= 12; rows += 1) {
       const out = await checklistFrame(<TaskChecklist maxRows={rows} steps={eight} />);
       expect(out.split("\n").length).toBeLessThanOrEqual(rows);
-      if (rows >= 2) expect(out).toContain("⠋ s7");
+      if (rows >= 2) expect(out).toContain("◌ s7");
     }
     expect(await checklistFrame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
     expect((await checklistFrame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(
@@ -762,7 +762,7 @@ describe("ActivityDock subagent strip", () => {
       activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
     });
     expect(await dockFrame(<ActivityDock session={s} maxRows={2} />)).toBe(
-      "3/8 steps · 2 subagents",
+      "Tasks 3/8 · 2 subagents",
     );
     expect(await dockFrame(<ActivityDock session={s} maxRows={0} />)).toBe("");
   });
@@ -795,7 +795,7 @@ describe("ActivityDock subagent strip", () => {
     expect(out).toContain("✗ bad");
     expect(out).toContain("– skip");
     expect(out).toContain("⊘ stop");
-    expect(out).toContain("⠋ run");
+    expect(out).toContain("◌ run");
   });
 
   it("caps 25 steps on a 50x16 terminal within dockMaxRows and preserves DOCK_MIN_CHAT_ROWS", async () => {
@@ -1058,7 +1058,7 @@ describe("dock at 12 rows with a permission request (real render)", () => {
     expect(last).toContain("Allow it?");
     expect(last).toContain("Allow once");
     expect(last).toContain("Reject");
-    expect(last).toContain("3/8 steps · 2 subagents");
+    expect(last).toContain("Tasks 3/8 · 2 subagents");
     expect(last).toContain("/commands to see available commands");
     expect(last).not.toContain("◇ A");
   });

@@ -6,6 +6,7 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -27,6 +28,33 @@ const TOOL_STATUSES: ReadonlySet<string> = new Set<ToolCallStatus>([
   "failed",
   "answered",
 ]);
+
+export function isUnfinishedToolCall(tc: ToolCallRecord): boolean {
+  return tc.status === "in_progress" || tc.status === "pending";
+}
+
+export type ToolCallOutcome = "running" | "pending" | "succeeded" | "failed" | "interrupted";
+
+/**
+ * What a call amounts to for display: a completed command with a non-zero exit failed, and a
+ * late completing update overrides `interrupted`.
+ */
+export function toolCallOutcome(
+  tc: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
+): ToolCallOutcome {
+  switch (tc.status) {
+    case "in_progress":
+      return tc.interrupted ? "interrupted" : "running";
+    case "pending":
+      return tc.interrupted ? "interrupted" : "pending";
+    case "failed":
+      return "failed";
+    case "completed":
+      return tc.exitCode !== undefined && tc.exitCode !== 0 ? "failed" : "succeeded";
+    case "answered":
+      return "succeeded";
+  }
+}
 
 /** Return candidate input objects (`update.args`, `update.rawInput`, `record.rawInput`) in priority order. */
 export function toolInputRecords(
@@ -72,6 +100,23 @@ function parseExitCode(rawOutput: unknown): number | undefined {
 
 const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
+
+const MAX_RESULT_TEXT_CHARS = 4096;
+
+function parseResultText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const texts = content.flatMap((item) =>
+    isRecord(item) &&
+    item.type === "content" &&
+    isRecord(item.content) &&
+    item.content.type === "text" &&
+    typeof item.content.text === "string"
+      ? [item.content.text]
+      : [],
+  );
+  if (texts.length === 0) return undefined;
+  return stripTerminalControls(texts.join("\n"), { keepLayout: true }).slice(0, MAX_RESULT_TEXT_CHARS);
+}
 
 function parseToolDiffs(content: unknown): {
   diffPaths?: string[];
@@ -188,6 +233,7 @@ export function parseToolCall(
   const parsedDiffs = parseToolDiffs(update.content);
   const diffPaths = parsedDiffs.diffPaths ?? existing?.diffPaths;
   const diffs = parsedDiffs.diffs ?? existing?.diffs;
+  const resultText = parseResultText(update.content) ?? existing?.resultText;
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
   const hasValidSteps =
@@ -216,7 +262,9 @@ export function parseToolCall(
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
+    ...(resultText !== undefined ? { resultText } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
+    ...(existing?.interrupted ? { interrupted: true } : {}),
   };
 }
