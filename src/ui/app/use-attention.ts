@@ -19,11 +19,12 @@ export function useAttention(
   notifications: boolean | undefined,
   activeHidden: boolean,
 ): BackgroundAttention {
+  const unseen = (badge: BadgeSummary) => !badge.isActive || activeHidden;
   const attention = useMemo<BackgroundAttention>(() => {
     let needsApproval = 0;
     let needsInput = 0;
     for (const badge of badges) {
-      if (badge.isActive && !activeHidden) continue;
+      if (!unseen(badge)) continue;
       if (badge.status === "waiting_approval") needsApproval += 1;
       else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
     }
@@ -38,8 +39,7 @@ export function useAttention(
     let alert: BadgeSummary | null = null;
     for (const badge of badges) {
       next.set(badge.sessionId, badge.status);
-      const hidden = !badge.isActive || activeHidden;
-      if (hidden && needsUser(badge.status) && prev.get(badge.sessionId) !== badge.status) {
+      if (unseen(badge) && needsUser(badge.status) && prev.get(badge.sessionId) !== badge.status) {
         alert = badge;
       }
     }
