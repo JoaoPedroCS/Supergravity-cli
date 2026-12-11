@@ -58,6 +58,22 @@ function killRecordedFakeAgys(recordFile: string): void {
   }
 }
 
+/** Resolves once `getText()` has stopped growing for `quietMs`. */
+async function waitForQuiet(getText: () => string, quietMs = 200, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastLength = getText().length;
+  let lastChange = Date.now();
+  while (Date.now() - lastChange < quietMs) {
+    if (Date.now() > deadline) throw new Error(`output never went quiet within ${timeoutMs} ms`);
+    await new Promise((r) => setTimeout(r, 25));
+    const length = getText().length;
+    if (length !== lastLength) {
+      lastLength = length;
+      lastChange = Date.now();
+    }
+  }
+}
+
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
   const children: ChildProcess[] = [];
@@ -527,8 +543,9 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
       await vi.waitFor(() => expect(proc.getStdout()).toContain("Supergravity"), {
         timeout: 8000,
       });
-      // Allow initial frame + Kitty probe to settle before measuring resize output.
-      await new Promise((r) => setTimeout(r, 250));
+      // Let the initial frame and Kitty probe finish writing, so the offset
+      // never lands inside a repaint whose end marker would satisfy the wait below.
+      await waitForQuiet(proc.getStdout);
       const beforeOffset = proc.getStdout().length;
 
       for (const [cols, rows] of [
@@ -541,12 +558,18 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
         proc.child.stdin?.write(`resize ${cols} ${rows}\n`);
         await new Promise((r) => setTimeout(r, 12));
       }
-      // Slow CI (macOS) can take well over 150ms to repaint; wait for the synchronized frame.
+      // Wait for a whole synchronized frame after the offset, then for the
+      // remaining resize repaints to finish writing.
       await vi.waitFor(
-        () => expect(proc.getStdout().slice(beforeOffset)).toContain(END_SYNC_OUTPUT),
+        () => {
+          const after = proc.getStdout().slice(beforeOffset);
+          const begin = after.indexOf(BEGIN_SYNC_OUTPUT);
+          expect(begin).toBeGreaterThanOrEqual(0);
+          expect(after.indexOf(END_SYNC_OUTPUT, begin)).toBeGreaterThan(begin);
+        },
         { timeout: 4000 },
       );
-      await new Promise((r) => setTimeout(r, 150));
+      await waitForQuiet(proc.getStdout);
 
       const resizeOutput = proc.getStdout().slice(beforeOffset);
       expect(resizeOutput.length).toBeGreaterThan(0);
