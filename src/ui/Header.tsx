@@ -62,7 +62,7 @@ function resolveStatusMeta(
     case "done":
       return { icon: "✓", label: "Done", color: semantic.statusSuccess };
     case "interrupted":
-      return { icon: "○", label: "Interrupted", color: semantic.statusWarning };
+      return { icon: "■", label: "Interrupted", color: semantic.statusWarning };
     case "error":
       return { icon: "✕", label: "Error", color: semantic.statusError };
   }
