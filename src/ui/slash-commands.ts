@@ -61,20 +61,20 @@ function getSlashSuggestionCatalog(
   if (cached) {
     return cached;
   }
-  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter((cmd) => !cmd.aliasOf).map(
-    ({ name, description, hint, pickerKind, destructive }) => {
-      const aliases = aliasesOf(name);
-      return {
-        name,
-        description,
-        group: "supergravity",
-        ...(hint ? { hint } : {}),
-        ...(pickerKind ? { pickerKind } : {}),
-        ...(destructive ? { destructive } : {}),
-        ...(aliases.length > 0 ? { aliases } : {}),
-      };
-    },
-  );
+  const local: SlashSuggestion[] = LOCAL_SLASH_COMMANDS.filter(
+    (cmd): cmd is CommandDef => cmd.aliasOf === undefined,
+  ).map(({ name, description, hint, pickerKind, destructive }) => {
+    const aliases = aliasesOf(name);
+    return {
+      name,
+      description,
+      group: "supergravity",
+      ...(hint ? { hint } : {}),
+      ...(pickerKind ? { pickerKind } : {}),
+      ...(destructive ? { destructive } : {}),
+      ...(aliases.length > 0 ? { aliases } : {}),
+    };
+  });
   const seen = new Set<string>(LOCAL_SLASH_COMMANDS.map((c) => c.name.toLowerCase()));
   const agy: SlashSuggestion[] = [];
   const skills: SlashSuggestion[] = [];
@@ -111,7 +111,7 @@ export function classifyAgentCommand(name: string): "agy" | "skills" {
   return AGY_BUILTIN_COMMANDS.has(name.toLowerCase()) ? "agy" : "skills";
 }
 
-interface LocalCommandDef {
+interface CommandDef {
   name: string;
   description: string;
   /** Argument hint when the command expects arguments (omitted for no-arg commands). */
@@ -120,9 +120,20 @@ interface LocalCommandDef {
   pickerKind?: PickerKind;
   /** Runs from the menu only when its full name was typed. */
   destructive?: boolean;
-  /** Another name for this command: it runs locally and finds that command's menu row. */
-  aliasOf?: string;
+  aliasOf?: undefined;
 }
+
+/** Another name for a command: it runs locally and finds that command's menu row. */
+interface AliasDef {
+  name: string;
+  aliasOf: string;
+  pickerKind?: PickerKind;
+  description?: undefined;
+  hint?: undefined;
+  destructive?: undefined;
+}
+
+type LocalCommandDef = CommandDef | AliasDef;
 
 function aliasesOf(name: string): string[] {
   return LOCAL_SLASH_COMMANDS.filter((cmd) => cmd.aliasOf === name).map((cmd) => cmd.name);
@@ -133,30 +144,15 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "clear", description: "Reset current session context in place", destructive: true },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   { name: "permissions-mode", description: "Switch permission mode", pickerKind: "mode" },
-  {
-    name: "permissions",
-    description: "Switch permission mode",
-    pickerKind: "mode",
-    aliasOf: "permissions-mode",
-  },
-  {
-    name: "mode",
-    description: "Switch permission mode",
-    pickerKind: "mode",
-    aliasOf: "permissions-mode",
-  },
+  { name: "permissions", pickerKind: "mode", aliasOf: "permissions-mode" },
+  { name: "mode", pickerKind: "mode", aliasOf: "permissions-mode" },
   { name: "plan", description: "Enter plan mode, or run /plan <task>" },
-  {
-    name: "thought",
-    description: "Switch thinking level",
-    pickerKind: "thought_level",
-    aliasOf: "effort",
-  },
+  { name: "thought", pickerKind: "thought_level", aliasOf: "effort" },
   { name: "effort", description: "Switch reasoning effort level", pickerKind: "thought_level" },
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Open context window occupancy panel" },
   { name: "help", description: "Show available commands and shortcuts" },
-  { name: "commands", description: "Show available commands and shortcuts", aliasOf: "help" },
+  { name: "commands", aliasOf: "help" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },
   { name: "resume", description: "Resume a past session (optional: /resume <text>)" },
   {
