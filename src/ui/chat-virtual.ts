@@ -100,13 +100,8 @@ function estimateMarkdownRows(
     }
 
     for (const line of block.lines) {
-      if (line.length === 0) {
-        continue;
-      }
       const visible = formatInlineLineText(line, linkOpts);
-      if (visible.length > 0) {
-        rows += wrapTextInkCompat(visible, innerWidth).length;
-      }
+      rows += visible.length === 0 ? 1 : wrapTextInkCompat(visible, innerWidth).length;
     }
   }
 
@@ -653,11 +648,8 @@ function extractMarkdownPlainLines(
     }
 
     for (const line of block.lines) {
-      if (line.length === 0) continue;
       const visible = formatInlineLineText(line, linkOpts);
-      if (visible.length > 0) {
-        lines.push(...wrapTextInkCompat(visible, innerWidth));
-      }
+      lines.push(...(visible.length === 0 ? [""] : wrapTextInkCompat(visible, innerWidth)));
     }
   }
 

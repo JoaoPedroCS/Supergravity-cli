@@ -348,7 +348,7 @@ export function renderInlineLine(
 
   const segments = parseInlineSegments(line);
   if (segments.length === 0) {
-    return <Text key={keyPrefix}>{""}</Text>;
+    return <Text key={keyPrefix}>{" "}</Text>;
   }
   if (segments.length === 1 && segments[0]!.kind === "plain") {
     return <Text key={keyPrefix}>{segments[0]!.value}</Text>;
@@ -454,5 +454,46 @@ export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
     }
   }
 
-  return blocks;
+  return normalizeBlankLines(blocks);
+}
+
+/**
+ * Collapse every run of blank lines into one empty spacer line, keep exactly one spacer
+ * around code blocks and tables, and drop blank lines at the start and end of the text.
+ */
+function normalizeBlankLines(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
+  const out: MarkdownBlock[] = [];
+  let lines: string[] = [];
+  let spacerPending = false;
+
+  for (const block of blocks) {
+    if (block.kind === "text") {
+      for (const line of block.lines) {
+        if (line.trim().length === 0) {
+          spacerPending = true;
+          continue;
+        }
+        if (spacerPending && (lines.length > 0 || out.length > 0)) {
+          lines.push("");
+        }
+        spacerPending = false;
+        lines.push(line);
+      }
+      continue;
+    }
+    if (lines.length > 0 || out.length > 0) {
+      lines.push("");
+    }
+    if (lines.length > 0) {
+      out.push({ kind: "text", lines });
+      lines = [];
+    }
+    out.push(block);
+    spacerPending = true;
+  }
+
+  if (lines.length > 0) {
+    out.push({ kind: "text", lines });
+  }
+  return out;
 }
