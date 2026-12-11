@@ -391,14 +391,16 @@ function writeOsc52Fallback(
   const buf = Buffer.from(text, "utf8");
   if (buf.byteLength > OSC52_MAX_BYTES) return false;
   const osc = `\x1b]52;c;${buf.toString("base64")}\x07`;
-  const seq = env.TMUX ? `\x1bPtmux;\x1b${osc}\x1b\\` : osc;
-  writer(seq);
+  writer(env.TMUX ? `${osc}\x1bPtmux;\x1b${osc}\x1b\\` : osc);
   return true;
 }
 
+/** How `writeClipboardText` reached the clipboard; `osc52` cannot confirm delivery. */
+export type ClipboardWriteMethod = "tool" | "tmux" | "osc52";
+
 /**
- * Write UTF-8 text to the system clipboard, falling back to OSC 52 on TTYs (SSH/tmux)
- * when native clipboard tools are unavailable or fail.
+ * Write UTF-8 text to the system clipboard, falling back to `tmux load-buffer -w` inside
+ * tmux and then to OSC 52 on TTYs (SSH) when native clipboard tools are unavailable or fail.
  * Throws a `ClipboardWriteError` when no tool is available and OSC 52 cannot be emitted.
  */
 export async function writeClipboardText(
@@ -409,7 +411,7 @@ export async function writeClipboardText(
     platform = process.platform,
     writeStdout,
   }: ClipboardWriteOptions = {},
-): Promise<void> {
+): Promise<ClipboardWriteMethod> {
   const candidates = candidatesFor("write", platform, env);
   let lastNonMissingError: unknown = null;
 
@@ -417,7 +419,7 @@ export async function writeClipboardText(
     try {
       await run(candidate.cmd, candidate.args, text);
       rememberBackend(platform, env, candidate.cmd);
-      return;
+      return "tool";
     } catch (error) {
       if (isMissingCommand(error)) {
         continue;
@@ -425,8 +427,18 @@ export async function writeClipboardText(
       lastNonMissingError = error;
     }
   }
+  if (env.TMUX) {
+    try {
+      await run("tmux", ["load-buffer", "-w", "-"], text);
+      return "tmux";
+    } catch (error) {
+      if (!isMissingCommand(error)) {
+        lastNonMissingError = error;
+      }
+    }
+  }
   if (writeOsc52Fallback(text, env, writeStdout)) {
-    return;
+    return "osc52";
   }
   if (lastNonMissingError !== null) {
     throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(lastNonMissingError)}`);
