@@ -646,6 +646,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       outputTokens: 60,
     });
 
+    capturedStore.setSessionLocalTitle("s-1", `evil\u001b]0;pwned\u0007\u001b[?1049h${"x".repeat(200)}`);
+
     // Double Ctrl+C exits Ink with 130
     await new Promise((r) => setTimeout(r, 40));
     stdin.write("\u0003");
@@ -660,7 +662,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(written.lastIndexOf("\u001b[?25h")).toBeGreaterThan(
       written.lastIndexOf("\u001b[?1049l"),
     );
-    expect(written.slice(written.lastIndexOf("\u001b[?1049l"))).toContain("/resume");
+    const afterExit = written.slice(written.lastIndexOf("\u001b[?1049l"));
+    expect(afterExit).toContain("/resume");
+    expect(afterExit).not.toContain("\u001b]");
+    expect(afterExit).not.toContain("\u001b[?1049h");
+    expect(afterExit).not.toContain("x".repeat(100));
     // The boot status line is erased before Ink takes over the screen.
     const altScreen = written.indexOf("\u001b[?1049h");
     const starting = written.indexOf("Starting agy acp");

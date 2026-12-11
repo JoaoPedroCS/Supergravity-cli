@@ -49,6 +49,7 @@ import {
   type SmoothResizeController,
 } from "./ui/terminal.js";
 import { errorMessage } from "./util/guards.js";
+import { stripTerminalControls } from "./util/terminal-text.js";
 
 export interface CliFlags {
   isolated: boolean;
@@ -184,6 +185,8 @@ export function formatUnknownFlagsError(unknown: readonly string[]): string {
   return `sgy: unknown option${unknown.length > 1 ? "s" : ""} ${list}\nRun 'sgy --help' for usage.`;
 }
 
+const RESUME_HINT_TITLE_MAX_CHARS = 60;
+
 /** Dim line printed on the primary screen after exit when the session has a transcript. */
 function formatResumeHint(store: SessionStore): string | null {
   const session = store.getActiveSession();
@@ -196,7 +199,13 @@ function formatResumeHint(store: SessionStore): string | null {
     firstPrompt: session.firstPrompt,
     overrideTitle: store.getSessionLocalMeta(session.sessionId)?.title,
   });
-  return `\u001b[2mSession "${text}" saved · resume with: sgy, then /resume\u001b[22m\n`;
+  // agy titles are model-generated and unbounded, and this line reaches the shell's own screen.
+  const chars = Array.from(stripTerminalControls(text));
+  const title =
+    chars.length > RESUME_HINT_TITLE_MAX_CHARS
+      ? `${chars.slice(0, RESUME_HINT_TITLE_MAX_CHARS - 1).join("")}…`
+      : chars.join("");
+  return `\u001b[2mSession "${title}" saved · resume with: sgy, then /resume\u001b[22m\n`;
 }
 
 /** Version from `package.json`, resolved relative to this module (src/ or dist/). */
