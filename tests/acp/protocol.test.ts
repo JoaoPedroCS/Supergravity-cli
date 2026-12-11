@@ -565,7 +565,14 @@ describe("ACP protocol & AcpClient", () => {
           });
           child.requestClient("perm-1", "session/request_permission", {
             sessionId: sid,
-            toolCall: { toolCallId: "tc-1", title: "Edit a.ts" },
+            toolCall: {
+              toolCallId: "tc-1",
+              title: "Edit a.ts",
+              content: [
+                { type: "diff", path: "/ws/a.ts", oldText: "a", newText: "b" },
+                { type: "content", content: { type: "text", text: "why" } },
+              ],
+            },
             options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
           });
         }
@@ -605,6 +612,11 @@ describe("ACP protocol & AcpClient", () => {
     // A tool call asks for permission; approving answers agy with the chosen option.
     const editing = client.sendPrompt(sid, "edit");
     await vi.waitFor(() => expect(store.getSession(sid)?.pendingPermission?.toolCallId).toBe("tc-1"));
+    // The diff and text the request carries reach the approval prompt.
+    expect(store.getSession(sid)?.pendingPermission?.content).toEqual([
+      { kind: "diff", path: "/ws/a.ts", oldText: "a", newText: "b" },
+      { kind: "text", text: "why" },
+    ]);
     client.resolvePermission(sid, { outcome: "selected", optionId: "allow" });
     await vi.waitFor(() => expect(server.clientResponses).toContainEqual(expect.objectContaining({
       id: "perm-1",
