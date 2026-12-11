@@ -202,3 +202,13 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | A3 | `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next request and starts unselected when the prompt holds a draft; `Esc` remains instant. | `1f2b4e1` |
 | A4 | Prompt history enforces the 500-entry cap per workspace (`cwd`) with a 5,000-entry global ceiling. | `b56c029` |
 | A5 | Pastes of 10+ lines fold into `[Pasted N lines]` chips expanded verbatim on send/copy; the prompt box caps height with cursor-following scroll. | `12a8358` |
+
+## Batch: found by the test rewrite (PR #4)
+| # | Fix | Commit |
+|---|---|---|
+| T1 | Ctrl+O sent in the kitty keyboard protocol toggled details twice, so it did nothing. Ink already decodes it; the raw-byte match is gone. | `c859b9a` |
+| T2 | h1/h2 markdown headings used the model accent. They are now the default foreground, as `PROJECT_SCOPE.md` says. | `1944886` |
+| T3 | At 100×12 a long permission modal pushed the prompt and footer off screen. The modal now has a compact form that scrolls. | `0c4df85` |
+| T4 | The Agents view could render one line more than the terminal (14 rows with a draft hint). Optional rows now give way first. | `c5e7faa` |
+| T5 | `listWorkspaceEntries` returned its cached array on a cache miss, so a caller could change the cache. | `8a4683f` |
+| T6 | `chalk` was imported by UI tests but not declared in `package.json`. | `d7b0081` |
