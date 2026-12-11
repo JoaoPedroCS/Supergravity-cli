@@ -21,10 +21,10 @@ function firstLine(prompt: QueuedPrompt): string {
 
 /** The queue's title: as many of its hints as fit in `width` cells, dropped from the end. */
 function queueTitle(count: number, paused: boolean, width: number): string {
-  const [head, ...hints] = paused
+  const [head, ...hints]: [string, ...string[]] = paused
     ? [`⏸ ${count} queued · paused`, "Enter sends next", "↑ edit"]
     : [`⏳ ${count} queued`, "↑ edit", "Ctrl+G / Ctrl+Enter send now", "Esc interrupt"];
-  let title = head!;
+  let title = head;
   for (const hint of hints) {
     const longer = `${title} · ${hint}`;
     if (cellWidth(longer) > width) {
@@ -48,7 +48,7 @@ export const QueuedPrompts = React.memo(function QueuedPrompts({
   const { semantic } = useTheme();
   const { columns } = useTerminalSize();
   if (prompts.length === 0 || maxRows < 1) return null;
-  const title = queueTitle(prompts.length, paused, columns - 2);
+  const title = queueTitle(prompts.length, paused, columns - 2 /* paddingX={1} */);
   const visible = Math.min(prompts.length, MAX_VISIBLE_QUEUED, maxRows - 1);
   const hidden = prompts.length - visible;
   const showOverflow = hidden > 0 && maxRows - 1 > visible;
