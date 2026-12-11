@@ -308,7 +308,7 @@ export const PromptInput = React.memo(function PromptInput({
       clear: () => {
         // Invalidate any in-flight clipboard read even when there is nothing to clear.
         paste.invalidate();
-        const searching = historySearch.active;
+        const searching = historySearch.isActive();
         if (searching) {
           historySearch.close();
         }
@@ -445,7 +445,7 @@ export const PromptInput = React.memo(function PromptInput({
         return;
       }
 
-      if (historySearch.active) {
+      if (historySearch.isActive()) {
         historySearch.handleKey(input, key);
         return;
       }

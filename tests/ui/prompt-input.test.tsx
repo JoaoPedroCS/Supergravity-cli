@@ -2830,3 +2830,31 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     expect(props.onSubmit).toHaveBeenCalledWith("x");
   });
 });
+
+describe("Ctrl+R search with keys batched in one chunk", () => {
+  it("accepts the match for the query typed just before Enter", async () => {
+    const onSubmit = vi.fn();
+    const { instance, type } = await renderInput({
+      onSubmit,
+      historyEntries: ["beta two", "alpha three"],
+    });
+    await type("\x12");
+    await act(async () => {
+      instance.stdin.write("b");
+      instance.stdin.write("\r");
+    });
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("beta two");
+    expect(instance.lastFrame() ?? "").not.toContain("alpha three");
+  });
+
+  it("sends keys typed right after Ctrl+R to the search", async () => {
+    const { instance } = await renderInput({ historyEntries: ["beta two", "alpha three"] });
+    await act(async () => {
+      instance.stdin.write("\x12");
+      instance.stdin.write("b");
+    });
+    await act(async () => {});
+    expect(instance.lastFrame() ?? "").toContain("beta two");
+  });
+});
