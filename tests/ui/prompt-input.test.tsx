@@ -711,7 +711,6 @@ describe("PromptDropdown", () => {
         label: "/deslop",
         description: "Clean code",
         group: "Skills",
-        singleLineDescription: true,
       },
     ];
 
@@ -2543,5 +2542,25 @@ describe("W1 prompt, slash menu and history", () => {
       const { instance } = await renderInput({ columns });
       expect((instance.lastFrame() ?? "").split("\n")).toHaveLength(3);
     }
+  });
+
+  it("keeps the slash menu height constant while arrowing through long descriptions", async () => {
+    const { instance, type } = await renderInput({
+      columns: 60,
+      availableCommands: [
+        {
+          name: "review-everything",
+          description:
+            "Review every changed file in the workspace, then summarise the risks it found in detail",
+        },
+      ],
+    });
+    await type("/");
+    const heights = new Set<number>();
+    for (let i = 0; i < 30; i += 1) {
+      heights.add((instance.lastFrame() ?? "").split("\n").length);
+      await type("\u001b[B");
+    }
+    expect([...heights]).toHaveLength(1);
   });
 });

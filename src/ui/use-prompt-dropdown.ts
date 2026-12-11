@@ -314,7 +314,6 @@ export function usePromptDropdown({
         label: formatSlashCommandLabel(command),
         description: command.description,
         ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
-        singleLineDescription: command.group === "skills",
       }));
     }
     return activeMentions.map((entry) => {
