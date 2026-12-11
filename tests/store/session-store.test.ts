@@ -1727,3 +1727,34 @@ describe("W2 tool result text", () => {
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
   });
 });
+
+describe("W2 turn end state edge cases", () => {
+  it("keeps a call interrupted when a late update still reports it running", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-late-int"));
+    store.beginTurn("s-late-int", "run");
+    store.applySessionUpdate("s-late-int", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc",
+      name: "bash",
+      title: "Run",
+      status: "in_progress",
+    });
+    store.completeTurn("s-late-int", "cancelled");
+    store.applySessionUpdate("s-late-int", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc",
+      status: "in_progress",
+    });
+    const turn = store.getSession("s-late-int")!.entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls[0]!.interrupted).toBe(true);
+  });
+
+  it("adds no marker for a hidden internal turn", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-hidden"));
+    store.beginTurn("s-hidden", "keepalive", { hidden: true });
+    store.completeTurn("s-hidden", "cancelled");
+    expect(store.getSession("s-hidden")!.entries.some((e) => e.role === "system")).toBe(false);
+  });
+});

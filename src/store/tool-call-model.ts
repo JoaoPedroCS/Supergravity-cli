@@ -266,5 +266,6 @@ export function parseToolCall(
     ...(resultText !== undefined ? { resultText } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
+    ...(existing?.interrupted ? { interrupted: true } : {}),
   };
 }
