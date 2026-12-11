@@ -58,6 +58,7 @@ import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
+import { useRedraw } from "./app/use-redraw.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
@@ -184,6 +185,7 @@ export function App({
   const remoteStatus = useRemoteStatus(remoteControl);
 
   useQuotaAfterTurn(activeSession, quotaManager);
+  useRedraw();
 
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
