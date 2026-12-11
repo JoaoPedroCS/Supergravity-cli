@@ -1,6 +1,6 @@
 # Test feature map
 
-Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign in `docs/TEST_REDESIGN_PLAN.md`; behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
+Every intended behavior of Supergravity, where it lives, which tests cover it today, whether it can be tested and at what level, and the **one** test that should own it. Built for the test redesign in `docs/future-plans/TEST_REDESIGN_PLAN.md`; behaviors that can't be tested reliably are explained in `docs/TEST_WATCHLIST.md`.
 
 
 > **How to read this file.** Line numbers are as of commit `5146ad6` and drift as code changes; the file and the function or component named next to them are the stable reference. The "current tests" column names tests as they were before the rewrite in PR #4; test IDs such as `P #n` or `PI-nn` refer to the plan's appendices and are historical once the plan is deleted. The behavior rows and their testability verdicts are what stays useful.

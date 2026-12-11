@@ -2,7 +2,7 @@
 
 Behaviors that automated tests can't prove, or can prove only on some systems. Every entry here was tried during the test redesign research (on Linux, Node 22, 4 CPUs, no `agy` binary, no display server), not guessed. When you change code in one of these areas, check it by hand as the last column says.
 
-See `docs/TEST_REDESIGN_PLAN.md` for the plan and `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test.
+See `docs/future-plans/TEST_REDESIGN_PLAN.md` for the plan and `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test.
 
 ## 1. Can't be tested automatically: check by hand
 
