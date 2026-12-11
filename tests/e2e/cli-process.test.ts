@@ -304,7 +304,9 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     ]);
     await run.exited;
     // The old-agy check fails after the UI modules have been resolved.
-    expect(run.getStderr()).toContain("IMPORT_TRACE @agentclientprotocol/sdk");
+    for (const module of ["ink", "react", "@agentclientprotocol/sdk"]) {
+      expect(run.getStderr()).toContain(`IMPORT_TRACE ${module}`);
+    }
   });
 
   // `true` and `false` are POSIX commands; `false` runs but exits non-zero.
