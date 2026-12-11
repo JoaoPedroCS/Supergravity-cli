@@ -38,6 +38,7 @@ import {
 import { useTerminalSize } from "../../src/ui/text-layout.js";
 import { subscribeSgrMouse } from "../../src/ui/mouse-events.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
+import { createInMemoryConfigStore } from "../../src/store/local-config.js";
 
 // ---- terminal ----
 class FakeStdout extends EventEmitter {
@@ -749,4 +750,44 @@ test("extractPrintableInput removes single-character ESC sequences and preserves
       "left\u001b7middle\u001bc\u001b[31mgreen\u001b]8;;url\u0007link\u001b]8;;\u001b\\\u0000right",
     ),
   ).toBe("leftmiddlegreenlinkright");
+});
+
+describe("W6 reduced motion", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("disables animations when SUPERGRAVITY_REDUCED_MOTION=1, keeping colors", () => {
+    const env = { TERM: "xterm-256color", SUPERGRAVITY_REDUCED_MOTION: "1" };
+    expect(animationsEnabled(env, true)).toBe(false);
+    expect(resolveColorMode(env)).not.toBe("none");
+  });
+
+  it("freezes a running clock when reduced motion turns on and resumes when it turns off", () => {
+    vi.useFakeTimers();
+    let reduced = false;
+    const clock = new AnimationClock({ enabled: () => !reduced });
+    const unsub = clock.subscribe(() => {});
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(1);
+
+    reduced = true;
+    clock.sync();
+    vi.advanceTimersByTime(300);
+    expect(clock.getTick()).toBe(1);
+    expect(clock.isRunning()).toBe(false);
+
+    reduced = false;
+    clock.sync();
+    vi.advanceTimersByTime(DEFAULT_ANIMATION_INTERVAL_MS);
+    expect(clock.getTick()).toBe(2);
+    unsub();
+  });
+
+  it("round-trips reducedMotion through config.json", () => {
+    const store = createInMemoryConfigStore();
+    expect(store.get().reducedMotion).toBeUndefined();
+    expect(store.update({ reducedMotion: true }).reducedMotion).toBe(true);
+    expect(store.update({ reducedMotion: false }).reducedMotion).toBe(false);
+  });
 });

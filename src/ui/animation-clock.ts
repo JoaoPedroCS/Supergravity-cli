@@ -4,6 +4,7 @@ import { resolveColorMode } from "./theme.js";
 export const DEFAULT_ANIMATION_INTERVAL_MS = 120;
 
 interface CachedAnimationsCheck {
+  reducedMotion: string | undefined;
   noColor: string | undefined;
   term: string | undefined;
   colorterm: string | undefined;
@@ -20,20 +21,23 @@ export function animationsEnabled(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = Boolean(process.stdout.isTTY),
 ): boolean {
+  const reducedMotion = env.SUPERGRAVITY_REDUCED_MOTION;
   const noColor = env.NO_COLOR;
   const term = env.TERM;
   const colorterm = env.COLORTERM;
   if (
     cachedAnimationsCheck !== null &&
     cachedAnimationsCheck.isTTY === isTTY &&
+    cachedAnimationsCheck.reducedMotion === reducedMotion &&
     cachedAnimationsCheck.noColor === noColor &&
     cachedAnimationsCheck.term === term &&
     cachedAnimationsCheck.colorterm === colorterm
   ) {
     return cachedAnimationsCheck.result;
   }
-  const result = isTTY ? resolveColorMode(env) !== "none" : false;
-  cachedAnimationsCheck = { noColor, term, colorterm, isTTY, result };
+  const result =
+    isTTY && reducedMotion !== "1" && resolveColorMode(env) !== "none";
+  cachedAnimationsCheck = { reducedMotion, noColor, term, colorterm, isTTY, result };
   return result;
 }
 
@@ -73,6 +77,15 @@ export class AnimationClock {
 
   isRunning(): boolean {
     return this.timer !== null;
+  }
+
+  /** Start or stop the timer after `enabled` changed. */
+  sync(): void {
+    if (this.listeners.size > 0 && this.isEnabled()) {
+      this.start();
+    } else {
+      this.stop();
+    }
   }
 
   subscribe(listener: () => void): () => void {
@@ -116,9 +129,19 @@ export class AnimationClock {
   }
 }
 
+let reducedMotionPreferred = false;
+
 export const sharedAnimationClock = new AnimationClock({
-  enabled: () => animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
+  enabled: () =>
+    !reducedMotionPreferred &&
+    animationsEnabled(process.env, Boolean(process.stdout.isTTY)),
 });
+
+/** Apply the `reducedMotion` setting to the shared clock. */
+export function setReducedMotion(reduced: boolean): void {
+  reducedMotionPreferred = reduced;
+  sharedAnimationClock.sync();
+}
 
 /**
  * Subscribe to the animation clock only while `active` and `clock.isEnabled()`.

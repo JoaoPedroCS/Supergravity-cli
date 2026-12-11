@@ -162,6 +162,7 @@ export function formatCliHelp(stateDir: string): string {
     "Environment:",
     "  NO_COLOR=1                         Disable colors",
     "  SUPERGRAVITY_DEBUG=1               Same as --debug",
+    "  SUPERGRAVITY_REDUCED_MOTION=1      Stop animations (also Settings > Config)",
     "  XDG_STATE_HOME                     Base directory for the state directory below",
     "",
     "Files:",

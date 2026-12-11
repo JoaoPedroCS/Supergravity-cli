@@ -3189,3 +3189,27 @@ describe("W6 Settings", () => {
     }
   });
 });
+
+describe("W6 Settings reduced motion", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("toggles reduced motion from the Config tab", async () => {
+    const props = makeProps({ initialTab: "config" });
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, props));
+    });
+    await act(async () => {
+      instance.stdin.write("motion");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Reduced motion");
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(props.onUpdateConfig).toHaveBeenCalledWith({ reducedMotion: true });
+  });
+});

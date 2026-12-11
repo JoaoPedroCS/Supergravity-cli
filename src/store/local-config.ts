@@ -83,6 +83,7 @@ function parseChatDetail(value: unknown): ChatDetail | undefined {
 export interface LocalConfig {
   quotaEnabled: boolean;
   notifications?: boolean;
+  reducedMotion?: boolean;
   stickyHeader: boolean;
   headerSize: HeaderSize;
   fileIcons: FileIconMode;
@@ -234,6 +235,7 @@ const oneOf =
 const FIELDS = {
   quotaEnabled: { default: true, parse: bool },
   notifications: { parse: bool },
+  reducedMotion: { parse: bool },
   stickyHeader: { default: true, parse: bool },
   headerSize: {
     default: "full" as HeaderSize,
@@ -283,6 +285,7 @@ export interface LocalConfigStore {
 
 function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
   const notifications = FIELDS.notifications.parse(raw.notifications);
+  const reducedMotion = FIELDS.reducedMotion.parse(raw.reducedMotion);
   const defaultModel = FIELDS.defaultModel.parse(raw.defaultModel);
   const defaultEffort = FIELDS.defaultEffort.parse(raw.defaultEffort);
   const defaultRole = FIELDS.defaultRole.parse(raw.defaultRole);
@@ -296,6 +299,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
     ...(notifications !== undefined ? { notifications } : {}),
+    ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
     ...(defaultRole !== undefined ? { defaultRole } : {}),
@@ -320,7 +324,7 @@ function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "heade
 }
 
 function resolveOptionalField<
-  K extends "notifications" | "defaultModel" | "defaultEffort" | "defaultRole" | "autoCompactOverride",
+  K extends "notifications" | "reducedMotion" | "defaultModel" | "defaultEffort" | "defaultRole" | "autoCompactOverride",
 >(
   key: K,
   base: LocalConfig,
@@ -338,6 +342,7 @@ function resolveOptionalField<
 
 function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConfig {
   const notifications = resolveOptionalField("notifications", base, patch);
+  const reducedMotion = resolveOptionalField("reducedMotion", base, patch);
   const defaultModel = resolveOptionalField("defaultModel", base, patch);
   const defaultEffort = resolveOptionalField("defaultEffort", base, patch);
   const defaultRole = resolveOptionalField("defaultRole", base, patch);
@@ -358,6 +363,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
     ...(notifications !== undefined ? { notifications } : {}),
+    ...(reducedMotion !== undefined ? { reducedMotion } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
     ...(defaultRole !== undefined ? { defaultRole } : {}),
