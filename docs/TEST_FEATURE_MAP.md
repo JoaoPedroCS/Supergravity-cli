@@ -61,17 +61,17 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 
 | Code area (by ID prefix) | Rows | Prefix |
 |---|---|---|
-| CLI entry and ACP client, transport, quota, orchestrator | 138 | ACP- |
-| Store, persistence and state dir | 102 | ST- |
+| CLI entry and ACP client, transport, quota, orchestrator | 139 | ACP- |
+| Store, persistence and state dir | 104 | ST- |
 | Input (clipboard, image paths, workspace files) | 26 | IN- |
 | Util and domain (semver, fuzzy, diff, models) | 19 | UT- |
-| UI input side (prompt, queue, slash, pickers, modals, settings) | 159 | UIP- |
-| UI output side (chat, layout, header, footer, Agents view, terminal) | 149 | UIV- |
+| UI input side (prompt, queue, slash, pickers, modals, settings) | 160 | UIP- |
+| UI output side (chat, layout, header, footer, Agents view, terminal) | 151 | UIV- |
 | Documented behaviors with no code row | 25 | X- |
 
-- ST-, IN-, UT-: **Behavior count: 147 rows** (ST 102, IN 26, UT 19). That is 145 live behaviors; ST-113 and ST-114 are dead or unreachable code.
-- UIP-: Total: 159 atomic behaviors (UIP-001 … UIP-204; the numbering skips some IDs to leave room for new rows). About 150 are testable in-process (yes), 6 partly, 1 dead code, plus the manual/terminal-side items in TEST_WATCHLIST.md.
-- UIV-: Total: 149 behaviors (IDs UIV-001..UIV-185, numbered by group with gaps between groups).
+- ST-, IN-, UT-: **Behavior count: 149 rows** (ST 104, IN 26, UT 19). That is 147 live behaviors; ST-113 and ST-114 are dead or unreachable code.
+- UIP-: Total: 160 atomic behaviors (UIP-001 … UIP-205; the numbering skips some IDs to leave room for new rows). About 150 are testable in-process (yes), 6 partly, 1 dead code, plus the manual/terminal-side items in TEST_WATCHLIST.md.
+- UIV-: Total: 151 behaviors (IDs UIV-001..UIV-187, numbered by group with gaps between groups).
 
 Rows per feature category are given at the top of each category below.
 
@@ -271,7 +271,7 @@ Owner test files: `tests/acp/protocol.test.ts`; `tests/e2e/tui-acp.test.tsx`; `t
 
 Sending a prompt and how a turn streams into the store: status badges, transitions, replay, usage and config updates, tool calls, diffs, task steps and subagents.
 
-Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures.test.ts`; `tests/acp/protocol.test.ts` (sendPrompt, cancel, stop reasons). Rows: 48.
+Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures.test.ts`; `tests/acp/protocol.test.ts` (sendPrompt, cancel, stop reasons). Rows: 49.
 
 ### Prompts and turns over ACP
 
@@ -281,6 +281,7 @@ Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures
 | ACP-077 | Parallel prompts on different sessions are multiplexed and complete out of order | client.ts:472 | P › multiplexes concurrent sendPrompt turns… | yes | fake | same |
 | ACP-078 | Images: refused when promptCapabilities.image is false; imagesFirst ordering; text block omitted when empty; capability refreshed after crash | session-lifecycle.ts:343-380 | P › sends image blocks with zero overhead, imagesFirst ordering, unsupported refusal, and post-crash capability update | yes | fake | same |
 | ACP-079 | Stop reasons: cancelled/error clear the pending permission; -32800 maps to cancelled; other errors set session error and rethrow | session-lifecycle.ts:400-450 | P › handles permissions, cancelTurn, active vs idle closeSession, stopReasons, -32800, and normalizePermissionContent | yes | fake | same |
+| ACP-139 | A prompt sent while `/reload` replays waits for the replay (also when the load fails) and is refused if the session is closed meanwhile | src/acp/client.ts (sendPrompt, waitForSessionLoads) | P › a prompt sent during /reload waits for the replay (it.each) | yes | fake | same |
 | ACP-080 | A prompt racing a close settles when the session closes | session-lifecycle.ts:343 | P › handles permissions, cancelTurn… (active close) | yes | fake | same |
 | ACP-081 | cancelTurn cancels the pending permission, cascades to child builders, sends session/cancel | client.ts:504 | P › handles permissions, cancelTurn…; P › cascades parent cancellation to active child builders and queued delegations | yes | fake | P › handles permissions, cancelTurn… |
 
@@ -341,7 +342,7 @@ Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures
 
 Permission requests and the permission modal, Shift+Tab permission mode, `ask_question` parsing, the picker and its lifecycle.
 
-Owner test files: `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (approvals scenario); `tests/store/session-store.test.ts`; `tests/acp/protocol.test.ts` (PermissionBroker). Rows: 22.
+Owner test files: `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.test.tsx` (approvals scenario); `tests/store/session-store.test.ts`; `tests/acp/protocol.test.ts` (PermissionBroker). Rows: 23.
 
 ### Permission requests and the permission modal
 
@@ -349,6 +350,7 @@ Owner test files: `tests/ui/pickers-and-modals.test.tsx`; `tests/e2e/tui-acp.tes
 |---|---|---|---|---|---|---|
 | ACP-101 | normalizePermissionContent keeps text/diff content | session-config.ts:245 | P › handles permissions, cancelTurn… | yes | unit | P › handles permissions… |
 | ACP-102 | PermissionBroker: aborted signal / invalid params → cancelled; invalid options filtered; abort while pending clears the modal. Since PR #2, overlapping requests queue in arrival order. | src/acp/permissions.ts:20-105 | P › cancels an already-aborted permission without creating a pending prompt; P › handles permissions, cancelTurn… | yes | unit | NEW: PermissionBroker table (abort-while-pending verified) |
+| UIP-205 | agy's `CommandLine` (and `command`, `cmd`) shows as the command; any other command key stays under Input | src/ui/permission-details.ts (inputToLines) | `tests/ui/pickers-and-modals.test.tsx` › shows agy's CommandLine as the command… | yes | U | same |
 | UIP-175 | Full command / input / text content wrapped to width, rows concatenate back to the source (wide Unicode, whitespace kept) | permission-details.ts:405-490 | PM-01, PM-02 | yes | U | T-PERMTEXT (it.each: long command, wide Unicode, JSON input) |
 | UIP-176 | Long diff lines with colored spans wrap without losing text or spans | permission-details.ts:371-400, 477-484 | none (sliceSpansForPieces uncovered) | yes | U | T-PERMTEXT row (gap) |
 | UIP-177 | Diffs: minimal line diff, removals before additions, context collapse | permission-details.ts:124-220, diffLines | PM-03, PM-04 | yes | U | T-DIFF |
@@ -748,7 +750,7 @@ Owner test files: `tests/ui/chat-stream.test.tsx`. Rows: 59.
 
 The row budget, header modes and model art, the welcome screen, footer segments, the checklist and subagent dock.
 
-Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test.tsx`. Rows: 42.
+Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test.tsx`. Rows: 44.
 
 ### Layout budget
 
@@ -756,6 +758,7 @@ Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test
 |---|---|---|---|---|---|---|
 | UIV-020 | Layout budget never overcommits rows, never starves chat below minimum, never hides permission details (>=3 rows) | src/ui/app/use-layout-budget.ts:77-159 | CL-13, CL-29, CL-30, CL-31 | yes | PU | CL-13 grid (add headerSize dimension) |
 | UIV-021 | Header goes compact (4 rows) when full header would leave chat < 8 rows; never flips back to compact on a taller terminal | src/ui/app/use-layout-budget.ts:96-105; src/ui/Header.tsx:21,23 | CL-13, CL-14 | yes | PU | CL-13 |
+| UIV-186 | A tall draft gives up its rows to a permission request and gets them back after the answer | src/ui/app/use-layout-budget.ts (promptMaxRows) | `tests/e2e/tui-acp.test.tsx` › shows a permission request over a tall draft (it.each) | yes | APP | same |
 | UIV-022 | headerSize "small" forces compact header on tall terminals | src/ui/app/use-layout-budget.ts:96-105 | CL-31 | yes | PU | CL-13 (headerSize column) |
 | UIV-023 | Dock gets only leftover rows; never steals from permission modal; other overlays -> dock 0 | src/ui/app/use-layout-budget.ts:135-150 | CL-29, CL-30 | yes | PU | CL-13 |
 | UIV-024 | Real App at small sizes keeps header, 3-row prompt box borders and status line on screen for each overlay (/model, /effort, /color, /mode, /context, /config, /usage) | src/ui/App.tsx:824-930 | CL-02..CL-09, CL-15 | yes | APP | LAYOUT-MATRIX (new) |
@@ -771,6 +774,7 @@ Owner test files: `tests/ui/chrome-and-layout.test.tsx`; `tests/e2e/tui-acp.test
 |---|---|---|---|---|---|---|
 | UIV-030 | Full header shows Normal tile, title, folder basename, model, effort; computeFullHeaderRows | src/ui/Header.tsx:114,126 | CL-70, CL-71, CL-75 | yes | RC | HEADER-MODES it.each (CL-72 renamed) |
 | UIV-031 | Compact header shows Small tile, model, basename; omits Mode/Thinking; fits 4 rows | src/ui/Header.tsx:23,126 | CL-72, CL-71 | yes | RC | HEADER-MODES |
+| UIV-187 | The welcome title stays when the block centers on a half row | src/ui/Welcome.tsx | `tests/ui/chrome-and-layout.test.tsx` › `<Welcome />` table, half-row case | yes | RC | same |
 | UIV-032 | Unnamed session shows "Current chat" | src/ui/Header.tsx:126; SessionLabel.tsx:18 | CL-74, SS-23 | yes | RC | HEADER-MODES row |
 | UIV-033 | Orchestrator pair header: Orchestrator branding + pair label + Or tile | src/ui/Header.tsx:126 | CL-91 | yes | RC | HEADER-MODES row |
 | UIV-034 | formatWorkspaceFolderName returns basename, handles root/empty/trailing slash | src/ui/Header.tsx:104 | CL-69 | yes | PU | CL-69 |
@@ -979,7 +983,7 @@ Owner test files: `tests/acp/quota.test.ts`; `tests/store/local-stats.test.ts`; 
 
 Atomic writes, the state dir and its legacy migration, `config.json`, `sessions.json`, `open-sessions.json` and `history.json`.
 
-Owner test files: `tests/store/persistence.test.ts`. Rows: 39.
+Owner test files: `tests/store/persistence.test.ts`. Rows: 41.
 
 ### Atomic writes, state dir and legacy migration
 
@@ -1030,6 +1034,8 @@ Owner test files: `tests/store/persistence.test.ts`. Rows: 39.
 |---|---|---|---|---|---|---|
 | ST-040 | Open sessions persist atomically at 0600 per workspace. Workspaces are isolated. Concurrent stores in one process keep each other's workspaces. | src/store/local-open-sessions.ts:134-180 | P › persists atomically at 0600, isolates workspaces, preserves concurrent writes, deduplicates, and handles malformed JSON | yes | fs-in-tmpdir | KEEP (split out the cap) |
 | ST-041 | Upsert moves the entry to the front and dedupes by sessionId. An upsert of an unchanged entry already at the front is a no-op (no write). | local-open-sessions.ts:134-158 (:146-147 uncov) | same mega test (dedupe only) | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op it.each |
+| ST-134 | A failed write of `history.json`, `sessions.json` or `open-sessions.json` keeps the change in memory, reports once, and the next write saves everything; the App shows a banner and still sends the prompt | src/store/state-file.ts; src/ui/App.tsx | `tests/store/persistence.test.ts` › state files that cannot be written (it.each); `tests/e2e/tui-acp.test.tsx` › still sends a prompt when the state dir cannot be written | yes | fs-in-tmpdir | same |
+| ST-135 | A settings change updates the session before it is saved | src/store/session-store.ts (applyConfig, applySessionUpdate) | `tests/store/session-store.test.ts` › changes the session before saving it (it.each) | yes | pure-unit | same |
 | ST-042 | Cap of 50 per workspace, applied on load and on upsert (oldest dropped). | local-open-sessions.ts:24, :92, :150 (:92 uncov) | none | yes | fs-in-tmpdir | NEW: open-sessions cap and no-op (gap) |
 | ST-043 | Removing the last entry deletes the workspace key. Unsafe workspace keys and invalid entries are ignored. | local-open-sessions.ts:161, :41-48, :136-140 (uncov) | partly in the mega test | yes | pure-unit | row in the NEW test |
 | ST-044 | History records a prompt per cwd, trimmed. A blank prompt is ignored. | src/store/local-history.ts:123 | P › persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts | yes | fs-in-tmpdir | KEEP |
