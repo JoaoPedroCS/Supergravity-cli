@@ -809,3 +809,19 @@ describe("W6 ansi16 colors", () => {
     expect(usageColor(5, "ansi16")).not.toMatch(/^blue/);
   });
 });
+
+describe("W6 FORCE_COLOR", () => {
+  it.each([
+    [{ FORCE_COLOR: "0", COLORTERM: "truecolor" }, "none"],
+    [{ FORCE_COLOR: "1", COLORTERM: "truecolor" }, "ansi16"],
+    [{ FORCE_COLOR: "2" }, "truecolor"],
+    [{ FORCE_COLOR: "3" }, "truecolor"],
+    [{ FORCE_COLOR: "3", NO_COLOR: "1" }, "none"],
+  ] as const)("%o -> %s", (env, mode) => {
+    expect(resolveColorMode(env)).toBe(mode);
+  });
+
+  it("stops animations under FORCE_COLOR=0", () => {
+    expect(animationsEnabled({ TERM: "xterm-256color", FORCE_COLOR: "0" }, true)).toBe(false);
+  });
+});
