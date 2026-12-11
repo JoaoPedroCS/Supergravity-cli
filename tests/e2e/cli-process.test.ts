@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import type { EffortLevel } from "../../src/domain/models.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,6 +24,8 @@ import { makeSession } from "../helpers/ui.js";
 
 const CLI_ENTRY = path.resolve(__dirname, "../../src/cli.ts");
 const FAKE_AGY_BIN = path.resolve(__dirname, "../helpers/fake-agy-bin.mjs");
+const PYTHON3 =
+  process.platform === "win32" ? "python3" : execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
 
 describe("CLI real subprocess & terminal contract", () => {
   const tempDirs: string[] = [];
@@ -145,7 +147,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 
   function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv) {
     const child = spawn(
-      "python3",
+      PYTHON3,
       ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", CLI_ENTRY, ...argv],
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
@@ -730,14 +732,23 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     it.skipIf(process.platform === "win32")(
       "explains a missing, non-executable, outdated or signed-out agy in plain words",
       async () => {
-        const unexecutable = makeEnv();
-        const agyPath = path.join(unexecutable.binDir, "agy");
-        fs.rmSync(agyPath);
-        fs.writeFileSync(agyPath, "#!/bin/sh\n", { mode: 0o644 });
-        const missing = spawnCliTty([], { ...makeEnv().env, PATH: process.env.PATH });
-        const denied = spawnCliTty([], unexecutable.env);
-        const oldAgy = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_HELP: "agy 1.4.0\n" });
-        const authErr = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_AUTH_ERROR: "1" });
+        // Only temp dirs go on PATH, so a real agy installed on this machine can never be reached.
+        const hermetic = (extra: Record<string, string> = {}, setup?: (binDir: string) => void) => {
+          const { binDir, env } = makeEnv(extra);
+          fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+          setup?.(binDir);
+          return { ...env, PATH: binDir };
+        };
+        const missing = spawnCliTty([], hermetic({}, (binDir) => fs.rmSync(path.join(binDir, "agy"))));
+        const denied = spawnCliTty(
+          [],
+          hermetic({}, (binDir) => {
+            fs.rmSync(path.join(binDir, "agy"));
+            fs.writeFileSync(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o644 });
+          }),
+        );
+        const oldAgy = spawnCliTty([], hermetic({ FAKE_AGY_HELP: "agy 1.4.0\n" }));
+        const authErr = spawnCliTty([], hermetic({ FAKE_AGY_AUTH_ERROR: "1" }));
         const codes = await Promise.all(
           [missing, denied, oldAgy, authErr].map(async (run) => (await run.exited).code),
         );
