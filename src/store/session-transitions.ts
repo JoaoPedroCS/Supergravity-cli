@@ -101,6 +101,14 @@ function errorEntry(id: string, text: string): TranscriptEntry {
   return { ...makeEntry(id, "system", text), tone: "error" };
 }
 
+/** Close a thought still streaming at the turn's end so it keeps its duration. */
+function endOpenThought(turn: TranscriptEntry, now: number): TranscriptEntry {
+  const lastBlock = turn.blocks.at(-1);
+  if (lastBlock?.kind !== "thought" || lastBlock.startedAt === undefined) return turn;
+  if (lastBlock.endedAt !== undefined) return turn;
+  return { ...turn, blocks: [...turn.blocks.slice(0, -1), { ...lastBlock, endedAt: now }] };
+}
+
 function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
   if (!turn.toolCalls.some(isUnfinishedToolCall)) return turn;
   return {
@@ -175,20 +183,9 @@ export function applyCompleteTurn(
 
   let nextEntries = session.entries;
   if (activeTurn) {
-    const lastBlock = activeTurn.blocks[activeTurn.blocks.length - 1];
-    const finalizedBlocks =
-      lastBlock &&
-      lastBlock.kind === "thought" &&
-      lastBlock.startedAt !== undefined &&
-      lastBlock.endedAt === undefined
-        ? [
-            ...activeTurn.blocks.slice(0, -1),
-            { ...lastBlock, endedAt: now },
-          ]
-        : activeTurn.blocks;
+    const endedTurn = endOpenThought(activeTurn, now);
     const finalizedTurn: TranscriptEntry = {
-      ...(cutShort ? interruptToolCalls(activeTurn) : activeTurn),
-      blocks: finalizedBlocks,
+      ...(cutShort ? interruptToolCalls(endedTurn) : endedTurn),
       timestamp: now,
       ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
     };
@@ -279,11 +276,12 @@ export function applyInterruptTurn(
   session: SessionState,
   reason: string,
   noticeId: string,
+  now = Date.now(),
 ): SessionState {
   const frozen = freezeTaskSteps(session);
   const flushed = flushActiveTurn(
     frozen.entries,
-    frozen.activeTurn && interruptToolCalls(frozen.activeTurn),
+    frozen.activeTurn && interruptToolCalls(endOpenThought(frozen.activeTurn, now)),
   );
   return {
     ...session,
@@ -307,12 +305,13 @@ export function applySessionError(
   session: SessionState,
   message: string,
   nextEntryId: () => string,
+  now = Date.now(),
 ): SessionState {
   const frozen = freezeTaskSteps(session);
   const turn = frozen.activeTurn;
   const entries = turn
     ? [
-        ...flushActiveTurn(frozen.entries, interruptToolCalls(turn)),
+        ...flushActiveTurn(frozen.entries, interruptToolCalls(endOpenThought(turn, now))),
         ...(turn.hidden ? [] : [errorEntry(nextEntryId(), `Turn failed: ${message}`)]),
       ]
     : frozen.entries;
