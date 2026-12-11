@@ -3605,6 +3605,23 @@ describe("W2 turn end state", () => {
     expect(frame).toMatch(/^✗ Turn failed: boom/m);
     expect(frame).not.toContain("[system]");
   });
+
+  it("estimates the height of wrapping system lines", () => {
+    const longText = "Turn failed: the agent backend closed the stream before the turn finished";
+    for (const tone of [undefined, "error"] as const) {
+      const entry: TranscriptEntry = { id: "s", role: "system", text: longText, tone, toolCalls: [], blocks: [] };
+      const inst = render(
+        <Box width={40} flexDirection="column">
+          <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+            <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} columns={40} />
+          </ThemeProvider>
+        </Box>,
+      );
+      const rows = (inst.lastFrame() ?? "").trimEnd().split("\n").length;
+      expect(estimateEntryRows(entry, 40, { chatDetail: "balanced", fileIcons: "unicode", stripChoices: false })).toBe(rows + 1);
+      inst.unmount();
+    }
+  });
 });
 
 describe("W2 tool outcome", () => {
