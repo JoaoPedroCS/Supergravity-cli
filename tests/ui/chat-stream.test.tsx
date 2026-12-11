@@ -565,7 +565,7 @@ describe("ChatStream", () => {
     const oscFrame = instance.lastFrame() ?? "";
     expect(oscFrame).not.toContain("[Docs](");
     // A BEL or ESC inside the URL must not end the OSC 8 sequence early.
-    expect(oscFrame).toContain("\u001b]8;;https://x.test/[2Jpwn\u0007Evil\u001b]8;;\u0007");
+    expect(oscFrame).toContain("\u001b]8;;https://x.test/pwn\u0007Evil\u001b]8;;\u0007");
     expect(oscFrame).not.toContain("\u001b[2J");
     expect(oscFrame).toContain("\u001b]8;;https://example.com/docs\u0007Docs\u001b]8;;\u0007");
     expect(oscFrame).toContain(

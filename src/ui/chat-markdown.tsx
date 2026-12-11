@@ -10,6 +10,7 @@ import {
   type TableAlign,
 } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 export { supportsHyperlinks };
 
@@ -141,16 +142,10 @@ function formatMarkdownLink(
   url: string,
   options: LinkRenderOptions,
 ): string {
-  const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
-  const display = fileDisplay ?? label;
-  if (options.hyperlinksEnabled) {
-    const safeUrl = url.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
-    return `\u001b]8;;${safeUrl}\u0007${display}\u001b]8;;\u0007`;
-  }
-  if (fileDisplay !== null || label === url) {
-    return display;
-  }
-  return `${display} (${url})`;
+  const text = formatLinkText(label, url, options);
+  return options.hyperlinksEnabled
+    ? `\u001b]8;;${stripTerminalControls(url)}\u0007${text}\u001b]8;;\u0007`
+    : text;
 }
 
 function formatInlineSegmentsText(
@@ -579,9 +574,7 @@ function splitTextAndTableBlocks(lines: readonly string[]): MarkdownBlock[] {
   return out;
 }
 
-export type FenceSegment =
-  | { kind: "text"; lines: string[] }
-  | { kind: "code"; lang: string; lines: string[] };
+export type FenceSegment = Exclude<MarkdownBlock, { kind: "table" }>;
 
 /**
  * Split markdown into prose and fenced code. Follows CommonMark fences: ``` or ~~~ runs
