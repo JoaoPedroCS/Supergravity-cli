@@ -328,7 +328,7 @@ export function useConfigTab({
     }
 
     if (input === " " && searchQueryRef.current.length === 0) {
-      const selected = filteredConfigRows[windowed.selectedIndex];
+      const selected = filteredConfigRows[windowed.currentIndex()];
       if (selected) {
         activateConfigRow(selected);
       }
