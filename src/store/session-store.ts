@@ -488,10 +488,11 @@ export class SessionStore {
     this.transitionSession(sessionId, applyRestoreAskQuestionChoices);
   }
 
-  markAllInFlightInterrupted(reason: string): string[] {
+  /** Interrupt every running turn with a `reason` notice; `tone: "error"` marks a failure. */
+  markAllInFlightInterrupted(reason: string, { tone }: { tone?: "error" } = {}): string[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
-        ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now())
+        ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now(), tone)
         : null,
     );
   }

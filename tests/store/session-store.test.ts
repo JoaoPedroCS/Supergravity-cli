@@ -1826,4 +1826,19 @@ describe("turn end state edge cases", () => {
     store.completeTurn("s-hidden", "cancelled");
     expect(store.getSession("s-hidden")!.entries.some((e) => e.role === "system")).toBe(false);
   });
+
+  it("marks a crash notice as an error and a planned restart as a plain notice", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-crash", { status: "working" }));
+    store.markAllInFlightInterrupted("agy acp exited unexpectedly", { tone: "error" });
+    expect(store.getSession("s-crash")?.entries.at(-1)).toMatchObject({
+      role: "system",
+      text: "agy acp exited unexpectedly",
+      tone: "error",
+    });
+
+    store.upsertSession(makeSession("s-restart", { status: "working" }));
+    store.markAllInFlightInterrupted("Restarting agy acp...");
+    expect(store.getSession("s-restart")?.entries.at(-1)?.tone).toBeUndefined();
+  });
 });
