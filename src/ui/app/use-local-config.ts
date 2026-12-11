@@ -43,6 +43,7 @@ export function useLocalConfig({
   const [localConfig, setLocalConfig] = useState<LocalConfig>(() => store.get());
   useEffect(() => {
     setReducedMotion(localConfig.reducedMotion === true);
+    return () => setReducedMotion(false);
   }, [localConfig.reducedMotion]);
 
   const applyUpdate = useCallback(
