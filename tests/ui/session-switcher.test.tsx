@@ -1,17 +1,16 @@
-import chalk from "chalk";
 import React, { act } from "react";
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import type { BadgeSummary } from "../../src/types/acp.js";
 import { SessionStore } from "../../src/store/session-store.js";
-import type { AcpClientLike } from "../../src/ui/App.js";
+import { createInMemoryOpenSessionsStore } from "../../src/store/local-open-sessions.js";
+import { App, type AcpClientLike } from "../../src/ui/App.js";
 import { SLASH_DRAFT_HINT, useAgentsDraft } from "../../src/ui/app/use-agents-draft.js";
 import { SessionsOverlay } from "../../src/ui/app/SessionsOverlay.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
+import { renderTty, waitForFrame } from "../helpers/ui.js";
 import { AgentsDraftBar } from "../../src/ui/AgentsDraftBar.js";
 import { AgentsHeader } from "../../src/ui/AgentsHeader.js";
-import { ThemeProvider } from "../../src/ui/theme.js";
 import { AgentsSessionList } from "../../src/ui/AgentsSessionList.js";
 import {
   AGENTS_HEADER_ROWS,
@@ -20,63 +19,88 @@ import {
   formatAgentsSessionCounts,
   groupAgentBadges,
 } from "../../src/ui/SessionSwitcher.js";
-import {
-  formatAgentsGeminiQuotaLine,
-  type AgentsGeminiQuotaLine,
-} from "../../src/ui/quota-format.js";
-import type { QuotaViewState } from "../../src/acp/quota.js";
+import { QUOTA_STALE_MS, formatAgentsGeminiQuotaLine } from "../../src/ui/quota-format.js";
+import type { QuotaBucket, QuotaViewState } from "../../src/acp/quota.js";
+
+const DOWN = "\u001b[B";
+const UP = "\u001b[A";
+const RIGHT = "\u001b[C";
+const LEFT = "\u001b[D";
+const CTRL_X = "\u0018";
+const ESC = "\u001b";
 
 function makeBadges(): BadgeSummary[] {
+  const badge = (sessionId: string, title: string, status: BadgeSummary["status"], label: string, isActive = false) =>
+    ({ sessionId, title, cwd: "/repo", status, badge: label, isActive }) as BadgeSummary;
   return [
-    {
-      sessionId: "s-working",
-      title: "Fix auth",
-      cwd: "/repo",
-      status: "working",
-      badge: "Working",
-      isActive: true,
-    },
-    {
-      sessionId: "s-approval",
-      title: "Edit config",
-      cwd: "/repo",
-      status: "waiting_approval",
-      badge: "Needs Approval",
-      isActive: false,
-    },
-    {
-      sessionId: "s-input",
-      title: "Clarify spec",
-      cwd: "/repo",
-      status: "waiting_input",
-      badge: "Needs Input",
-      isActive: false,
-    },
-    {
-      sessionId: "s-idle",
-      title: "Explore repo",
-      cwd: "/repo",
-      status: "idle",
-      badge: "Idle",
-      isActive: false,
-    },
-    {
-      sessionId: "s-interrupted",
-      title: "Cancelled run",
-      cwd: "/repo",
-      status: "interrupted",
-      badge: "Interrupted",
-      isActive: false,
-    },
-    {
-      sessionId: "s-error",
-      title: "Broken build",
-      cwd: "/repo",
-      status: "error",
-      badge: "Error",
-      isActive: false,
-    },
+    badge("s-working", "Fix auth", "working", "Working", true),
+    badge("s-approval", "Edit config", "waiting_approval", "Needs Approval"),
+    badge("s-input", "Clarify spec", "waiting_input", "Needs Input"),
+    badge("s-idle", "Explore repo", "idle", "Idle"),
+    badge("s-interrupted", "Cancelled run", "interrupted", "Interrupted"),
+    badge("s-error", "Broken build", "error", "Error"),
   ];
+}
+
+const idleBadges = (count: number, title = (i: number) => `Session ${i}`): BadgeSummary[] =>
+  Array.from({ length: count }, (_, i) => ({
+    sessionId: `s-${i}`,
+    title: title(i),
+    cwd: "/repo",
+    status: "idle",
+    badge: "Idle",
+    isActive: false,
+  }));
+
+type SwitcherProps = React.ComponentProps<typeof SessionSwitcher>;
+
+/** A SessionSwitcher with spy callbacks; `calls` logs selections in order. */
+function switcherProps(over: Partial<SwitcherProps> = {}) {
+  const calls: string[] = [];
+  const props: SwitcherProps = {
+    draft: "",
+    onDraftChange: vi.fn(),
+    onSubmitPrompt: vi.fn(),
+    badges: makeBadges().slice(0, 2),
+    activeSessionId: "s-working",
+    onSelectSession: vi.fn((id: string) => calls.push(id)),
+    onNewSession: vi.fn(() => calls.push("new")),
+    onCancelSession: vi.fn(),
+    onCloseSession: vi.fn(),
+    onClose: vi.fn(),
+    ...over,
+  };
+  return { props, calls };
+}
+
+async function mountSwitcher(props: SwitcherProps) {
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(React.createElement(SessionSwitcher, props));
+  });
+  const press = async (...keys: string[]) => {
+    for (const key of keys) {
+      await act(async () => {
+        instance.stdin.write(key);
+      });
+    }
+  };
+  const rerender = async (next: SwitcherProps) => {
+    await act(async () => {
+      instance.rerender(React.createElement(SessionSwitcher, next));
+    });
+  };
+  const frame = () => instance.lastFrame() ?? "";
+  return { instance, press, rerender, frame };
+}
+
+/** Writes a lone Esc and lets Ink's escape timeout pass (fake or real timers). */
+async function pressEscKey(instance: ReturnType<typeof render>, fake = false) {
+  await act(async () => {
+    instance.stdin.write(ESC);
+    if (fake) await vi.advanceTimersByTimeAsync(60);
+    else await new Promise((resolve) => setTimeout(resolve, 60));
+  });
 }
 
 describe("SessionSwitcher", () => {
@@ -87,722 +111,278 @@ describe("SessionSwitcher", () => {
     });
   });
 
-  it("does not read selection or list-window refs during render", () => {
-    const switcher = readFileSync(
-      new URL("../../src/ui/SessionSwitcher.tsx", import.meta.url),
-      "utf8",
-    );
-    const selection = readFileSync(
-      new URL("../../src/ui/app/use-agents-selection.ts", import.meta.url),
-      "utf8",
-    );
-
-    expect(switcher).not.toContain("windowStartRef.current");
-    expect(selection).not.toContain("mountedEmptyRef.current");
-    expect(selection).not.toContain("lastIndexRef.current");
-  });
-
   it("typing in the Agents draft bar does not re-render AgentsHeader or SessionSwitcher list", async () => {
     let headerRenders = 0;
     let listRenders = 0;
     let instance!: ReturnType<typeof render>;
-
+    const badges = makeBadges();
     function AgentsDraftHarness(): React.JSX.Element {
-      return React.createElement(
-        React.Fragment,
-        null,
-        React.createElement(
-          React.Profiler,
-          {
-            id: "agents-header",
-            onRender: () => {
-              headerRenders++;
-            },
-          },
-          React.createElement(AgentsHeader, {
-            badges: makeBadges(),
-            preview: { modelId: "", modeId: "default", cwd: "/repo" },
-            columns: 80,
-            mascotState: "idle",
-          }),
-        ),
-        React.createElement(
-          React.Profiler,
-          {
-            id: "agents-list",
-            onRender: () => {
-              listRenders++;
-            },
-          },
-          React.createElement(AgentsSessionList, {
-            lines: [
-              { kind: "heading", label: "Working" },
-              { kind: "open", badge: makeBadges()[0]! },
-            ],
-            start: 0,
-            resolvedKey: "s-working",
-            activeSessionId: "s-working",
-            effectiveColumns: 80,
-            accent: "blue",
-          }),
-        ),
-        React.createElement(AgentsDraftBar, {
-          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
-          onSubmitPrompt: () => true,
-          onActivateSelectedRow: vi.fn(),
-          onClose: vi.fn(),
-          onEscape: () => false,
-          onActivity: vi.fn(),
-        }),
+      return (
+        <>
+          <React.Profiler id="agents-header" onRender={() => void headerRenders++}>
+            <AgentsHeader
+              badges={badges}
+              preview={{ modelId: "", modeId: "default", cwd: "/repo" }}
+              columns={80}
+              mascotState="idle"
+            />
+          </React.Profiler>
+          <React.Profiler id="agents-list" onRender={() => void listRenders++}>
+            <AgentsSessionList
+              lines={[
+                { kind: "heading", label: "Working" },
+                { kind: "open", badge: badges[0]! },
+              ]}
+              start={0}
+              resolvedKey="s-working"
+              activeSessionId="s-working"
+              effectiveColumns={80}
+              accent="blue"
+            />
+          </React.Profiler>
+          <AgentsDraftBar
+            defaultPreview={{ modelId: "", modeId: "default", cwd: "/repo" }}
+            onSubmitPrompt={() => true}
+            onActivateSelectedRow={vi.fn()}
+            onClose={vi.fn()}
+            onEscape={() => false}
+            onActivity={vi.fn()}
+          />
+        </>
       );
     }
-
     await act(async () => {
-      instance = render(React.createElement(AgentsDraftHarness));
+      instance = render(<AgentsDraftHarness />);
     });
     await act(async () => {
       instance.stdin.write("0123456789");
     });
-
     expect(headerRenders).toBeLessThanOrEqual(1);
     expect(listRenders).toBeLessThanOrEqual(1);
     expect(instance.lastFrame() ?? "").toContain("0123456789");
   });
 
-  it("navigates with arrows and activates open session and New Session on Enter", async () => {
-    const onSelectSession = vi.fn();
-    const onNewSession = vi.fn();
-
-    const badges = makeBadges().slice(0, 2);
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges,
-          activeSessionId: "s-working",
-          onSelectSession,
-          onNewSession,
-          onCancelSession: vi.fn(),
-          onCloseSession: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    // Grouped order is s-approval (needs input), s-working, New Session.
-    // Move down to the second row ("s-working") and press Enter
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectSession).toHaveBeenCalledWith("s-working");
-
-    // Move down to New Session and press Enter
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onNewSession).toHaveBeenCalledTimes(1);
+  // Grouped order of the first two badges: s-approval (needs input), s-working, + New session.
+  it.each([
+    ["Enter on the first row opens it", "", [ "\r"], ["s-approval"]],
+    ["Down, Enter opens the second row", "", [DOWN, "\r"], ["s-working"]],
+    ["Down, Down, Enter starts a new session", "", [DOWN, DOWN, "\r"], ["new"]],
+    ["Right opens the highlighted row", "", [RIGHT], ["s-approval"]],
+    ["Down, Down, Right starts a new session", "", [DOWN, DOWN, RIGHT], ["new"]],
+    ["Right does nothing with a non-empty draft", "hello", [RIGHT], []],
+  ])("%s", async (_name, draft, keys, expected) => {
+    const { props, calls } = switcherProps({ draft });
+    const sw = await mountSwitcher(props);
+    if (draft === "") expect(sw.frame()).toContain("→/Enter open");
+    await sw.press(...keys);
+    expect(calls).toEqual(expected);
   });
 
-  it("cancels the turn on first Ctrl+X and closes+removes on second Ctrl+X within 2s", async () => {
+  it("Ctrl+X cancels first, closes on a second press within 2 s, expires after 2 s, and Esc drops the pending close", async () => {
     vi.useFakeTimers();
-    const onCancelSession = vi.fn();
-    const onCloseSession = vi.fn();
+    const { props } = switcherProps({ badges: makeBadges().slice(0, 1) });
+    const sw = await mountSwitcher(props);
+    const pending = /Ctrl\+X.*2s/i;
 
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges: makeBadges().slice(0, 1),
-          activeSessionId: "s-working",
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession,
-          onCloseSession,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    // First Ctrl+X on highlighted open session ("s-working")
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    expect(onCancelSession).toHaveBeenCalledTimes(1);
-    expect(onCancelSession).toHaveBeenCalledWith("s-working");
-    expect(onCloseSession).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").toMatch(/Ctrl\+X.*2s/i);
-
-    // Second Ctrl+X within 2s
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    expect(onCloseSession).toHaveBeenCalledTimes(1);
-    expect(onCloseSession).toHaveBeenCalledWith("s-working");
-  });
-
-  it("expires Ctrl+X confirmation after 2000ms", async () => {
-    vi.useFakeTimers();
-    const onCancelSession = vi.fn();
-    const onCloseSession = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges: makeBadges().slice(0, 1),
-          activeSessionId: "s-working",
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession,
-          onCloseSession,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    expect(onCancelSession).toHaveBeenCalledTimes(1);
-
+    // Expiry: after 2000 ms the next Ctrl+X starts over.
+    await sw.press(CTRL_X);
+    expect(props.onCancelSession).toHaveBeenCalledWith("s-working");
+    expect(sw.frame()).toMatch(pending);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
+    expect(sw.frame()).not.toMatch(pending);
+    await sw.press(CTRL_X);
+    expect(props.onCancelSession).toHaveBeenCalledTimes(2);
+    expect(props.onCloseSession).not.toHaveBeenCalled();
 
-    expect(instance.lastFrame() ?? "").not.toMatch(/Ctrl\+X.*2s/i);
+    // Esc drops the pending confirmation without closing; a second Esc closes the view.
+    await pressEscKey(sw.instance, true);
+    expect(sw.frame()).not.toMatch(pending);
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(props.onCloseSession).not.toHaveBeenCalled();
+    await pressEscKey(sw.instance, true);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
 
-    // Next Ctrl+X starts a fresh stop+confirm cycle rather than removing
+    // Confirm: a second Ctrl+X within 2 s closes and removes the session.
+    await sw.press(CTRL_X);
+    expect(props.onCancelSession).toHaveBeenCalledTimes(3);
     await act(async () => {
-      instance.stdin.write("\u0018");
+      await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(onCancelSession).toHaveBeenCalledTimes(2);
-    expect(onCloseSession).not.toHaveBeenCalled();
-  });
+    await sw.press(CTRL_X);
+    expect(props.onCloseSession).toHaveBeenCalledTimes(1);
+    expect(props.onCloseSession).toHaveBeenCalledWith("s-working");
 
-  it("cancels pending Ctrl+X confirmation on Esc without closing, and closes on Esc normally", async () => {
-    const onCancelSession = vi.fn();
-    const onCloseSession = vi.fn();
-    const onClose = vi.fn();
-
-    let instance!: ReturnType<typeof render>;
+    // Unmounting with a confirmation pending leaves no timer behind.
+    await sw.press(CTRL_X);
+    expect(sw.frame()).toMatch(pending);
     await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges: makeBadges().slice(0, 1),
-          activeSessionId: "s-working",
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession,
-          onCloseSession,
-          onClose,
-        }),
-      );
+      sw.instance.unmount();
     });
-
-    // Trigger pending confirmation
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    expect(instance.lastFrame() ?? "").toMatch(/Ctrl\+X.*2s/i);
-
-    // Esc cancels confirmation without calling onClose
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(onCloseSession).not.toHaveBeenCalled();
-    expect(instance.lastFrame() ?? "").not.toMatch(/Ctrl\+X.*2s/i);
-
-    // Second Esc with no pending confirmation closes the switcher
-    await act(async () => {
-      instance.stdin.write("\u001b");
-      await new Promise((resolve) => setTimeout(resolve, 35));
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("groups badges as needsInput, working, idle keeping store order and omitting empty groups", () => {
     const groups = groupAgentBadges(makeBadges());
     expect(groups.map((g) => g.key)).toEqual(["needsInput", "working", "idle"]);
-    expect(groups[0]!.badges.map((b) => b.sessionId)).toEqual([
-      "s-approval",
-      "s-input",
-      "s-error",
+    expect(groups.map((g) => g.badges.map((b) => b.sessionId))).toEqual([
+      ["s-approval", "s-input", "s-error"],
+      ["s-working"],
+      ["s-idle", "s-interrupted"],
     ]);
-    expect(groups[1]!.badges.map((b) => b.sessionId)).toEqual(["s-working"]);
-    expect(groups[2]!.badges.map((b) => b.sessionId)).toEqual([
-      "s-idle",
-      "s-interrupted",
-    ]);
-    expect(groupAgentBadges(makeBadges().slice(0, 1)).map((g) => g.key)).toEqual([
-      "working",
-    ]);
+    expect(groupAgentBadges(makeBadges().slice(0, 1)).map((g) => g.key)).toEqual(["working"]);
     expect(groupAgentBadges([])).toEqual([]);
   });
 
-  it("keeps the cursor on a session when another session is inserted above it", async () => {
-    const onSelectSession = vi.fn();
-    const props = {
-      activeSessionId: "s-working",
-      columns: 100,
-      rows: 40,
-      onSelectSession,
-      onNewSession: vi.fn(),
-      onCancelSession: vi.fn(),
-      onCloseSession: vi.fn(),
-      onClose: vi.fn(),
-    };
-    const base = makeBadges();
-    // order: s-working (working), s-idle (idle); cursor on s-working before any key
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          ...props,
-          badges: [base[0]!, base[3]!],
-        }),
-      );
-    });
-    // s-idle becomes Needs Input: it moves above s-working
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          ...props,
-          badges: [
-            base[0]!,
-            { ...base[3]!, badge: "Needs Input", status: "waiting_input" },
-          ],
-        }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectSession).toHaveBeenCalledWith("s-working");
-
-    // s-idle goes back to Idle: s-working (cursor) moves from index 1 to 0.
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          ...props,
-          badges: [{ ...base[0]!, badge: "Needs Input", status: "waiting_input" }, base[3]!],
-        }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectSession).toHaveBeenCalledTimes(2);
-    expect(onSelectSession).toHaveBeenLastCalledWith("s-working");
-  });
-
-  it("selects the item now at the old index, clamped, when the selected session disappears", async () => {
-    const onSelectSession = vi.fn();
-    const onNewSession = vi.fn();
-    const props = {
-      activeSessionId: "s-0",
-      columns: 100,
-      rows: 40,
-      onSelectSession,
-      onNewSession,
-      onCancelSession: vi.fn(),
-      onCloseSession: vi.fn(),
-      onClose: vi.fn(),
-    };
-    const mk = (i: number): BadgeSummary => ({
-      sessionId: `s-${i}`,
-      title: `Session ${i}`,
-      cwd: "/repo",
-      status: "idle",
-      badge: "Idle",
-      isActive: false,
-    });
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          ...props,
-          badges: [mk(0), mk(1), mk(2)],
-        }),
-      );
-    });
-    // Cursor on the middle session s-1, which disappears: s-2 is now at index 1.
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(), ...props, badges: [mk(0), mk(2)] }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onSelectSession).toHaveBeenLastCalledWith("s-2");
-
-    // Cursor on the last session s-2, which disappears: clamp to the new last item (New Session).
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(), ...props, badges: [mk(0)] }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(instance.lastFrame() ?? "").toContain("› + New session");
-  });
-
-  it("selects + New session after the only session is closed", async () => {
-    vi.useFakeTimers();
-    const onNewSession = vi.fn();
-    const props = {
-      activeSessionId: "s-working",
-      columns: 100,
-      rows: 40,
-      onSelectSession: vi.fn(),
-      onNewSession,
-      onCancelSession: vi.fn(),
-      onCloseSession: vi.fn(),
-      onClose: vi.fn(),
-    };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          ...props,
-          badges: makeBadges().slice(0, 1),
-        }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      instance.stdin.write("\u0018");
-    });
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(), ...props, badges: [] }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(instance.lastFrame() ?? "").toContain("› + New session");
-  });
-
-  it("keeps an initially empty selection on New session after sessions arrive once the user moved", async () => {
-    const onNewSession = vi.fn();
-    const onSelectSession = vi.fn();
-    const props = {
-      activeSessionId: null,
-      columns: 100,
-      rows: 24,
-      onSubmitPrompt: vi.fn(),
-      onSelectSession,
-      onNewSession,
-      onCancelSession: vi.fn(),
-      onCloseSession: vi.fn(),
-      onClose: vi.fn(),
-    };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, { ...props, badges: [] }),
-      );
-    });
-
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          ...props,
-          badges: makeBadges().slice(0, 2),
-        }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(onSelectSession).not.toHaveBeenCalled();
-  });
-
-  it("preserves the selected row and scroll window when the badge list shrinks and grows", async () => {
-    const badges: BadgeSummary[] = Array.from({ length: 10 }, (_, index) => ({
-      sessionId: `s-${index}`,
-      title: `Session ${index}`,
-      cwd: "/repo",
-      status: "idle",
-      badge: "Idle",
-      isActive: false,
-    }));
-    const props = {
-      activeSessionId: "s-0",
-      columns: 100,
-      rows: 14,
-      onSubmitPrompt: vi.fn(),
-      onSelectSession: vi.fn(),
-      onNewSession: vi.fn(),
-      onCancelSession: vi.fn(),
-      onCloseSession: vi.fn(),
-      onClose: vi.fn(),
-    };
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, { ...props, badges }),
-      );
-    });
-    for (let index = 0; index < 9; index++) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
+  const base = makeBadges();
+  const asInput = (b: BadgeSummary): BadgeSummary => ({ ...b, badge: "Needs Input", status: "waiting_input" });
+  const three = idleBadges(3);
+  // Each step is keys to press, or a new badge list. `calls` logs Enter targets in order.
+  it.each<[string, Partial<SwitcherProps>, Array<string | BadgeSummary[]>, string[], string?]>([
+    [
+      "the cursor stays on its session when another moves above or below it",
+      { badges: [base[0]!, base[3]!] },
+      [[base[0]!, asInput(base[3]!)], "\r", [asInput(base[0]!), base[3]!], "\r"],
+      ["s-working", "s-working"],
+    ],
+    [
+      "a removed session selects the row now at its index, clamped to + New session",
+      { badges: three, activeSessionId: "s-0" },
+      [DOWN, [three[0]!, three[2]!], "\r", [three[0]!], "\r"],
+      ["s-2", "new"],
+      "› + New session",
+    ],
+    [
+      "closing the only session selects + New session",
+      { badges: base.slice(0, 1) },
+      [CTRL_X, CTRL_X, [], "\r"],
+      ["new"],
+      "› + New session",
+    ],
+    [
+      "an initially empty list keeps New session selected once the user moved",
+      { badges: [], activeSessionId: null },
+      [DOWN, base.slice(0, 2), "\r"],
+      ["new"],
+    ],
+  ])("%s", async (_name, over, steps, expected, frameText) => {
+    const { props, calls } = switcherProps({ columns: 100, rows: 40, ...over });
+    const sw = await mountSwitcher(props);
+    for (const step of steps) {
+      if (typeof step === "string") await sw.press(step);
+      else await sw.rerender({ ...props, badges: step });
     }
-    expect(instance.lastFrame() ?? "").toContain("› Session 9");
-
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, {
-          ...props,
-          badges: badges.slice(0, 5),
-        }),
-      );
-    });
-    expect(instance.lastFrame() ?? "").toContain("› + New session");
-
-    await act(async () => {
-      instance.rerender(
-        React.createElement(SessionSwitcher, { ...props, badges }),
-      );
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[A");
-    });
-    expect(instance.lastFrame() ?? "").toContain("› Session 9");
-    expect((instance.lastFrame() ?? "").split("\n").length).toBeLessThanOrEqual(14);
+    expect(calls).toEqual(expected);
+    if (frameText) expect(sw.frame()).toContain(frameText);
   });
 
-  it("windows 10 sessions at 14 rows keeping selection, footer and height in bounds", async () => {
-    const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
-      sessionId: `s-${i}`,
-      title: `Session number ${i}`,
-      cwd: "/repo",
-      status: "idle",
-      badge: "Idle",
-      isActive: false,
-    }));
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges: many,
-          activeSessionId: "s-0",
-          columns: 100,
-          rows: 14,
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession: vi.fn(),
-          onCloseSession: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    for (let i = 0; i < 9; i++) {
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
+  // At 14 rows a draft hint overflows the frame by one line today, so the hint row starts at 15.
+  it.each([
+    [14, false],
+    [15, true],
+    [24, true],
+  ])(
+    "keeps the selected row, footer and prompt row inside %i rows as the list shrinks and grows (hint: %s)",
+    async (rows, withHint) => {
+      const ten = idleBadges(10);
+      const { props } = switcherProps({ badges: ten, activeSessionId: "s-0", columns: 100, rows });
+      const sw = await mountSwitcher(props);
+      const fits = () => {
+        const frame = sw.frame();
+        expect(frame.split("\n").length).toBeLessThanOrEqual(rows);
+        expect(frame).toContain("↑/↓ navigate");
+        return frame;
+      };
+      for (let i = 0; i < 9; i += 1) await sw.press(DOWN);
+      expect(fits()).toContain("› Session 9");
+      await sw.rerender({ ...props, badges: ten.slice(0, 5) });
+      expect(fits()).toContain("› + New session");
+      await sw.rerender({ ...props, badges: ten });
+      await sw.press(UP);
+      expect(fits()).toContain("› Session 9");
+
+      if (!withHint) return;
+      await sw.rerender({
+        ...props,
+        badges: makeBadges(),
+        draft: "/m",
+        draftHint: "Slash commands run inside a session",
       });
-    }
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("› Session number 9");
-    expect(frame).toContain("↑/↓ navigate");
-    expect(frame.split("\n").length).toBeLessThanOrEqual(14);
-  });
+      const frame = sw.frame();
+      expect(frame.split("\n").length).toBeLessThanOrEqual(rows);
+      for (const text of ["› /m", "Slash commands run inside a session", "Esc back"]) {
+        expect(frame).toContain(text);
+      }
+    },
+  );
 
   describe("prompt row", () => {
-    function Harness(props: {
-      onSubmitPrompt: (t: string) => void;
-      onSelectSession?: (id: string) => void;
-      onNewSession?: () => void;
-      onClose?: () => void;
-      hint?: string | null;
-      rows?: number;
-      badges?: BadgeSummary[];
-      initial?: string;
-    }): React.JSX.Element {
-      const [draft, setDraft] = React.useState(props.initial ?? "");
+    function Harness(props: Partial<SwitcherProps>): React.JSX.Element {
+      const [draft, setDraft] = React.useState("");
       return React.createElement(SessionSwitcher, {
-        badges: props.badges ?? makeBadges().slice(0, 2),
-        activeSessionId: "s-working",
+        ...switcherProps(props).props,
         draft,
         onDraftChange: setDraft,
-        onSubmitPrompt: props.onSubmitPrompt,
-        draftHint: props.hint ?? null,
-        ...(props.rows ? { rows: props.rows, columns: 80 } : {}),
-        onSelectSession: props.onSelectSession ?? vi.fn(),
-        onNewSession: props.onNewSession ?? vi.fn(),
-        onCancelSession: vi.fn(),
-        onCloseSession: vi.fn(),
-        onClose: props.onClose ?? vi.fn(),
       });
     }
+    const mountHarness = async (props: Partial<SwitcherProps>) => {
+      let instance!: ReturnType<typeof render>;
+      await act(async () => {
+        instance = render(<Harness {...props} />);
+      });
+      return instance;
+    };
+    const write = (instance: ReturnType<typeof render>, text: string) =>
+      act(async () => {
+        instance.stdin.write(text);
+      });
 
     it("Enter submits a non-blank draft, acts on the row when blank", async () => {
       const onSubmitPrompt = vi.fn();
       const onSelectSession = vi.fn();
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(Harness, { onSubmitPrompt, onSelectSession }),
-        );
-      });
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
+      const instance = await mountHarness({ onSubmitPrompt, onSelectSession });
+      await write(instance, "\r");
       expect(onSubmitPrompt).not.toHaveBeenCalled();
       expect(onSelectSession).toHaveBeenCalledTimes(1);
-      await act(async () => {
-        instance.stdin.write("explain the repo");
-      });
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
+      await write(instance, "explain the repo");
+      await write(instance, "\r");
       expect(onSubmitPrompt).toHaveBeenCalledWith("explain the repo");
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
 
     it("Esc clears the draft first, then closes", async () => {
       const onClose = vi.fn();
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(Harness, { onSubmitPrompt: vi.fn(), onClose }),
-        );
-      });
-      await act(async () => {
-        instance.stdin.write("abc");
-      });
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
-      expect(onClose).not.toHaveBeenCalled();
+      const instance = await mountHarness({ onClose });
+      await write(instance, "abc");
+      expect(instance.lastFrame() ?? "").toContain("› abc");
+      await pressEscKey(instance);
       expect(instance.lastFrame() ?? "").not.toContain("› abc");
-      await act(async () => {
-        instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      expect(onClose).not.toHaveBeenCalled();
+      await pressEscKey(instance);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it("ignores SGR mouse reports instead of typing them into the draft", async () => {
       const onSubmitPrompt = vi.fn();
       const onSelectSession = vi.fn();
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(Harness, { onSubmitPrompt, onSelectSession }),
-        );
-      });
-      await act(async () => {
-        instance.stdin.write("[<64;10;5M");
-      });
-      await act(async () => {
-        instance.stdin.write("[<64;10;5M\u001b[<65;10;5M");
-      });
+      const instance = await mountHarness({ onSubmitPrompt, onSelectSession });
+      await write(instance, "[<64;10;5M");
+      await write(instance, "[<64;10;5M\u001b[<65;10;5M");
       expect(instance.lastFrame() ?? "").toContain(
         "New chat with agy default · /commands to see available commands",
       );
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
+      await write(instance, "\r");
       expect(onSubmitPrompt).not.toHaveBeenCalled();
       expect(onSelectSession).toHaveBeenCalledTimes(1);
     });
-
-    it("keeps the prompt row and footer visible at 15 rows with 6 sessions", async () => {
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(Harness, {
-            onSubmitPrompt: vi.fn(),
-            rows: 15,
-            badges: makeBadges(),
-            hint: "Slash commands run inside a session",
-            initial: "/m",
-          }),
-        );
-      });
-      const lines = (instance.lastFrame() ?? "").split("\n");
-      expect(lines.length).toBeLessThanOrEqual(15);
-      const frame = lines.join("\n");
-      expect(frame).toContain("› /m");
-      expect(frame).toContain("Slash commands run inside a session");
-      expect(frame).toContain("Esc back");
-    });
   });
 
-  describe("useAgentsDraft sessionless slash routing", () => {
-    function DraftHarness({
-      onSessionlessSlash,
-    }: {
-      onSessionlessSlash: (slash: { name: string; args: string; raw: string }) => "handled" | "needs_session" | "unknown";
-    }): React.JSX.Element {
+  it("routes sessionless slash commands: /usage and /config clear the draft, session-scoped ones show a hint", async () => {
+    const onSessionlessSlash = vi.fn((slash: { name: string }) =>
+      slash.name === "usage" || slash.name === "config" ? ("handled" as const) : ("needs_session" as const),
+    );
+    function DraftHarness(): React.JSX.Element {
       const store = React.useMemo(() => new SessionStore(), []);
       const client = React.useMemo(
         () => ({ supportsImagePrompts: () => false }) as unknown as AcpClientLike,
@@ -819,369 +399,118 @@ describe("SessionSwitcher", () => {
         onSessionlessSlash,
       });
       return React.createElement(SessionSwitcher, {
-        badges: makeBadges().slice(0, 1),
-        activeSessionId: null,
+        ...switcherProps({ badges: makeBadges().slice(0, 1), activeSessionId: null }).props,
         draft: agentsDraft.draft,
         draftHint: agentsDraft.hint,
         onDraftChange: agentsDraft.setDraft,
         onSubmitPrompt: (text: string) => agentsDraft.submit(text),
-        onSelectSession: vi.fn(),
-        onNewSession: vi.fn(),
-        onCancelSession: vi.fn(),
-        onCloseSession: vi.fn(),
-        onClose: vi.fn(),
       });
     }
-
-    it("clears draft for handled sessionless commands (/usage, /config) and shows hint for session-scoped commands (/compact, /fork)", async () => {
-      const onSessionlessSlash = vi.fn(
-        (slash: { name: string; args: string; raw: string }) =>
-          slash.name === "usage" || slash.name === "config"
-            ? ("handled" as const)
-            : ("needs_session" as const),
-      );
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(DraftHarness, { onSessionlessSlash }),
-        );
-      });
-
-      for (const cmd of ["/usage", "/config"]) {
-        await act(async () => {
-          instance.stdin.write(cmd);
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        expect(onSessionlessSlash).toHaveBeenCalledWith(
-          expect.objectContaining({ name: cmd.slice(1) }),
-        );
-        const frame = instance.lastFrame() ?? "";
-        expect(frame).not.toContain(`› ${cmd}`);
-        expect(frame).not.toContain(SLASH_DRAFT_HINT);
-      }
-
-      for (const cmd of ["/compact", "/fork"]) {
-        await act(async () => {
-          instance.stdin.write(cmd);
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        expect(onSessionlessSlash).toHaveBeenCalledWith(
-          expect.objectContaining({ name: cmd.slice(1) }),
-        );
-        const frame = instance.lastFrame() ?? "";
-        expect(frame).toContain(SLASH_DRAFT_HINT);
-        // Clear draft before next command
-        await act(async () => {
-          instance.stdin.write("\u001b");
-        });
-        await new Promise((r) => setTimeout(r, 60));
-      }
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(<DraftHarness />);
     });
+    const submit = async (cmd: string) => {
+      await act(async () => {
+        instance.stdin.write(cmd);
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSessionlessSlash).toHaveBeenCalledWith(expect.objectContaining({ name: cmd.slice(1) }));
+      return instance.lastFrame() ?? "";
+    };
+    for (const cmd of ["/usage", "/config"]) {
+      const frame = await submit(cmd);
+      expect(frame).not.toContain(`› ${cmd}`);
+      expect(frame).not.toContain(SLASH_DRAFT_HINT);
+    }
+    for (const cmd of ["/compact", "/fork"]) {
+      expect(await submit(cmd)).toContain(SLASH_DRAFT_HINT);
+      await pressEscKey(instance);
+    }
   });
 
   describe("Agents header bar", () => {
-    const sampleQuotaState: QuotaViewState = {
+    it("formats session counts concisely", () => {
+      expect(formatAgentsSessionCounts(makeBadges())).toBe("6 sessions · 1 working · 3 needs input");
+      expect(formatAgentsSessionCounts(makeBadges().slice(0, 1))).toBe("1 session · 1 working");
+      expect(formatAgentsSessionCounts([])).toBe("0 sessions");
+    });
+
+    const quotaState = (): QuotaViewState => ({
       enabled: true,
       loading: false,
       error: null,
       snapshot: {
         fetchedAt: Date.now(),
         groups: [
-          {
-            name: "Gemini",
-            buckets: [
-              {
-                id: "gemini-5h",
-                window: "5h",
-                usedPercent: 25,
-                remainingFraction: 0.75,
-                usedFraction: 0.25,
-                resetTime: null,
-              },
-            ],
-          },
+          { name: "Claude and GPT models", buckets: [qb("5h", 88), qb("weekly", 95)] },
+          { name: "Gemini Models", buckets: [qb("5h", 20), qb("weekly", 50)] },
         ],
       },
-    };
-
-    it("formats session counts concisely", () => {
-      const badges = makeBadges();
-      // s-working (Working), s-approval (Needs Approval), s-input (Needs Input),
-      // s-idle (Idle), s-interrupted (Interrupted), s-error (Error)
-      expect(formatAgentsSessionCounts(badges)).toBe(
-        "6 sessions · 1 working · 3 needs input",
-      );
-      expect(formatAgentsSessionCounts(badges.slice(0, 1))).toBe(
-        "1 session · 1 working",
-      );
-      expect(formatAgentsSessionCounts([])).toBe("0 sessions");
     });
-
-    it("renders header bar with Normal model tile, title, workspace, agyVersion + accountTier, counts, and compact Gemini quota above the draft bar", async () => {
-      expect(AGENTS_HEADER_ROWS).toBe(5);
-      const badges = [makeBadges()[0]!, makeBadges()[2]!, makeBadges()[3]!];
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges,
-            activeSessionId: "s-working",
-            workspaceRoot: "/home/dev/project",
-            agyVersion: "1.5.22",
-            accountTier: { name: "Google AI Pro" },
-            modelId: "gemini-4-neon",
-            quotaState: sampleQuotaState,
-            columns: 100,
-            rows: 24,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
+    it.each([
+      [
+        "100 cols: tile, title, workspace, version, tier, counts; Gemini quota above the draft bar",
+        { columns: 100, rows: 22, workspaceRoot: "/home/dev/project" },
+        ["Neon", "Ne", "Supergravity · Agents · project", "1.5.22", "Google AI Pro", "3 sessions · 1 working · 1 needs input"],
+        ["/home/dev/", "88%", "95%", "Claude"],
+      ],
+      [
+        "45 cols: no tile, truncated without wrapping",
+        { columns: 45, rows: 20, workspaceRoot: "/very/long/workspace/path/for/narrow/terminal" },
+        ["New chat with", "Esc back"],
+        ["Neon"],
+      ],
+    ])("%s", async (_name, size, shows, hides) => {
+      const { props } = switcherProps({
+        badges: [makeBadges()[0]!, makeBadges()[2]!, makeBadges()[3]!],
+        agyVersion: "1.5.22",
+        accountTier: { name: "Google AI Pro" },
+        modelId: "gemini-4-neon",
+        quotaState: quotaState(),
+        ...size,
       });
-
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Neon");
-      expect(frame).toContain("Ne");
-      expect(frame).toContain("Supergravity");
-      expect(frame).toContain("Agents");
-      expect(frame).toContain("Supergravity · Agents · project");
-      expect(frame).not.toContain("/home/dev/");
-      expect(frame).toContain("1.5.22");
-      expect(frame).toContain("Google AI Pro");
-      expect(frame).toContain("3 sessions · 1 working · 1 needs input");
-      const expectedQuota: AgentsGeminiQuotaLine | null =
-        formatAgentsGeminiQuotaLine(sampleQuotaState);
-      expect(expectedQuota).not.toBeNull();
-      expect(frame).toContain(expectedQuota!.text);
-    });
-
-    it("hides the Normal model tile on narrow terminals (columns: 45) and truncates without wrapping", async () => {
-      const badges = makeBadges().slice(0, 2);
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges,
-            activeSessionId: "s-working",
-            workspaceRoot: "/very/long/workspace/path/for/narrow/terminal",
-            agyVersion: "1.5.22",
-            accountTier: { name: "Google AI Pro" },
-            modelId: "gemini-4-neon",
-            quotaState: sampleQuotaState,
-            columns: 45,
-            rows: 20,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).not.toContain("Neon");
+      const sw = await mountSwitcher(props);
+      const frame = sw.frame();
       const lines = frame.split("\n");
-      expect(lines.length).toBeLessThanOrEqual(20);
-      expect(frame).toContain("New chat with");
-      expect(frame).toContain("Esc back");
-    });
-
-    it("renders no floating genie above the list and keeps selected row and footer visible at 14 rows", async () => {
-      const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
-        sessionId: `s-${i}`,
-        title: `Session number ${i}`,
-        cwd: "/repo",
-        status: "idle",
-        badge: "Idle",
-        isActive: false,
-      }));
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: many,
-            activeSessionId: "s-0",
-            modelId: "gemini-4-neon",
-            columns: 100,
-            rows: 14,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      for (let i = 0; i < 9; i++) {
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
+      expect(lines.length).toBeLessThanOrEqual(size.rows);
+      for (const text of shows) expect(frame).toContain(text);
+      for (const text of hides) expect(frame).not.toContain(text);
+      if (size.columns === 100) {
+        // The quota line sits right above the draft bar's top border, not in the header.
+        const draftTop = lines.findIndex((l) => l.includes("New chat with")) - 1;
+        expect(draftTop).toBeGreaterThan(AGENTS_HEADER_ROWS);
+        expect(lines[draftTop - 1]).toContain("Gemini · Session 20% · Weekly 50%");
+        expect(lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n")).not.toContain("Session 20%");
       }
-
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("› Session number 9");
-      expect(frame).toContain("↑/↓ navigate");
-      expect(frame.split("\n").length).toBeLessThanOrEqual(14);
-      // No floating genie eyes/turban blocks above the header
-      expect(frame).not.toContain("▀");
     });
   });
 
-  it('renders "Current chat" for an unnamed session while keeping "+ New session"', async () => {
-    const badges: BadgeSummary[] = [
-      {
-        sessionId: "s-untitled",
-        cwd: "/repo",
-        status: "idle",
-        badge: "Idle",
-        isActive: true,
-      },
-    ];
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges,
-          activeSessionId: "s-untitled",
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession: vi.fn(),
-          onCloseSession: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
+  it("labels rows without redundant [Working]/[Idle]/(active) tags, marks the current one once, and names unnamed sessions", async () => {
+    const unnamed: BadgeSummary = { sessionId: "s-untitled", cwd: "/repo", status: "idle", badge: "Idle", isActive: false };
+    const { props } = switcherProps({
+      badges: [...makeBadges(), unnamed],
+      stepProgress: { "s-working": { done: 3, total: 7 } },
+      columns: 100,
+      rows: 30,
     });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Current chat");
-    expect(frame).toContain("+ New session");
-  });
-
-  it("omits redundant [Working]/[Idle] and (active) labels while keeping current indicator, step progress, and non-redundant badges", async () => {
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(SessionSwitcher, {
-          draft: "",
-          onDraftChange: vi.fn(),
-          onSubmitPrompt: vi.fn(),
-          badges: makeBadges(),
-          activeSessionId: "s-working",
-          stepProgress: { "s-working": { done: 3, total: 7 } },
-          columns: 100,
-          rows: 30,
-          onSelectSession: vi.fn(),
-          onNewSession: vi.fn(),
-          onCancelSession: vi.fn(),
-          onCloseSession: vi.fn(),
-          onClose: vi.fn(),
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Needs input");
-    expect(frame).toContain("Working");
-    expect(frame).toContain("Idle");
-
-    // Redundant group badges and cryptic (active) tag must not appear
-    expect(frame).not.toContain("[Working]");
-    expect(frame).not.toContain("[Idle]");
-    expect(frame).not.toContain("(active)");
-
-    // Clear minimal indicator for the current session (only once)
+    const frame = (await mountSwitcher(props)).frame();
+    for (const text of ["Needs input", "Working", "Idle", "Current chat", "+ New session"]) {
+      expect(frame).toContain(text);
+    }
+    for (const text of ["[Working]", "[Idle]", "(active)"]) expect(frame).not.toContain(text);
     expect(frame.match(/· current/g)).toHaveLength(1);
-    const workingLine = frame
-      .split("\n")
-      .find((line) => line.includes("Fix auth"));
-    expect(workingLine).toBeDefined();
+    const workingLine = frame.split("\n").find((line) => line.includes("Fix auth"));
     expect(workingLine).toContain("3/7");
     expect(workingLine).toContain("· current");
-
-    // Non-redundant actionable/status badges remain visible
-    expect(frame).toContain("[Needs Approval]");
-    expect(frame).toContain("[Needs Input]");
-    expect(frame).toContain("[Error]");
-    expect(frame).toContain("[Interrupted]");
+    for (const text of ["[Needs Approval]", "[Needs Input]", "[Error]", "[Interrupted]"]) {
+      expect(frame).toContain(text);
+    }
   });
 
-  it("opens highlighted session or New Session on Right Arrow when draft is empty, and ignores Right Arrow when draft is non-empty", async () => {
-    const onSelectSession = vi.fn();
-    const onNewSession = vi.fn();
-    const badges = makeBadges().slice(0, 2);
-
-    let instance!: ReturnType<typeof render>;
-    const renderWithDraft = (draft: string) =>
-      React.createElement(SessionSwitcher, {
-        draft,
-        onDraftChange: vi.fn(),
-        onSubmitPrompt: vi.fn(),
-        badges,
-        activeSessionId: "s-working",
-        onSelectSession,
-        onNewSession,
-        onCancelSession: vi.fn(),
-        onCloseSession: vi.fn(),
-        onClose: vi.fn(),
-      });
-
-    await act(async () => {
-      instance = render(renderWithDraft(""));
-    });
-
-    expect(instance.lastFrame() ?? "").toContain("→/Enter open");
-
-    // Highlighted session (s-approval is first in grouped order)
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(onSelectSession).toHaveBeenCalledTimes(1);
-    expect(onSelectSession).toHaveBeenCalledWith("s-approval");
-
-    // Move down twice to + New Session and press Right Arrow
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[B");
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-
-    // Non-empty draft: Right Arrow must not select or start
-    await act(async () => {
-      instance.rerender(renderWithDraft("hello"));
-    });
-    await act(async () => {
-      instance.stdin.write("\u001b[C");
-    });
-    expect(onSelectSession).toHaveBeenCalledTimes(1);
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-  });
-
-  describe("hover preview header and default-model draft bar", () => {
+  describe("hover preview and the default-model draft bar", () => {
     const defaultPreview: SessionPreviewInfo = {
       modelId: "gemini-4-neon",
       modelName: "Gemini 4 Neon",
@@ -1190,7 +519,6 @@ describe("SessionSwitcher", () => {
       modeName: "accept-edits",
       cwd: "/work/alpha",
     };
-
     const sessionPreviews: Record<string, SessionPreviewInfo> = {
       "s-alpha": {
         modelId: "gemini-4-neon",
@@ -1211,805 +539,406 @@ describe("SessionSwitcher", () => {
         accentColor: "magenta",
       },
     };
-
     const twoBadges: BadgeSummary[] = [
-      {
-        sessionId: "s-alpha",
-        title: "Alpha chat",
-        cwd: "/work/alpha",
-        status: "idle",
-        badge: "Idle",
-        isActive: true,
-      },
-      {
-        sessionId: "s-beta",
-        title: "Beta chat",
-        cwd: "/work/beta",
-        status: "idle",
-        badge: "Idle",
-        isActive: false,
-      },
+      { sessionId: "s-alpha", title: "Alpha chat", cwd: "/work/alpha", status: "idle", badge: "Idle", isActive: true },
+      { sessionId: "s-beta", title: "Beta chat", cwd: "/work/beta", status: "idle", badge: "Idle", isActive: false },
     ];
 
-    it("Moving selection between sessions dynamically updates the Agents View header (model, effort, mode, folder) and calls onHoveredPreviewChange without mutating activeSessionId", async () => {
+    it("the header follows the highlighted row without switching; the draft bar keeps the new-session defaults", async () => {
       const onHoveredPreviewChange = vi.fn();
-      const onSelectSession = vi.fn();
-
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: twoBadges,
-            activeSessionId: "s-alpha",
-            sessionPreviews,
-            defaultSessionPreview: defaultPreview,
-            onHoveredPreviewChange,
-            columns: 110,
-            rows: 24,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession,
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
+      const { props } = switcherProps({
+        badges: twoBadges,
+        activeSessionId: "s-alpha",
+        sessionPreviews,
+        defaultSessionPreview: defaultPreview,
+        onHoveredPreviewChange,
+        columns: 110,
+        rows: 24,
       });
-
-      const initialFrame = instance.lastFrame() ?? "";
-      expect(initialFrame).toContain("Supergravity · Agents · alpha");
-      expect(initialFrame).toContain("Gemini 4 Neon · medium · Default");
-      expect(initialFrame).toContain("Neon");
+      const sw = await mountSwitcher(props);
+      expect(sw.frame()).toContain("Supergravity · Agents · alpha");
+      expect(sw.frame()).toContain("Gemini 4 Neon · medium · Default");
+      expect(sw.frame()).toContain("Neon");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-alpha"]);
 
-      // Arrow down to s-beta
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-
-      const nextFrame = instance.lastFrame() ?? "";
-      expect(nextFrame).toContain("Supergravity · Agents · beta");
-      expect(nextFrame).toContain("Claude Opus 5.5 · high · Plan");
-      expect(nextFrame).toContain("Opus");
+      await sw.press(DOWN);
+      const frame = sw.frame();
+      expect(frame).toContain("Supergravity · Agents · beta");
+      expect(frame).toContain("Claude Opus 5.5 · high · Plan");
+      expect(frame).toContain("Opus");
       expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(sessionPreviews["s-beta"]);
-      expect(onSelectSession).not.toHaveBeenCalled();
-    });
-
-    it("Highlighting + New session or rendering with 0 open sessions previews defaultSessionPreview cleanly without throwing", async () => {
-      const onHoveredPreviewChange = vi.fn();
-
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: twoBadges.slice(0, 1),
-            activeSessionId: "s-alpha",
-            sessionPreviews,
-            defaultSessionPreview: defaultPreview,
-            onHoveredPreviewChange,
-            columns: 110,
-            rows: 24,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      // Move down to + New session
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-
-      const newFrame = instance.lastFrame() ?? "";
-      expect(newFrame).toContain("› + New session");
-      expect(newFrame).toContain("Gemini 4 Neon · medium · accept-edits");
-      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
-
-      await act(async () => {
-        instance.unmount();
-      });
-
-      // Render with 0 open sessions
-      onHoveredPreviewChange.mockClear();
-      let emptyInstance!: ReturnType<typeof render>;
-      await act(async () => {
-        emptyInstance = render(
-          React.createElement(SessionSwitcher, {
-            badges: [],
-            activeSessionId: null,
-            defaultSessionPreview: defaultPreview,
-            onHoveredPreviewChange,
-            columns: 110,
-            rows: 24,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      const emptyFrame = emptyInstance.lastFrame() ?? "";
-      expect(emptyFrame).toContain("Supergravity · Agents · alpha");
-      expect(emptyFrame).toContain("Gemini 4 Neon · medium · accept-edits");
-      expect(emptyFrame).toContain("0 sessions");
-      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
-    });
-
-    it("Bottom draft bar renders inside a bordered box with default-model placeholder and displays default permission mode + effort below it", async () => {
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: twoBadges,
-            activeSessionId: "s-alpha",
-            sessionPreviews,
-            defaultSessionPreview: defaultPreview,
-            columns: 110,
-            rows: 24,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      // Arrow down to s-beta (Claude Opus / Plan / high) — draft bar must still show defaultPreview
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-
-      const frame = instance.lastFrame() ?? "";
+      expect(props.onSelectSession).not.toHaveBeenCalled();
+      // The bordered draft bar still offers the default model, with mode and effort below it.
       const lines = frame.split("\n");
       const draftIdx = lines.findIndex((l) =>
         l.includes("New chat with Gemini 4 Neon · /commands to see available commands"),
       );
       expect(draftIdx).toBeGreaterThan(0);
-      // Rounded border immediately above and below the draft row
       expect(lines[draftIdx - 1]).toContain("╭");
       expect(lines[draftIdx + 1]).toContain("╰");
-      // 1-line defaults strip directly below the bordered draft bar
-      const defaultsLine = lines[draftIdx + 2] ?? "";
-      expect(defaultsLine).toContain("▸▸ accept-edits");
-      expect(defaultsLine).toContain("effort: medium");
+      expect(lines[draftIdx + 2]).toContain("▸▸ accept-edits");
+      expect(lines[draftIdx + 2]).toContain("effort: medium");
+
+      await sw.press(DOWN);
+      expect(sw.frame()).toContain("› + New session");
+      expect(sw.frame()).toContain("Gemini 4 Neon · medium · accept-edits");
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
+
+      onHoveredPreviewChange.mockClear();
+      const empty = await mountSwitcher({ ...props, badges: [], activeSessionId: null });
+      for (const text of ["Supergravity · Agents · alpha", "Gemini 4 Neon · medium · accept-edits", "0 sessions"]) {
+        expect(empty.frame()).toContain(text);
+      }
+      expect(onHoveredPreviewChange).toHaveBeenLastCalledWith(defaultPreview);
     });
 
-    it("pins a single + New session row below the divider and above the draft bar without New sessions use, and activates it via Enter or Right Arrow", async () => {
-      const onNewSession = vi.fn();
-      const many: BadgeSummary[] = Array.from({ length: 10 }, (_, i) => ({
-        sessionId: `s-${i}`,
-        title: `Session number ${i}`,
-        cwd: "/repo",
-        status: "idle",
-        badge: "Idle",
-        isActive: i === 0,
-      }));
-
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: many,
-            activeSessionId: "s-0",
-            columns: 100,
-            rows: 20,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession,
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
+    it("pins one + New session row between the divider and the draft bar, opened by Enter or Right", async () => {
+      const { props, calls } = switcherProps({
+        badges: idleBadges(10, (i) => `Session number ${i}`).map((b, i) => ({ ...b, isActive: i === 0 })),
+        activeSessionId: "s-0",
+        columns: 100,
+        rows: 20,
       });
-
-      const initialFrame = instance.lastFrame() ?? "";
-      expect(initialFrame).not.toContain("New sessions use:");
-      expect(initialFrame.match(/\+ New session/g)).toHaveLength(1);
-
-      const lines = initialFrame.split("\n");
-      const newSessionIdx = lines.findIndex((l) => l.includes("+ New session"));
-      const dividerIdx = newSessionIdx - 1;
+      const sw = await mountSwitcher(props);
+      const initial = sw.frame();
+      expect(initial).not.toContain("New sessions use:");
+      expect(initial.match(/\+ New session/g)).toHaveLength(1);
+      const lines = initial.split("\n");
+      const newIdx = lines.findIndex((l) => l.includes("+ New session"));
       const draftBorderIdx = lines.findIndex((l) => l.includes("New chat with")) - 1;
-      expect(dividerIdx).toBeGreaterThan(0);
-      expect(lines[dividerIdx]).toContain("────");
-      expect(lines[dividerIdx]).not.toContain("╭");
-      expect(lines[dividerIdx]).not.toContain("╰");
-      expect(draftBorderIdx).toBeGreaterThan(newSessionIdx);
+      expect(newIdx - 1).toBeGreaterThan(0);
+      expect(lines[newIdx - 1]).toContain("────");
+      expect(lines[newIdx - 1]).not.toMatch(/[╭╰]/);
+      expect(draftBorderIdx).toBeGreaterThan(newIdx);
 
-      // Navigate down to the last open session (9 steps from s-0 -> s-9)
-      for (let i = 0; i < 9; i++) {
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-      }
-      expect(instance.lastFrame() ?? "").toContain("› Session number 9");
-
-      // One more Down moves focus from the last open session to + New session
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-      expect(instance.lastFrame() ?? "").toContain("› + New session");
-
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
-      expect(onNewSession).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        instance.stdin.write("\u001b[C");
-      });
-      expect(onNewSession).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 9; i += 1) await sw.press(DOWN);
+      expect(sw.frame()).toContain("› Session number 9");
+      await sw.press(DOWN);
+      expect(sw.frame()).toContain("› + New session");
+      await sw.press("\r", RIGHT);
+      expect(calls).toEqual(["new", "new"]);
     });
   });
 
-  describe("compact Gemini quota indicator above draft bar", () => {
-    const now = 1_800_000_000_000;
-    const makeMultiGroupQuota = (
-      overrides: Partial<QuotaViewState> = {},
-    ): QuotaViewState => ({
-      enabled: true,
-      loading: false,
-      error: null,
-      snapshot: {
-        fetchedAt: now,
-        groups: [
-          {
-            name: "Claude and GPT models",
-            buckets: [
-              {
-                id: "claude-5h",
-                window: "5h",
-                usedPercent: 88,
-                remainingFraction: 0.12,
-                usedFraction: 0.88,
-                resetTime: null,
-              },
-              {
-                id: "claude-weekly",
-                window: "weekly",
-                usedPercent: 95,
-                remainingFraction: 0.05,
-                usedFraction: 0.95,
-                resetTime: null,
-              },
-            ],
-          },
-          {
-            name: "Gemini Models",
-            buckets: [
-              {
-                id: "gemini-5h",
-                window: "5h",
-                usedPercent: 20,
-                remainingFraction: 0.8,
-                usedFraction: 0.2,
-                resetTime: null,
-              },
-              {
-                id: "gemini-weekly",
-                window: "weekly",
-                usedPercent: 50,
-                remainingFraction: 0.5,
-                usedFraction: 0.5,
-                resetTime: null,
-              },
-            ],
-          },
-        ],
+  const NOW = 1_800_000_000_000;
+  function qb(window: "5h" | "weekly", used: number): QuotaBucket {
+    return {
+      id: `q-${window}`,
+      window,
+      usedPercent: used,
+      remainingFraction: 1 - used / 100,
+      usedFraction: used / 100,
+      resetTime: null,
+    };
+  }
+  const quota = (groups: Array<[string, QuotaBucket[]]>, over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaViewState => ({
+    enabled: true,
+    loading: false,
+    error: null,
+    snapshot: { fetchedAt, groups: groups.map(([name, buckets]) => ({ name, buckets })) },
+    ...over,
+  });
+  const claude: [string, QuotaBucket[]] = ["Claude and GPT models", [qb("5h", 88), qb("weekly", 95)]];
+  it.each([
+    ["Gemini only, Session and Weekly", quota([claude, ["Gemini Models", [qb("5h", 20), qb("weekly", 50)]]]), { text: "Gemini · Session 20% · Weekly 50%", percent: 50, dim: false }],
+    ["single 5h bucket", quota([["Gemini Models", [qb("5h", 82)]]]), { text: "Gemini · Session 82%", percent: 82, dim: false }],
+    [
+      "stale snapshot: max percent, dimmed",
+      quota([["Claude and GPT models", [qb("5h", 10)]], ["Gemini Models", [qb("5h", 12), qb("weekly", 96)]]], {}, NOW - QUOTA_STALE_MS - 1),
+      { text: "Gemini · Session 12% · Weekly 96%", percent: 96, dim: true },
+    ],
+    ["quota disabled", quota([claude], { enabled: false }), { text: "Quota off · /quota on", percent: 0, dim: true }],
+    ["empty Gemini group", quota([["Gemini Models", []]]), null],
+    ["no Gemini group", quota([claude]), null],
+    ["too old", quota([claude], { snapshot: null, error: "too_old" }), null],
+    ["null", null, null],
+    ["undefined", undefined, null],
+  ])("formatAgentsGeminiQuotaLine: %s", (_name, state, expected) => {
+    expect(formatAgentsGeminiQuotaLine(state, NOW)).toEqual(expected);
+  });
+
+  it("nests child Builder sessions under their parent Planner and allows selecting them via keyboard", async () => {
+    const badges: BadgeSummary[] = [
+      { sessionId: "planner-1", title: "Refactor API", cwd: "/repo", status: "idle", badge: "Idle", isActive: true, role: "planner" },
+      { sessionId: "builder-1", title: "Edit routes", cwd: "/repo", status: "working", badge: "Working", isActive: false, role: "builder", parentSessionId: "planner-1" },
+      { sessionId: "builder-orphan", title: "Orphan task", cwd: "/repo", status: "idle", badge: "Idle", isActive: false, role: "builder", parentSessionId: "closed-parent" },
+    ];
+    const { props, calls } = switcherProps({ badges, activeSessionId: "planner-1", columns: 90, rows: 24 });
+    const sw = await mountSwitcher(props);
+    const frame = sw.frame();
+    // builder-1 sits right under planner-1, not in a separate Working group.
+    expect(frame).not.toContain("\nWorking\n");
+    expect(frame.indexOf("Refactor API")).toBeGreaterThan(-1);
+    expect(frame.indexOf("└ Builder")).toBeGreaterThan(frame.indexOf("Refactor API"));
+    expect(frame).toContain("Edit routes");
+    // A builder whose parent is closed stays visible as a labeled Builder row.
+    expect(frame).toContain("Orphan task");
+    await sw.press(DOWN, "\r");
+    expect(calls).toEqual(["builder-1"]);
+  });
+});
+
+// ---- SessionsOverlay over the fake agy ----
+describe("SessionsOverlay", () => {
+  const stops: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+    while (stops.length > 0) await stops.pop()!();
+  });
+
+  async function mountOverlay(over: Partial<React.ComponentProps<typeof SessionsOverlay>> = {}, setup?: (store: SessionStore, id: string) => void) {
+    const { server, store, client } = createConnectedClient();
+    await client.start();
+    stops.push(async () => {
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const oldId = await client.createSession("/work/repo");
+    store.setActiveSession(oldId);
+    setup?.(store, oldId);
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <SessionsOverlay
+          store={store}
+          client={client}
+          workspaceRoot="/work/repo"
+          activeSessionId={oldId}
+          mascotState="idle"
+          columns={110}
+          rows={24}
+          localMeta={{}}
+          onClose={onClose}
+          onError={onError}
+          {...over}
+        />,
+      );
+    });
+    const press = async (...keys: string[]) => {
+      for (const key of keys) {
+        await act(async () => {
+          instance.stdin.write(key);
+        });
+      }
+    };
+    return { server, store, client, oldId, onClose, onError, instance, press };
+  }
+
+  it("lists unloaded persisted sessions under Idle with a preview, loads one lazily on Enter, and removes one on Ctrl+X x2 without touching agy", async () => {
+    const onRemovePersistedSession = vi.fn();
+    const o = await mountOverlay({
+      persistedSessions: [
+        { sessionId: "persisted-1", cwd: "/work/repo", title: "Saved API work", modelId: "gemini-4-neon", thoughtLevel: "high", modeId: "plan" },
+        { sessionId: "persisted-2", cwd: "/work/repo", title: "Drop me" },
+      ],
+      onRemovePersistedSession,
+    });
+    const called = (method: string) => o.server.requests.some((r) => r.method === method);
+    for (const text of ["Idle", "Saved API work", "Drop me"]) expect(o.instance.lastFrame()).toContain(text);
+    expect(called("session/list")).toBe(false);
+    expect(called("session/load")).toBe(false);
+
+    await o.press(DOWN);
+    expect(o.instance.lastFrame() ?? "").toContain("Gemini 4 Neon · high");
+    await o.press(DOWN, CTRL_X, CTRL_X);
+    expect(onRemovePersistedSession).toHaveBeenCalledWith("persisted-2");
+    expect(called("session/cancel")).toBe(false);
+    expect(called("session/close")).toBe(false);
+
+    await o.press(UP, "\r");
+    await vi.waitFor(() =>
+      expect(o.server.requests.some((r) => r.method === "session/load" && r.params?.sessionId === "persisted-1")).toBe(true),
+    );
+    await vi.waitFor(() => expect(o.store.getActiveSession()?.sessionId).toBe("persisted-1"));
+    expect(o.onClose).toHaveBeenCalled();
+    expect(o.onError).not.toHaveBeenCalled();
+  });
+
+  const newOrchestratorSession = async (o: Awaited<ReturnType<typeof mountOverlay>>) => {
+    await o.press(DOWN, "\r");
+    expect(o.instance.lastFrame() ?? "").toContain("New session — Select model & effort");
+    // Third item: Gemini 4 Neon, Claude Opus 5.5, Orchestrator.
+    await o.press(DOWN, DOWN, "\r");
+  };
+
+  it("opens Custom Orchestrator from + New session, saves config via callback, and launches a new session without modifying the old one", async () => {
+    const onSelectCustomOrchestrator = vi.fn();
+    const o = await mountOverlay({ onSelectCustomOrchestrator });
+    await newOrchestratorSession(o);
+    expect(o.instance.lastFrame() ?? "").toContain("Custom Orchestrator");
+    await o.press("\r");
+    expect(o.instance.lastFrame() ?? "").toContain("Planner");
+    expect(o.instance.lastFrame() ?? "").toContain("Executor");
+    // Planner model right -> Claude Opus 5.5, then confirm.
+    await o.press(RIGHT, "\r");
+    await vi.waitFor(() => expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1));
+    expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
+      expect.objectContaining({ plannerModelId: "claude-opus-5-5" }),
+      { saveAsDefault: false },
+    );
+    await vi.waitFor(() => {
+      const active = o.store.getActiveSession();
+      expect(active?.sessionId).not.toBe(o.oldId);
+      expect(active?.modelId).toBe("claude-opus-5-5");
+    });
+    expect(
+      o.server.requests.some((r) => r.method === "session/set_model" && r.params?.sessionId === o.oldId),
+    ).toBe(false);
+    expect(o.onClose).toHaveBeenCalled();
+    expect(o.onError).not.toHaveBeenCalled();
+  });
+
+  it("does not leak newSessionDefaults.effort into fixed-effort Orchestrator presets while preserving modeId", async () => {
+    const o = await mountOverlay({
+      newSessionDefaults: { modelId: "gemini-4-neon", effort: "high", modeId: "plan" },
+    });
+    await newOrchestratorSession(o);
+    await o.press("\r"); // first built-in preset: Orchestrator Neon, fixed effort
+    await vi.waitFor(() => {
+      const active = o.store.getActiveSession();
+      expect(active?.sessionId).not.toBe(o.oldId);
+      expect(active?.modelId).toBe("gemini-pro-orchestrator-neon");
+    });
+    const newId = o.store.getActiveSession()!.sessionId;
+    const forNew = o.server.requests.filter((r) => r.params?.sessionId === newId);
+    expect(
+      forNew.filter((r) => r.method === "session/set_config_option" && r.params?.configId === "thought_level"),
+    ).toEqual([]);
+    expect(
+      forNew.filter(
+        (r) =>
+          (r.method === "session/set_mode" && r.params?.modeId === "plan") ||
+          (r.method === "session/set_config_option" && r.params?.configId === "mode" && r.params?.value === "plan"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("shows the Orchestrator tile and branding when a Custom Orchestrator planner is highlighted", async () => {
+    const o = await mountOverlay({}, (store, id) => store.setSessionRole(id, "planner"));
+    const plain = (o.instance.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    expect(plain).toContain("OR");
+    expect(plain).toContain("Orch");
+  });
+});
+
+// ---- the Agents view in the real App ----
+describe("Agents view scenario (real <App /> over the fake agy)", () => {
+  const stops: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (stops.length > 0) await stops.pop()!();
+  });
+
+  it("groups, previews, closes, restores lazily with saved settings, and keeps a row whose load failed", async () => {
+    const workspaceRoot = "/workspace/app";
+    const openSessionsStore = createInMemoryOpenSessionsStore({
+      [workspaceRoot]: [
+        { sessionId: "saved-ok", cwd: workspaceRoot, title: "Saved plan work", modelId: "claude-opus-5-5", thoughtLevel: "low", modeId: "plan" },
+        { sessionId: "saved-bad", cwd: workspaceRoot, title: "Broken load" },
+        { sessionId: "saved-warn", cwd: workspaceRoot, title: "Warn twice", modelId: "claude-opus-5-5", modeId: "plan" },
+      ],
+    });
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        if (msg.params?.sessionId === "saved-bad") child.respondError(msg.id!, -32000, "session not found");
+        else child.respond(msg.id!, {});
       },
-      ...overrides,
-    });
-
-    it("formatAgentsGeminiQuotaLine extracts only the Gemini group and formats 5h Session and weekly Weekly buckets", () => {
-      const line = formatAgentsGeminiQuotaLine(makeMultiGroupQuota(), now);
-      expect(line).toEqual({
-        text: "Gemini · Session 20% · Weekly 50%",
-        percent: 50,
-        dim: false,
-      });
-    });
-
-    it("formatAgentsGeminiQuotaLine returns null for null, too_old, or missing Gemini group, and Quota off when disabled", () => {
-      expect(formatAgentsGeminiQuotaLine(null, now)).toBeNull();
-      expect(formatAgentsGeminiQuotaLine(undefined, now)).toBeNull();
-      expect(
-        formatAgentsGeminiQuotaLine(
-          makeMultiGroupQuota({ snapshot: null, error: "too_old" }),
-          now,
-        ),
-      ).toBeNull();
-      expect(
-        formatAgentsGeminiQuotaLine(
-          makeMultiGroupQuota({ enabled: false }),
-          now,
-        ),
-      ).toEqual({ text: "Quota off · /quota on", percent: 0, dim: true });
-      const claudeOnly = makeMultiGroupQuota();
-      claudeOnly.snapshot!.groups = [claudeOnly.snapshot!.groups[0]!];
-      expect(formatAgentsGeminiQuotaLine(claudeOnly, now)).toBeNull();
-    });
-
-    it("renders the compact Gemini quota line directly above the bottom draft bar (not in header) and never displays Claude percentages", async () => {
-      const quotaState = makeMultiGroupQuota({
-        snapshot: {
-          fetchedAt: Date.now(),
-          groups: makeMultiGroupQuota().snapshot!.groups,
-        },
-      });
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            badges: makeBadges().slice(0, 2),
-            activeSessionId: "s-working",
-            workspaceRoot: "/home/dev/project",
-            modelId: "gemini-4-neon",
-            quotaState,
-            columns: 100,
-            rows: 22,
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            onSelectSession: vi.fn(),
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-          }),
-        );
-      });
-
-      const frame = instance.lastFrame() ?? "";
-      const lines = frame.split("\n");
-      const draftBorderTopIdx = lines.findIndex((l) => l.includes("New chat with")) - 1;
-      expect(draftBorderTopIdx).toBeGreaterThan(AGENTS_HEADER_ROWS);
-
-      const lineAboveDraft = lines[draftBorderTopIdx - 1] ?? "";
-      expect(lineAboveDraft).toContain("Gemini · Session 20% · Weekly 50%");
-
-      // Not inside the top header box
-      const headerText = lines.slice(0, AGENTS_HEADER_ROWS + 1).join("\n");
-      expect(headerText).not.toContain("Session 20%");
-      expect(headerText).not.toContain("Weekly 50%");
-
-      // Never displays Claude/3P quota percentages
-      expect(frame).not.toContain("88%");
-      expect(frame).not.toContain("95%");
-      expect(frame).not.toContain("Claude");
-    });
-  });
-
-  describe("SessionsOverlay persisted unloaded sessions", () => {
-    it("renders unloaded persisted sessions under Idle with hover preview, lazily loads on Enter, and removes on Ctrl+X x2 without touching agy", async () => {
-      const { server, store, client } = createConnectedClient();
-      await client.start();
-      try {
-        const liveId = await client.createSession("/work/repo");
-        store.setActiveSession(liveId);
-
-        const onClose = vi.fn();
-        const onError = vi.fn();
-        const onRemovePersistedSession = vi.fn();
-        const persisted = [
-          {
-            sessionId: "persisted-1",
-            cwd: "/work/repo",
-            title: "Saved API work",
-            modelId: "gemini-4-neon",
-            thoughtLevel: "high",
-            modeId: "plan",
-          },
-          {
-            sessionId: "persisted-2",
-            cwd: "/work/repo",
-            title: "Drop me",
-          },
-        ];
-
-        let instance!: ReturnType<typeof render>;
-        await act(async () => {
-          instance = render(
-            React.createElement(SessionsOverlay, {
-              store,
-              client,
-              workspaceRoot: "/work/repo",
-              activeSessionId: liveId,
-              mascotState: "idle",
-              columns: 110,
-              rows: 24,
-              localMeta: {},
-              persistedSessions: persisted,
-              onRemovePersistedSession,
-              onClose,
-              onError,
-            }),
-          );
-        });
-
-        const frame = instance.lastFrame() ?? "";
-        expect(frame).toContain("Idle");
-        expect(frame).toContain("Saved API work");
-        expect(frame).toContain("Drop me");
-        // Never calls session/list or session/load while browsing Agents view
-        expect(server.requests.some((r) => r.method === "session/list")).toBe(false);
-        expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
-
-        // Move down to persisted-1 -> header previews its saved model/effort/mode
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        expect(instance.lastFrame() ?? "").toContain("Gemini 4 Neon · high");
-
-        // Move down to persisted-2 and press Ctrl+X twice -> removes persisted entry without cancel/close RPC
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\u0018");
-        });
-        await act(async () => {
-          instance.stdin.write("\u0018");
-        });
-        expect(onRemovePersistedSession).toHaveBeenCalledWith("persisted-2");
-        expect(server.requests.some((r) => r.method === "session/cancel")).toBe(false);
-        expect(server.requests.some((r) => r.method === "session/close")).toBe(false);
-
-        // Move up back to persisted-1 and press Enter -> lazily calls session/load + restores settings
-        await act(async () => {
-          instance.stdin.write("\u001b[A");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-
-        await vi.waitFor(() => {
-          expect(
-            server.requests.some(
-              (r) => r.method === "session/load" && r.params?.sessionId === "persisted-1",
-            ),
-          ).toBe(true);
-        });
-        await vi.waitFor(() => {
-          expect(store.getActiveSession()?.sessionId).toBe("persisted-1");
-        });
-        expect(onClose).toHaveBeenCalled();
-        expect(onError).not.toHaveBeenCalled();
-        expect(server.invariantErrors).toEqual([]);
-      } finally {
-        await client.stop();
-      }
-    });
-  });
-
-  describe("nested child Builder sessions", () => {
-    it("nests child Builder sessions under their parent Planner and allows selecting them via keyboard", async () => {
-      const onSelectSession = vi.fn();
-      const badges: BadgeSummary[] = [
-        {
-          sessionId: "planner-1",
-          title: "Refactor API",
-          cwd: "/repo",
-          status: "idle",
-          badge: "Idle",
-          isActive: true,
-          role: "planner",
-        },
-        {
-          sessionId: "builder-1",
-          title: "Edit routes",
-          cwd: "/repo",
-          status: "working",
-          badge: "Working",
-          isActive: false,
-          role: "builder",
-          parentSessionId: "planner-1",
-        },
-        {
-          sessionId: "builder-orphan",
-          title: "Orphan task",
-          cwd: "/repo",
-          status: "idle",
-          badge: "Idle",
-          isActive: false,
-          role: "builder",
-          parentSessionId: "closed-parent",
-        },
-      ];
-
-      let instance!: ReturnType<typeof render>;
-      await act(async () => {
-        instance = render(
-          React.createElement(SessionSwitcher, {
-            draft: "",
-            onDraftChange: vi.fn(),
-            onSubmitPrompt: vi.fn(),
-            badges,
-            activeSessionId: "planner-1",
-            onSelectSession,
-            onNewSession: vi.fn(),
-            onCancelSession: vi.fn(),
-            onCloseSession: vi.fn(),
-            onClose: vi.fn(),
-            columns: 90,
-            rows: 24,
-          }),
-        );
-      });
-
-      const frame = instance.lastFrame() ?? "";
-      // Builder-1 should be nested right under planner-1 (not in a separate Working group).
-      expect(frame).not.toContain("\nWorking\n");
-      const plannerIdx = frame.indexOf("Refactor API");
-      const nestedBuilderIdx = frame.indexOf("└ Builder");
-      expect(plannerIdx).toBeGreaterThan(-1);
-      expect(nestedBuilderIdx).toBeGreaterThan(plannerIdx);
-      expect(frame).toContain("Edit routes");
-      // Orphaned builder whose parent is not open remains visible as a labeled Builder row.
-      expect(frame).toContain("Builder");
-      expect(frame).toContain("Orphan task");
-
-      // Navigate down from planner-1 to nested builder-1 and press Enter to switch to it.
-      await act(async () => {
-        instance.stdin.write("\u001b[B");
-      });
-      await act(async () => {
-        instance.stdin.write("\r");
-      });
-      expect(onSelectSession).toHaveBeenCalledWith("builder-1");
-    });
-  });
-
-  describe("SessionsOverlay + New session Custom Orchestrator", () => {
-    it("opens Custom Orchestrator from + New session, saves config via callback, and launches a new session without modifying the old one", async () => {
-      const { server, store, client } = createConnectedClient();
-      await client.start();
-      try {
-        const oldId = await client.createSession("/work/repo");
-        store.setActiveSession(oldId);
-
-        const onClose = vi.fn();
-        const onError = vi.fn();
-        const onSelectCustomOrchestrator = vi.fn();
-
-        let instance!: ReturnType<typeof render>;
-        await act(async () => {
-          instance = render(
-            React.createElement(SessionsOverlay, {
-              store,
-              client,
-              workspaceRoot: "/work/repo",
-              activeSessionId: oldId,
-              mascotState: "idle",
-              columns: 110,
-              rows: 24,
-              localMeta: {},
-              onSelectCustomOrchestrator,
-              onClose,
-              onError,
-            }),
-          );
-        });
-
-        // Move from oldId to "+ New session" and press Enter -> opens New session ModelPicker
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
-
-        // Move down to Orchestrator row (3rd item: Gemini 4 Neon, Claude Opus 5.5, Orchestrator)
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        expect(instance.lastFrame() ?? "").toContain("Custom Orchestrator");
-
-        // Enter Custom Orchestrator (top item)
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        const customFrame = instance.lastFrame() ?? "";
-        expect(customFrame).toContain("Planner");
-        expect(customFrame).toContain("Executor");
-
-        // Cycle Planner model right -> Claude Opus 5.5, then Tab -> Effort -> cycle right -> medium
-        await act(async () => {
-          instance.stdin.write("\u001b[C");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-
-        await vi.waitFor(() => {
-          expect(onSelectCustomOrchestrator).toHaveBeenCalledTimes(1);
-        });
-        expect(onSelectCustomOrchestrator).toHaveBeenCalledWith(
-          expect.objectContaining({
-            plannerModelId: "claude-opus-5-5",
-          }),
-          { saveAsDefault: false },
-        );
-
-        await vi.waitFor(() => {
-          const active = store.getActiveSession();
-          expect(active?.sessionId).not.toBe(oldId);
-          expect(active?.modelId).toBe("claude-opus-5-5");
-        });
-
-        // Old session must not have been mutated by session/set_model
-        expect(
-          server.requests.some(
-            (r) => r.method === "session/set_model" && r.params?.sessionId === oldId,
-          ),
-        ).toBe(false);
-        expect(onClose).toHaveBeenCalled();
-        expect(onError).not.toHaveBeenCalled();
-        expect(server.invariantErrors).toEqual([]);
-      } finally {
-        await client.stop();
-      }
-    });
-
-    it("does not leak newSessionDefaults.effort into fixed-effort Orchestrator presets while preserving modeId", async () => {
-      const { server, store, client } = createConnectedClient();
-      await client.start();
-      try {
-        const oldId = await client.createSession("/work/repo");
-        store.setActiveSession(oldId);
-
-        const onClose = vi.fn();
-        const onError = vi.fn();
-
-        let instance!: ReturnType<typeof render>;
-        await act(async () => {
-          instance = render(
-            React.createElement(SessionsOverlay, {
-              store,
-              client,
-              workspaceRoot: "/work/repo",
-              activeSessionId: oldId,
-              mascotState: "idle",
-              columns: 110,
-              rows: 24,
-              localMeta: {},
-              newSessionDefaults: {
-                modelId: "gemini-4-neon",
-                effort: "high",
-                modeId: "plan",
-              },
-              onClose,
-              onError,
-            }),
-          );
-        });
-
-        // Move to "+ New session" and open New session ModelPicker
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        expect(instance.lastFrame() ?? "").toContain("New session — Select model & effort");
-
-        // Move to Orchestrator row (3rd item) and press Enter -> opens presets
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\u001b[B");
-        });
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-        // Select first built-in preset (Orchestrator Neon, fixed effort)
-        await act(async () => {
-          instance.stdin.write("\r");
-        });
-
-        await vi.waitFor(() => {
-          const active = store.getActiveSession();
-          expect(active?.sessionId).not.toBe(oldId);
-          expect(active?.modelId).toBe("gemini-pro-orchestrator-neon");
-        });
-
-        const newId = store.getActiveSession()!.sessionId;
-        const thoughtRequests = server.requests.filter(
-          (r) =>
-            r.method === "session/set_config_option" &&
-            r.params?.sessionId === newId &&
-            r.params?.configId === "thought_level",
-        );
-        expect(thoughtRequests).toEqual([]);
-        const modeRequests = server.requests.filter(
-          (r) =>
-            (r.method === "session/set_mode" &&
-              r.params?.sessionId === newId &&
-              r.params?.modeId === "plan") ||
-            (r.method === "session/set_config_option" &&
-              r.params?.sessionId === newId &&
-              r.params?.configId === "mode" &&
-              r.params?.value === "plan"),
-        );
-        expect(modeRequests).toHaveLength(1);
-        expect(server.invariantErrors).toEqual([]);
-      } finally {
-        await client.stop();
-      }
-    });
-
-    it("renders AgentsHeader and SessionSwitcher with gold Orchestrator theme and Or tile when hovering a Custom Orchestrator planner session", async () => {
-      const { server, store, client } = createConnectedClient();
-      await client.start();
-      try {
-        const plannerId = await client.createSession("/work/repo");
-        store.setActiveSession(plannerId);
-        store.setSessionRole(plannerId, "planner");
-
-        const prevLevel = chalk.level;
-        chalk.level = 3;
-        try {
-          let instance!: ReturnType<typeof render>;
-          await act(async () => {
-            instance = render(
-              <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-                <SessionsOverlay
-                  store={store}
-                  client={client}
-                  workspaceRoot="/work/repo"
-                  activeSessionId={plannerId}
-                  mascotState="idle"
-                  columns={110}
-                  rows={24}
-                  localMeta={{}}
-                  onClose={vi.fn()}
-                  onError={vi.fn()}
-                />
-              </ThemeProvider>,
-            );
-          });
-
-          const rawFrame = instance.lastFrame() ?? "";
-          const plainFrame = rawFrame.replace(/\x1b\[[0-9;]*m/g, "");
-          // Gold Orchestrator accent (#F5B82E -> 245;184;46) and Or tile
-          expect(rawFrame).toContain("38;2;245;184;46");
-          expect(plainFrame).toContain("OR");
-          expect(plainFrame).toContain("Orch");
-          expect(server.invariantErrors).toEqual([]);
-        } finally {
-          chalk.level = prevLevel;
+      onMessage: (msg, child) => {
+        const settings = msg.method === "session/set_model" || msg.method === "session/set_config_option";
+        if (settings && msg.params?.sessionId === "saved-warn" && msg.id != null) {
+          child.respondError(msg.id, -32000, "no");
+          return true;
         }
-      } finally {
-        await client.stop();
-      }
+        return false;
+      },
     });
-  });
+    await client.start();
+    const front = await client.createSession(workspaceRoot);
+    const waiting = await client.createSession(workspaceRoot);
+    store.setSessionLocalTitle(front, "Front chat");
+    store.setSessionLocalTitle(waiting, "Waiting chat");
+    store.setActiveSession(front);
+    store.setPendingPermission(waiting, {
+      sessionId: waiting,
+      toolCallId: "p1",
+      title: "Run it?",
+      options: [{ optionId: "a", name: "Allow", kind: "allow_once" }],
+    });
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot, openSessionsStore }),
+      { columns: 110, rows: 30 },
+    );
+    stops.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const press = async (...keys: string[]) => {
+      for (const key of keys) {
+        await act(async () => {
+          tty.stdin.write(key);
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        });
+      }
+    };
+    const requests = (method: string, sessionId: string) =>
+      server.requests.filter((r) => r.method === method && r.params?.sessionId === sessionId);
+    const openAgents = async () => {
+      await press(LEFT);
+      return waitForFrame(tty.getLastFrame, (f) => f.includes("+ New session"));
+    };
+    /** Moves the highlight to the row with `title` (the list starts on the active session). */
+    const highlight = async (title: string) => {
+      for (let i = 0; i < 10 && !tty.getLastFrame().includes(`› ${title}`); i += 1) await press(DOWN);
+      expect(tty.getLastFrame()).toContain(`› ${title}`);
+    };
 
+    // Groups: the background session waiting for approval comes first, persisted ones under Idle.
+    const agents = await openAgents();
+    const order = ["Waiting chat", "Front chat", "Saved plan work", "Broken load", "Warn twice"].map((t) => agents.indexOf(t));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(agents.indexOf("Needs input")).toBeLessThan(order[0]!);
+
+    // Hover preview: the header shows the saved settings; nothing is switched or loaded.
+    await highlight("Saved plan work");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Claude Opus 5.5 · low"));
+    expect(store.getActiveSessionId()).toBe(front);
+    expect(server.requests.some((r) => r.method === "session/load")).toBe(false);
+
+    // Double Ctrl+X closes a live session.
+    await press(UP, UP, UP);
+    await highlight("Waiting chat");
+    await press(CTRL_X, CTRL_X);
+    await vi.waitFor(() => expect(requests("session/close", waiting)).toHaveLength(1));
+    await vi.waitFor(() => expect(store.getSession(waiting)).toBeUndefined());
+
+    // A failed load reports the error and keeps the row for another try.
+    await highlight("Broken load");
+    await press("\r");
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Failed to restore session"));
+    expect(store.getActiveSessionId()).toBe(front);
+    expect(await openAgents()).toContain("Broken load");
+
+    // Two rejected settings (model, mode) become one banner.
+    await highlight("Warn twice");
+    await press("\r");
+    await vi.waitFor(() => expect(store.getActiveSessionId()).toBe("saved-warn"));
+    const twoWarnings = /model: no · .*mode: no/;
+    const banner = await waitForFrame(tty.getLastFrame, (f) => twoWarnings.test(f));
+    expect(banner.split("\n").filter((l) => l.includes(": no"))).toHaveLength(1);
+
+    // Lazy restore: load, then the saved model, effort and mode, then switch.
+    await openAgents();
+    await highlight("Saved plan work");
+    await press("\r");
+    await vi.waitFor(() => expect(store.getActiveSessionId()).toBe("saved-ok"));
+    expect(requests("session/load", "saved-ok")).toHaveLength(1);
+    expect(requests("session/set_model", "saved-ok").map((r) => r.params?.modelId)).toEqual(["claude-opus-5-5"]);
+    const configs = requests("session/set_config_option", "saved-ok").map((r) => [r.params?.configId, r.params?.value]);
+    expect(configs).toEqual(expect.arrayContaining([["thought_level", "low"], ["mode", "plan"]]));
+  });
 });

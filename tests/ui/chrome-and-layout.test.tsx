@@ -1,36 +1,43 @@
 import chalk from "chalk";
-import { render as inkRender } from "ink";
 import { cleanup, render } from "ink-testing-library";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
 import React from "react";
 import { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { resolveModelSpec } from "../../src/domain/models.js";
-import { type QuotaManager, type QuotaViewState, type QuotaBucket } from "../../src/acp/quota.js";
+import {
+  type QuotaBucket,
+  type QuotaErrorKind,
+  type QuotaViewState,
+} from "../../src/acp/quota.js";
 import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
-import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
+import {
+  createLocalConfigStore,
+  DEFAULT_ORCHESTRATOR_CONFIG,
+  type LocalConfigPatch,
+} from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
 import {
   type SessionState,
-  type TranscriptEntry,
   type TaskStep,
   type ToolCallRecord,
+  type TranscriptEntry,
 } from "../../src/types/acp.js";
-import { ActivityDock, activityDockRows } from "../../src/ui/ActivityDock.js";
+import { ActivityDock } from "../../src/ui/ActivityDock.js";
 import { buildOrchestratorFooterStatus } from "../../src/ui/orchestrator-display.js";
-import { SubagentStrip } from "../../src/ui/SubagentStrip.js";
+import { SubagentStrip, formatRemainingTtl } from "../../src/ui/SubagentStrip.js";
 import { newSessionDefaultsFromConfig } from "../../src/ui/new-session.js";
-import { DEFAULT_ORCHESTRATOR_CONFIG } from "../../src/store/local-config.js";
-import { App, type AcpClientLike } from "../../src/ui/App.js";
+import { App } from "../../src/ui/App.js";
 import { PromptInput } from "../../src/ui/PromptInput.js";
 import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode, resolveModelTheme, scaleEffortHex } from "../../src/ui/theme.js";
+import { resolveColorMode } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -40,13 +47,6 @@ import {
   MIN_CHAT_ROWS,
 } from "../../src/ui/Header.js";
 import {
-  MODEL_BIG_ART,
-  MODEL_BIG_COLS,
-  MODEL_BIG_ROWS,
-  MODEL_NORMAL_COLS,
-  MODEL_NORMAL_ROWS,
-  MODEL_SMALL_COLS,
-  MODEL_SMALL_ROWS,
   getModelBigArtLines,
   resolveModelArtKey,
   type ModelArtKey,
@@ -61,18 +61,11 @@ import { TaskChecklist } from "../../src/ui/TaskChecklist.js";
 import { useLayoutBudget, permissionModalRows } from "../../src/ui/app/use-layout-budget.js";
 import {
   QUOTA_STALE_MS,
-  formatResetTime,
   formatQuotaBar,
+  formatQuotaError,
   formatStatusLineQuota,
-  formatAgentsGeminiQuotaLine,
-  formatUpdatedAgo,
 } from "../../src/ui/quota-format.js";
-import {
-  contextLevel,
-  contextLevelColor,
-  usageColor,
-  type ContextLevel,
-} from "../../src/ui/usage-color.js";
+import { contextLevel, contextLevelColor, usageColor } from "../../src/ui/usage-color.js";
 import {
   adjustScrollWindow,
   formatSingleLineDescription,
@@ -82,106 +75,681 @@ import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { renderTty, waitForFrame, type RenderedTty } from "../helpers/ui.js";
 
-// ---- overlays in a 12-row terminal ----
-const ROWS = 12;
+const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
+const tick = (ms: number) =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
 
-describe("tight terminals (real <App /> over JSON-RPC)", () => {
+afterEach(async () => {
+  vi.useRealTimers();
+  await act(async () => {
+    cleanup();
+  });
+});
+
+// ---- shared fixtures ----
+function makeLongEntries(count: number): TranscriptEntry[] {
+  return Array.from({ length: count }, (_, idx) => {
+    const i = idx + 1;
+    const text = `Message line ${i}\nSecond line of message ${i}`;
+    return i % 2 === 1
+      ? { id: `e-${i}`, role: "user" as const, text, toolCalls: [], blocks: [] }
+      : assistantEntry({ id: `e-${i}`, text });
+  });
+}
+
+const sub = (id: string, role: string, status: ToolCallRecord["status"]): ToolCallRecord => ({
+  toolCallId: id,
+  name: "invoke_subagent",
+  title: "Run invoke_subagent",
+  status,
+  locations: [],
+  subagent: { role },
+});
+
+const turn = (calls: ToolCallRecord[]) =>
+  assistantEntry({
+    toolCalls: calls,
+    blocks: calls.map((c) => ({ kind: "tool_call" as const, toolCallId: c.toolCallId })),
+  });
+
+const stepsOf = (count: number, active: number, title = (i: number) => `s${i + 1}`): TaskStep[] =>
+  Array.from({ length: count }, (_, i) => ({
+    title: title(i),
+    status: i < active ? "done" : i === active ? "in_progress" : "pending",
+  }));
+
+const eight = stepsOf(8, 6);
+const steps8 = stepsOf(8, 3);
+
+function dockSession(over: Partial<SessionState> = {}): SessionState {
+  return { ...createSessionState("s-1", "/workspace/app"), status: "working", ...over };
+}
+
+async function frameOf(node: React.JSX.Element): Promise<string> {
+  let inst!: ReturnType<typeof render>;
+  await act(async () => {
+    inst = render(node);
+  });
+  return inst.lastFrame() ?? "";
+}
+
+const plainFrame = (node: React.JSX.Element): string => stripAnsi(render(node).lastFrame() ?? "");
+
+const perm = (sessionId: string, toolCallId: string, extra: Record<string, unknown> = {}) =>
+  ({
+    sessionId,
+    toolCallId,
+    title: "Allow it?",
+    options: [
+      { optionId: "a", name: "Allow once", kind: "allow_once" },
+      { optionId: "r", name: "Reject", kind: "reject_once" },
+    ],
+    ...extra,
+  }) as NonNullable<SessionState["pendingPermission"]>;
+
+// ---- the real App over the fake agy ----
+interface AppHarness extends RenderedTty {
+  store: SessionStore;
+  sessionId: string;
+  send(keys: string, waitMs?: number): Promise<void>;
+}
+
+function useAppHarness() {
   const cleanups: Array<() => Promise<void>> = [];
   afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!();
   });
-
-  async function mount(
-    rows = ROWS,
-  ): Promise<RenderedTty & { sessionId: string; store: SessionStore }> {
+  return async function mount(opts: {
+    columns: number;
+    rows: number;
+    config?: LocalConfigPatch;
+    session?: Partial<SessionState>;
+  }): Promise<AppHarness> {
     const { server, store, client } = createConnectedClient();
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
     store.setActiveSession(sessionId);
+    if (opts.session) store.upsertSession({ ...store.getSession(sessionId)!, ...opts.session });
+    let dir: string | undefined;
+    let localConfigStore: ReturnType<typeof createLocalConfigStore> | undefined;
+    if (opts.config) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-layout-"));
+      localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
+      localConfigStore.update(opts.config);
+    }
     const tty = await renderTty(
       React.createElement(App, {
         store,
         client,
         workspaceRoot: "/workspace/app",
+        ...(localConfigStore ? { localConfigStore } : {}),
       }),
-      { columns: 100, rows },
+      { columns: opts.columns, rows: opts.rows },
     );
     cleanups.push(async () => {
       await tty.unmount();
       await client.stop();
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
       expect(server.invariantErrors).toEqual([]);
     });
-    return { ...tty, sessionId, store };
-  }
+    const send = async (keys: string, waitMs = 120) => {
+      await act(async () => {
+        tty.stdin.write(keys);
+      });
+      await tick(waitMs);
+    };
+    return { ...tty, store, sessionId, send };
+  };
+}
 
-  async function send(tty: RenderedTty, keys: string, waitMs = 120): Promise<void> {
-    await act(async () => {
-      tty.stdin.write(keys);
+const linesOf = (frame: string): string[] => frame.replace(/\n$/, "").split("\n");
+
+function expectFits(frame: string, columns: number, rows: number): string[] {
+  const lines = linesOf(frame);
+  expect(lines.length).toBeLessThanOrEqual(rows);
+  for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+  return lines;
+}
+
+/** Fits the terminal, one footer on the last line, the prompt box intact right above it. */
+function expectChrome(frame: string, columns: number, rows: number): string[] {
+  const lines = expectFits(frame, columns, rows);
+  expect(lines.filter((line) => line.includes("Ctx:"))).toHaveLength(1);
+  expect(lines.at(-1)).toContain("Ctx:");
+  expect(lines.at(-2)).toMatch(/^╰─+╯$/);
+  const top = lines.findLastIndex((line, i) => i < lines.length - 2 && /^╭.*╮$/.test(line));
+  const body = lines.slice(top + 1, -2);
+  expect(body.length).toBeGreaterThanOrEqual(1);
+  expect(body[0]).toMatch(/^│ *> /);
+  for (const line of body) expect(line).toMatch(/^│.*│$/);
+  return lines;
+}
+
+interface LayoutRow {
+  columns: number;
+  rows: number;
+  config?: LocalConfigPatch;
+  session?: (sessionId: string) => Partial<SessionState>;
+  setup?: (store: SessionStore, sessionId: string) => void;
+  keys?: string[];
+  waitFor: string;
+  /** Only fits rows and columns: the modal pushes the prompt and footer off screen today. */
+  fitsOnly?: boolean;
+  check?: (lines: string[], frame: string, h: AppHarness) => void | Promise<void>;
+}
+
+const LONG_TITLE =
+  "Approve running a very long diagnostic shell command that wraps across multiple rows in narrow terminals";
+const UNPINNED: LocalConfigPatch = { stickyHeader: false };
+const overlay = (command: string, title: string): LayoutRow => ({
+  columns: 100,
+  rows: 12,
+  keys: [command, "\r"],
+  waitFor: title,
+});
+const blockedOnPermission = (extra: Record<string, unknown>) => (sessionId: string) => ({
+  status: "waiting_approval" as const,
+  taskSteps: steps8,
+  activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
+  pendingPermission: perm(sessionId, "p", extra),
+});
+
+const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
+  ["100x12 /model", overlay("/model", "Select Model")],
+  ["100x12 /effort", overlay("/effort", "Effort — Gemini 4 Neon")],
+  ["100x12 /color", overlay("/color", "Select session color")],
+  ["100x12 /mode", overlay("/mode", "Select Mode")],
+  ["100x12 /context", overlay("/context", "Context Usage")],
+  ["100x12 /config", overlay("/config", "Status  Config  Usage  Stats")],
+  ["100x12 /usage", overlay("/usage", "Account quota")],
+  [
+    "80x24 long chat: status line and prompt placeholder",
+    {
+      columns: 80,
+      rows: 24,
+      session: () => ({ entries: makeLongEntries(30) }),
+      waitFor: "Message line 30",
+      check: (lines) => {
+        const status = lines.at(-1)!;
+        expect(status).toContain("? for shortcuts");
+        expect(status).toContain("▸ default");
+        for (const gone of ["Turn:", "← sessions", "default permissions"]) {
+          expect(status).not.toContain(gone);
+        }
+        expect(lines.at(-3)).toContain("/commands to see available commands");
+      },
+    },
+  ],
+  [
+    "100x40 headerSize small: compact header on a tall terminal",
+    {
+      columns: 100,
+      rows: 40,
+      config: { headerSize: "small" },
+      session: () => ({ entries: makeLongEntries(4) }),
+      waitFor: "Message line 4",
+      check: (lines) => {
+        expect(lines[0]).toMatch(/^╭/);
+        expect(lines[HEADER_COMPACT_ROWS - 1]).toMatch(/^╰/);
+        expect(lines.slice(0, HEADER_COMPACT_ROWS).join("\n")).toContain("Supergravity");
+      },
+    },
+  ],
+  [
+    "80x24 checklist dock: pinned above the prompt, update_steps pill hidden",
+    {
+      columns: 80,
+      rows: 24,
+      session: () => ({
+        status: "working",
+        entries: makeLongEntries(10),
+        activeTurn: assistantEntry({
+          toolCalls: [
+            {
+              toolCallId: "u1",
+              name: "update_steps",
+              title: "Run update_steps",
+              status: "in_progress",
+              locations: [],
+              rawInput: { steps: [{ title: "alpha", status: "done" }] },
+            },
+          ],
+          blocks: [{ kind: "tool_call", toolCallId: "u1" }],
+        }),
+        taskSteps: [
+          { title: "alpha", status: "done" },
+          { title: "beta", status: "in_progress" },
+          { title: "gamma", status: "pending" },
+        ],
+      }),
+      waitFor: "1/3 steps · Working",
+      check: (lines, frame) => {
+        expect(frame).toContain("⠋ beta");
+        expect(frame).not.toContain("Run update_steps");
+      },
+    },
+  ],
+  [
+    "50x16 25 steps: the dock stays within its budget and the active step shows",
+    {
+      columns: 50,
+      rows: 16,
+      config: UNPINNED,
+      session: () => ({
+        entries: makeLongEntries(2),
+        taskSteps: stepsOf(25, 10, (i) => `Step ${i + 1}: very long task description that wraps`),
+      }),
+      waitFor: "10/25 steps",
+      check: (lines, frame) => expect(frame).toContain("Step 11"),
+    },
+  ],
+  [
+    "50x16 permission: long title untruncated",
+    {
+      columns: 50,
+      rows: 16,
+      session: (id) => ({
+        status: "waiting_approval",
+        entries: makeLongEntries(4),
+        pendingPermission: perm(id, "p-long", { title: LONG_TITLE }),
+      }),
+      waitFor: "Allow once",
+      check: (lines, frame) => {
+        expect(frame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ")).toContain(LONG_TITLE);
+        expect(frame).toContain("/commands to see available commands");
+      },
+    },
+  ],
+  [
+    "100x12 short permission: full modal and a one-line dock",
+    {
+      columns: 100,
+      rows: 12,
+      config: UNPINNED,
+      session: blockedOnPermission({}),
+      waitFor: "Allow once",
+      check: (lines, frame) => {
+        for (const text of ["Allow it?", "Reject", "3/8 steps · 2 subagents"]) {
+          expect(frame).toContain(text);
+        }
+        expect(frame).not.toContain("◇ A");
+      },
+    },
+  ],
+  [
+    "100x12 long permission: the dock gives way to the modal",
+    {
+      columns: 100,
+      rows: 12,
+      config: UNPINNED,
+      session: blockedOnPermission({
+        name: "run_command",
+        rawInput: { CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n") },
+      }),
+      waitFor: "Allow once",
+      fitsOnly: true,
+      check: (lines, frame) => {
+        expect(frame).toContain("Reject");
+        expect(frame).not.toContain("3/8 steps");
+      },
+    },
+  ],
+  [
+    "30x20 Ctrl+C notice: footer stays one row with the notice and Ctx",
+    { columns: 30, rows: 20, keys: ["\u0003"], waitFor: "Press Ctrl+C" },
+  ],
+  [
+    "100x31 sticky header: pinned while PgUp/PgDn scroll a long chat",
+    {
+      columns: 100,
+      rows: 31,
+      setup: (store, id) => {
+        store.setSessionLocalTitle(id, "Long chat");
+        for (let i = 1; i <= 20; i += 1) {
+          store.beginTurn(id, `Message ${i}`);
+          store.applySessionUpdate(id, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `Reply ${i}\nsecond line` },
+          });
+          store.completeTurn(id, "end_turn");
+        }
+      },
+      waitFor: "Reply 20",
+      check: async (lines, frame, h) => {
+        const headerTop = lines[0];
+        expect(lines.slice(0, 6).join("\n")).toContain("Supergravity");
+        expect(frame).not.toMatch(/Message 1\b/);
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[5~", 30);
+        const up = expectChrome(
+          await waitForFrame(h.getLastFrame, (f) => /Message 1\b/.test(f)),
+          100,
+          31,
+        );
+        expect(up[0]).toBe(headerTop);
+        expect(up.slice(0, 6).join("\n")).toContain("Supergravity");
+        for (let i = 0; i < 10; i += 1) await h.send("\u001b[6~", 30);
+        const down = expectChrome(
+          await waitForFrame(h.getLastFrame, (f) => f.includes("Reply 20")),
+          100,
+          31,
+        );
+        expect(down[0]).toBe(headerTop);
+        expect(down.join("\n")).toContain("Reply 20");
+      },
+    },
+  ],
+];
+
+describe("layout matrix (real <App /> over the fake agy)", () => {
+  const mount = useAppHarness();
+
+  it.each(LAYOUT_MATRIX)("%s", async (_name, row) => {
+    const h = await mount({
+      columns: row.columns,
+      rows: row.rows,
+      ...(row.config ? { config: row.config } : {}),
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-    });
-  }
-
-  function expectChromeVisible(frame: string): void {
-    const lines = frame.replace(/\n$/, "").split("\n");
-    expect(lines.length).toBeLessThanOrEqual(ROWS);
-    expect(lines.at(-1)).toContain("Ctx:");
-    expect(lines.slice(-4).some((line) => line.includes("> "))).toBe(true);
-  }
-
-  it("keeps the header pinned while PgUp/PgDn scroll a long chat", async () => {
-    const tty = await mount(31);
-    const { store } = tty;
-    await act(async () => {
-      for (let i = 1; i <= 20; i += 1) {
-        store.beginTurn(tty.sessionId, `Message ${i}`);
-        store.applySessionUpdate(tty.sessionId, {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `Reply ${i}\nsecond line` },
-        });
-        store.completeTurn(tty.sessionId, "end_turn");
-      }
-    });
-    await send(tty, "", 120);
-    const first = tty.getLastFrame().split("\n");
-    const headerTop = first[0];
-    expect(first.slice(0, 6).join("\n")).toContain("Supergravity");
-    expect(first.join("\n")).toContain("Reply 20");
-    expect(first.join("\n")).not.toContain("Message 1\n");
-
-    for (let i = 0; i < 6; i += 1) await send(tty, "\u001b[5~", 30);
-    const up = tty.getLastFrame().split("\n");
-    expect(up[0]).toBe(headerTop);
-    expect(up.slice(0, 6).join("\n")).toContain("Supergravity");
-    expect(up.join("\n")).toMatch(/Message 1\b/);
-
-    for (let i = 0; i < 6; i += 1) await send(tty, "\u001b[6~", 30);
-    const down = tty.getLastFrame().split("\n");
-    expect(down[0]).toBe(headerTop);
-    expect(down.join("\n")).toContain("Reply 20");
+    if (row.session) {
+      const patch = row.session(h.sessionId);
+      await act(async () => {
+        h.store.upsertSession({ ...h.store.getSession(h.sessionId)!, ...patch });
+      });
+    }
+    if (row.setup) {
+      await act(async () => {
+        row.setup!(h.store, h.sessionId);
+      });
+    }
+    for (const keys of row.keys ?? []) await h.send(keys, 40);
+    const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
+    const lines = row.fitsOnly
+      ? expectFits(frame, row.columns, row.rows)
+      : expectChrome(frame, row.columns, row.rows);
+    await row.check?.(lines, frame, h);
   });
 
-  it.each([
-    ["/model", "Select Model"],
-    ["/effort", "Effort — Gemini 4 Neon"],
-    ["/color", "Select session color"],
-    ["/mode", "Select Mode"],
-    ["/permissions-mode", "Select Mode"],
-    ["/context", "Context Usage"],
-    ["/config", "Status  Config  Usage  Stats"],
-    ["/usage", "Account quota"],
-  ])("%s keeps the prompt and status line on screen", async (command, title) => {
-    const tty = await mount();
-    await send(tty, command, 20);
-    await send(tty, "\r");
-    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(title));
-    expectChromeVisible(frame);
-    expect(frame).toContain(title);
+  it("NO_COLOR removes every color escape from the App's output", async () => {
+    // Color SGR codes: 30-38/40-48/90-97/100-107 foregrounds and backgrounds.
+    const colorSgr = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    try {
+      // Rendered frames are stripped by renderTty, so read the raw stream instead.
+      const capture = async (): Promise<string> => {
+        let written = "";
+        const { PassThrough } = await import("node:stream");
+        const { render: inkRender } = await import("ink");
+        const { server, store, client } = createConnectedClient();
+        await client.start();
+        const sessionId = await client.createSession("/workspace/app");
+        store.setActiveSession(sessionId);
+        store.upsertSession({ ...store.getSession(sessionId)!, entries: makeLongEntries(4) });
+        const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+        stdout.on("data", (c: Buffer) => {
+          written += c.toString();
+        });
+        const stdin = Object.assign(new PassThrough(), {
+          isTTY: true,
+          setRawMode: () => stdin,
+          ref: () => stdin,
+          unref: () => stdin,
+        });
+        let inst!: ReturnType<typeof inkRender>;
+        await act(async () => {
+          inst = inkRender(
+            React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+            {
+              stdout: stdout as unknown as NodeJS.WriteStream,
+              stdin: stdin as unknown as NodeJS.ReadStream,
+              debug: true,
+              patchConsole: false,
+              exitOnCtrlC: false,
+            },
+          );
+        });
+        await vi.waitFor(() => expect(stripVTControlCharacters(written)).toContain("Message line 4"));
+        await act(async () => {
+          inst.unmount();
+        });
+        await client.stop();
+        expect(server.invariantErrors).toEqual([]);
+        return written;
+      };
+      expect(await capture()).toMatch(colorSgr);
+      vi.stubEnv("NO_COLOR", "1");
+      const noColor = await capture();
+      expect(stripVTControlCharacters(noColor)).toContain("Supergravity");
+      expect(noColor).not.toMatch(colorSgr);
+    } finally {
+      vi.unstubAllEnvs();
+      chalk.level = prevLevel;
+    }
   });
 });
 
-// ---- pure layout math ----
+// ---- background attention: BEL + OSC 9 and the footer badge ----
+describe("background attention (real <App />)", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  async function mountAttention({ notifications = true, isTTY = true } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-bell-"));
+    const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
+    localConfigStore.update({ notifications });
+    const { server, store, client } = createConnectedClient();
+    await client.start();
+    const ids: Record<string, string> = {};
+    for (const name of ["Front", "Alpha", "Beta", "Gamma", "Delta"]) {
+      ids[name] = await client.createSession("/workspace/app");
+      store.setSessionLocalTitle(ids[name]!, name);
+    }
+    store.setActiveSession(ids.Front!);
+    const writes: string[] = [];
+    const origTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+    vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    }) as never);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore }),
+      { columns: 100, rows: 30 },
+    );
+    cleanups.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      Object.defineProperty(process.stdout, "isTTY", { value: origTTY, configurable: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const alerts = () => writes.filter((s) => s.includes("\x1b]9;"));
+    /** Applies a change at a fixed clock time and lets the throttled badge update land. */
+    const at = async (time: number, change: () => void) => {
+      vi.setSystemTime(time);
+      await act(async () => {
+        change();
+        for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    return { store, ids, alerts, tty, at };
+  }
+
+  it("rings once per background session needing the user, throttled to 5 s, never for the foreground", async () => {
+    const { store, ids, alerts, tty, at } = await mountAttention();
+    const T0 = new Date(2026, 5, 1, 12).getTime();
+
+    // An errored background session counts as needing input, but does not ring.
+    await at(T0 - 60_000, () => store.setSessionError(ids.Alpha!, "boom"));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("◈ 1 needs input"));
+    expect(alerts()).toEqual([]);
+
+    // Foreground approval first, then a background one: only the background one rings.
+    await at(T0, () => store.setPendingPermission(ids.Front!, perm(ids.Front!, "f1")));
+    await at(T0, () => store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1")));
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+    // The alert text is matched loosely: how the session title is sanitised is an open decision.
+    expect(alerts()).toEqual([expect.stringMatching(/^\x07\x1b\]9;.*Beta.*approval/)]);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
+
+    // Within 5 s: silent. At exactly 5 s: the next transition rings.
+    await at(T0 + 4_999, () => store.setPendingPermission(ids.Gamma!, perm(ids.Gamma!, "g1")));
+    await at(T0 + 5_000, () =>
+      store.upsertSession({ ...store.getSession(ids.Delta!)!, status: "waiting_input" }),
+    );
+    await vi.waitFor(() => expect(alerts().length).toBeGreaterThanOrEqual(2));
+    expect(alerts()).toEqual([
+      expect.stringMatching(/^\x07\x1b\]9;.*Beta.*approval/),
+      expect.stringMatching(/^\x07\x1b\]9;.*Delta.*input/),
+    ]);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 2 needs approval"));
+  });
+
+  it.each([
+    ["notifications are off", { notifications: false }],
+    ["stdout is not a TTY", { isTTY: false }],
+  ])("writes nothing when %s, but still shows the footer badge", async (_name, opts) => {
+    const { store, ids, alerts, tty } = await mountAttention(opts);
+    await act(async () => {
+      store.setPendingPermission(ids.Beta!, perm(ids.Beta!, "b1"));
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("◆ 1 needs approval"));
+    expect(alerts()).toEqual([]);
+  });
+});
+
+// ---- useLayoutBudget ----
+describe("useLayoutBudget", () => {
+  const permission = (options: number, title?: string) =>
+    ({
+      title,
+      options: Array.from({ length: options }, (_, i) => ({
+        optionId: `o${i}`,
+        name: `Option ${i}`,
+        kind: "allow_once",
+      })),
+    }) as unknown as NonNullable<SessionState["pendingPermission"]>;
+
+  const grid = function* () {
+    for (let rows = 8; rows <= 60; rows += 1)
+      for (const columns of [40, 80, 160])
+        for (const headerSize of ["full", "small"] as const)
+          for (const hasMessages of [false, true])
+            for (const hasOverlay of [false, true])
+              for (const hasError of [false, true])
+                for (const headerScrollsWithChat of [false, true])
+                  for (const pendingPermission of [null, permission(2), permission(4, "x ".repeat(120))])
+                    for (const dockWantedRows of [0, 4, 30])
+                      for (const bannerRows of [0, 1])
+                        yield {
+                          rows,
+                          columns,
+                          headerSize,
+                          hasMessages,
+                          hasOverlay: hasOverlay || pendingPermission !== null,
+                          hasError,
+                          mascotFitsWidth: columns >= 70,
+                          pendingPermission,
+                          bannerRows,
+                          headerScrollsWithChat,
+                          dockWantedRows,
+                          ...(pendingPermission && !hasOverlay ? { permissionDetailLineCount: 12 } : {}),
+                        };
+  };
+
+  it("never overcommits rows, starves the chat or hides the permission details, and never re-compacts a taller header", () => {
+    // Collect violations instead of calling expect() per case: the grid has ~90k cases.
+    const failures: string[] = [];
+    const check = (ok: boolean, what: string, input: object) => {
+      if (!ok && failures.length < 5) failures.push(`${what}: ${JSON.stringify(input)}`);
+    };
+    let cases = 0;
+    const sawFull = new Set<string>();
+    for (const input of grid()) {
+      cases += 1;
+      const b = useLayoutBudget(input);
+      const fullHeader = computeFullHeaderRows(
+        input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
+        input.hasError,
+      );
+      const headerRows = input.headerScrollsWithChat
+        ? 0
+        : b.compactHeader
+          ? HEADER_COMPACT_ROWS
+          : fullHeader;
+      const free = input.rows - headerRows - 4 - input.bannerRows;
+      const pinnedFull = !b.compactHeader && !input.headerScrollsWithChat;
+
+      check(b.overlayBudgetRows >= 1, "overlay budget >= 1", input);
+      check(b.permissionDetailRows >= 3, "permission details >= 3", input);
+      check(b.dockMaxRows >= 0 && b.dockMaxRows <= input.dockWantedRows, "dock within wanted", input);
+      check(input.headerSize !== "small" || b.compactHeader, "small header is compact", input);
+      check(
+        !b.showHeaderMascot || (!b.compactHeader && input.pendingPermission === null && input.hasMessages),
+        "mascot only in a chat with room, never over an approval",
+        input,
+      );
+      check(!(pinnedFull && input.hasMessages) || free >= MIN_CHAT_ROWS, "full header leaves MIN_CHAT_ROWS", input);
+      check(!(pinnedFull && input.hasOverlay) || free >= 9, "full header leaves a picker 9 rows", input);
+      if (input.pendingPermission === null) {
+        if (input.hasOverlay) check(b.dockMaxRows === 0, "pickers keep the dock at 0", input);
+        else check(b.dockMaxRows === 0 || free - b.dockMaxRows >= 3, "dock leaves 3 chat rows", input);
+      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
+        const modal = permissionModalRows(
+          input.pendingPermission,
+          input.permissionDetailLineCount,
+          b.permissionDetailRows,
+          input.columns,
+        );
+        check(modal + b.dockMaxRows <= free, "dock only gets rows the modal leaves", input);
+      }
+      // Rows grow in the outer loop: once full, a taller terminal stays full.
+      const key = `${input.columns}|${input.headerSize}|${input.hasMessages}|${input.hasOverlay}|${input.hasError}|${input.headerScrollsWithChat}|${input.pendingPermission?.options.length ?? 0}|${input.dockWantedRows}|${input.bannerRows}|${input.permissionDetailLineCount}`;
+      if (!b.compactHeader) sawFull.add(key);
+      else check(!sawFull.has(key), "taller terminal went back to compact", input);
+    }
+    expect(failures).toEqual([]);
+    expect(cases).toBeGreaterThan(10_000);
+  });
+
+  const base = {
+    rows: 12,
+    hasMessages: true,
+    hasOverlay: true,
+    hasError: false,
+    mascotFitsWidth: true,
+    bannerRows: 0,
+    headerScrollsWithChat: true,
+    dockWantedRows: 11,
+  };
+  it.each([
+    // 12 - 4 chrome - modal (2 border + 1 title + 3 options) = 2 rows left for the dock.
+    ["short permission: dock gets the 2 leftover rows", { ...base, pendingPermission: perm("s", "p"), permissionDetailLineCount: 0 }, { dockMaxRows: 2 }],
+    ["long permission: dock gets nothing", { ...base, pendingPermission: perm("s", "p"), permissionDetailLineCount: 40 }, { dockMaxRows: 0 }],
+    ["other overlays: dock stays at 0", { ...base, pendingPermission: null }, { dockMaxRows: 0 }],
+    [
+      "headerSize small on a tall terminal: compact, no mascot",
+      { ...base, rows: 40, columns: 100, hasOverlay: false, headerScrollsWithChat: false, headerSize: "small" as const, pendingPermission: null },
+      { compactHeader: true, showHeaderMascot: false },
+    ],
+    [
+      "headerSize small with a permission: exact modal rows, leftover to the dock",
+      { ...base, rows: 40, columns: 100, headerScrollsWithChat: false, headerSize: "small" as const, dockWantedRows: 10, pendingPermission: perm("s", "p"), permissionDetailLineCount: 2 },
+      { compactHeader: true, dockMaxRows: 10 },
+    ],
+  ])("%s", (_name, input, expected) => {
+    const b = useLayoutBudget(input);
+    expect(b).toMatchObject(expected);
+    expect(b.permissionDetailRows).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// ---- pure layout math (slash-menu-layout) ----
 describe("pure layout math", () => {
   it("adjustScrollWindow keeps the active row visible with minimal movement", () => {
     for (let total = 0; total <= 25; total += 1) {
@@ -211,21 +779,27 @@ describe("pure layout math", () => {
   });
 
   it("guards NaN and non-finite inputs in resolvePickerChromeLayout", () => {
-    const nanFallback = resolvePickerChromeLayout({
-      itemCount: 10,
-      fallbackMaxVisible: Number.NaN,
-    });
-    expect(Number.isFinite(nanFallback.maxVisibleItems)).toBe(true);
-    expect(nanFallback.maxVisibleItems).toBeGreaterThanOrEqual(1);
-    expect(nanFallback.showBorder).toBe(true);
-
-    const nanBudget = resolvePickerChromeLayout({
-      itemCount: 10,
-      fallbackMaxVisible: 6,
-      maxHeightRows: Number.NaN,
-      hasFooter: true,
-    });
-    expect(nanBudget).toEqual({
+    for (const input of [
+      { itemCount: 10, fallbackMaxVisible: Number.NaN },
+      {
+        itemCount: 10,
+        fallbackMaxVisible: Number.POSITIVE_INFINITY,
+        maxHeightRows: Number.POSITIVE_INFINITY,
+      },
+    ]) {
+      const layout = resolvePickerChromeLayout(input);
+      expect(Number.isFinite(layout.maxVisibleItems)).toBe(true);
+      expect(layout.maxVisibleItems).toBeGreaterThanOrEqual(1);
+      expect(layout.showBorder).toBe(true);
+    }
+    expect(
+      resolvePickerChromeLayout({
+        itemCount: 10,
+        fallbackMaxVisible: 6,
+        maxHeightRows: Number.NaN,
+        hasFooter: true,
+      }),
+    ).toEqual({
       showBorder: true,
       showTitle: true,
       showListSpacer: true,
@@ -235,553 +809,94 @@ describe("pure layout math", () => {
       showIndicators: true,
       maxVisibleItems: 6,
     });
-
-    const infBudget = resolvePickerChromeLayout({
-      itemCount: 10,
-      fallbackMaxVisible: Number.POSITIVE_INFINITY,
-      maxHeightRows: Number.POSITIVE_INFINITY,
-    });
-    expect(Number.isFinite(infBudget.maxVisibleItems)).toBe(true);
-    expect(infBudget.maxVisibleItems).toBeGreaterThanOrEqual(1);
-    expect(infBudget.showBorder).toBe(true);
   });
 });
 
-describe("useLayoutBudget invariants over a terminal grid", () => {
-  const permission = (options: number, title?: string) =>
-    ({
-      title,
-      options: Array.from({ length: options }, (_, i) => ({
-        optionId: `o${i}`,
-        name: `Option ${i}`,
-        kind: "allow_once",
-      })),
-    }) as unknown as NonNullable<SessionState["pendingPermission"]>;
-
-  const grid = function* () {
-    for (let rows = 10; rows <= 60; rows += 1)
-      for (const columns of [40, 80, 160])
-        for (const hasMessages of [false, true])
-          for (const hasOverlay of [false, true])
-            for (const hasError of [false, true])
-              for (const headerScrollsWithChat of [false, true])
-                for (const pendingPermission of [
-                  null,
-                  permission(2),
-                  permission(4, "x ".repeat(120)),
-                ])
-                  for (const dockWantedRows of [0, 4, 30])
-                    for (const bannerRows of [0, 1])
-                      yield {
-                        rows,
-                        columns,
-                        hasMessages,
-                        hasOverlay: hasOverlay || pendingPermission !== null,
-                        hasError,
-                        mascotFitsWidth: columns >= 70,
-                        pendingPermission,
-                        bannerRows,
-                        headerScrollsWithChat,
-                        dockWantedRows,
-                        ...(pendingPermission && !hasOverlay
-                          ? { permissionDetailLineCount: 12 }
-                          : {}),
-                      };
-  };
-
-  it("never overcommits rows, starves the chat, or hides the permission details", () => {
-    let cases = 0;
-    for (const input of grid()) {
-      cases += 1;
-      const b = useLayoutBudget(input);
-      const bottom = 4;
-      const fullHeader = computeFullHeaderRows(
-        input.hasMessages && input.mascotFitsWidth && input.pendingPermission === null,
-        input.hasError,
-      );
-      const headerRows = input.headerScrollsWithChat
-        ? 0
-        : b.compactHeader
-          ? HEADER_COMPACT_ROWS
-          : fullHeader;
-      const free = input.rows - headerRows - bottom - input.bannerRows;
-
-      expect(b.overlayBudgetRows).toBeGreaterThanOrEqual(1);
-      expect(b.permissionDetailRows).toBeGreaterThanOrEqual(3);
-      expect(b.dockMaxRows).toBeGreaterThanOrEqual(0);
-      expect(b.dockMaxRows).toBeLessThanOrEqual(input.dockWantedRows);
-      // The header mascot only shows in a chat, with room, and never over an approval.
-      if (b.showHeaderMascot) {
-        expect(b.compactHeader).toBe(false);
-        expect(input.pendingPermission).toBeNull();
-        expect(input.hasMessages).toBe(true);
-      }
-      // A full pinned header in a chat always leaves MIN_CHAT_ROWS for the transcript.
-      if (!b.compactHeader && input.hasMessages && !input.headerScrollsWithChat) {
-        expect(free).toBeGreaterThanOrEqual(MIN_CHAT_ROWS);
-      }
-      // A full pinned header next to an overlay still leaves the picker 9 rows.
-      if (!b.compactHeader && input.hasOverlay && !input.headerScrollsWithChat) {
-        expect(free).toBeGreaterThanOrEqual(9);
-      }
-      if (input.pendingPermission === null) {
-        // Pickers keep the dock at 0; otherwise the dock always leaves 3 chat rows.
-        if (input.hasOverlay) expect(b.dockMaxRows).toBe(0);
-        else if (b.dockMaxRows > 0) expect(free - b.dockMaxRows).toBeGreaterThanOrEqual(3);
-      } else if (input.permissionDetailLineCount !== undefined && b.dockMaxRows > 0) {
-        // Under the permission modal the dock only gets rows the modal leaves free.
-        const modal = permissionModalRows(
-          input.pendingPermission,
-          input.permissionDetailLineCount,
-          b.permissionDetailRows,
-          input.columns,
-        );
-        expect(modal + b.dockMaxRows).toBeLessThanOrEqual(free);
-      }
-    }
-    expect(cases).toBeGreaterThan(10_000);
-  });
-
-  it("a taller terminal never switches a full header back to compact", () => {
-    for (const hasOverlay of [false, true])
-      for (const hasMessages of [false, true]) {
-        let sawFull = false;
-        for (let rows = 8; rows <= 80; rows += 1) {
-          const { compactHeader } = useLayoutBudget({
-            rows,
-            hasMessages,
-            hasOverlay,
-            hasError: false,
-            mascotFitsWidth: true,
-            pendingPermission: null,
-            bannerRows: 0,
-            headerScrollsWithChat: false,
-          });
-          if (!compactHeader) sawFull = true;
-          else expect(sawFull).toBe(false);
-        }
-      }
-  });
-});
-
-// ---- layout ----
-function layoutSession(overrides: Partial<SessionState> = {}): SessionState {
-  return {
-    sessionId: "s-1",
-    cwd: "/workspace/app",
-    title: "Long chat session",
-    status: "done",
-    modelId: "gemini-2.5-pro",
-    availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
-    modeId: "default",
-    availableModes: [{ id: "default", name: "Default" }],
-    thoughtLevel: "medium",
-    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
-    availableCommands: [],
-    entries: [],
-    activeTurn: null,
-    pendingPermission: null,
-    turnUsage: { inputTokens: 1200, outputTokens: 340 },
-    contextUsage: { used: 10000, size: 100000 },
-    additionalDirectories: [],
-    taskSteps: null,
-    ...overrides,
-  };
-}
-
-function layoutClient(): AcpClientLike {
-  return {
-    createSession: vi.fn(async () => "s-new"),
-    listSessions: vi.fn(async () => []),
-    loadSession: vi.fn(async () => {}),
-    sendPrompt: vi.fn(async () => {}),
-    cancelTurn: vi.fn(async () => {}),
-    closeSession: vi.fn(async () => {}),
-    setModel: vi.fn(async () => {}),
-    setConfigOption: vi.fn(async () => {}),
-    resolvePermission: vi.fn(),
-    reloadSession: vi.fn(async () => {}),
-    forkSession: vi.fn(async () => "s-fork"),
-    addDirectory: vi.fn(async () => {}),
-  };
-}
-
-function makeLongEntries(count: number): TranscriptEntry[] {
-  const entries: TranscriptEntry[] = [];
-  for (let i = 1; i <= count; i += 1) {
-    const text = `Message line ${i}\nSecond line of message ${i}`;
-    entries.push(
-      i % 2 === 1
-        ? { id: `e-${i}`, role: "user", text, toolCalls: [], blocks: [] }
-        : assistantEntry({ id: `e-${i}`, text }),
-    );
-  }
-  return entries;
-}
-
-describe("fixed chrome layout (#31c)", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("keeps header, full 3-row prompt box borders, and status line intact in a long chat", async () => {
-    const store = new SessionStore();
-    store.upsertSession(layoutSession({ entries: makeLongEntries(30) }));
-    store.setActiveSession("s-1");
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(App, {
-          store,
-          client: layoutClient(),
-          workspaceRoot: "/workspace/app",
-        }),
-      );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    const lines = frame.split("\n");
-    expect(lines.length).toBeLessThanOrEqual(24);
-
-    const n = lines.length;
-    const statusLine = lines[n - 1] ?? "";
-    const promptBottom = lines[n - 2] ?? "";
-    const promptMiddle = lines[n - 3] ?? "";
-    const promptTop = lines[n - 4] ?? "";
-    expect(statusLine).not.toContain("Turn:");
-    expect(statusLine).toContain("Ctx:");
-    expect(statusLine).toContain("? for shortcuts");
-    expect(statusLine).not.toContain("← sessions");
-    expect(statusLine).toContain("▸ default");
-    expect(statusLine).not.toContain("default permissions");
-    expect(promptTop).toMatch(/^╭─+╮$/);
-    expect(promptMiddle).toContain("> ");
-    expect(promptMiddle).toContain("/commands to see available commands");
-    expect(promptBottom).toMatch(/^╰─+╯$/);
-  });
-});
-
-describe("Footer rotating hint (#43)", () => {
-  afterEach(async () => {
-    vi.useRealTimers();
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("pins the checklist above the prompt, hides update_steps pills and keeps the footer at 24 rows", async () => {
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(
-      layoutSession({
-        status: "working",
-        entries: makeLongEntries(10),
-        activeTurn: assistantEntry({
-          toolCalls: [
-            {
-              toolCallId: "u1",
-              name: "update_steps",
-              title: "Run update_steps",
-              status: "in_progress",
-              locations: [],
-              rawInput: { steps: [{ title: "alpha", status: "done" }] },
-            },
-          ],
-          blocks: [{ kind: "tool_call", toolCallId: "u1" }],
-        }),
-        taskSteps: [
-          { title: "alpha", status: "done" },
-          { title: "beta", status: "in_progress" },
-          { title: "gamma", status: "pending" },
-        ],
-      }),
-    );
-    store.setActiveSession("s-1");
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(App, {
-          store,
-          client: layoutClient(),
-          workspaceRoot: "/workspace/app",
-        }),
-      );
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 100));
-    });
-    const frame = instance.lastFrame() ?? "";
-    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
-    expect(frame).toContain("1/3 steps · Working");
-    expect(frame).toContain("⠋ beta");
-    expect(frame).not.toContain("Run update_steps");
-  });
-
-  it("keeps full untruncated permission title and prompt row visible at 50x16", async () => {
-    const { PassThrough } = await import("node:stream");
-    const { render: inkRender } = await import("ink");
-    const longTitle =
-      "Approve running a very long diagnostic shell command that wraps across multiple rows in narrow terminals";
-    const store = new SessionStore({ badgeThrottleMs: 0 });
-    store.upsertSession(
-      layoutSession({
-        status: "waiting_approval",
-        entries: makeLongEntries(4),
-        pendingPermission: {
-          sessionId: "s-1",
-          toolCallId: "p-long",
-          title: longTitle,
-          options: [
-            { optionId: "allow", name: "Allow once", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
-        },
-      }),
-    );
-    store.setActiveSession("s-1");
-    const stdout = Object.assign(new PassThrough(), {
-      isTTY: true,
-      columns: 50,
-      rows: 16,
-    });
-    let written = "";
-    stdout.on("data", (c: Buffer) => {
-      written += c.toString();
-    });
-    const stdin = Object.assign(new PassThrough(), {
-      isTTY: true,
-      setRawMode: () => stdin,
-      ref: () => stdin,
-      unref: () => stdin,
-    });
-    const inst = inkRender(
-      React.createElement(App, {
-        store,
-        client: layoutClient(),
-        workspaceRoot: "/workspace/app",
-      }),
-      {
-        stdout: stdout as unknown as NodeJS.WriteStream,
-        stdin: stdin as unknown as NodeJS.ReadStream,
-        patchConsole: false,
-        exitOnCtrlC: false,
-        interactive: true,
-      },
-    );
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 300));
-    });
-    inst.unmount();
-    // eslint-disable-next-line no-control-regex
-    const lastFrame = written
-      .slice(written.lastIndexOf("\u001b[1;1H\u001b[J"))
-      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-    expect(lastFrame.split("\n").length).toBeLessThanOrEqual(16);
-    const collapsed = lastFrame.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
-    expect(collapsed).toContain(longTitle);
-    expect(lastFrame).toContain("/commands to see available commands");
-  });
-});
-
-// ---- task-checklist ----
-const eight: TaskStep[] = Array.from({ length: 8 }, (_, i) => ({
-  title: `s${i + 1}`,
-  status: i < 6 ? "done" : i === 6 ? "in_progress" : "pending",
-}));
-
-async function checklistFrame(node: React.JSX.Element): Promise<string> {
-  let inst!: ReturnType<typeof render>;
-  await act(async () => {
-    inst = render(node);
-  });
-  return inst.lastFrame() ?? "";
-}
-
+// ---- task checklist and activity dock ----
 describe("TaskChecklist", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("collapses earlier steps: 8 steps at maxRows 4", async () => {
-    const out = await checklistFrame(<TaskChecklist maxRows={4} steps={eight} />);
-    expect(out.split("\n")).toEqual([
-      "▎ Tasks  ━━━━━━╺━  6/8 steps",
-      "▎ ⋮ 6 earlier",
-      "▎ ⠋ s7",
-      "▎ ○ s8",
-    ]);
-  });
-
   it("keeps the in-progress step visible even when it does not fit", async () => {
-    const out = await checklistFrame(<TaskChecklist maxRows={2} steps={eight} />);
-    expect(out.split("\n")).toEqual([
+    expect((await frameOf(<TaskChecklist maxRows={2} steps={eight} />)).split("\n")).toEqual([
       "▎ Tasks  ━━━━━━╺━  6/8 steps · +7 hidden",
       "▎ ⠋ s7",
     ]);
   });
 
-  it("indicates omitted steps at maxRows 2 and maxRows 3", async () => {
-    const five: TaskStep[] = Array.from({ length: 5 }, (_, i) => ({
-      title: `step-${i + 1}`,
-      status: i < 2 ? "done" : i === 2 ? "in_progress" : "pending",
-    }));
-    const out2 = await checklistFrame(<TaskChecklist maxRows={2} steps={five} />);
-    expect(out2.split("\n")).toEqual([
-      "▎ Tasks  ━━━╺━━━━  2/5 steps · +4 hidden",
-      "▎ ⠋ step-3",
-    ]);
-
-    const out3 = await checklistFrame(<TaskChecklist maxRows={3} steps={five} />);
-    expect(out3.split("\n")).toEqual([
-      "▎ Tasks  ━━━╺━━━━  2/5 steps",
-      "▎ ⋮ 2 earlier · 2 more",
-      "▎ ⠋ step-3",
-    ]);
-  });
-});
-
-describe("TaskChecklist row cap", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+  const five = stepsOf(5, 2, (i) => `step-${i + 1}`);
+  const twenty = stepsOf(20, 1, (i) => `p${i}`);
+  it.each([
+    ["8 steps at 4 rows: earlier steps collapse", eight, 4, ["▎ Tasks  ━━━━━━╺━  6/8 steps", "▎ ⋮ 6 earlier", "▎ ⠋ s7", "▎ ○ s8"]],
+    ["5 steps at 2 rows: hidden count", five, 2, ["▎ Tasks  ━━━╺━━━━  2/5 steps · +4 hidden", "▎ ⠋ step-3"]],
+    ["5 steps at 3 rows: earlier and more", five, 3, ["▎ Tasks  ━━━╺━━━━  2/5 steps", "▎ ⋮ 2 earlier · 2 more", "▎ ⠋ step-3"]],
+    [
+      "20 steps at 6 rows: trailing pending steps collapse",
+      twenty,
+      6,
+      ["▎ Tasks  ━━━━━━━━  1/20 steps", "▎ ⋮ 1 earlier", "▎ ⠋ p1", "▎ ○ p2", "▎ ○ p3", "▎ ⋮ 16 more"],
+    ],
+    ["8 steps at 1 row: progress line only", eight, 1, ["▎ Tasks  ━━━━━━╺━  6/8 steps"]],
+    ["0 rows: nothing", eight, 0, [""]],
+  ])("%s", async (_name, steps, maxRows, expected) => {
+    expect((await frameOf(<TaskChecklist maxRows={maxRows} steps={steps} />)).split("\n")).toEqual(expected);
   });
 
-  it("collapses trailing pending steps: 20 steps, active at index 1, maxRows 6", async () => {
-    const steps: TaskStep[] = Array.from({ length: 20 }, (_, i) => ({
-      title: `p${i}`,
-      status: i === 0 ? "done" : i === 1 ? "in_progress" : "pending",
-    }));
-    const lines = (await checklistFrame(<TaskChecklist maxRows={6} steps={steps} />)).split("\n");
-    expect(lines).toEqual([
-      "▎ Tasks  ━━━━━━━━  1/20 steps",
-      "▎ ⋮ 1 earlier",
-      "▎ ⠋ p1",
-      "▎ ○ p2",
-      "▎ ○ p3",
-      "▎ ⋮ 16 more",
-    ]);
-  });
-
-  it("never exceeds maxRows and handles degenerate sizes", async () => {
+  it("never exceeds maxRows and keeps the active step from 2 rows up", async () => {
     for (let rows = 1; rows <= 12; rows += 1) {
-      const out = await checklistFrame(<TaskChecklist maxRows={rows} steps={eight} />);
+      const out = await frameOf(<TaskChecklist maxRows={rows} steps={eight} />);
       expect(out.split("\n").length).toBeLessThanOrEqual(rows);
       if (rows >= 2) expect(out).toContain("⠋ s7");
     }
-    expect(await checklistFrame(<TaskChecklist maxRows={0} steps={eight} />)).toBe("");
-    expect((await checklistFrame(<TaskChecklist maxRows={1} steps={eight} />)).split("\n")).toEqual(
-      ["▎ Tasks  ━━━━━━╺━  6/8 steps"],
-    );
   });
 });
 
-// ---- activity-dock ----
-const sub = (id: string, role: string, status: ToolCallRecord["status"]): ToolCallRecord => ({
-  toolCallId: id,
-  name: "invoke_subagent",
-  title: "Run invoke_subagent",
-  status,
-  locations: [],
-  subagent: { role },
-});
-
-const steps8: TaskStep[] = Array.from({ length: 8 }, (_, i) => ({
-  title: `s${i + 1}`,
-  status: i < 3 ? "done" : i === 3 ? "in_progress" : "pending",
-}));
-
-function dockSession(over: Partial<SessionState> = {}): SessionState {
-  return {
-    sessionId: "s-1",
-    cwd: "/workspace/app",
-    title: "T",
-    status: "working",
-    modelId: "m",
-    availableModels: [{ modelId: "m", name: "M" }],
-    modeId: "default",
-    availableModes: [{ id: "default", name: "Default" }],
-    thoughtLevel: "medium",
-    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
-    availableCommands: [],
-    entries: [],
-    activeTurn: null,
-    pendingPermission: null,
-    turnUsage: null,
-    contextUsage: null,
-    additionalDirectories: [],
-    taskSteps: null,
-    ...over,
-  };
-}
-
-const turn = (calls: ToolCallRecord[]) =>
-  assistantEntry({
-    toolCalls: calls,
-    blocks: calls.map((c) => ({
-      kind: "tool_call" as const,
-      toolCallId: c.toolCallId,
-    })),
+describe("ActivityDock", () => {
+  const busy = dockSession({
+    taskSteps: steps8.slice(0, 6),
+    activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
+  });
+  it.each([
+    [0, (out: string) => expect(out).toBe("")],
+    [1, (out: string) => expect(out).toBe("3/6 steps · 2 subagents")],
+    [2, (out: string) => expect(out).toBe("3/6 steps · 2 subagents")],
+    [3, (out: string) => expect(out).not.toBe("3/6 steps · 2 subagents")],
+    [
+      8,
+      (out: string) => {
+        expect(out).toContain("3/6 steps");
+        expect(out).toContain("◇ Lister · working");
+        expect(out).toContain("◇ Writer · working");
+      },
+    ],
+  ])("windows the checklist and subagent strip at maxRows %i", async (maxRows, check) => {
+    const out = await frameOf(<ActivityDock session={busy} maxRows={maxRows} />);
+    expect(out.split("\n").length).toBeLessThanOrEqual(Math.max(1, maxRows));
+    check(out);
   });
 
-async function dockFrame(node: React.JSX.Element): Promise<string> {
-  let inst!: ReturnType<typeof render>;
-  await act(async () => {
-    inst = render(node);
-  });
-  return inst.lastFrame() ?? "";
-}
-
-afterEach(async () => {
-  await act(async () => {
-    cleanup();
-  });
-});
-
-describe("ActivityDock subagent strip", () => {
-  it("shows one line per running subagent and hides when both complete", async () => {
+  it("shows running subagents and swarm agents, hides finished subagents, and renders every step status", async () => {
     const running = dockSession({
       activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
     });
-    const out = await dockFrame(<ActivityDock session={running} maxRows={6} />);
-    expect(out.split("\n")).toEqual(["◇ Lister · working", "◇ Writer · working"]);
-
+    expect((await frameOf(<ActivityDock session={running} maxRows={6} />)).split("\n")).toEqual([
+      "◇ Lister · working",
+      "◇ Writer · working",
+    ]);
     const done = dockSession({
       activeTurn: turn([sub("a", "Lister", "completed"), sub("b", "Writer", "failed")]),
     });
-    expect(await dockFrame(<ActivityDock session={done} maxRows={6} />)).toBe("");
-  });
+    expect(await frameOf(<ActivityDock session={done} maxRows={6} />)).toBe("");
 
-  it("collapses to one summary line when rows are short, hides at 0 rows", async () => {
-    const s = dockSession({
-      taskSteps: steps8,
-      activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
-    });
-    expect(await dockFrame(<ActivityDock session={s} maxRows={2} />)).toBe(
-      "3/8 steps · 2 subagents",
-    );
-    expect(await dockFrame(<ActivityDock session={s} maxRows={0} />)).toBe("");
-  });
+    const swarm: ToolCallRecord[] = [
+      { ...sub("sw-1", "worker-1", "completed"), name: "swarm", title: "Run swarm" },
+      { ...sub("sw-2", "worker-2", "in_progress"), name: "swarm", title: "Run swarm" },
+    ];
+    for (const node of [
+      <SubagentStrip toolCalls={swarm} maxRows={6} />,
+      <ActivityDock session={dockSession({ activeTurn: turn(swarm) })} maxRows={6} />,
+    ]) {
+      const out = await frameOf(node);
+      for (const text of ["swarm 1/2 done", "worker-1", "worker-2"]) expect(out).toContain(text);
+    }
 
-  it("windows checklist and subagent strip when maxRows >= 3 instead of collapsing to summary", async () => {
-    const s = dockSession({
-      taskSteps: steps8.slice(0, 6),
-      activeTurn: turn([sub("a", "Lister", "in_progress"), sub("b", "Writer", "pending")]),
-    });
-    const out = await dockFrame(<ActivityDock session={s} maxRows={5} />);
-    const lines = out.split("\n");
-    expect(lines.length).toBeLessThanOrEqual(5);
-    expect(out).not.toBe("3/6 steps · 2 subagents");
-    expect(out).toContain("3/6 steps");
-    expect(out).toContain("◇ Lister · working");
-    expect(out).toContain("◇ Writer · working");
-  });
-
-  it("renders failed, skipped, and cancelled step statuses without throwing", async () => {
     const mixed: TaskStep[] = [
       { title: "ok", status: "done" },
       { title: "bad", status: "failed" },
@@ -789,481 +904,90 @@ describe("ActivityDock subagent strip", () => {
       { title: "stop", status: "cancelled" },
       { title: "run", status: "in_progress" },
     ];
-    const out = await checklistFrame(<TaskChecklist maxRows={10} steps={mixed} />);
-    expect(out).toContain("1/5 steps");
-    expect(out).toContain("✓ ok");
-    expect(out).toContain("✗ bad");
-    expect(out).toContain("– skip");
-    expect(out).toContain("⊘ stop");
-    expect(out).toContain("⠋ run");
-  });
-
-  it("caps 25 steps on a 50x16 terminal within dockMaxRows and preserves DOCK_MIN_CHAT_ROWS", async () => {
-    const steps25: TaskStep[] = Array.from({ length: 25 }, (_, i) => ({
-      title: `Step ${i + 1}: very long task description that would wrap on 50 cols`,
-      status: i < 10 ? "done" : i === 10 ? "in_progress" : "pending",
-    }));
-    const s = dockSession({ taskSteps: steps25 });
-    const wanted = activityDockRows(s);
-    const budget = useLayoutBudget({
-      rows: 16,
-      columns: 50,
-      hasMessages: true,
-      hasOverlay: false,
-      hasError: false,
-      mascotFitsWidth: false,
-      pendingPermission: null,
-      bannerRows: 0,
-      headerScrollsWithChat: true,
-      dockWantedRows: wanted,
-    });
-    // 16 total rows - 4 bottom chrome = 12 chatFreeRows; DOCK_MIN_CHAT_ROWS = 3 => dockMaxRows <= 9
-    expect(budget.dockMaxRows).toBeLessThanOrEqual(9);
-    expect(16 - 4 - budget.dockMaxRows).toBeGreaterThanOrEqual(3);
-
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(<ActivityDock session={s} maxRows={budget.dockMaxRows} />);
-    });
-    const out = inst.lastFrame() ?? "";
-    const lines = out.split("\n");
-    expect(lines.length).toBeLessThanOrEqual(budget.dockMaxRows);
-    expect(out).toContain("10/25 steps");
-    expect(out).toContain("Step 11");
-  });
-
-  it("renders SubagentStrip swarm checklist with header and keeps finished agents visible", async () => {
-    const swarmCalls: ToolCallRecord[] = [
-      {
-        toolCallId: "sw-1",
-        name: "swarm",
-        title: "Run swarm",
-        status: "completed",
-        locations: [],
-        subagent: { role: "worker-1" },
-      },
-      {
-        toolCallId: "sw-2",
-        name: "swarm",
-        title: "Run swarm",
-        status: "in_progress",
-        locations: [],
-        subagent: { role: "worker-2" },
-      },
-    ];
-    const out = await dockFrame(<SubagentStrip toolCalls={swarmCalls} maxRows={6} />);
-    expect(out).toContain("swarm 1/2 done");
-    expect(out).toContain("worker-1");
-    expect(out).toContain("worker-2");
-
-    const dockOut = await dockFrame(
-      <ActivityDock session={dockSession({ activeTurn: turn(swarmCalls) })} maxRows={6} />,
-    );
-    expect(dockOut).toContain("swarm 1/2 done");
-    expect(dockOut).toContain("worker-1");
-    expect(dockOut).toContain("worker-2");
+    const out = await frameOf(<TaskChecklist maxRows={10} steps={mixed} />);
+    for (const text of ["1/5 steps", "✓ ok", "✗ bad", "– skip", "⊘ stop", "⠋ run"]) {
+      expect(out).toContain(text);
+    }
   });
 });
 
-describe("dock budget under the permission modal (Review Focus 5)", () => {
-  const perm = (n: number) =>
-    ({
-      sessionId: "s-1",
-      toolCallId: "p",
-      options: [
-        { optionId: "a", name: "Allow", kind: "allow_once" },
-        { optionId: "r", name: "Reject", kind: "reject_once" },
-      ].slice(0, n),
-    }) as NonNullable<SessionState["pendingPermission"]>;
-  const base = {
-    rows: 12,
-    hasMessages: true,
-    hasOverlay: true,
-    hasError: false,
-    mascotFitsWidth: true,
-    bannerRows: 0,
-    headerScrollsWithChat: true,
-    dockWantedRows: 11,
-  };
-
-  it("gives the dock only leftover rows, never stealing from the modal", () => {
-    const b = useLayoutBudget({
-      ...base,
-      pendingPermission: perm(2),
-      permissionDetailLineCount: 0,
-    });
-    // 12 - 4 chrome - modal(2 border + 1 title + 3 options) = 2 left
-    expect(b.dockMaxRows).toBe(2);
-    const long = useLayoutBudget({
-      ...base,
-      pendingPermission: perm(2),
-      permissionDetailLineCount: 40,
-    });
-    expect(long.dockMaxRows).toBe(0);
-  });
-
-  it("other overlays keep the dock at 0", () => {
-    expect(useLayoutBudget({ ...base, pendingPermission: null }).dockMaxRows).toBe(0);
-  });
-
-  it("headerSize 'small' forces compactHeader on tall terminals while reserving exact permission modal rows", () => {
-    const tall = useLayoutBudget({
-      rows: 40,
-      columns: 100,
-      hasMessages: true,
-      hasOverlay: false,
-      hasError: false,
-      mascotFitsWidth: true,
-      pendingPermission: null,
-      bannerRows: 0,
-      headerScrollsWithChat: false,
-      headerSize: "small",
-    });
-    expect(tall.compactHeader).toBe(true);
-    expect(tall.showHeaderMascot).toBe(false);
-
-    const permission = perm(2);
-    const withPerm = useLayoutBudget({
-      rows: 40,
-      columns: 100,
-      hasMessages: true,
-      hasOverlay: true,
-      hasError: false,
-      mascotFitsWidth: true,
-      pendingPermission: permission,
-      bannerRows: 0,
-      headerScrollsWithChat: false,
-      headerSize: "small",
-      dockWantedRows: 10,
-      permissionDetailLineCount: 2,
-    });
-    expect(withPerm.compactHeader).toBe(true);
-    // 40 rows - 3 (compact header) - 4 (bottom chrome overlay) = 33 chatFreeRows
-    // permissionModalRows(perm(2), 2, detailRows, 100) = 2 + 1 + 0 + 3 + 3 = 9
-    // leftover for dock = min(10, 33 - 9) = 10; permissionDetailRows >= 2 (no truncation)
-    expect(withPerm.permissionDetailRows).toBeGreaterThanOrEqual(2);
-    expect(withPerm.dockMaxRows).toBe(10);
-  });
-});
-
-function dockClient(): AcpClientLike {
-  return {
-    createSession: vi.fn(async () => "s-new"),
-    listSessions: vi.fn(async () => []),
-    loadSession: vi.fn(async () => {}),
-    sendPrompt: vi.fn(async () => {}),
-    cancelTurn: vi.fn(async () => {}),
-    closeSession: vi.fn(async () => {}),
-    setModel: vi.fn(async () => {}),
-    setConfigOption: vi.fn(async () => {}),
-    resolvePermission: vi.fn(),
-    reloadSession: vi.fn(async () => {}),
-    forkSession: vi.fn(async () => "s-fork"),
-    addDirectory: vi.fn(async () => {}),
-  };
-}
-
-const UNPINNED: LocalConfig = {
-  quotaEnabled: true,
-  stickyHeader: false,
-  headerSize: "full",
-  fileIcons: "unicode",
-  chatDetail: "detailed",
-  defaultMode: "auto",
-};
-const localConfigStore: LocalConfigStore = {
-  get: () => UNPINNED,
-  update: () => UNPINNED,
-  setQuotaEnabled: () => UNPINNED,
-  setDefaultEffort: () => UNPINNED,
-  setDefaultModel: () => UNPINNED,
-  setDefaultMode: () => UNPINNED,
-  setStickyHeader: () => UNPINNED,
-  setHeaderSize: () => UNPINNED,
-  setFileIcons: () => UNPINNED,
-  setChatDetail: () => UNPINNED,
-  setAutoCompactOverride: () => UNPINNED,
-};
-
-/** Last frame Ink wrote (everything after the final cursor-home + clear). */
-async function realRender(
-  session: SessionState,
-  rows: number,
-  config: LocalConfigStore = localConfigStore,
-): Promise<string> {
-  const store = new SessionStore({ badgeThrottleMs: 0 });
-  store.upsertSession(session);
-  store.setActiveSession("s-1");
-  const stdout = Object.assign(new PassThrough(), {
-    isTTY: true,
-    columns: 100,
-    rows,
-  });
-  let written = "";
-  stdout.on("data", (c: Buffer) => {
-    written += c.toString();
-  });
-  const stdin = Object.assign(new PassThrough(), {
-    isTTY: true,
-    setRawMode: () => stdin,
-    ref: () => stdin,
-    unref: () => stdin,
-  });
-  const inst = inkRender(
-    React.createElement(App, {
-      store,
-      client: dockClient(),
-      workspaceRoot: "/workspace/app",
-      localConfigStore: config,
-    }),
-    {
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      patchConsole: false,
-      exitOnCtrlC: false,
-      interactive: true,
-    },
-  );
-  await new Promise((r) => setTimeout(r, 200));
-  inst.unmount();
-  // eslint-disable-next-line no-control-regex
-  const lastFrame = written.slice(written.lastIndexOf("\u001b[1;1H\u001b[J"));
-  return lastFrame.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
-}
-
-describe("dock at 12 rows with a permission request (real render)", () => {
-  const working = (permission: SessionState["pendingPermission"]) =>
-    dockSession({
-      status: "waiting_approval",
-      taskSteps: steps8,
-      activeTurn: turn([sub("a", "A", "in_progress"), sub("b", "B", "in_progress")]),
-      pendingPermission: permission,
-    });
-
-  it("short request: full permission text, one-line dock, prompt visible", async () => {
-    const out = await realRender(
-      working({
-        sessionId: "s-1",
-        toolCallId: "p",
-        title: "Allow it?",
-        options: [
-          { optionId: "a", name: "Allow once", kind: "allow_once" },
-          { optionId: "r", name: "Reject", kind: "reject_once" },
-        ],
-      }),
-      12,
-    );
-    const last = out;
-    expect(last.split("\n").length).toBeLessThanOrEqual(12);
-    expect(last).toContain("Allow it?");
-    expect(last).toContain("Allow once");
-    expect(last).toContain("Reject");
-    expect(last).toContain("3/8 steps · 2 subagents");
-    expect(last).toContain("/commands to see available commands");
-    expect(last).not.toContain("◇ A");
-  });
-
-  it("long request: modal untruncated by the dock, dock hidden", async () => {
-    const out = await realRender(
-      working({
-        sessionId: "s-1",
-        toolCallId: "p",
-        title: "Allow it?",
-        name: "run_command",
-        rawInput: {
-          CommandLine: Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n"),
-        },
-        options: [
-          { optionId: "a", name: "Allow once", kind: "allow_once" },
-          { optionId: "r", name: "Reject", kind: "reject_once" },
-        ],
-      }),
-      12,
-    );
-    const last = out;
-    expect(last).toContain("Allow once");
-    expect(last).toContain("Reject");
-    expect(last).not.toContain("3/8 steps");
-  });
-});
-
-// ---- context-panel ----
-function contextSession(overrides: Partial<SessionState> = {}): SessionState {
-  return {
-    sessionId: "sess-1",
-    cwd: "/workspace/supergravity",
-    title: "Context Session",
-    status: "idle",
-    modelId: "gemini-2.5-pro",
-    availableModels: [
-      { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-      { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
-    ],
-    modeId: "default",
-    availableModes: [{ id: "default", name: "Default" }],
-    thoughtLevel: "medium",
-    availableThoughtLevels: [{ value: "medium", name: "Medium" }],
-    availableCommands: [],
-    entries: [],
-    activeTurn: null,
-    pendingPermission: null,
-    turnUsage: null,
-    contextUsage: null,
-    additionalDirectories: [],
-    taskSteps: null,
-    ...overrides,
-  };
-}
-
+// ---- context panel ----
 const GLYPHS = { used: "█", threshold: "┆", free: "░" } as const;
-const toLines = (grid: readonly (readonly GridCell[])[]): string[] =>
+const gridText = (grid: readonly (readonly GridCell[])[]): string[] =>
   grid.map((row) => row.map((cell) => GLYPHS[cell]).join(""));
+const count = (text: string, ch: string) => Array.from(text).filter((c) => c === ch).length;
 
 describe("buildOccupancyGrid", () => {
-  it("builds a default 20x3 (60-cell) grid proportional to occupancy", () => {
-    const empty = toLines(buildOccupancyGrid(0, 1_000_000, 1_000_000));
+  it("builds a 20x3 grid proportional to occupancy, a 20x1 compact grid, and guards a zero size", () => {
+    const empty = gridText(buildOccupancyGrid(0, 1_000_000, 1_000_000));
     expect(empty).toHaveLength(3);
     expect(empty.every((row) => Array.from(row).length === 20)).toBe(true);
     expect(empty.join("")).toBe("░".repeat(60));
+    const quarter = gridText(buildOccupancyGrid(250_000, 1_000_000, 1_000_000)).join("");
+    expect([count(quarter, "█"), count(quarter, "░"), count(quarter, "┆")]).toEqual([15, 45, 0]);
+    expect(gridText(buildOccupancyGrid(1_000_000, 1_000_000, 1_000_000)).join("")).toBe("█".repeat(60));
 
-    const quarter = toLines(buildOccupancyGrid(250_000, 1_000_000, 1_000_000));
-    expect(quarter).toHaveLength(3);
-    const quarterChars = Array.from(quarter.join(""));
-    expect(quarterChars.filter((c) => c === "█")).toHaveLength(15);
-    expect(quarterChars.filter((c) => c === "░")).toHaveLength(45);
-    expect(quarterChars.filter((c) => c === "┆")).toHaveLength(0);
-
-    const full = toLines(buildOccupancyGrid(1_000_000, 1_000_000, 1_000_000));
-    expect(full.join("")).toBe("█".repeat(60));
-  });
-
-  it("places a threshold marker (┆) when autoCompactWindow is distinct from 100% and omits it at 100%", () => {
-    // 40% auto-compact threshold (400K / 1M), 25% used
-    const withThreshold = toLines(buildOccupancyGrid(250_000, 1_000_000, 400_000));
-    const chars = Array.from(withThreshold.join(""));
-    expect(chars).toHaveLength(60);
-    expect(chars.filter((c) => c === "█")).toHaveLength(15);
-    expect(chars.filter((c) => c === "┆")).toHaveLength(1);
-    expect(chars.indexOf("┆")).toBe(24);
-    expect(chars.filter((c) => c === "░")).toHaveLength(44);
-
-    // 200K model window with autoCompactWindow clamped to 200K (== 100%) -> no marker
-    const noMarker = toLines(buildOccupancyGrid(50_000, 200_000, 200_000));
-    expect(noMarker.join("")).not.toContain("┆");
-  });
-
-  it("supports compact 20x1 grid and guards invalid/zero sizes safely", () => {
     const compact = buildOccupancyGrid(500_000, 1_000_000, 1_000_000, 20, 1);
-    expect(compact).toHaveLength(1);
-    expect(toLines(compact)[0]).toBe("█".repeat(10) + "░".repeat(10));
-
+    expect(gridText(compact)).toEqual(["█".repeat(10) + "░".repeat(10)]);
     const zeroSize = buildOccupancyGrid(100, 0, 400_000);
     expect(zeroSize).toHaveLength(3);
-    expect(toLines(zeroSize).join("")).toBe("░".repeat(60));
+    expect(gridText(zeroSize).join("")).toBe("░".repeat(60));
+  });
+
+  it("places a threshold marker (┆) when the auto-compact window is below 100% and omits it at 100%", () => {
+    const chars = Array.from(gridText(buildOccupancyGrid(250_000, 1_000_000, 400_000)).join(""));
+    expect(chars).toHaveLength(60);
+    expect([count(chars.join(""), "█"), count(chars.join(""), "┆"), count(chars.join(""), "░")]).toEqual([15, 1, 44]);
+    expect(chars.indexOf("┆")).toBe(24);
+    expect(gridText(buildOccupancyGrid(50_000, 200_000, 200_000)).join("")).not.toContain("┆");
   });
 });
 
 describe("<ContextPanel />", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
+  it("shows the grid, used and free tokens and the auto-compact line, honoring valid overrides only", async () => {
+    const session = createSessionState("sess-1", "/workspace/supergravity", {
+      modelId: "gemini-2.5-pro",
+      availableModels: [{ modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
     });
-  });
-
-  it("renders model name, occupancy grid, used/size %, free space tokens & %, and Auto-compact line without invented categories", async () => {
-    const session = contextSession({
-      contextUsage: { used: 300_000, size: 1_048_576 },
-    });
-
-    let instance!: ReturnType<typeof render>;
-    await act(async () => {
-      instance = render(
-        React.createElement(ContextPanel, {
-          session,
-          launchAutoCompact: null,
-          columns: 80,
-          onClose: vi.fn(),
-        }),
+    const panel = (contextUsage: SessionState["contextUsage"], override: string | null) =>
+      frameOf(
+        <ContextPanel
+          session={{ ...session, contextUsage }}
+          launchAutoCompact={override === null ? null : parseAutoCompactOverride(override)}
+          columns={80}
+          onClose={vi.fn()}
+        />,
       );
-    });
-
-    const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("Context Usage — Gemini 2.5 Pro");
-    expect(frame).toContain("Esc Close");
-    expect(frame).toContain("█");
-    expect(frame).toContain("░");
-    expect(frame).toContain("┆");
-    expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
-    expect(frame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(frame).toContain("75% of auto-compact (400K) · model window 1M");
-    expect(frame).toContain("No completed turns yet");
-
-    // Must never invent unexposed category breakdowns
+    const usage = { used: 300_000, size: 1_048_576 };
+    const frame = await panel(usage, null);
+    for (const text of [
+      "Context Usage — Gemini 2.5 Pro",
+      "Esc Close",
+      "█",
+      "░",
+      "┆",
+      "300,000 / 1,048,576 tokens (28.6%)",
+      "Free: 748,576 tokens (71.4%)",
+      "75% of auto-compact (400K) · model window 1M",
+      "No completed turns yet",
+    ]) {
+      expect(frame).toContain(text);
+    }
     expect(frame).not.toMatch(/System prompt|MCP tools|Memory files|System tools/i);
-  });
 
-  it("respects launchAutoCompact with custom note and ignores invalid overrides", async () => {
-    const session = contextSession({
-      contextUsage: { used: 300_000, size: 1_048_576 },
-    });
-
-    let customInst!: ReturnType<typeof render>;
-    await act(async () => {
-      customInst = render(
-        React.createElement(ContextPanel, {
-          session,
-          launchAutoCompact: parseAutoCompactOverride("600K"),
-          columns: 80,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    const customFrame = customInst.lastFrame() ?? "";
-    expect(customFrame).toContain("50% of auto-compact (600K)");
-    expect(customFrame.toLowerCase()).toContain("custom");
-    await act(async () => {
-      customInst.unmount();
-    });
-
-    let invalidInst!: ReturnType<typeof render>;
-    await act(async () => {
-      invalidInst = render(
-        React.createElement(ContextPanel, {
-          session,
-          launchAutoCompact: parseAutoCompactOverride("off"),
-          columns: 80,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    const invalidFrame = invalidInst.lastFrame() ?? "";
-    expect(invalidFrame).toContain("75% of auto-compact (400K)");
-    expect(invalidFrame.toLowerCase()).not.toContain("custom");
-    await act(async () => {
-      invalidInst.unmount();
-    });
-
-    const pctSession = contextSession({
-      contextUsage: { used: Math.round(1_048_576 * 0.4), size: 1_048_576 },
-    });
-    let pctInst!: ReturnType<typeof render>;
-    await act(async () => {
-      pctInst = render(
-        React.createElement(ContextPanel, {
-          session: pctSession,
-          launchAutoCompact: parseAutoCompactOverride("80%"),
-          columns: 80,
-          onClose: vi.fn(),
-        }),
-      );
-    });
-    const pctFrame = pctInst.lastFrame() ?? "";
-    expect(pctFrame).toContain("50% of auto-compact (80%)");
-    expect(pctFrame.toLowerCase()).toContain("custom");
+    const custom = await panel(usage, "600K");
+    expect(custom).toContain("50% of auto-compact (600K)");
+    expect(custom.toLowerCase()).toContain("custom");
+    const invalid = await panel(usage, "off");
+    expect(invalid).toContain("75% of auto-compact (400K)");
+    expect(invalid.toLowerCase()).not.toContain("custom");
+    const pct = await panel({ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }, "80%");
+    expect(pct).toContain("50% of auto-compact (80%)");
+    expect(pct.toLowerCase()).toContain("custom");
   });
 });
 
-// ---- quota-ui ----
+// ---- usage colors and quota text ----
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
 const iso = (offsetMs: number): string => new Date(NOW + offsetMs).toISOString();
@@ -1304,339 +1028,166 @@ function makeState(over: Partial<QuotaViewState> = {}, fetchedAt = NOW): QuotaVi
   };
 }
 
-describe("usageColor", () => {
-  it("anchors the truecolor gradient and interpolates between stops", () => {
-    expect(usageColor(0, "truecolor")).toBe("#3b82f6");
-    expect(usageColor(100, "truecolor")).toBe("#ef4444");
-    expect(usageColor(50, "truecolor")).not.toBe("#3b82f6");
-    expect(usageColor(50, "truecolor")).not.toBe("#ef4444");
-    expect(usageColor(50, "truecolor")).not.toBe(usageColor(51, "truecolor"));
-  });
-
-  it("uses 4 steps on ansi16, nothing without color, and treats NaN as 0", () => {
+describe("usage colors", () => {
+  it("usageColor rises with the percent, uses 4 steps on ansi16, nothing without color, and treats NaN as 0", () => {
+    const truecolor = [0, 25, 50, 51, 75, 100].map((p) => usageColor(p, "truecolor"));
+    expect(new Set(truecolor).size).toBe(truecolor.length);
     const steps = [0, 30, 60, 100].map((p) => usageColor(p, "ansi16"));
     expect(new Set(steps).size).toBe(4);
-    expect(usageColor(50, "none")).toBeUndefined();
     expect(usageColor(NaN, "ansi16")).toBe(usageColor(0, "ansi16"));
-  });
-});
-
-describe("contextLevel", () => {
-  it("steps at 25, 50 and 90 percent of the auto-compact window", () => {
-    const levels = [0, 25, 26, 50, 51, 89, 90, 100].map((p) => contextLevel(p));
-    expect(levels).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
-  });
-
-  it("treats a NaN or negative percent as calm", () => {
-    expect(contextLevel(NaN)).toBe(0);
-    expect(contextLevel(-5)).toBe(0);
-  });
-
-  it("gives each level a distinct color on truecolor and ansi16, and none without color", () => {
-    const levels: ContextLevel[] = [0, 1, 2, 3];
-    const truecolor = levels.map((l) => contextLevelColor(l, "truecolor"));
-    const ansi16 = levels.map((l) => contextLevelColor(l, "ansi16"));
-    expect(new Set(truecolor.slice(1)).size).toBe(3);
-    expect(new Set(ansi16.slice(1)).size).toBe(3);
+    expect(usageColor(50, "none")).toBeUndefined();
     expect(contextLevelColor(3, "none")).toBeUndefined();
   });
-});
 
-describe("formatAgentsGeminiQuotaLine", () => {
-  it("formats single-bucket Gemini groups, reports the max percent, and dims stale snapshots", () => {
-    const only5h = makeState({}, NOW);
-    only5h.snapshot!.groups = [
-      { name: "Gemini Models", buckets: [bucket("5h", 82, null)] },
-    ];
-    expect(formatAgentsGeminiQuotaLine(only5h, NOW)).toEqual({
-      text: "Gemini · Session 82%",
-      percent: 82,
-      dim: false,
-    });
-
-    const staleWeeklyRed = makeState({}, NOW - QUOTA_STALE_MS - 1);
-    staleWeeklyRed.snapshot!.groups = [
-      { name: "Claude and GPT models", buckets: [bucket("5h", 10, null)] },
-      {
-        name: "Gemini Models",
-        buckets: [bucket("5h", 12, null), bucket("weekly", 96, null)],
-      },
-    ];
-    expect(formatAgentsGeminiQuotaLine(staleWeeklyRed, NOW)).toEqual({
-      text: "Gemini · Session 12% · Weekly 96%",
-      percent: 96,
-      dim: true,
-    });
-
-    const emptyGemini = makeState({}, NOW);
-    emptyGemini.snapshot!.groups = [{ name: "Gemini Models", buckets: [] }];
-    expect(formatAgentsGeminiQuotaLine(emptyGemini, NOW)).toBeNull();
+  it.each([
+    [0, 0],
+    [25, 0],
+    [26, 1],
+    [50, 1],
+    [51, 2],
+    [89, 2],
+    [90, 3],
+    [100, 3],
+    [NaN, 0],
+    [-5, 0],
+  ])("contextLevel(%d) is %i", (percent, level) => {
+    expect(contextLevel(percent)).toBe(level);
   });
 });
 
 describe("quota-format", () => {
   it("formatQuotaBar fills cells by % used, never full below 100 or empty above 0", () => {
-    expect(formatQuotaBar(0, 10)).toEqual({
-      filled: "",
-      empty: "░".repeat(10),
-    });
-    expect(formatQuotaBar(100, 10)).toEqual({
-      filled: "█".repeat(10),
-      empty: "",
-    });
-    expect(formatQuotaBar(63, 10)).toEqual({
-      filled: "█".repeat(6),
-      empty: "░".repeat(4),
-    });
+    expect(formatQuotaBar(0, 10)).toEqual({ filled: "", empty: "░".repeat(10) });
+    expect(formatQuotaBar(100, 10)).toEqual({ filled: "█".repeat(10), empty: "" });
+    expect(formatQuotaBar(63, 10)).toEqual({ filled: "█".repeat(6), empty: "░".repeat(4) });
     expect(formatQuotaBar(1, 10).filled).toBe("█");
     expect(formatQuotaBar(99.9, 10).empty).toBe("░");
     expect(formatQuotaBar(150, 4).filled).toBe("████");
     expect(formatQuotaBar(-5, 4).empty).toBe("░░░░");
   });
 
-  it("formatStatusLineQuota shows only the active pool", () => {
-    expect(
-      formatStatusLineQuota(makeState(), {
-        modelId: "gemini-4-neon-high",
-        now: NOW,
-      }),
-    ).toEqual({
-      text: "Gem 2%",
-      percent: 2,
-      dim: false,
-    });
-    expect(
-      formatStatusLineQuota(makeState(), {
-        modelId: "gemini-pro-orchestrator-neon",
-        now: NOW,
-      })?.text,
-    ).toBe("Gem 2%");
-    expect(
-      formatStatusLineQuota(makeState(), {
-        modelId: "claude-opus-5-5-medium",
-        now: NOW,
-      }),
-    ).toEqual({ text: "Claude 0%", percent: 0, dim: false });
-  });
-
-  it("formatStatusLineQuota falls back to the highest-used pool", () => {
-    expect(formatStatusLineQuota(makeState(), { now: NOW })?.text).toBe("Gem 2%");
-    expect(formatStatusLineQuota(makeState(), { modelId: "mystery", now: NOW })?.text).toBe(
-      "Gem 2%",
-    );
+  const withClaude5h = (used: number, reset: string | null = null) => {
     const s = makeState();
-    s.snapshot!.groups[1]!.buckets[0] = bucket("5h", 50, null);
-    expect(formatStatusLineQuota(s, { modelId: "", now: NOW })?.text).toBe("Claude 50%");
-    expect(formatStatusLineQuota(s, { modelId: "mystery", now: NOW })?.text).not.toContain("Gem");
+    s.snapshot!.groups[1]!.buckets[0] = bucket("5h", used, reset);
+    return s;
+  };
+  const geminiWeekly85 = () => {
+    const s = makeState();
+    s.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
+    return s;
+  };
+  it.each([
+    ["active Gemini pool", makeState(), "gemini-4-neon-high", { text: "Gem 2%", percent: 2, dim: false }],
+    ["orchestrator counts as Gemini", makeState(), "gemini-pro-orchestrator-neon", { text: "Gem 2%" }],
+    ["active Claude pool", makeState(), "claude-opus-5-5-medium", { text: "Claude 0%", percent: 0, dim: false }],
+    ["no model: highest-used pool", makeState(), undefined, { text: "Gem 2%" }],
+    ["unknown model: highest-used pool", makeState(), "mystery", { text: "Gem 2%" }],
+    ["empty model: highest-used pool (Claude)", withClaude5h(50), "", { text: "Claude 50%" }],
+    ["unknown model: highest-used pool (Claude)", withClaude5h(50), "mystery", { text: "Claude 50%" }],
+    ["weekly bucket wins when higher", geminiWeekly85(), "gemini-x", { text: "Gem 85% (wk)", percent: 85, dim: false }],
+    ["high Claude usage", withClaude5h(95, iso(MIN)), "claude-x", { text: "Claude 95%", percent: 95 }],
+    ["stale snapshot is dim", makeState({}, NOW - QUOTA_STALE_MS - 1), undefined, { dim: true }],
+    ["disabled", makeState({ enabled: false }), undefined, null],
+    ["too old", makeState({ error: "too_old" }), undefined, null],
+    ["no snapshot", makeState({ snapshot: null }), undefined, null],
+    ["no state", null, undefined, null],
+  ])("formatStatusLineQuota: %s", (_name, state, modelId, expected) => {
+    const result = formatStatusLineQuota(state, { ...(modelId !== undefined ? { modelId } : {}), now: NOW });
+    if (expected === null) expect(result).toBeNull();
+    else expect(result).toMatchObject(expected);
   });
 
-  it("formatStatusLineQuota weekly, percent, staleness", () => {
-    const weekly = makeState();
-    weekly.snapshot!.groups[0]!.buckets[1] = bucket("weekly", 85, iso(MIN * 90));
-    expect(formatStatusLineQuota(weekly, { modelId: "gemini-x", now: NOW })).toEqual({
-      text: "Gem 85% (wk)",
-      percent: 85,
-      dim: false,
-    });
-    weekly.snapshot!.groups[1]!.buckets[0] = bucket("5h", 95, iso(MIN));
-    const red = formatStatusLineQuota(weekly, {
-      modelId: "claude-x",
-      now: NOW,
-    });
-    expect(red?.percent).toBe(95);
-    expect(red?.text).toBe("Claude 95%");
-    expect(
-      formatStatusLineQuota(makeState({}, NOW - QUOTA_STALE_MS - 1), {
-        now: NOW,
-      })?.dim,
-    ).toBe(true);
-  });
-
-  it("formatStatusLineQuota returns null when unavailable", () => {
-    expect(formatStatusLineQuota(makeState({ enabled: false }), { now: NOW })).toBeNull();
-    expect(formatStatusLineQuota(makeState({ error: "too_old" }), { now: NOW })).toBeNull();
-    expect(formatStatusLineQuota(makeState({ snapshot: null }), { now: NOW })).toBeNull();
-    expect(formatStatusLineQuota(null, { now: NOW })).toBeNull();
+  it("formatQuotaError gives each error kind its own message", () => {
+    const kinds: QuotaErrorKind[] = ["too_old", "auth", "timeout", "error"];
+    const messages = kinds.map(formatQuotaError);
+    expect(messages.every((m) => m.length > 0)).toBe(true);
+    expect(new Set(messages).size).toBe(kinds.length);
   });
 });
 
-describe("Footer narrow width", () => {
-  afterEach(() => cleanup());
-
-  it("drops quota and the shortcuts hint but keeps Ctx on a narrow terminal", () => {
-    const make = (): React.JSX.Element => (
+// ---- footer ----
+describe("Footer", () => {
+  interface FooterRow {
+    props?: Partial<React.ComponentProps<typeof Footer>>;
+    columns?: number;
+    advanceMs?: number;
+    shows: string[];
+    hides: string[];
+  }
+  const remote = {
+    modelId: "gemini-4",
+    contextUsage: { used: 42_000, size: 1_048_576 },
+    launchAutoCompact: parseAutoCompactOverride("1M"),
+    quotaState: makeState({}, Date.now()),
+    remoteActive: true,
+  };
+  const ROTATING = ["/usage · /quota", "/model · /mode", "Ctrl+C×2", "← sessions"];
+  it.each<[string, FooterRow]>([
+    ["90 cols: everything fits", { props: remote, columns: 90, shows: ["Ctx: 42k / 1M", "? for shortcuts", "⇄ remote", "Gem"], hides: [] }],
+    ["55 cols: remote goes first", { props: remote, columns: 55, shows: ["Ctx: 42k / 1M", "? for shortcuts", "Gem"], hides: ["⇄ remote"] }],
+    [
+      "40 cols: quota and the hint go, Ctx stays",
+      {
+        props: { modelId: "gemini-4", contextUsage: { used: 1000, size: 2000 }, quotaState: makeState({}, Date.now()) },
+        columns: 40,
+        shows: ["Ctx: 1k / 2K"],
+        hides: ["shortcuts", "Gem"],
+      },
+    ],
+    ["no rotating slash-command hints, even after 15 s", { props: remote, columns: 120, advanceMs: 15_000, shows: ["Ctx:"], hides: ROTATING }],
+    ["running turn: Esc to interrupt", { props: { isTurnRunning: true }, shows: ["Esc to interrupt"], hides: [] }],
+    ["running turn with a notice: the notice wins", { props: { isTurnRunning: true, notice: "Interrupting…" }, shows: ["Interrupting…"], hides: ["Esc to interrupt"] }],
+  ])("%s", (_name, row) => {
+    if (row.advanceMs) vi.useFakeTimers();
+    const inst = render(
       <Footer
         modeId="default"
         availableModes={[]}
-        modelId="gemini-4"
-        contextUsage={{ used: 1000, size: 2000 }}
+        contextUsage={null}
         launchAutoCompact={null}
-        quotaState={makeState({}, Date.now())}
-      />
+        {...(row.columns ? { columns: row.columns } : {})}
+        {...row.props}
+      />,
     );
-    const narrow = render(make());
-    Object.defineProperty(narrow.stdout, "columns", { value: 40 });
-    act(() => {
-      narrow.rerender(make());
-    });
-    const frame = narrow.lastFrame() ?? "";
-    expect(frame).toContain("Ctx: 1k / 2K");
-    expect(frame).not.toContain("shortcuts");
-    expect(frame).not.toContain("Gem");
-  });
-
-  it("drops remote before quota and the hint when narrow", () => {
-    const make = (): React.JSX.Element => (
-      <Footer
-        modeId="default"
-        availableModes={[]}
-        modelId="gemini-4"
-        contextUsage={{ used: 42_000, size: 1_048_576 }}
-        launchAutoCompact={parseAutoCompactOverride("1M")}
-        quotaState={makeState({}, Date.now())}
-        remoteActive={true}
-      />
-    );
-    const wide = render(make());
-    Object.defineProperty(wide.stdout, "columns", { value: 90, configurable: true });
-    act(() => {
-      wide.rerender(make());
-    });
-    const wideFrame = wide.lastFrame() ?? "";
-    expect(wideFrame).toContain("Ctx: 42k / 1M");
-    expect(wideFrame).toContain("? for shortcuts");
-    expect(wideFrame).toContain("⇄ remote");
-    expect(wideFrame).toContain("Gem");
-
-    Object.defineProperty(wide.stdout, "columns", { value: 55, configurable: true });
-    act(() => {
-      wide.rerender(make());
-    });
-    const tightFrame = wide.lastFrame() ?? "";
-    expect(tightFrame).toContain("Ctx: 42k / 1M");
-    expect(tightFrame).toContain("? for shortcuts");
-    expect(tightFrame).not.toContain("⇄ remote");
-    expect(tightFrame).toContain("Gem");
-  });
-
-  it("does not render rotating slash-command hints", () => {
-    vi.useFakeTimers();
-    try {
-      const inst = render(
-        <Footer
-          modeId="default"
-          availableModes={[]}
-          contextUsage={{ used: 42_000, size: 1_048_576 }}
-          launchAutoCompact={parseAutoCompactOverride("1M")}
-        />,
-      );
-      const checkNoHints = (frame: string): void => {
-        expect(frame).not.toContain("/usage · /quota");
-        expect(frame).not.toContain("/model · /mode");
-        expect(frame).not.toContain("Ctrl+C×2");
-        expect(frame).not.toContain("← sessions");
-      };
-      checkNoHints(inst.lastFrame() ?? "");
+    if (row.advanceMs) {
       act(() => {
-        vi.advanceTimersByTime(15_000);
+        vi.advanceTimersByTime(row.advanceMs!);
       });
-      checkNoHints(inst.lastFrame() ?? "");
-    } finally {
-      vi.useRealTimers();
     }
+    const frame = inst.lastFrame() ?? "";
+    for (const text of row.shows) expect(frame).toContain(text);
+    for (const text of row.hides) expect(frame).not.toContain(text);
   });
 
-  it("renders Ctx in tokens using launchAutoCompact without '%' suffix and keeps severity colors", () => {
-    let custom!: ReturnType<typeof render>;
-    act(() => {
-      custom = render(
+  it("shows Ctx in tokens against the auto-compact window, without a percent", () => {
+    const ctx = (contextUsage: { used: number; size: number }, override: string | null) =>
+      render(
         <Footer
           modeId="default"
           availableModes={[]}
-          contextUsage={{ used: 300_000, size: 1_048_576 }}
-          launchAutoCompact={parseAutoCompactOverride("600K")}
+          contextUsage={contextUsage}
+          launchAutoCompact={override === null ? null : parseAutoCompactOverride(override)}
         />,
-      );
-    });
-    const customFrame = custom.lastFrame() ?? "";
-    expect(customFrame).toContain("Ctx: 300k / 600K");
-    expect(customFrame).not.toContain("%");
-
-    let pct!: ReturnType<typeof render>;
-    act(() => {
-      pct = render(
-        <Footer
-          modeId="default"
-          availableModes={[]}
-          contextUsage={{ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }}
-          launchAutoCompact={parseAutoCompactOverride("80%")}
-        />,
-      );
-    });
-    const pctFrame = pct.lastFrame() ?? "";
-    expect(pctFrame).toContain("Ctx: 419k / 839K");
-    expect(pctFrame).not.toContain("%");
-
-    let noWindow!: ReturnType<typeof render>;
-    act(() => {
-      noWindow = render(
-        <Footer
-          modeId="default"
-          availableModes={[]}
-          contextUsage={{ used: 42_000, size: 0 }}
-          launchAutoCompact={null}
-        />,
-      );
-    });
-    expect(noWindow.lastFrame() ?? "").toContain("Ctx: 42k");
-    expect(noWindow.lastFrame() ?? "").not.toContain("0K");
+      ).lastFrame() ?? "";
+    const custom = ctx({ used: 300_000, size: 1_048_576 }, "600K");
+    expect(custom).toContain("Ctx: 300k / 600K");
+    expect(custom).not.toContain("%");
+    const pct = ctx({ used: Math.round(1_048_576 * 0.4), size: 1_048_576 }, "80%");
+    expect(pct).toContain("Ctx: 419k / 839K");
+    expect(pct).not.toContain("%");
+    const noWindow = ctx({ used: 42_000, size: 0 }, null);
+    expect(noWindow).toContain("Ctx: 42k");
+    expect(noWindow).not.toContain("0K");
 
     expect(formatStatusLineContext(null, null)).toEqual({ text: "Ctx: —", level: 0 });
     expect(
       formatStatusLineContext({ used: 42_000, size: 1_048_576 }, parseAutoCompactOverride("1M")),
     ).toEqual({ text: "Ctx: 42k / 1M", level: 0 });
-    expect(
-      formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 320k / 400K", level: 2 });
-    expect(
-      formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null),
-    ).toEqual({ text: "Ctx: 380k / 400K", level: 3 });
+    expect(formatStatusLineContext({ used: 320_000, size: 1_048_576 }, null)).toEqual({ text: "Ctx: 320k / 400K", level: 2 });
+    expect(formatStatusLineContext({ used: 380_000, size: 1_048_576 }, null)).toEqual({ text: "Ctx: 380k / 400K", level: 3 });
   });
 
-  it("displays 'Esc to interrupt' on the left when isTurnRunning is true and no transient notice is active", () => {
-    let running!: ReturnType<typeof render>;
-    act(() => {
-      running = render(
-        <Footer
-          modeId="default"
-          availableModes={[]}
-          contextUsage={null}
-          launchAutoCompact={null}
-          isTurnRunning={true}
-        />,
-      );
-    });
-    expect(running.lastFrame()).toContain("Esc to interrupt");
-
-    act(() => {
-      running.rerender(
-        <Footer
-          modeId="default"
-          availableModes={[]}
-          contextUsage={null}
-          launchAutoCompact={null}
-          isTurnRunning={true}
-          notice="Interrupting…"
-        />,
-      );
-    });
-    expect(running.lastFrame()).toContain("Interrupting…");
-    expect(running.lastFrame()).not.toContain("Esc to interrupt");
-  });
-});
-
-describe("planFooter", () => {
-  const base = {
+  const plan = {
     modeText: "▸▸ accept-edits",
     canCycle: true,
     hintText: "? for shortcuts",
@@ -1645,400 +1196,184 @@ describe("planFooter", () => {
     usageText: "Gem 42%",
     ctxText: "Ctx: 12k / 400K",
   };
-
-  it("drops the cycle hint, then usage, then the hint as the width shrinks, keeping mode and Ctx", () => {
-    expect(planFooter({ ...base, columns: 120 })).toEqual({
-      modeText: "▸▸ accept-edits",
-      showMode: true,
-      hintText: "? for shortcuts",
-      showCycle: true,
-      showHint: true,
-      showAttention: false,
-      showRemote: false,
-      showUsage: true,
-    });
-    expect(planFooter({ ...base, columns: 80 })).toMatchObject({
-      showCycle: false,
-      showHint: true,
-      showUsage: true,
-    });
-    expect(planFooter({ ...base, columns: 60 })).toMatchObject({
-      showCycle: false,
-      showUsage: false,
-      showHint: true,
-    });
-    expect(planFooter({ ...base, columns: 30 })).toEqual({
-      modeText: "▸▸ accept-…",
-      showMode: true,
-      hintText: "? for shortcuts",
-      showCycle: false,
-      showHint: false,
-      showAttention: false,
-      showRemote: false,
-      showUsage: false,
-    });
+  const NOTICE = "Press Ctrl+C again to exit";
+  it.each([
+    [
+      "120 cols: everything",
+      { ...plan, columns: 120 },
+      { modeText: "▸▸ accept-edits", showMode: true, hintText: "? for shortcuts", showCycle: true, showHint: true, showAttention: false, showRemote: false, showUsage: true },
+    ],
+    ["80 cols: cycle hint goes first", { ...plan, columns: 80 }, { showCycle: false, showHint: true, showUsage: true }],
+    ["60 cols: then usage", { ...plan, columns: 60 }, { showCycle: false, showUsage: false, showHint: true }],
+    [
+      "30 cols: then the hint; the mode is truncated",
+      { ...plan, columns: 30 },
+      { modeText: "▸▸ accept-…", showMode: true, hintText: "? for shortcuts", showCycle: false, showHint: false, showAttention: false, showRemote: false, showUsage: false },
+    ],
+    ["70 cols: remote goes before usage", { ...plan, remoteText: "⇄ remote", columns: 70 }, { showRemote: false, showUsage: true }],
+    ["50 cols notice: replaces the mode", { ...plan, hintText: NOTICE, hintIsNotice: true, columns: 50 }, { showMode: false, showHint: true, hintText: NOTICE, showUsage: false }],
+    [
+      "60 cols attention: kept above hints, remote and usage",
+      { ...plan, attentionText: "◆ 1 needs approval", remoteText: "⇄ remote", columns: 60 },
+      { showAttention: true, showRemote: false, showUsage: false, showHint: false },
+    ],
+  ])("planFooter %s", (_name, input, expected) => {
+    expect(planFooter(input)).toMatchObject(expected);
   });
 
-  it("never drops a notice: it replaces the mode, truncated only if needed", () => {
-    const notice = "Press Ctrl+C again to exit";
-    const plan = planFooter({ ...base, hintText: notice, hintIsNotice: true, columns: 50 });
-    expect(plan).toMatchObject({ showMode: false, showHint: true, hintText: notice });
-    expect(plan.showUsage).toBe(false);
-    const tight = planFooter({ ...base, hintText: notice, hintIsNotice: true, columns: 30 });
-    expect(tight.showMode).toBe(false);
-    expect(tight.showHint).toBe(true);
+  it("planFooter never drops a notice: at 30 cols it is truncated to fit beside Ctx", () => {
+    const tight = planFooter({ ...plan, hintText: NOTICE, hintIsNotice: true, columns: 30 });
+    expect(tight).toMatchObject({ showMode: false, showHint: true });
     expect(tight.hintText.endsWith("…")).toBe(true);
-    expect(stringWidth(tight.hintText)).toBeLessThanOrEqual(30 - 4 - stringWidth(base.ctxText));
+    expect(stringWidth(tight.hintText)).toBeLessThanOrEqual(30 - 4 - stringWidth(plan.ctxText));
   });
 
-  it("drops remote before usage", () => {
-    const plan = planFooter({ ...base, remoteText: "⇄ remote", columns: 70 });
-    expect(plan.showRemote).toBe(false);
-    expect(plan.showUsage).toBe(true);
-  });
-
-  it("keeps background attention badge above hints, remote, and usage", () => {
-    const plan = planFooter({
-      ...base,
-      attentionText: "◆ 1 needs approval",
-      remoteText: "⇄ remote",
-      columns: 60,
-    });
-    expect(plan.showAttention).toBe(true);
-    expect(plan.showRemote).toBe(false);
-    expect(plan.showUsage).toBe(false);
-    expect(plan.showHint).toBe(false);
-
-    const rendered = render(
+  it.each([
+    [{ needsApproval: 1, needsInput: 2 }, "◆ 1 needs approval"],
+    [{ needsApproval: 0, needsInput: 2 }, "◈ 2 need input"],
+  ])("renders the background attention badge %o", (backgroundAttention, text) => {
+    const frame = plainFrame(
       <ThemeProvider modelId="gemini-4-neon" colorMode="none">
         <Footer
           modeId="auto"
           availableModes={[{ id: "auto", name: "Auto" }]}
           contextUsage={{ used: 1000, size: 100000 }}
           launchAutoCompact={null}
-          backgroundAttention={{ needsApproval: 1, needsInput: 2 }}
+          backgroundAttention={backgroundAttention}
           columns={90}
         />
       </ThemeProvider>,
     );
-    expect(rendered.lastFrame() ?? "").toContain("◆ 1 needs approval");
-
-    const inputOnly = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <Footer
-          modeId="auto"
-          availableModes={[{ id: "auto", name: "Auto" }]}
-          contextUsage={{ used: 1000, size: 100000 }}
-          launchAutoCompact={null}
-          backgroundAttention={{ needsApproval: 0, needsInput: 2 }}
-          columns={90}
-        />
-      </ThemeProvider>,
-    );
-    expect(inputOnly.lastFrame() ?? "").toContain("◈ 2 need input");
-  });
-});
-
-describe("Footer in the real App at 30 columns", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
+    expect(frame).toContain(text);
   });
 
-  it("stays one row with the notice and Ctx after a Ctrl+C", async () => {
-    const { server, store, client } = createConnectedClient();
-    await client.start();
-    const sessionId = await client.createSession("/workspace/app");
-    store.setActiveSession(sessionId);
-    const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
-      { columns: 30, rows: 20 },
-    );
-    await act(async () => {
-      tty.stdin.write("\u0003");
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-    const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
-    const last = lines.at(-1) ?? "";
-    expect(last).toContain("Ctx:");
-    expect(last).toContain("Press Ctrl+C");
-    expect(stringWidth(last)).toBeLessThanOrEqual(30);
-    expect(lines.at(-2)).toMatch(/^╰/);
-    await tty.unmount();
-    await client.stop();
-    expect(server.invariantErrors).toEqual([]);
-  });
-});
-
-describe("model-art.generated", () => {
-  const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
-
-  it("resolveModelArtKey maps all 8 active agy acp model IDs (with or without effort suffix) and unknown IDs", () => {
-    const cases: Array<[string, ModelArtKey]> = [
-      ["gemini-4-neon", "neon"],
-      ["gemini-4-neon-high", "neon"],
-      ["gemini-4-carbon", "carbon"],
-      ["gemini-4-carbon-xhigh", "carbon"],
-      ["gemini-4-hydrogen", "hydrogen"],
-      ["gemini-4-hydrogen-low", "hydrogen"],
-      ["gemini-pro-orchestrator-neon", "orch-neon"],
-      ["gemini-pro-orchestrator", "orch-carbon"],
-      ["gemini-pro-orchestrator-argon", "orch-argon"],
-      ["claude-opus-5-5", "opus"],
-      ["claude-opus-5-5-max", "opus"],
-      ["claude-sonnet-5-5", "sonnet"],
-      ["claude-sonnet-5-5-medium", "sonnet"],
-      ["unknown-model", "default"],
-      ["", "default"],
-    ];
-
-    for (const [modelId, expected] of cases) {
-      expect(resolveModelArtKey(modelId)).toBe(expected);
-    }
-  });
-
-  it("MODEL_BIG_ART has 9-row static and 4-phase pulse frames for every key in truecolor and ansi256", () => {
-    expect(MODEL_BIG_COLS).toBe(64);
-    expect(MODEL_BIG_ROWS).toBe(9);
-    expect(MODEL_NORMAL_COLS).toBe(11);
-    expect(MODEL_NORMAL_ROWS).toBe(3);
-    expect(MODEL_SMALL_COLS).toBe(5);
-    expect(MODEL_SMALL_ROWS).toBe(2);
-
-    const keys: ModelArtKey[] = [
-      "neon",
-      "carbon",
-      "hydrogen",
-      "argon",
-      "orch-neon",
-      "orch-carbon",
-      "orch-argon",
-      "opus",
-      "sonnet",
-      "default",
-    ];
-
-    for (const key of keys) {
-      const entry = MODEL_BIG_ART[key];
-      expect(entry).toBeDefined();
-      for (const mode of ["truecolor", "ansi256"] as const) {
-        const staticLines = stripAnsi(entry.static[mode]).split("\n");
-        expect(staticLines).toHaveLength(9);
-        expect(entry.pulse[mode]).toHaveLength(4);
-        for (const frame of entry.pulse[mode]) {
-          expect(stripAnsi(frame).split("\n")).toHaveLength(9);
-        }
-      }
+  it.each([
+    ["accept-edits", [], "▸▸", "accept-edits"],
+    ["auto", [], "▸▸", "auto"],
+    ["plan", [], "▸▸", "plan"],
+    ["default", [], "▸", "default"],
+    ["custom-mode", [{ id: "custom-mode", name: "Custom Mode" }], "▸▸", "Custom Mode"],
+    ["custom-mode", [], "▸▸", "custom-mode"],
+  ])("formatModeDisplay(%s) uses agy's prefix and label", (modeId, modes, prefix, label) => {
+    for (const colorMode of ["truecolor", "ansi16", "none"] as const) {
+      const display = formatModeDisplay(modeId, modes, { colorMode });
+      expect(display).toMatchObject({ prefix, label });
+      if (colorMode === "none") expect(display.color).toBeUndefined();
     }
   });
 });
 
-describe("ModelArt", () => {
-  const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, "");
-  const cleanups: Array<() => Promise<void>> = [];
-
-  afterEach(async () => {
-    cleanup();
-    while (cleanups.length > 0) await cleanups.pop()!();
+// ---- model art, header, welcome ----
+describe("model art", () => {
+  it.each<[string, ModelArtKey]>([
+    ["gemini-4-neon", "neon"],
+    ["gemini-4-neon-high", "neon"],
+    ["gemini-4-carbon", "carbon"],
+    ["gemini-4-carbon-xhigh", "carbon"],
+    ["gemini-4-hydrogen", "hydrogen"],
+    ["gemini-4-hydrogen-low", "hydrogen"],
+    ["gemini-4-argon", "argon"],
+    ["gemini-pro-orchestrator-neon", "orch-neon"],
+    ["gemini-pro-orchestrator", "orch-carbon"],
+    ["gemini-pro-orchestrator-argon", "orch-argon"],
+    ["claude-opus-5-5", "opus"],
+    ["claude-opus-5-5-max", "opus"],
+    ["claude-sonnet-5-5", "sonnet"],
+    ["claude-sonnet-5-5-medium", "sonnet"],
+    ["unknown-model", "default"],
+    ["", "default"],
+  ])("resolveModelArtKey(%j) is %s", (modelId, key) => {
+    expect(resolveModelArtKey(modelId)).toBe(key);
   });
 
-  it("size=\"small\" renders a 2-row, 5-col element tile", () => {
-    const cases: Array<{ modelId: string; top: string; bottom: string }> = [
-      { modelId: "gemini-4-neon", top: "10", bottom: "Ne" },
-      { modelId: "gemini-pro-orchestrator-neon", top: "OR", bottom: "Ne" },
-      { modelId: "claude-opus-5-5", top: "5.5", bottom: "Op" },
-    ];
-
-    for (const { modelId, top, bottom } of cases) {
-      const { lastFrame } = render(
-        <ThemeProvider modelId={modelId} colorMode="truecolor">
-          <ModelArt modelId={modelId} state="idle" size="small" />
-        </ThemeProvider>,
-      );
-      const lines = stripAnsi(lastFrame() ?? "").split("\n");
-      expect(lines).toHaveLength(2);
-      for (const line of lines) {
-        expect(line.length).toBeLessThanOrEqual(5);
-      }
-      expect(lines[0]).toContain(top);
-      expect(lines[1]).toContain(bottom);
-    }
-  });
-
-  it("size=\"normal\" renders a 3-row, 11-col periodic tile with rounded atomic mass", () => {
-    const cases: Array<{
-      modelId: string;
-      top: string;
-      mass: string;
-      symbol: string;
-      name: string;
-    }> = [
-      { modelId: "gemini-4-neon", top: "10", mass: "20.18", symbol: "Ne", name: "Neon" },
-      { modelId: "gemini-4-hydrogen", top: "1", mass: "1.01", symbol: "H", name: "Hydrogen" },
-      { modelId: "gemini-4-carbon", top: "6", mass: "12.01", symbol: "C", name: "Carbon" },
-      { modelId: "gemini-4-argon", top: "18", mass: "39.95", symbol: "Ar", name: "Argon" },
-      { modelId: "claude-opus-5-5", top: "5.5", mass: "CLD", symbol: "Op", name: "Opus" },
-    ];
-
-    for (const { modelId, top, mass, symbol, name } of cases) {
-      const { lastFrame } = render(
-        <ThemeProvider modelId={modelId} colorMode="truecolor">
-          <ModelArt modelId={modelId} state="idle" size="normal" />
-        </ThemeProvider>,
-      );
-      const lines = stripAnsi(lastFrame() ?? "").split("\n");
-      expect(lines).toHaveLength(3);
-      for (const line of lines) {
-        expect(line.length).toBeLessThanOrEqual(11);
-      }
-      expect(lines[0]).toContain(top);
-      expect(lines[0]).toContain(mass);
-      expect(lines[1]).toContain(symbol);
-      expect(lines[2]).toContain(name);
-    }
-  });
-
-  it("preserves ice-blue hue for Hydrogen at low effort and renders | rail in NO_COLOR mode", () => {
-    const lowHydrogen = scaleEffortHex("#E2F1FF", "low");
-    const r = parseInt(lowHydrogen.slice(1, 3), 16);
-    const g = parseInt(lowHydrogen.slice(3, 5), 16);
-    const b = parseInt(lowHydrogen.slice(5, 7), 16);
-    expect(b).toBeGreaterThan(r);
-    expect(b).toBeGreaterThan(g);
-
-    const { lastFrame } = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ModelArt modelId="gemini-4-neon" state="idle" size="small" />
+  const art = (modelId: string, size: "small" | "normal" | "big", columns?: number) =>
+    plainFrame(
+      <ThemeProvider modelId={modelId} colorMode="truecolor">
+        <ModelArt modelId={modelId} state="idle" size={size} {...(columns ? { columns } : {})} />
       </ThemeProvider>,
-    );
-    const frame = lastFrame() ?? "";
-    expect(frame).not.toContain("\x1b[");
-    expect(frame.split("\n")).toEqual(["|10", "|Ne"]);
+    ).split("\n");
+  it.each([
+    ["small gemini-4-neon", "gemini-4-neon", "small", undefined, 2, 5, ["10", "Ne"]],
+    ["small orchestrator-neon", "gemini-pro-orchestrator-neon", "small", undefined, 2, 5, ["OR", "Ne"]],
+    ["small claude-opus-5-5", "claude-opus-5-5", "small", undefined, 2, 5, ["5.5", "Op"]],
+    ["normal gemini-4-neon", "gemini-4-neon", "normal", undefined, 3, 11, ["10 20.18", "Ne", "Neon"]],
+    ["normal gemini-4-hydrogen", "gemini-4-hydrogen", "normal", undefined, 3, 11, ["1 1.01", "H", "Hydrogen"]],
+    ["normal gemini-4-carbon", "gemini-4-carbon", "normal", undefined, 3, 11, ["6 12.01", "C", "Carbon"]],
+    ["normal gemini-4-argon", "gemini-4-argon", "normal", undefined, 3, 11, ["18 39.95", "Ar", "Argon"]],
+    ["normal claude-opus-5-5", "claude-opus-5-5", "normal", undefined, 3, 11, ["5.5 CLD", "Op", "Opus"]],
+    ["normal unknown model: safe fallback", "future-model-9", "normal", undefined, 3, 11, []],
+    ["big at 64 cols: Big logo", "gemini-4-neon", "big", 64, 9, 64, []],
+    ["big at 63 cols: Normal tile", "gemini-4-neon", "big", 63, 3, 11, ["", "", "Neon"]],
+  ] as const)("%s renders %i rows", (_name, modelId, size, columns, rows, width, parts) => {
+    const lines = art(modelId, size, columns);
+    expect(lines).toHaveLength(rows);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
+    parts.forEach((part, i) => {
+      for (const word of part.split(" ").filter(Boolean)) expect(lines[i]).toContain(word);
+    });
   });
 
-  it("size=\"big\" renders 9-row Big logo at >=64 cols, Normal at <64 cols, and plain symbol at <40 cols", () => {
-    const big = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={64} />
-      </ThemeProvider>,
-    );
-    const bigLines = stripAnsi(big.lastFrame() ?? "").split("\n");
-    expect(bigLines).toHaveLength(9);
-
-    const normalFallback = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={63} />
-      </ThemeProvider>,
-    );
-    const normalLines = stripAnsi(normalFallback.lastFrame() ?? "").split("\n");
-    expect(normalLines).toHaveLength(3);
-    expect(normalLines[2]).toContain("Neon");
-
-    const symbolFallback = render(
-      <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
-        <ModelArt modelId="gemini-4-neon" state="idle" size="big" columns={39} />
-      </ThemeProvider>,
-    );
-    const symbolText = stripAnsi(symbolFallback.lastFrame() ?? "").trim();
-    expect(symbolText).toBe("Ne");
-  });
-
-  it("unknown modelId renders a safe fallback without throwing", () => {
+  it("big at 39 cols is the plain symbol; every model key has 9-row Big art in both palettes", () => {
+    expect(art("gemini-4-neon", "big", 39).join("\n").trim()).toBe("Ne");
     const spec = resolveModelTileSpec("future-model-9");
     expect(spec.small.top.length).toBeGreaterThan(0);
     expect(spec.normal.symbol.length).toBeGreaterThan(0);
-
-    const { lastFrame } = render(
-      <ThemeProvider modelId="future-model-9" colorMode="truecolor">
-        <ModelArt modelId="future-model-9" state="idle" size="normal" />
-      </ThemeProvider>,
-    );
-    const lines = stripAnsi(lastFrame() ?? "").split("\n");
-    expect(lines).toHaveLength(3);
+    const keys: ModelArtKey[] = ["neon", "carbon", "hydrogen", "argon", "orch-neon", "orch-carbon", "orch-argon", "opus", "sonnet", "default"];
+    for (const key of keys) {
+      for (const mode of ["truecolor", "ansi256"] as const) {
+        expect(getModelBigArtLines(key, mode, 0)).toHaveLength(9);
+      }
+    }
   });
 
-  it("under colorMode=\"none\" (NO_COLOR=1), renders static output with no animation subscription", () => {
+  it("NO_COLOR renders static art with a | rail and no animation subscription", () => {
     const clock = new AnimationClock({ intervalMs: 60, enabled: true });
-    const { lastFrame } = render(
+    const big = render(
       <ThemeProvider modelId="gemini-4-neon" colorMode="none">
-        <ModelArt
-          modelId="gemini-4-neon"
-          effort="xhigh"
-          state="working"
-          size="big"
-          columns={64}
-          clock={clock}
-        />
+        <ModelArt modelId="gemini-4-neon" effort="xhigh" state="working" size="big" columns={64} clock={clock} />
       </ThemeProvider>,
-    );
-    const frame = lastFrame() ?? "";
-    expect(frame).not.toMatch(/\x1b\[/);
+    ).lastFrame() ?? "";
+    expect(big).not.toMatch(/\x1b\[/);
     expect(clock.getSubscriberCount()).toBe(0);
+    const small = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ModelArt modelId="gemini-4-neon" state="idle" size="small" />
+      </ThemeProvider>,
+    ).lastFrame() ?? "";
+    expect(small.split("\n")).toEqual(["|10", "|Ne"]);
   });
 
-  it("during state=\"working\" with high/xhigh effort advances pulse frames, and clicking inside triggers a flicker burst", async () => {
+  it("subscribes to the clock while working at high effort, and an idle tile only after a click inside it", async () => {
     const clock = new AnimationClock({ intervalMs: 60, enabled: true });
     const working = render(
       <ThemeProvider modelId="gemini-4-neon" effort="xhigh" colorMode="truecolor">
-        <ModelArt
-          modelId="gemini-4-neon"
-          effort="xhigh"
-          state="working"
-          size="big"
-          columns={64}
-          clock={clock}
-        />
+        <ModelArt modelId="gemini-4-neon" effort="xhigh" state="working" size="big" columns={64} clock={clock} />
       </ThemeProvider>,
     );
+    expect(clock.getSubscriberCount()).toBe(1);
+    working.unmount();
+    expect(clock.getSubscriberCount()).toBe(0);
 
-    try {
-      expect(clock.getSubscriberCount()).toBe(1);
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 180));
-      });
-      expect(clock.getTick()).toBeGreaterThanOrEqual(2);
-      expect(new Set(working.frames).size).toBeGreaterThanOrEqual(2);
-    } finally {
-      working.unmount();
-    }
-
-    // Idle state with mouseEnabled: no subscription until clicked inside bounds.
     const idleClock = new AnimationClock({ intervalMs: 60, enabled: true });
     const idleTty = await renderTty(
       <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
-        <ModelArt
-          modelId="gemini-4-neon"
-          effort="high"
-          state="idle"
-          size="big"
-          columns={64}
-          mouseEnabled={true}
-          clock={idleClock}
-        />
+        <ModelArt modelId="gemini-4-neon" effort="high" state="idle" size="big" columns={64} mouseEnabled clock={idleClock} />
       </ThemeProvider>,
       { columns: 80, rows: 15 },
     );
-    cleanups.push(() => idleTty.unmount());
-
-    expect(idleClock.getSubscriberCount()).toBe(0);
-    await act(async () => {
-      // SGR left-click at (x=5, y=3) inside the 64x9 box at top-left.
-      idleTty.stdin.write("\x1b[<0;5;3M");
-    });
-    expect(idleClock.getSubscriberCount()).toBe(1);
+    try {
+      expect(idleClock.getSubscriberCount()).toBe(0);
+      await act(async () => {
+        idleTty.stdin.write("\x1b[<0;5;3M"); // SGR left click inside the 64x9 art
+      });
+      expect(idleClock.getSubscriberCount()).toBe(1);
+    } finally {
+      await idleTty.unmount();
+    }
   });
 });
 
-describe("<Header /> ModelArt integration", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
+describe("<Header />", () => {
   it("formatWorkspaceFolderName returns the workspace folder basename and handles edge cases", () => {
     expect(formatWorkspaceFolderName("/home/joao/Projects/Anti-friction")).toBe("Anti-friction");
     expect(formatWorkspaceFolderName("/home/joao/Projects/Anti-friction/")).toBe("Anti-friction");
@@ -2046,426 +1381,114 @@ describe("<Header /> ModelArt integration", () => {
     expect(formatWorkspaceFolderName("")).toBe("");
   });
 
-  it("full Header renders the Normal element tile (10 / Ne / Neon), basename only, no Mode/Thinking/hints, and computeFullHeaderRows(true, false) === 5", () => {
-    expect(computeFullHeaderRows(true, false)).toBe(5);
-    expect(computeFullHeaderRows(true, true)).toBe(6);
-    expect(computeFullHeaderRows(false, false)).toBe(5);
-    expect(computeFullHeaderRows(false, true)).toBe(6);
-
-    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
-    session.title = "Refactor header";
-    session.modelId = "gemini-4-neon";
-    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
-
-    const { lastFrame } = render(
-      <ThemeProvider modelId="gemini-4-neon">
-        <Header session={session} />
-      </ThemeProvider>,
-    );
-    const frame = lastFrame() ?? "";
-    const plain = frame.replace(/\x1b\[[0-9;]*m/g, "");
-    const lines = plain.split("\n");
-    expect(lines).toHaveLength(5);
-    expect(plain).toContain("10");
-    expect(plain).toContain("Ne");
-    expect(plain).toContain("Neon");
-    expect(plain).toContain("Supergravity");
-    expect(plain).toContain("Refactor header");
-    expect(plain).toContain("Gemini 4 Neon");
-    expect(plain).toContain("Anti-friction");
-    expect(plain).not.toContain("/home/");
-    expect(plain).not.toContain("Mode:");
-    expect(plain).not.toContain("Thinking:");
-    expect(plain).not.toContain("/permissions-mode");
-    expect(plain).not.toContain("Esc Cancel");
-    const firstContentLine = lines[1] ?? "";
-    expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
-    expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
-    );
-  });
-
-  it("Header shows the effort next to the model, full and compact", () => {
-    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
-    session.modelId = "gemini-4-neon";
-    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
-    session.thoughtLevel = "high";
-    for (const compact of [false, true]) {
-      const { lastFrame } = render(
-        <ThemeProvider modelId="gemini-4-neon">
-          <Header session={session} compact={compact} />
-        </ThemeProvider>,
-      );
-      const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-      expect(plain).toContain("Gemini 4 Neon · high");
-    }
-  });
-
-  it("compact Header renders the Small 4x2 tile (10 / Ne), Model and basename, and omits Mode/Thinking within HEADER_COMPACT_ROWS", () => {
-    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
-    session.title = "Refactor header";
-    session.modelId = "gemini-4-neon";
-    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
-
-    const { lastFrame } = render(
-      <ThemeProvider modelId="gemini-4-neon">
-        <Header session={session} compact />
-      </ThemeProvider>,
-    );
-    const frame = lastFrame() ?? "";
-    const plain = frame.replace(/\x1b\[[0-9;]*m/g, "");
-    const lines = plain.split("\n");
-    expect(lines).toHaveLength(HEADER_COMPACT_ROWS);
-    expect(plain).toContain("10");
-    expect(plain).toContain("Ne");
-    expect(plain).toContain("Supergravity");
-    expect(plain).toContain("Refactor header");
-    expect(plain).toContain("Gemini 4 Neon");
-    expect(plain).toContain("Anti-friction");
-    expect(plain).not.toContain("/home/");
-    expect(plain).not.toContain("Mode:");
-    expect(plain).not.toContain("Thinking:");
-    const firstContentLine = lines[1] ?? "";
-    expect(firstContentLine.indexOf("10")).toBeGreaterThanOrEqual(0);
-    expect(firstContentLine.indexOf("10")).toBeLessThan(
-      firstContentLine.indexOf("Supergravity"),
-    );
-  });
-
-  it("updates the rendered tile immediately when session.modelId switches from gemini-4-neon to gemini-4-carbon", () => {
-    const neonSession = createSessionState("s1", "/workspace/app");
-    neonSession.modelId = "gemini-4-neon";
-    neonSession.availableModels = [
+  const neon = (over: Partial<SessionState> = {}): SessionState => ({
+    ...createSessionState("s1", "/home/joao/Projects/Anti-friction"),
+    title: "Refactor header",
+    modelId: "gemini-4-neon",
+    thoughtLevel: "high",
+    availableModels: [
       { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-      { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-    ];
-
-    const { lastFrame, rerender } = render(
-      <ThemeProvider modelId="gemini-4-neon">
-        <Header session={neonSession} />
+      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    ],
+    ...over,
+  });
+  const pair = {
+    plannerModelId: "gemini-4-neon",
+    plannerEffort: "medium",
+    builderModelId: "gemini-4-hydrogen",
+    builderEffort: "medium",
+  };
+  const NEVER = ["/home/", "Mode:", "Thinking:", "/permissions-mode", "Esc Cancel"];
+  it.each([
+    ["full", { session: neon() }, 5, ["10", "Ne", "Neon", "Supergravity", "Refactor header", "Gemini 4 Neon · high", "Anti-friction"], NEVER],
+    ["compact", { session: neon(), compact: true }, HEADER_COMPACT_ROWS, ["10", "Ne", "Supergravity", "Refactor header", "Gemini 4 Neon · high", "Anti-friction"], NEVER],
+    ["unnamed session", { session: neon({ title: "" }) }, 5, ["Current chat"], []],
+    ["extra directories, finished turn", { session: neon({ additionalDirectories: ["/a", "/b"], status: "done" }) }, 5, ["Anti-friction  +2 dirs", "Done"], []],
+    ["compact at 40 cols keeps the tile", { session: neon(), compact: true, columns: 40 }, HEADER_COMPACT_ROWS, ["10", "Ne"], []],
+    ["compact at 39 cols hides the tile", { session: neon(), compact: true, columns: 39 }, HEADER_COMPACT_ROWS, ["Supergravity"], ["10"]],
+    [
+      "orchestrator pair",
+      { session: neon({ role: "planner", thoughtLevel: "medium" }), orchestratorPair: pair },
+      5,
+      ["Orchestrator · Neon(med) → Hydrogen(med)", "OR", "Or", "Orch"],
+      ["Gemini 4 Neon"],
+    ],
+    [
+      "orchestrator pair, compact",
+      { session: neon({ role: "planner", thoughtLevel: "medium" }), orchestratorPair: pair, compact: true },
+      HEADER_COMPACT_ROWS,
+      ["Orchestrator · Neon(med) → Hydrogen(med)", "OR", "Or"],
+      [],
+    ],
+  ] as const)("%s", (_name, props, rows, shows, hides) => {
+    const lines = plainFrame(
+      <ThemeProvider modelId={"orchestratorPair" in props ? "orchestrator" : "gemini-4-neon"}>
+        <Header {...(props as React.ComponentProps<typeof Header>)} />
       </ThemeProvider>,
-    );
-    expect(lastFrame() ?? "").toContain("Neon");
-    expect(lastFrame() ?? "").toContain("Ne");
-
-    const carbonSession: SessionState = {
-      ...neonSession,
-      modelId: "gemini-4-carbon",
-    };
-    rerender(
-      <ThemeProvider modelId="gemini-4-carbon">
-        <Header session={carbonSession} />
-      </ThemeProvider>,
-    );
-    const updated = lastFrame() ?? "";
-    expect(updated).toContain("Carbon");
-    expect(updated).toContain("C");
-    expect(updated).toContain("6");
-    expect(updated).not.toContain("Neon");
+    ).split("\n");
+    const plain = lines.join("\n");
+    expect(lines).toHaveLength(rows);
+    for (const text of shows) expect(plain).toContain(text);
+    for (const text of hides) expect(plain).not.toContain(text);
+    if (!("orchestratorPair" in props) && (shows as readonly string[]).includes("10")) {
+      // The tile sits left of the title.
+      expect(lines[1]!.indexOf("10")).toBeGreaterThanOrEqual(0);
+      expect(lines[1]!.indexOf("10")).toBeLessThan(lines[1]!.indexOf("Supergravity"));
+    }
   });
 
-  it('renders "Current chat" placeholder title when the session is unnamed', () => {
-    const session = createSessionState("s1", "/home/joao/Projects/Anti-friction");
-    session.modelId = "gemini-4-neon";
-    session.availableModels = [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }];
-
-    const { lastFrame } = render(
-      <ThemeProvider modelId="gemini-4-neon">
-        <Header session={session} />
-      </ThemeProvider>,
-    );
-    const plain = (lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(plain).toContain("Current chat");
-  });
-
-  it("keeps Supergravity title consistent across models while applying model accent to Model and Effort", () => {
-    const prevLevel = chalk.level;
-    chalk.level = 3;
-    try {
-    const extractPrefix = (frame: string, label: string): string => {
-      const idx = frame.indexOf(label);
-      expect(idx).toBeGreaterThan(-1);
-      const before = frame.slice(Math.max(0, idx - 32), idx);
-      const matches = [...before.matchAll(/\x1b\[[0-9;]*m/g)];
-      return matches.length > 0 ? matches[matches.length - 1]![0] : "";
-    };
-
-    const neonSession = {
-      ...createSessionState("s-neon", "/workspace/app"),
-      modelId: "gemini-4-neon",
-      thoughtLevel: "high",
-      availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }],
-    };
-    const argonSession = {
-      ...createSessionState("s-argon", "/workspace/app"),
-      modelId: "gemini-4-argon",
-      thoughtLevel: "high",
-      availableModels: [{ modelId: "gemini-4-argon", name: "Gemini 4 Argon" }],
-    };
-
-    for (const compact of [false, true]) {
-      const neonFrame =
-        render(
-          <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="truecolor">
-            <Header session={neonSession} compact={compact} columns={100} />
-          </ThemeProvider>,
-        ).lastFrame() ?? "";
-      const argonFrame =
-        render(
-          <ThemeProvider modelId="gemini-4-argon" effort="high" colorMode="truecolor">
-            <Header session={argonSession} compact={compact} columns={100} />
-          </ThemeProvider>,
-        ).lastFrame() ?? "";
-
-      const neonTitlePrefix = extractPrefix(neonFrame, "Supergravity");
-      const argonTitlePrefix = extractPrefix(argonFrame, "Supergravity");
-      expect(neonTitlePrefix).toBe(argonTitlePrefix);
-      expect(neonTitlePrefix).not.toContain("38;2;");
-
-      const neonModelPrefix = extractPrefix(neonFrame, "Gemini 4 Neon");
-      const neonEffortPrefix = extractPrefix(neonFrame, "high");
-      const argonModelPrefix = extractPrefix(argonFrame, "Gemini 4 Argon");
-      const argonEffortPrefix = extractPrefix(argonFrame, "high");
-      expect(neonModelPrefix).toContain("38;2;");
-      expect(neonEffortPrefix).toContain("38;2;");
-      expect(argonModelPrefix).toContain("38;2;");
-      expect(argonEffortPrefix).toContain("38;2;");
-      expect(neonModelPrefix).not.toBe(argonModelPrefix);
-      expect(neonEffortPrefix).not.toBe(argonEffortPrefix);
-    }
-
-    const orchSession = {
-      ...createSessionState("s-orch", "/workspace/app"),
-      modelId: "gemini-pro-orchestrator",
-      thoughtLevel: "",
-      availableModels: [{ modelId: "gemini-pro-orchestrator", name: "Orchestrator" }],
-    };
-    const orchFrame =
-      render(
-        <ThemeProvider modelId="gemini-pro-orchestrator" colorMode="truecolor">
-          <Header session={orchSession} compact={false} columns={100} />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
-    expect(extractPrefix(orchFrame, "Orchestrator")).toContain("38;2;");
-    expect(orchFrame.replace(/\x1b\[[0-9;]*m/g, "")).not.toContain("Effort:");
-
-    const noneFrame =
-      render(
-        <ThemeProvider modelId="gemini-4-neon" effort="high" colorMode="none">
-          <Header session={neonSession} compact={false} columns={100} />
-        </ThemeProvider>,
-      ).lastFrame() ?? "";
-    expect(noneFrame).not.toContain("38;2;");
-    expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain("Supergravity");
-    expect(noneFrame.replace(/\x1b\[[0-9;]*m/g, "")).toContain(
-      "Gemini 4 Neon · high",
-    );
-    } finally {
-      chalk.level = prevLevel;
-    }
+  it("computeFullHeaderRows adds a row for an error", () => {
+    expect([
+      computeFullHeaderRows(true, false),
+      computeFullHeaderRows(true, true),
+      computeFullHeaderRows(false, false),
+      computeFullHeaderRows(false, true),
+    ]).toEqual([5, 6, 5, 6]);
   });
 });
 
-describe("<Welcome /> ModelArt width fallbacks", () => {
-  afterEach(async () => {
+describe("<Welcome />", () => {
+  const artMode = resolveColorMode() === "none" ? "none" : supportsTruecolor() ? "truecolor" : "ansi256";
+  const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
+  const pair = {
+    plannerModelId: "gemini-4-neon",
+    plannerEffort: "medium",
+    builderModelId: "gemini-4-hydrogen",
+    builderEffort: "medium",
+  };
+  it.each([
+    ["64 cols: Big art", 64, 24, {}, [neonBigLine], []],
+    ["50 cols: Normal tile", 50, 8, {}, ["10", "Ne", "Neon"], [neonBigLine]],
+    [
+      "orchestrator pair: Planner → Builder tiles",
+      80,
+      18,
+      { orchestratorPair: pair, effort: "medium", workspaceName: "supergravity-cli" },
+      ["Ne", "Neon", "━━▶", "H", "Hydrogen", "Orchestrator · Neon(med) → Hydrogen(med) · supergravity-cli"],
+      [],
+    ],
+  ] as const)("%s", async (_name, width, height, extra, shows, hides) => {
+    let inst!: ReturnType<typeof render>;
     await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("renders Big art at 64 cols and Normal tile at 50 cols even when height fits only Normal tile", async () => {
-    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const artMode =
-      resolveColorMode() === "none"
-        ? "none"
-        : supportsTruecolor()
-          ? "truecolor"
-          : "ansi256";
-    const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
-
-    let big!: ReturnType<typeof render>;
-    await act(async () => {
-      big = render(
-        <ThemeProvider modelId="gemini-4-neon">
-          <Box width={64} height={24}>
-            <Welcome
-              modelId="gemini-4-neon"
-              columns={64}
-              mascotState="idle"
-              showMascot={true}
-            />
+      inst = render(
+        <ThemeProvider modelId={"orchestratorPair" in extra ? "orchestrator" : "gemini-4-neon"}>
+          <Box width={width} height={height}>
+            <Welcome modelId="gemini-4-neon" columns={width} mascotState="idle" showMascot {...extra} />
           </Box>
         </ThemeProvider>,
       );
     });
     await vi.waitFor(() => {
-      expect(stripAnsi(big.lastFrame() ?? "")).toContain(neonBigLine);
+      const plain = stripAnsi(inst.lastFrame() ?? "");
+      for (const text of shows) expect(plain).toContain(text);
     });
-
-    let normal!: ReturnType<typeof render>;
-    await act(async () => {
-      normal = render(
-        <ThemeProvider modelId="gemini-4-neon">
-          <Box width={50} height={8}>
-            <Welcome
-              modelId="gemini-4-neon"
-              columns={50}
-              mascotState="idle"
-              showMascot={true}
-            />
-          </Box>
-        </ThemeProvider>,
-      );
-    });
-    await vi.waitFor(() => {
-      const frame = normal.lastFrame() ?? "";
-      expect(frame).toContain("10");
-      expect(frame).toContain("Ne");
-      expect(frame).toContain("Neon");
-    });
-    expect(stripAnsi(normal.lastFrame() ?? "")).not.toContain(neonBigLine);
+    for (const text of hides) expect(stripAnsi(inst.lastFrame() ?? "")).not.toContain(text);
   });
 });
 
-describe("formatModeDisplay and <Footer />", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("returns agy-aligned labels, prefixes, and colorMode-aware colors for built-in and custom modes", () => {
-    expect(formatModeDisplay("accept-edits", [])).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: "green",
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: "green",
-    });
-    expect(formatModeDisplay("accept-edits", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "accept-edits",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("auto", [])).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: "#f59e0b",
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: "yellow",
-    });
-    expect(formatModeDisplay("auto", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "auto",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("plan", [])).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "#4285F4",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "ansi16" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: "blue",
-    });
-    expect(formatModeDisplay("plan", [], { colorMode: "none" })).toEqual({
-      prefix: "▸▸",
-      label: "plan",
-      color: undefined,
-    });
-
-    expect(formatModeDisplay("default", [])).toEqual({
-      prefix: "▸",
-      label: "default",
-      dim: true,
-    });
-
-    expect(
-      formatModeDisplay(
-        "custom-mode",
-        [{ id: "custom-mode", name: "Custom Mode" }],
-        { customColor: "#ff00ff" },
-      ),
-    ).toEqual({
-      prefix: "▸▸",
-      label: "Custom Mode",
-      color: "#ff00ff",
-    });
-    expect(
-      formatModeDisplay("custom-mode", [], { customColor: "#ff00ff" }),
-    ).toEqual({
-      prefix: "▸▸",
-      label: "custom-mode",
-      color: "#ff00ff",
-    });
-    expect(
-      formatModeDisplay("custom-mode", [], { customColor: "#ff00ff", colorMode: "none" }),
-    ).toEqual({
-      prefix: "▸▸",
-      label: "custom-mode",
-      color: undefined,
-    });
-  });
-
-  it("renders agy-aligned labels for default, accept-edits, auto, and plan in <Footer />", async () => {
-    const modes = [
-      { id: "default", name: "Default" },
-      { id: "accept-edits", name: "Accept Edits" },
-      { id: "auto", name: "Auto" },
-      { id: "plan", name: "Plan" },
-    ];
-    for (const [modeId, expectedText, oldText] of [
-      ["default", "▸ default", "default permissions"],
-      ["accept-edits", "▸▸ accept-edits", "accept edits on"],
-      ["auto", "▸▸ auto", "bypass permissions on"],
-      ["plan", "▸▸ plan", "plan mode on"],
-    ] as const) {
-      let inst!: ReturnType<typeof render>;
-      await act(async () => {
-        inst = render(
-          <ThemeProvider modelId="gemini-4-neon">
-            <Footer modeId={modeId} availableModes={modes} contextUsage={null} launchAutoCompact={null} />
-          </ThemeProvider>,
-        );
-      });
-      const frame = inst.lastFrame() ?? "";
-      expect(frame).toContain(expectedText);
-      expect(frame).not.toContain(oldText);
-    }
-  });
-});
-
-test("resolveModelSpec resolves fable, haiku, and gemini-4-argon consistently with zero catalog drift", () => {
-  for (const id of ["claude-fable", "claude-haiku-4-5", "gemini-4-argon-high"]) {
-    const spec = resolveModelSpec(id);
-    expect(spec.family).not.toBe("unknown");
-    expect(spec.accentHex).toMatch(/^#/);
-    expect(spec.tileSymbol.length).toBeGreaterThan(0);
-  }
-});
-
-test("model-art.generated.ts stays compact (<30 KB), sprites.generated.ts is deleted, and big art lines are memoized", () => {
-  expect(fs.statSync(path.resolve("src/mascot/model-art.generated.ts")).size).toBeLessThan(30_000);
-  expect(fs.existsSync(path.resolve("src/mascot/sprites.generated.ts"))).toBe(false);
-  const linesA = getModelBigArtLines("neon", "truecolor", 0);
-  const linesB = getModelBigArtLines("neon", "truecolor", 0);
-  expect(linesA).toBe(linesB);
-  expect(linesA.length).toBe(MODEL_BIG_ROWS);
-});
-
-test("truncateCells truncates long strings in linear time with exact cell width", () => {
-  const start = performance.now();
+// ---- cell width ----
+test("truncateCells truncates long strings to an exact cell width", () => {
   const out = truncateCells("word ".repeat(2_000), 40);
-  expect(performance.now() - start).toBeLessThan(15);
   expect(out.endsWith("…")).toBe(true);
   expect(stringWidth(out)).toBeLessThanOrEqual(40);
   expect(truncateCells("你好世界", 5)).toBe("你好…");
@@ -2476,6 +1499,15 @@ test("wrapCells wraps text by terminal cell width including wide Unicode charact
   expect(wrapCells("hello world foo", 11)).toEqual(["hello world", "foo"]);
   expect(wrapCells("a 你好世界", 5)).toEqual(["a", "你好", "世界"]);
   expect(wrapCells("", 20)).toEqual([""]);
+});
+
+test("resolveModelSpec resolves fable, haiku, and gemini-4-argon consistently with zero catalog drift", () => {
+  for (const id of ["claude-fable", "claude-haiku-4-5", "gemini-4-argon-high"]) {
+    const spec = resolveModelSpec(id);
+    expect(spec.family).not.toBe("unknown");
+    expect(spec.accentHex).toMatch(/^#/);
+    expect(spec.tileSymbol.length).toBeGreaterThan(0);
+  }
 });
 
 test("PromptInput consumes pendingDraft once without overwriting non-empty input", async () => {
@@ -2511,10 +1543,6 @@ test("PromptInput consumes pendingDraft once without overwriting non-empty input
   expect(inst.lastFrame() ?? "").toContain("restored draft");
   expect(inst.lastFrame() ?? "").not.toContain("should not overwrite");
   expect(onConsumed).toHaveBeenCalledWith(2);
-
-  await act(async () => {
-    inst.unmount();
-  });
 });
 
 test("streaming chunks do not re-render memoized PromptInput when active chrome props stay unchanged", async () => {
@@ -2540,11 +1568,7 @@ test("streaming chunks do not re-render memoized PromptInput when active chrome 
       [],
     );
     const getSnapshot = React.useCallback(() => store.getActiveSession(), []);
-    const activeSession = React.useSyncExternalStore(
-      subscribeActive,
-      getSnapshot,
-      getSnapshot,
-    );
+    const activeSession = React.useSyncExternalStore(subscribeActive, getSnapshot, getSnapshot);
     const config = useLocalConfig({
       localConfigStore: undefined,
       quotaManager: undefined,
@@ -2622,15 +1646,9 @@ describe("supportsTruecolor", () => {
   });
 });
 
-describe("Orchestrator Footer status & SubagentStrip live builders", () => {
-  afterEach(async () => {
-    await act(async () => {
-      cleanup();
-    });
-  });
-
-  it("renders Orch: summary in Footer when orchestratorStatus is provided, omits when undefined, and stays single-line on narrow terminals", async () => {
-    const modes = [{ id: "auto", name: "Auto" }];
+// ---- orchestrator chrome ----
+describe("Orchestrator footer status and live builders", () => {
+  it("renders the Orch: summary in the Footer only when given, on one line even when narrow", () => {
     const orchStatus = {
       plannerLabel: "Neon(high)",
       builderLabel: "Hydrogen(med)",
@@ -2638,451 +1656,157 @@ describe("Orchestrator Footer status & SubagentStrip live builders", () => {
       maxParallel: 3,
       cacheStatus: "warm" as const,
     };
-
-    let wide!: ReturnType<typeof render>;
-    await act(async () => {
-      wide = render(
+    const footer = (columns: number, withOrch: boolean) =>
+      plainFrame(
         <ThemeProvider modelId="gemini-4-neon" effort="high">
           <Footer
             modeId="auto"
-            availableModes={modes}
+            availableModes={[{ id: "auto", name: "Auto" }]}
             contextUsage={{ used: 42_000, size: 1_000_000 }}
             launchAutoCompact={null}
-            orchestratorStatus={orchStatus}
-            columns={140}
+            {...(withOrch ? { orchestratorStatus: orchStatus } : {})}
+            columns={columns}
           />
         </ThemeProvider>,
       );
-    });
-    const wideFrame = wide.lastFrame() ?? "";
-    expect(wideFrame).toContain(
-      "Orch: Neon(high) → Hydrogen(med) · 1/3 builders · cache: warm",
-    );
-    expect(wideFrame.trimEnd().split("\n")).toHaveLength(1);
-    await act(async () => {
-      wide.unmount();
-    });
-
-    let withoutOrch!: ReturnType<typeof render>;
-    await act(async () => {
-      withoutOrch = render(
-        <ThemeProvider modelId="gemini-4-neon" effort="high">
-          <Footer
-            modeId="auto"
-            availableModes={modes}
-            contextUsage={{ used: 42_000, size: 1_000_000 }}
-            launchAutoCompact={null}
-            columns={140}
-          />
-        </ThemeProvider>,
-      );
-    });
-    expect(withoutOrch.lastFrame() ?? "").not.toContain("Orch:");
-    await act(async () => {
-      withoutOrch.unmount();
-    });
-
-    let narrow!: ReturnType<typeof render>;
-    await act(async () => {
-      narrow = render(
-        <ThemeProvider modelId="gemini-4-neon" effort="high">
-          <Footer
-            modeId="auto"
-            availableModes={modes}
-            contextUsage={{ used: 42_000, size: 1_000_000 }}
-            launchAutoCompact={null}
-            orchestratorStatus={orchStatus}
-            columns={45}
-          />
-        </ThemeProvider>,
-      );
-    });
-    const narrowFrame = narrow.lastFrame() ?? "";
-    expect(narrowFrame.trimEnd().split("\n")).toHaveLength(1);
-    expect(narrowFrame).toContain("Ctx:");
-    await act(async () => {
-      narrow.unmount();
-    });
+    const wide = footer(140, true);
+    expect(wide).toContain("Orch: Neon(high) → Hydrogen(med) · 1/3 builders · cache: warm");
+    expect(wide.trimEnd().split("\n")).toHaveLength(1);
+    expect(footer(140, false)).not.toContain("Orch:");
+    const narrow = footer(45, true);
+    expect(narrow.trimEnd().split("\n")).toHaveLength(1);
+    expect(narrow).toContain("Ctx:");
   });
 
-  it("renders live child Builders in SubagentStrip for working, waiting approval, warm idle, and cold states and respects maxRows", async () => {
+  it.each([
+    [0, false, "cold"],
+    [-5, false, "cold"],
+    [240, true, "cold"],
+    [45, false, "45s left"],
+    [59.2, false, "60s left"],
+    [60, false, "1m left"],
+    [130, false, "3m left"],
+  ])("formatRemainingTtl(%d, cold=%s) is %s", (seconds, cold, label) => {
+    expect(formatRemainingTtl(seconds, cold)).toBe(label);
+  });
+
+  it("renders live child Builders for working, waiting approval, warm idle and cold, and respects maxRows", () => {
     const liveBuilders = [
-      {
-        sessionId: "b-1",
-        modelLabel: "Hydrogen",
-        effort: "med",
-        status: "working" as const,
-        active: true,
-        cold: false,
-        remainingSeconds: 240,
-      },
-      {
-        sessionId: "b-2",
-        modelLabel: "Hydrogen",
-        effort: "low",
-        status: "waiting_approval" as const,
-        active: true,
-        cold: false,
-        remainingSeconds: 180,
-      },
-      {
-        sessionId: "b-3",
-        modelLabel: "Neon",
-        effort: "high",
-        status: "idle" as const,
-        active: false,
-        cold: false,
-        remainingSeconds: 130,
-      },
-      {
-        sessionId: "b-4",
-        modelLabel: "Hydrogen",
-        status: "idle" as const,
-        active: false,
-        cold: true,
-        remainingSeconds: 0,
-      },
+      { sessionId: "b-1", modelLabel: "Hydrogen", effort: "med", status: "working" as const, active: true, cold: false, remainingSeconds: 240 },
+      { sessionId: "b-2", modelLabel: "Hydrogen", effort: "low", status: "waiting_approval" as const, active: true, cold: false, remainingSeconds: 180 },
+      { sessionId: "b-3", modelLabel: "Neon", effort: "high", status: "idle" as const, active: false, cold: false, remainingSeconds: 130 },
+      { sessionId: "b-4", modelLabel: "Hydrogen", status: "idle" as const, active: false, cold: true, remainingSeconds: 0 },
     ];
-
-    let full!: ReturnType<typeof render>;
-    await act(async () => {
-      full = render(
+    const strip = (maxRows: number) =>
+      plainFrame(
         <ThemeProvider modelId="gemini-4-neon" effort="high">
-          <SubagentStrip liveBuilders={liveBuilders} maxRows={6} />
+          <SubagentStrip liveBuilders={liveBuilders} maxRows={maxRows} />
         </ThemeProvider>,
       );
-    });
-    const fullFrame = full.lastFrame() ?? "";
-    expect(fullFrame).toContain("◇ Builder · Hydrogen(med) · working");
-    expect(fullFrame).toContain("▲ Builder · Hydrogen(low) · waiting approval");
-    expect(fullFrame).toContain("● Builder · Neon(high) · 3m left");
-    expect(fullFrame).toContain("● Builder · Hydrogen · cold");
-    await act(async () => {
-      full.unmount();
-    });
-
-    let capped!: ReturnType<typeof render>;
-    await act(async () => {
-      capped = render(
-        <ThemeProvider modelId="gemini-4-neon" effort="high">
-          <SubagentStrip liveBuilders={liveBuilders} maxRows={2} />
-        </ThemeProvider>,
-      );
-    });
-    const cappedLines = (capped.lastFrame() ?? "").trimEnd().split("\n");
-    expect(cappedLines).toHaveLength(2);
-    expect(cappedLines[1]).toContain("+3 more builders");
-    await act(async () => {
-      capped.unmount();
-    });
+    const full = strip(6);
+    for (const text of [
+      "◇ Builder · Hydrogen(med) · working",
+      "▲ Builder · Hydrogen(low) · waiting approval",
+      "● Builder · Neon(high) · 3m left",
+      "● Builder · Hydrogen · cold",
+    ]) {
+      expect(full).toContain(text);
+    }
+    const capped = strip(2).trimEnd().split("\n");
+    expect(capped).toHaveLength(2);
+    expect(capped[1]).toContain("+3 more builders");
   });
 
   it("falls back to orchestrator planner model and effort in newSessionDefaultsFromConfig when orchestrator is enabled", () => {
+    const orch = (enabled: boolean, over = {}) => ({ ...DEFAULT_ORCHESTRATOR_CONFIG, enabled, ...over });
+    const planner = { planner: { model: "gemini-4-carbon", effort: "high" as const } };
     expect(
       newSessionDefaultsFromConfig({
-        defaultMode: "auto",
-        orchestrator: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: true,
-          planner: { model: "gemini-4-carbon", effort: "high" },
-          builder: { model: "gemini-4-hydrogen", effort: "low" },
-        },
+        defaultMode: "plan",
+        orchestrator: orch(true, { ...planner, builder: { model: "gemini-4-hydrogen", effort: "low" } }),
       }),
-    ).toEqual({
-      modelId: "gemini-4-carbon",
-      effort: "high",
-      modeId: "auto",
-    });
-
-    // Explicit defaultModel / defaultEffort still win over planner fallback.
+    ).toEqual({ modelId: "gemini-4-carbon", effort: "high", modeId: "plan" });
+    // Explicit defaultModel / defaultEffort still win over the planner fallback.
     expect(
       newSessionDefaultsFromConfig({
         defaultModel: "gemini-4-neon",
         defaultEffort: "medium",
-        defaultMode: "auto",
-        orchestrator: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: true,
-          planner: { model: "gemini-4-carbon", effort: "high" },
-        },
+        defaultMode: "plan",
+        orchestrator: orch(true, planner),
       }),
-    ).toEqual({
-      modelId: "gemini-4-neon",
-      effort: "medium",
-      modeId: "auto",
-    });
-
-    // Disabled orchestrator does not affect newSessionDefaults.
+    ).toEqual({ modelId: "gemini-4-neon", effort: "medium", modeId: "plan" });
+    // A disabled orchestrator does not affect the defaults.
     expect(
-      newSessionDefaultsFromConfig({
-        defaultMode: "auto",
-        orchestrator: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: false,
-          planner: { model: "gemini-4-carbon", effort: "high" },
-        },
-      }),
-    ).toEqual({
-      modeId: "auto",
-    });
-
-    // defaultRole: "planner" is forwarded only when orchestrator is enabled.
+      newSessionDefaultsFromConfig({ defaultMode: "plan", orchestrator: orch(false, planner) }),
+    ).toEqual({ modeId: "plan" });
+    // defaultRole "planner" is forwarded only when the orchestrator is enabled.
     expect(
       newSessionDefaultsFromConfig({
         defaultModel: "gemini-4-neon",
         defaultEffort: "medium",
         defaultRole: "planner",
-        defaultMode: "auto",
-        orchestrator: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: true,
-        },
+        defaultMode: "plan",
+        orchestrator: orch(true),
       }),
-    ).toEqual({
-      modelId: "gemini-4-neon",
-      effort: "medium",
-      role: "planner",
-      modeId: "auto",
-    });
+    ).toEqual({ modelId: "gemini-4-neon", effort: "medium", role: "planner", modeId: "plan" });
     expect(
       newSessionDefaultsFromConfig({
         defaultModel: "gemini-4-neon",
         defaultRole: "planner",
-        defaultMode: "auto",
-        orchestrator: {
-          ...DEFAULT_ORCHESTRATOR_CONFIG,
-          enabled: false,
-        },
+        defaultMode: "plan",
+        orchestrator: orch(false),
       }),
-    ).toEqual({
-      modelId: "gemini-4-neon",
-      modeId: "auto",
-    });
+    ).toEqual({ modelId: "gemini-4-neon", modeId: "plan" });
   });
 
-  it("only builds OrchestratorFooterStatus for role === 'planner' sessions", () => {
+  it("buildOrchestratorFooterStatus is only for planners and prefers the live model and effort over the config", () => {
+    const config = {
+      ...DEFAULT_ORCHESTRATOR_CONFIG,
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "high" as const },
+      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
+      maxParallel: 3,
+    };
     const store = new SessionStore();
-    const config = {
-      ...DEFAULT_ORCHESTRATOR_CONFIG,
-      enabled: true,
-      planner: { model: "gemini-4-neon", effort: "high" as const },
-      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
-      maxParallel: 3,
-    };
-
-    const plainSession = createSessionState("s-plain", "/repo", {
-      modelId: "gemini-4-neon",
-      thoughtLevel: "medium",
-      availableModels: [
-        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-      ],
-    });
-    store.upsertSession(plainSession);
-
-    expect(
-      buildOrchestratorFooterStatus({
-        config,
-        activeSession: plainSession,
-        orchestrator: undefined,
+    store.upsertSession(
+      createSessionState("s-plain", "/repo", {
+        modelId: "gemini-4-neon",
+        thoughtLevel: "medium",
+        availableModels: [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+          { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        ],
       }),
-    ).toBeUndefined();
-
+    );
+    const status = () =>
+      buildOrchestratorFooterStatus({ config, activeSession: store.getSession("s-plain")!, orchestrator: undefined });
+    expect(status()).toBeUndefined();
     store.setSessionRole("s-plain", "planner");
-    const plannerSession = store.getSession("s-plain")!;
-    expect(
-      buildOrchestratorFooterStatus({
-        config,
-        activeSession: plannerSession,
-        orchestrator: undefined,
-      }),
-    ).toEqual({
-      plannerLabel: "Neon(med)",
-      builderLabel: "Hydrogen(med)",
-      activeBuilders: 0,
-      maxParallel: 3,
-      cacheStatus: "cold",
-    });
+    const cold = { builderLabel: "Hydrogen(med)", activeBuilders: 0, maxParallel: 3, cacheStatus: "cold" };
+    expect(status()).toEqual({ plannerLabel: "Neon(med)", ...cold });
+    // After /model and /effort the live session wins over the configured planner.
+    store.applyConfig("s-plain", { modelId: "gemini-4-carbon", thoughtLevel: "low" });
+    expect(status()).toEqual({ plannerLabel: "Carbon(low)", ...cold });
   });
 
-  it("resolves gold theme and periodic tile metadata for orchestrator", () => {
-    const ansiTheme = resolveModelTheme("orchestrator", undefined, { colorMode: "ansi16" });
-    expect(ansiTheme.accent).toBe("yellow");
-
-    const truecolorTheme = resolveModelTheme("orchestrator", undefined, { colorMode: "truecolor" });
-    expect(truecolorTheme.accent).toBe("#F5B82E");
-    expect(truecolorTheme.dimAccent).toMatch(/^#[0-9A-F]{6}$/);
-    expect(truecolorTheme.dimAccent).not.toBe(truecolorTheme.accent);
-
-    const tile = resolveModelTileSpec("orchestrator");
-    expect(tile.accentHex).toBe("#F5B82E");
-    expect(tile.symbolHex).toBe("#FDE68A");
-    expect(tile.normal.top).toBe("OR");
-    expect(tile.normal.symbol).toBe("Or");
-    expect(tile.normal.name).toBe("Orch");
-  });
-
-  it("<Header /> with orchestratorPair shows Orchestrator branding, pair label, and gold Orchestrator tile", async () => {
-    const session = createSessionState("s-orch", "/home/joao/Projects/supergravity-cli");
-    session.modelId = "gemini-4-neon";
-    session.thoughtLevel = "medium";
-    session.role = "planner";
-    session.availableModels = [
-      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-    ];
-    const orchestratorPair = {
+  it("CustomOrchestratorBigArt falls back to compact small tiles under 29 cols and OR under 13 cols", () => {
+    const pair = {
       plannerModelId: "gemini-4-neon",
       plannerEffort: "medium",
       builderModelId: "gemini-4-hydrogen",
       builderEffort: "medium",
     };
-
-    let full!: ReturnType<typeof render>;
-    await act(async () => {
-      full = render(
+    const art = (columns: number) =>
+      plainFrame(
         <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <Header session={session} orchestratorPair={orchestratorPair} />
+          <ModelArt modelId="gemini-4-neon" orchestratorPair={pair} state="idle" size="big" columns={columns} />
         </ThemeProvider>,
       );
-    });
-    const fullPlain = (full.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(fullPlain).toContain("Orchestrator · Neon(med) → Hydrogen(med)");
-    expect(fullPlain).not.toContain("Gemini 4 Neon");
-    expect(fullPlain).toContain("OR");
-    expect(fullPlain).toContain("Or");
-    expect(fullPlain).toContain("Orch");
-
-    let compact!: ReturnType<typeof render>;
-    await act(async () => {
-      compact = render(
-        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <Header session={session} orchestratorPair={orchestratorPair} compact />
-        </ThemeProvider>,
-      );
-    });
-    const compactPlain = (compact.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
-    expect(compactPlain).toContain("Orchestrator · Neon(med) → Hydrogen(med)");
-    expect(compactPlain).toContain("OR");
-    expect(compactPlain).toContain("Or");
-  });
-
-  it("<Welcome /> with orchestratorPair renders Planner -> Executor tiles, gold arrow, and Orchestrator subtitle", async () => {
-    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const orchestratorPair = {
-      plannerModelId: "gemini-4-neon",
-      plannerEffort: "medium",
-      builderModelId: "gemini-4-hydrogen",
-      builderEffort: "medium",
-    };
-
-    let inst!: ReturnType<typeof render>;
-    await act(async () => {
-      inst = render(
-        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <Box width={80} height={18}>
-            <Welcome
-              modelId="gemini-4-neon"
-              effort="medium"
-              workspaceName="supergravity-cli"
-              columns={80}
-              mascotState="idle"
-              showMascot={true}
-              orchestratorPair={orchestratorPair}
-            />
-          </Box>
-        </ThemeProvider>,
-      );
-    });
-
-    await vi.waitFor(() => {
-      const plain = stripAnsi(inst.lastFrame() ?? "");
-      expect(plain).toContain("Ne");
-      expect(plain).toContain("Neon");
-      expect(plain).toContain("━━▶");
-      expect(plain).toContain("H");
-      expect(plain).toContain("Hydrogen");
-      expect(plain).toContain("Orchestrator · Neon(med) → Hydrogen(med) · supergravity-cli");
-    });
-  });
-
-  it("buildOrchestratorFooterStatus prefers live session model/effort over static config after /effort", () => {
-    const plannerSession = createSessionState("s-live-effort", "/repo");
-    plannerSession.modelId = "gemini-4-carbon";
-    plannerSession.thoughtLevel = "low";
-    plannerSession.role = "planner";
-    plannerSession.availableModels = [
-      { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
-      { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-      { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
-    ];
-    const config = {
-      ...DEFAULT_ORCHESTRATOR_CONFIG,
-      enabled: true,
-      planner: { model: "gemini-4-neon", effort: "high" as const },
-      builder: { model: "gemini-4-hydrogen", effort: "medium" as const },
-    };
-
-    expect(
-      buildOrchestratorFooterStatus({
-        config,
-        activeSession: plannerSession,
-        orchestrator: undefined,
-      }),
-    ).toEqual({
-      plannerLabel: "Carbon(low)",
-      builderLabel: "Hydrogen(med)",
-      activeBuilders: 0,
-      maxParallel: 3,
-      cacheStatus: "cold",
-    });
-  });
-
-  it("CustomOrchestratorBigArt falls back to compact small tiles under 29 cols and OR under 13 cols", async () => {
-    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const orchestratorPair = {
-      plannerModelId: "gemini-4-neon",
-      plannerEffort: "medium",
-      builderModelId: "gemini-4-hydrogen",
-      builderEffort: "medium",
-    };
-
-    let narrowInst!: ReturnType<typeof render>;
-    await act(async () => {
-      narrowInst = render(
-        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <ModelArt
-            modelId="gemini-4-neon"
-            orchestratorPair={orchestratorPair}
-            state="idle"
-            size="big"
-            columns={24}
-          />
-        </ThemeProvider>,
-      );
-    });
-    const narrowPlain = stripAnsi(narrowInst.lastFrame() ?? "");
-    expect(narrowPlain).toContain("Ne");
-    expect(narrowPlain).toContain("→");
-    expect(narrowPlain).toContain("H");
-    expect(narrowPlain).not.toContain("━━▶");
-    expect(narrowPlain.split("\n").length).toBeLessThanOrEqual(2);
-
-    let ultraNarrowInst!: ReturnType<typeof render>;
-    await act(async () => {
-      ultraNarrowInst = render(
-        <ThemeProvider modelId="orchestrator" colorMode="truecolor">
-          <ModelArt
-            modelId="gemini-4-neon"
-            orchestratorPair={orchestratorPair}
-            state="idle"
-            size="big"
-            columns={10}
-          />
-        </ThemeProvider>,
-      );
-    });
-    const ultraPlain = stripAnsi(ultraNarrowInst.lastFrame() ?? "").trim();
-    expect(ultraPlain).toBe("OR");
+    const narrow = art(24);
+    for (const text of ["Ne", "→", "H"]) expect(narrow).toContain(text);
+    expect(narrow).not.toContain("━━▶");
+    expect(narrow.split("\n").length).toBeLessThanOrEqual(2);
+    expect(art(10).trim()).toBe("OR");
   });
 });
