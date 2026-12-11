@@ -62,6 +62,13 @@ async function mountQueue(sessions = 1) {
     turn?.child.respond(turn.id, { stopReason });
     await settle();
   };
+  /** Ends the open turn with a JSON-RPC error, leaving the session in "error". */
+  const failTurn = async (sessionId = ids[0]!) => {
+    const turn = open.get(sessionId);
+    open.delete(sessionId);
+    turn?.child.respondError(turn.id, -32603, "turn blew up");
+    await settle();
+  };
   const sent = (sessionId = ids[0]!) =>
     server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
   const frame = () => instance.lastFrame() ?? "";
@@ -84,6 +91,7 @@ async function mountQueue(sessions = 1) {
     key,
     submit,
     finish,
+    failTurn,
     sent,
     frame,
     waitFrame,
@@ -215,6 +223,52 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.submit("probe 2");
     await q.expectSent("probe", "probe 2");
     expect(q.overlaps).toEqual([]);
+  });
+
+  it("a running queue is not paused, empty Enter mid-turn sends nothing, and a send that throws before its turn holds the queue", async () => {
+    const q = await mount();
+    await q.submit("first");
+    await q.submit("queued one");
+    await q.expectSent("first");
+    await q.waitFrame(/1 queued/);
+    expect(q.frame()).not.toContain("paused");
+
+    // Enter on an empty prompt mid-turn must not resume (send) the queue.
+    await q.submit("");
+    expect(q.sent()).toEqual(prompts("first"));
+    expect(q.frame()).toMatch(/1 queued/);
+
+    // The client rejects before any turn starts, so the status stays idle/done, not "error".
+    const sendPrompt = vi.spyOn(q.client, "sendPrompt").mockRejectedValueOnce(new Error("not connected"));
+    await q.finish();
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.store.getSession(q.ids[0]!)?.status).not.toBe("error");
+    await act(async () => {
+      q.store.appendSystemMessage(q.ids[0]!, "store tick");
+      q.store.flushActive();
+    });
+    await q.waitFrame(/store tick/);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(q.sent()).toEqual(prompts("first"));
+    expect(q.frame()).toMatch(/1 queued · paused/);
+    sendPrompt.mockRestore();
+    await q.submit("");
+    await q.expectSent("queued one");
+
+    // A direct turn that ends in error holds the queue (shown paused) until Enter resumes it.
+    await q.finish();
+    await q.submit("direct");
+    await q.expectSent("direct");
+    await q.submit("behind error");
+    await q.failTurn();
+    await vi.waitFor(() => expect(q.store.getSession(q.ids[0]!)?.status).toBe("error"));
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.sent()).toEqual(prompts("first", "queued one", "direct"));
+    // The failed direct prompt is restored into the input; clear it, then resume.
+    await q.key(CTRL_C);
+    await q.submit("");
+    await q.expectSent("behind error");
   });
 
   it("drains a background session's queue when its own turn ends, without blocking other sessions", async () => {
