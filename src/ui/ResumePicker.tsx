@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useMemo } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
@@ -11,6 +11,7 @@ import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
 import { ScrollIndicators, useWindowedList } from "./use-windowed-list.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface PastSessionSummary {
   sessionId: string;
@@ -55,13 +56,7 @@ export function ResumePicker({
   );
   // Border (2) + padding (2) + cursor and gap (2) leave the width for one line.
   const rowWidth = Math.max(10, effectiveColumns - 6);
-  const [query, setQueryState] = useState(filter?.trim() ?? "");
-  // Several typed characters can arrive in one stdin chunk before a re-render.
-  const queryRef = useRef(query);
-  const setQuery = (next: string): void => {
-    queryRef.current = next;
-    setQueryState(next);
-  };
+  const [query, readQuery, setQuery] = useChunkSafeState(filter?.trim() ?? "");
 
   const candidates = useMemo(
     () =>
@@ -95,7 +90,7 @@ export function ResumePicker({
       if (current) onResume(current.session.sessionId, current.session.cwd);
     },
     onCancel: () => {
-      if (queryRef.current.length > 0) {
+      if (readQuery().length > 0) {
         setQuery("");
       } else {
         onClose();
@@ -105,15 +100,15 @@ export function ResumePicker({
 
   useInput((input, key) => {
     if (key.backspace || key.delete) {
-      setQuery(queryRef.current.slice(0, -1));
+      setQuery(readQuery().slice(0, -1));
       return;
     }
     if (key.ctrl || key.meta) {
       return;
     }
     const typed = extractPrintableInput(input);
-    if (typed.trim().length > 0 || (typed.length > 0 && queryRef.current.length > 0)) {
-      setQuery(queryRef.current + typed);
+    if (typed.trim().length > 0 || (typed.length > 0 && readQuery().length > 0)) {
+      setQuery(readQuery() + typed);
     }
   });
   const visible = items.slice(nav.windowStart, nav.windowStart + maxVisible);

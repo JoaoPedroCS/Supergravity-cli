@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect } from "react";
 import { Box, Text, useInput, type Key } from "ink";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
 export interface WindowedListOptions {
   itemCount: number;
@@ -71,17 +72,10 @@ export function useWindowedList({
   const safeInitialIndex = Number.isFinite(initialIndex)
     ? Math.floor(initialIndex)
     : 0;
-  const [nav, setNavState] = useState({
+  const [nav, readNav, setNav] = useChunkSafeState({
     selectedIndex: safeInitialIndex,
     windowStart: 0,
   });
-  // Ink delivers every key of one stdin chunk before React re-renders, so
-  // keys read the selection from this ref rather than the render closure.
-  const navRef = useRef(nav);
-  const setNav = (next: typeof nav): void => {
-    navRef.current = next;
-    setNavState(next);
-  };
   const clamp = (index: number): number =>
     count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0;
   const selected = clamp(nav.selectedIndex);
@@ -100,7 +94,7 @@ export function useWindowedList({
     });
   }, [initialIndex, resetKey]);
 
-  const currentIndex = (): number => clamp(navRef.current.selectedIndex);
+  const currentIndex = (): number => clamp(readNav().selectedIndex);
 
   const handleKey = (input: string, key: Key): void => {
     if (key.escape) {
@@ -114,7 +108,7 @@ export function useWindowedList({
     const next = targetIndex(current, count, visibleCount, input, key);
     if (next !== null) {
       const currentWindow = adjustScrollWindow(
-        navRef.current.windowStart,
+        readNav().windowStart,
         current,
         count,
         visibleCount,
@@ -126,7 +120,7 @@ export function useWindowedList({
       return;
     }
     if (key.return) {
-      onSelect(currentIndex());
+      onSelect(current);
     }
   };
 
