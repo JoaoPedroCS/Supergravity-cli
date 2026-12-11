@@ -456,10 +456,10 @@ export const ChatStream = memo(function ChatStream({
     () =>
       selection
         ? getSelectionOverlaySlices(visibleLines, selection).filter(
-            (slice) => slice.row < maxOverlayRows,
+            (slice) => slice.row >= maskedRows && slice.row < maxOverlayRows,
           )
         : [],
-    [selection, visibleLines, maxOverlayRows],
+    [selection, visibleLines, maskedRows, maxOverlayRows],
   );
 
   useInput(
