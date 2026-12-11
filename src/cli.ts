@@ -273,6 +273,18 @@ export async function main(
   }
   outStream.write(dim("Starting agy acp…"));
   startingLineShown = true;
+  // Until the full signal handlers are installed, Ctrl+C only has to erase the Starting line.
+  const removeEarlySignalHandlers = (): void => {
+    process.off("SIGINT", handleEarlySignal);
+    process.off("SIGTERM", handleEarlySignal);
+  };
+  function handleEarlySignal(signal: NodeJS.Signals): void {
+    removeEarlySignalHandlers();
+    clearStartingLine();
+    process.exit(signal === "SIGINT" ? EXIT_CODE_SIGINT : EXIT_CODE_SIGTERM);
+  }
+  process.on("SIGINT", handleEarlySignal);
+  process.on("SIGTERM", handleEarlySignal);
 
   const [
     availability,
@@ -316,6 +328,7 @@ export async function main(
   const renderApp = deps.render ?? render;
 
   if (!availability.ok) {
+    removeEarlySignalHandlers();
     logError(`sgy: ${availability.error}`);
     process.exitCode = 1;
     return;
@@ -497,6 +510,7 @@ export async function main(
     cleanupSync();
   };
 
+  removeEarlySignalHandlers();
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
   process.on("uncaughtException", handleFatal);

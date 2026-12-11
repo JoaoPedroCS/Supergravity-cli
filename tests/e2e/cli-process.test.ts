@@ -773,6 +773,31 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(errors.join("\n").split(hint)).toHaveLength(2);
     });
 
+    it("erases the Starting line when Ctrl+C arrives during the agy check", async () => {
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const { stateHome } = makeEnv();
+      let written = "";
+      const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+      stdout.write = ((chunk: string) => {
+        written += chunk;
+        return true;
+      }) as typeof stdout.write;
+      void main(
+        [],
+        { XDG_STATE_HOME: stateHome },
+        {
+          checkAgyAvailability: () => new Promise(() => {}),
+          resolveWorkspaceRoot: async () => "/workspace/app",
+          stdin: { isTTY: true },
+          stdout,
+        },
+      );
+      await vi.waitFor(() => expect(written).toContain("Starting agy acp"));
+      process.emit("SIGINT", "SIGINT");
+      expect(written.endsWith("\r\u001b[2K")).toBe(true);
+      expect(exit).toHaveBeenCalledWith(EXIT_CODE_SIGINT);
+    });
+
     it.skipIf(process.platform === "win32")(
       "explains a missing or non-executable agy in plain words",
       async () => {
