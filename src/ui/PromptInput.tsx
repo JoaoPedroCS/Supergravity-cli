@@ -50,6 +50,7 @@ import {
 import { PromptWindow, promptBodyRows, scrollWindowStart } from "./prompt-window.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
+import { promptPlaceholder } from "./slash-commands.js";
 import { usePromptPaste } from "./use-prompt-paste.js";
 import { useTheme } from "./theme.js";
 
@@ -110,7 +111,7 @@ export interface PromptInputProps {
   onOpenSwitcher: () => void;
   /** Called when `?` is pressed on an empty prompt. */
   onOpenHelp?: () => void;
-  /** Placeholder shown when the prompt is empty. */
+  /** Placeholder shown when the prompt is empty (default: the widest hint that fits). */
   placeholder?: string;
   /** Shift+Tab: cycle the permissions mode (handled by the parent). */
   onCycleMode?: () => void;
@@ -174,7 +175,7 @@ export const PromptInput = React.memo(function PromptInput({
   onCancel,
   onOpenSwitcher,
   onOpenHelp,
-  placeholder = "/commands to see available commands",
+  placeholder,
   onCycleMode,
   imagesSupported = false,
   onAttachError,
@@ -780,7 +781,9 @@ export const PromptInput = React.memo(function PromptInput({
           </Text>
         )}
         {state.value.length === 0 && state.images.length === 0 ? (
-          <Text dimColor>{placeholder}</Text>
+          <Text dimColor wrap="truncate-end">
+            {placeholder ?? promptPlaceholder(innerWidth - 1)}
+          </Text>
         ) : null}
       </Box>
     </Box>
