@@ -22,11 +22,12 @@ export function isEnterReleaseSequence(input: string): boolean {
 }
 
 /**
- * A chunk holding one line of text and a final `\r` is typed text plus Enter (fast typing,
+ * A chunk holding one line of text and a final `\r` (or CRLF) is typed text plus Enter (fast typing,
  * SSH batching, key replay); returns that text, or null for any other chunk.
  */
 export function splitTrailingEnter(input: string): string | null {
-  return /^[^\r\n]+\r$/.test(input) ? input.slice(0, -1) : null;
+  const match = /^([^\r\n]+)\r\n?$/.exec(input);
+  return match ? match[1]! : null;
 }
 
 /** Printable text of an unbracketed paste, keeping its line breaks and tabs. */
