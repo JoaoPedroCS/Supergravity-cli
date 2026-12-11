@@ -442,6 +442,29 @@ describe("ChatStream", () => {
     expect(frameOf(inst)).toContain("line three");
   });
 
+  it.each([
+    ["one PageDown landing exactly on the bottom", [PAGE_UP], [PAGE_DOWN]],
+    ["one wheel notch down back to the bottom", ["\u001b[<64;10;5M"], ["\u001b[<65;10;5M"]],
+  ])("resumes following the tail after %s", async (_name, up, down) => {
+    const entries = Array.from({ length: 20 }, (_, i) => userEntry(`m${i}`, `message ${i}`));
+    const view = (activeTurn: TranscriptEntry | null) =>
+      React.createElement(
+        Box,
+        { height: 8, flexDirection: "column" },
+        React.createElement(ChatStream, { entries, activeTurn, hideTrailingChoices: false }),
+      );
+    const inst = await mount(view(null));
+    await press(inst, ...up);
+    await until(inst, (f) => /↓ \d+ more lines/.test(f));
+    await press(inst, ...down);
+    await until(inst, (f) => f.includes("message 19") && !/more lines/.test(f));
+    await act(async () => {
+      inst.rerender(view(assistantEntry({ id: "a1", text: "tail one\ntail two\ntail three" })));
+    });
+    expect(frameOf(inst)).toContain("tail three");
+    expect(frameOf(inst)).not.toMatch(/more lines/);
+  });
+
   const choicesEntry = (status: ToolCallRecord["status"], hideNumberedChoices: boolean) =>
     assistantEntry({
       id: "e1",
