@@ -356,7 +356,7 @@ function findCloser(text: string, from: number, delimiter: string): number {
       i += 2;
       continue;
     }
-    if (text[i] === "`" && delimiter !== "]") {
+    if (text[i] === "`") {
       const run = backtickRunLength(text, i);
       const close = findBacktickRun(text, i + run, run);
       i = close === -1 ? i + run : close + run;
@@ -547,7 +547,7 @@ export type FenceSegment =
 export function scanFences(text: string): FenceSegment[] {
   const segments: FenceSegment[] = [];
   let prose: string[] = [];
-  let fence: { marker: string; indent: number; lang: string; lines: string[] } | null = null;
+  let fence: { marker: string; indent: RegExp; lang: string; lines: string[] } | null = null;
 
   for (const line of text.split(/\r?\n/)) {
     if (fence) {
@@ -556,7 +556,7 @@ export function scanFences(text: string): FenceSegment[] {
         segments.push({ kind: "code", lang: fence.lang, lines: fence.lines });
         fence = null;
       } else {
-        fence.lines.push(line.replace(new RegExp(`^ {0,${fence.indent}}`), ""));
+        fence.lines.push(line.replace(fence.indent, ""));
       }
       continue;
     }
@@ -567,7 +567,7 @@ export function scanFences(text: string): FenceSegment[] {
         segments.push({ kind: "text", lines: prose });
         prose = [];
       }
-      fence = { marker: open[2]!, indent: open[1]!.length, lang: info, lines: [] };
+      fence = { marker: open[2]!, indent: new RegExp(`^ {0,${open[1]!.length}}`), lang: info, lines: [] };
     } else {
       prose.push(line);
     }
