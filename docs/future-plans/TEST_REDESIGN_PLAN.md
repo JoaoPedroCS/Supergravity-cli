@@ -6,7 +6,7 @@ Companion files:
 - `docs/TEST_FEATURE_MAP.md`: every intended behavior, where it lives, its current tests and its proposed single owner test.
 - `docs/TEST_WATCHLIST.md`: behaviors that were tried and verified untestable (or only testable on some OS or by hand), so devs know to watch them.
 
-This file is a plan in the `docs/*_PLAN.md` sense of `AGENTS.md`. When the redesign is done, fold the watch list into `PROJECT_SCOPE.md` and delete this file.
+This file is a plan in the `docs/future-plans/` sense of `AGENTS.md`. The rewrite itself is shipped (section 0), but migration step 5 is not done and the section 8 findings marked as needing a decision are still open (Ctrl+Backspace as `^H`, tmux OSC 52, `TERM=dumb`, the balanced-collapse intent, the `delegate_task` effort doc, the `/config get|set` key doc, dead code). When they are settled, fold the watch list into `PROJECT_SCOPE.md` and delete this file.
 
 ## 0. Status (PR #4)
 

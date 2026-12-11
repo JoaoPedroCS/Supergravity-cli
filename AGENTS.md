@@ -8,7 +8,7 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 | `PROJECT_SCOPE.md` | You change behavior. It is the source of truth for current behavior, the verified agy baseline and decisions. It also lists the commands and features excluded by ACP or by policy (read it when someone asks for one). |
 | `ROADMAP.md` | You pick up or plan work: open bugs, unscheduled future ideas (when you pick one up, move it into a shipped batch), shipped batches and the agy watch list. |
 | `BUGS_FIXED.md` | You need the history of fixes, with commits. |
-| `*_PLAN.md` | Draft plans for roadmap items (flat in `docs/`). |
+| `future-plans/*.md` | Plans not yet carried out. A plan's `.md` file is deleted once it is fully carried out. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior: find its owner test, or add a row for it. |
 | `TEST_WATCHLIST.md` | You touch an area that tests can't fully prove (real agy, Windows, clipboards, terminals): check it by hand as listed. |
 
@@ -105,4 +105,4 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.
 - Use TDD: write a failing test first. Before you commit, run `npm test` and `npm run typecheck`.
 - After making and pushing changes, rebuild and update whatever is needed (e.g. `npm run build` so `dist/` and the linked `sgy` binary are up to date, plus `npm run generate:mascot` if mascot assets changed) so the user can `/restart` to have the changes applied.
-- Plans: save plan files directly in `docs/` (no subfolders inside `docs/`). Once a plan is finished, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan file.
+- Plans: plans not yet carried out live in `docs/future-plans/` (flat, no deeper subfolders). Once a plan is fully carried out, verify all items are complete, update the relevant permanent docs (`PROJECT_SCOPE.md`, `ROADMAP.md`, etc.), and delete the plan's `.md` file from `docs/future-plans/`.
