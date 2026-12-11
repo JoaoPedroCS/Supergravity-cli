@@ -4,6 +4,7 @@ import type {
   SessionState,
   SessionStatus,
   SessionUsageTotals,
+  TaskStep,
   ToolCallRecord,
   TranscriptEntry,
   TurnBlock,
@@ -12,6 +13,7 @@ import type {
 import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
@@ -222,6 +224,55 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
   };
 };
 
+/**
+ * An escape sequence can arrive split across two chunks. The unfinished tail of
+ * a chunk is held back (per turn and block kind) and joined to the next chunk
+ * before stripping, so no fragment of a sequence leaks into the transcript.
+ */
+const heldEscapes = new WeakMap<TranscriptEntry, { kind: "text" | "thought"; tail: string }>();
+const MAX_HELD_ESCAPE_CHARS = 4096;
+const UNFINISHED_ESCAPE_RE = /\u001b(?:\[[0-?]*[ -/]*|\][^\u0007\u001b]*|[\x20-\x2f]*)$/;
+
+function splitUnfinishedEscape(text: string): [complete: string, tail: string] {
+  const match = UNFINISHED_ESCAPE_RE.exec(text);
+  if (!match || match[0].length > MAX_HELD_ESCAPE_CHARS) return [text, ""];
+  return [text.slice(0, match.index), match[0]];
+}
+
+function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
+  return (
+    steps?.map((step) => ({
+      ...step,
+      title: stripTerminalControls(step.title),
+      ...(step.description !== undefined
+        ? { description: stripTerminalControls(step.description, { keepLayout: true }) }
+        : {}),
+    })) ?? null
+  );
+}
+
+function safeToolCall(record: ToolCallRecord, existing?: ToolCallRecord): ToolCallRecord {
+  // Diffs carried over from the previous record were cleaned when they arrived.
+  if (!record.diffs || record.diffs === existing?.diffs) return record;
+  const clean = (text: string) => stripTerminalControls(text, { keepLayout: true });
+  return {
+    ...record,
+    diffs: record.diffs.map((diff) => ({
+      ...diff,
+      oldText: diff.oldText === null ? null : clean(diff.oldText),
+      newText: clean(diff.newText),
+      ...(diff.precomputed
+        ? {
+            precomputed: {
+              ...diff.precomputed,
+              ops: diff.precomputed.ops.map((op) => ({ ...op, line: clean(op.line) })),
+            },
+          }
+        : {}),
+    })),
+  };
+}
+
 function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
   return (session, u, ctx) => {
     if (!isRecord(u.content) || typeof u.content.text !== "string") {
@@ -230,11 +281,20 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
     if (u.content.type !== undefined && u.content.type !== "text") {
       return null;
     }
-    const chunk = u.content.text;
-    if (chunk.length === 0) {
+    if (u.content.text.length === 0) {
       return null;
     }
     const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
+    const held = heldEscapes.get(turn);
+    const [complete, tail] = splitUnfinishedEscape(
+      held?.kind === kind ? held.tail + u.content.text : u.content.text,
+    );
+    const chunk = stripTerminalControls(complete, { keepLayout: true });
+    if (chunk.length === 0) {
+      if (tail.length > 0) heldEscapes.set(turn, { kind, tail });
+      else heldEscapes.delete(turn);
+      return null;
+    }
     const ts = ctx.now?.();
     const nextTurn: TranscriptEntry =
       kind === "thought"
@@ -253,6 +313,7 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
         : session.activeTurn === turn && session.status === "working"
           ? "working"
           : "thinking";
+    if (tail.length > 0) heldEscapes.set(nextTurn, { kind, tail });
     return { ...session, status, entries, activeTurn: nextTurn };
   };
 }
@@ -275,7 +336,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
       (entry) => ({
         ...entry,
         toolCalls: entry.toolCalls.map((tc) =>
-          tc.toolCallId === toolCallId ? parseToolCall(u, tc) : tc,
+          tc.toolCallId === toolCallId ? safeToolCall(parseToolCall(u, tc), tc) : tc,
         ),
       }),
     );
@@ -285,7 +346,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
   const { entries, turn } = prepareActiveTurn(session, "assistant", ctx);
   const existingIndex = turn.toolCalls.findIndex((tc) => tc.toolCallId === toolCallId);
   const existing = existingIndex >= 0 ? turn.toolCalls[existingIndex] : undefined;
-  const updatedRecord = parseToolCall(u, existing);
+  const updatedRecord = safeToolCall(parseToolCall(u, existing), existing);
   const toolCalls =
     existingIndex >= 0
       ? turn.toolCalls.map((tc, i) => (i === existingIndex ? updatedRecord : tc))
@@ -299,7 +360,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
     existing.name !== updatedRecord.name ||
     u.args !== undefined ||
     u.rawInput !== undefined
-      ? extractSteps(updatedRecord, u)
+      ? safeSteps(extractSteps(updatedRecord, u))
       : null;
   const taskSteps =
     steps === null ? session.taskSteps : steps.length > 0 ? steps : null;
@@ -320,7 +381,7 @@ const toolCall: SessionUpdateHandler = (session, u, ctx) => {
 };
 
 const planUpdate: SessionUpdateHandler = (session, u, ctx) => {
-  const steps = stepsFromPlanEntries(u.entries);
+  const steps = safeSteps(stepsFromPlanEntries(u.entries));
   if (steps === null) {
     return null;
   }
@@ -416,7 +477,8 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   },
   session_info_update: (session, u) => {
     if (typeof u.title === "string") {
-      return u.title === session.title ? null : { ...session, title: u.title };
+      const title = stripTerminalControls(u.title);
+      return title === session.title ? null : { ...session, title };
     }
     return u.title === null && session.title !== undefined
       ? { ...session, title: undefined }

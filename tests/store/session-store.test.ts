@@ -1842,3 +1842,96 @@ describe("turn end state edge cases", () => {
     expect(store.getSession("s-restart")?.entries.at(-1)?.tone).toBeUndefined();
   });
 });
+
+describe("agent text reaching the store is free of terminal escapes", () => {
+  const OSC52_IN_LINK = "\u001b]8;;http://e\u001b]52;c;cHduZWQ=\u0007X\u0007";
+  const CONCEAL = "\u001b[8mHID\u001b[0m";
+  const DANGEROUS = /[\u001b\u0007\u009b]/;
+
+  function storeWithSession(): SessionStore {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.beginTurn("s-1", "go");
+    return store;
+  }
+
+  it("strips escapes from message and thought chunks but keeps layout", () => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: `think ${OSC52_IN_LINK}\n${CONCEAL}` },
+    });
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `a\n\`\`\`\ncode ${CONCEAL}\tx\n\`\`\`` },
+    });
+    const turn = store.getSession("s-1")!.activeTurn!;
+    expect(turn.text).toBe("a\n```\ncode HID\tx\n```");
+    for (const block of turn.blocks) {
+      if (block.kind === "text" || block.kind === "thought") {
+        expect(block.text).not.toMatch(DANGEROUS);
+      }
+    }
+  });
+
+  it("joins an escape sequence split across chunks before stripping it", () => {
+    const store = storeWithSession();
+    const send = (text: string) =>
+      store.applySessionUpdate("s-1", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      });
+    send("one \u001b]52;c;cHdu");
+    send("ZWQ=\u0007two \u001b");
+    send("[8mthree\u001b[");
+    send("0m four");
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("one two three four");
+  });
+
+  it("strips escapes from titles, plan entries and diff previews", () => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "session_info_update",
+      title: `Title ${OSC52_IN_LINK}`,
+    });
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "plan",
+      entries: [{ content: `Step ${CONCEAL}`, status: "pending", priority: "high" }],
+    });
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t1",
+      title: "Edit",
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: `b ${OSC52_IN_LINK}\n` }],
+    });
+    const session = store.getSession("s-1")!;
+    expect(session.title).toBe("Title X");
+    expect(session.taskSteps?.[0]?.title).toBe("Step HID");
+    const diff = session.activeTurn!.toolCalls[0]!.diffs![0]!;
+    expect(diff.newText).toBe("b X\n");
+  });
+
+  it("strips escapes from config option names and turn errors", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.applySessionUpdate("s-1", {
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "m1",
+          options: [{ value: "m1", name: `Model ${CONCEAL}`, description: `d ${OSC52_IN_LINK}` }],
+        },
+      ],
+    });
+    const model = store.getSession("s-1")!.availableModels?.[0];
+    expect(model).toMatchObject({ name: "Model HID", description: "d X" });
+    store.beginTurn("s-1", "go");
+    store.setSessionError("s-1", `boom ${CONCEAL}`);
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom HID");
+    expect(store.getSession("s-1")!.errorMessage).toBe("boom HID");
+  });
+});
