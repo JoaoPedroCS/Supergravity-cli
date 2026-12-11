@@ -150,7 +150,8 @@ function AskQuestionStep({
     if (key.escape || key.return) {
       return;
     }
-    if (key.upArrow || key.downArrow) {
+    const focused = nav.currentIndex();
+    if (key.upArrow || key.downArrow || (isEditingOther && focused !== otherIndex)) {
       if (isEditingOther) {
         setIsEditingOther(false);
       }
@@ -172,7 +173,6 @@ function AskQuestionStep({
       return;
     }
 
-    const focused = nav.currentIndex();
     if (isMultiSelect && input === " ") {
       if (focused === otherIndex) {
         setIsEditingOther(true);
