@@ -115,7 +115,11 @@ function plannerEffortOf(session: SessionState, draft: Draft): EffortLevel | und
 }
 
 function builderEffortOf(session: SessionState, draft: Draft): EffortLevel | undefined {
-  return clampEffort(getValidEffortLevels(session, draft.builderModelId), draft.builderEffort, "medium");
+  return clampEffort(
+    getValidEffortLevels(session, draft.builderModelId),
+    draft.builderEffort,
+    "medium",
+  );
 }
 
 function cycleIndex(current: number, length: number, delta: -1 | 1): number {
