@@ -55,9 +55,9 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
   }, []);
 
   const submit = useCallback(async (text: string): Promise<boolean> => {
-    if (text.trimStart().startsWith("/")) {
-      const slash = parseSlashCommand(text);
-      if (slash && depsRef.current.onSessionlessSlash?.(slash) === "handled") {
+    const slash = parseSlashCommand(text);
+    if (slash) {
+      if (depsRef.current.onSessionlessSlash?.(slash) === "handled") {
         if (mountedRef.current) {
           setDraftState("");
           setHint(null);

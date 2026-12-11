@@ -355,6 +355,12 @@ export function usePromptSubmission({
         }
         if (outcome === "unknown") {
           store.appendSystemMessage(sessionId, `Unknown command: /${slash.name}`);
+          // Keep the text reachable with ↑ so a typo does not lose the prompt.
+          const typed = text.trim();
+          if (typed.length > 1 && localHistoryStore) {
+            localHistoryStore.record(typed, session.cwd || workspaceRoot);
+            onHistoryRecorded?.();
+          }
           return;
         }
       }

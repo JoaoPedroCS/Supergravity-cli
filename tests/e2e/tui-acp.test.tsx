@@ -1628,6 +1628,27 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const promptLine = (instance.lastFrame() ?? "").split("\n").findLast((line) => line.includes("> "));
       expect(promptLine).not.toContain("[Image #1]");
     });
+
+    it("sends a prompt that starts with a path and keeps an unknown command in history", async () => {
+      const dir = mkTemp("sgy-e2e-history-");
+      const { server, store, sessionId, instance } = await mountRealApp(
+        {},
+        { localHistoryStore: createLocalHistoryStore(path.join(dir, "history.json")) },
+      );
+
+      await typeAndSubmit(instance, "/etc/hosts has a weird line, explain");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      expect(server.prompts[0]?.prompt).toEqual([
+        { type: "text", text: "/etc/hosts has a weird line, explain" },
+      ]);
+      await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("done"));
+
+      await typeAndSubmit(instance, "/bogus keep this text");
+      expect(instance.lastFrame() ?? "").toContain("Unknown command: /bogus");
+      expect(server.prompts).toHaveLength(1);
+      await writeKeys(instance, ["\u001b[A"]);
+      await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> /bogus keep this text"));
+    });
   });
 
   it("ignores keys for a hidden permission and draft while the terminal is too small", async () => {
