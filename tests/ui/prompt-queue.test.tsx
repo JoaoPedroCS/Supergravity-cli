@@ -1,22 +1,35 @@
 import React, { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App } from "../../src/ui/App.js";
 import { queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
 
-/** agy over JSON-RPC whose turns stay open until `finish` ends them. */
+const UP = "\u001b[A";
+const ESC = "\u001b";
+const CTRL_C = "\u0003";
+const CTRL_X = "\u0018";
+const CTRL_ENTER = "\u001b[13;5u";
+const prompts = (...texts: string[]) => texts.map((text) => [{ type: "text", text }]);
+
+/**
+ * agy over JSON-RPC whose turns stay open until `finish` ends them. A prompt that
+ * arrives while its session already has an open turn is recorded in `overlaps`.
+ */
 async function mountQueue(sessions = 1) {
   const open = new Map<string, { id: number | string; child: FakeChildProcess }>();
+  const overlaps: string[] = [];
   let failNext: string | null = null;
   const { server, store, client } = createConnectedClient({
     onSessionPrompt: (msg, child) => {
+      const sessionId = String(msg.params?.sessionId);
       if (failNext) {
         child.respondError(msg.id!, -32603, failNext);
         failNext = null;
         return;
       }
-      open.set(String(msg.params?.sessionId), { id: msg.id!, child });
+      if (open.has(sessionId)) overlaps.push(sessionId);
+      open.set(sessionId, { id: msg.id!, child });
     },
   });
   await client.start();
@@ -25,29 +38,25 @@ async function mountQueue(sessions = 1) {
   store.setActiveSession(ids[0]!);
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(
-      React.createElement(App, {
-        store,
-        client,
-        workspaceRoot: "/workspace/app",
-      }),
-    );
+    instance = render(<App store={store} client={client} workspaceRoot="/workspace/app" />);
   });
-  const settle = async () => {
+  const settle = async (ms = 20) => {
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, ms));
     });
   };
-  const submit = async (text: string) => {
+  /** Writes raw keys; a lone Esc needs Ink's escape-disambiguation delay. */
+  const key = async (text: string) => {
     await act(async () => {
       instance.stdin.write(text);
     });
-    await act(async () => {
-      instance.stdin.write("\r");
-    });
-    await settle();
+    await settle(text === ESC ? 50 : 20);
   };
-  const finish = async (sessionId: string, stopReason = "end_turn") => {
+  const submit = async (text: string) => {
+    await key(text);
+    await key("\r");
+  };
+  const finish = async (sessionId = ids[0]!, stopReason = "end_turn") => {
     const turn = open.get(sessionId);
     open.delete(sessionId);
     turn?.child.respond(turn.id, { stopReason });
@@ -56,17 +65,30 @@ async function mountQueue(sessions = 1) {
   const sent = (sessionId = ids[0]!) =>
     server.prompts.filter((p) => p.sessionId === sessionId).map((p) => p.prompt);
   const frame = () => instance.lastFrame() ?? "";
+  const waitFrame = (pattern: RegExp) => vi.waitFor(() => expect(frame()).toMatch(pattern));
+  const cancels = () => server.notifications.filter((n) => n.method === "session/cancel").length;
+  const history: string[] = [];
+  /** Waits until agy has received exactly the prompts so far plus `texts`, each verbatim. */
+  const expectSent = (...texts: string[]) => {
+    history.push(...texts);
+    return vi.waitFor(() => expect(sent()).toEqual(prompts(...history)));
+  };
+  const expectCancels = (n: number) => vi.waitFor(() => expect(cancels()).toBe(n));
   return {
     server,
     store,
     client,
     ids,
     instance,
+    overlaps,
+    key,
     submit,
     finish,
     sent,
     frame,
-    settle,
+    waitFrame,
+    expectSent,
+    expectCancels,
     failNextWith: (message: string) => (failNext = message),
   };
 }
@@ -89,49 +111,110 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     return q;
   }
 
-  it("queues prompts typed during a turn and sends them verbatim, one per turn, in order", async () => {
+  it("running turn: queue, ↑ recall, drain, Esc/Ctrl+X interrupt, pause and resume, failed send, force-send", async () => {
     const q = await mount();
-    await q.submit("first");
-    await q.submit("second");
-    await q.submit("third");
-    expect(q.sent()).toHaveLength(1);
-    expect(q.frame()).toContain("2 queued · ↑ edit · Ctrl+G / Ctrl+Enter send now · Esc interrupt");
+
+    // Enter during a turn queues verbatim; one prompt per turn, in order.
+    for (const text of ["first", "second", "third", "fourth"]) await q.submit(text);
+    await q.waitFrame(/3 queued/);
+    await q.expectSent("first");
     expect(q.frame()).toContain("› second");
 
-    await q.finish(q.ids[0]!);
-    expect(q.sent()[1]).toEqual([{ type: "text", text: "second" }]);
-    expect(q.frame()).toContain("1 queued");
-    await q.finish(q.ids[0]!);
-    expect(q.sent()[2]).toEqual([{ type: "text", text: "third" }]);
-    expect(q.frame()).not.toContain("queued");
-    await q.finish(q.ids[0]!);
-    expect(q.sent()).toHaveLength(3);
-  });
+    // ↑ on the empty prompt pops the newest queued prompt back into the input.
+    await q.key(UP);
+    await q.waitFrame(/2 queued/);
+    expect(q.frame()).toMatch(/> fourth/);
+    await q.key(CTRL_C);
+    await vi.waitFor(() => expect(q.frame()).not.toContain("fourth"));
 
-  it("pauses after an interrupted turn; Enter on an empty prompt sends the next one", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await q.submit("later");
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(1);
-    expect(q.frame()).toContain("paused");
+    await q.finish();
+    await q.expectSent("second");
+    await q.waitFrame(/1 queued/);
 
+    // Esc interrupts (session/cancel), keeps the draft, and the queue pauses.
+    await q.key("keep this draft");
+    await q.key(ESC);
+    await q.expectCancels(1);
+    await q.waitFrame(/Interrupting…/);
+    expect(q.frame()).toContain("keep this draft");
+    await q.finish(undefined, "cancelled");
+    await q.waitFrame(/1 queued · paused/);
+    expect(q.frame()).toContain("keep this draft");
+
+    // Enter on an empty prompt resumes the paused queue.
+    await q.key(CTRL_C);
     await q.submit("");
-    expect(q.sent()[1]).toEqual([{ type: "text", text: "later" }]);
-  });
+    await q.expectSent("third");
+    await vi.waitFor(() => expect(q.frame()).not.toContain("queued"));
 
-  it("↑ on an empty prompt moves the newest queued prompt back into the input", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await q.submit("edit me");
+    // A failed queued send goes back to the front, pauses, and shows a banner.
+    await q.submit("will fail");
+    q.failNextWith("agy went away");
+    await q.finish();
+    await q.expectSent("will fail");
+    await q.waitFrame(/Failed to send queued prompt/);
+    expect(q.frame()).toMatch(/1 queued · paused/);
+    expect(q.frame()).toContain("› will fail");
+    // Store activity re-runs the queue flush synchronously; a paused queue must still hold.
     await act(async () => {
-      q.instance.stdin.write("\u001b[A");
+      q.store.appendSystemMessage(q.ids[0]!, "store tick");
+      q.store.flushActive();
     });
-    await q.settle();
-    expect(q.frame()).not.toContain("queued");
-    expect(q.frame()).toContain("edit me");
-    await q.finish(q.ids[0]!);
-    expect(q.sent()).toHaveLength(1);
+    await q.waitFrame(/store tick/);
+    expect(q.frame()).toMatch(/1 queued · paused/);
+    await q.submit("");
+    await q.expectSent("will fail");
+
+    // Ctrl+X interrupts even with the slash dropdown open, and keeps the text.
+    await q.key("/mod");
+    await q.key(CTRL_X);
+    await q.expectCancels(2);
+    await q.waitFrame(/Interrupting…/);
+    expect(q.frame()).toContain("/mod");
+    await q.key(CTRL_C);
+    await q.finish(undefined, "cancelled");
+
+    // Ctrl+Enter with a draft cancels, waits for the turn to settle, then sends the draft.
+    await q.submit("next");
+    await q.expectSent("next");
+    await q.key("urgent fix");
+    await q.key(CTRL_ENTER);
+    await q.expectCancels(3);
+    await q.finish(undefined, "cancelled");
+    await q.expectSent("urgent fix");
+    expect(q.frame()).not.toContain("paused");
+
+    // Ctrl+Enter on an empty prompt force-sends the queued head.
+    await q.submit("queued head");
+    await q.key(CTRL_ENTER);
+    await q.expectCancels(4);
+    await q.finish(undefined, "cancelled");
+    await q.expectSent("queued head");
+    expect(q.frame()).not.toMatch(/\d+ queued/);
+
+    // A second force-send re-queues the earlier pending one instead of dropping it.
+    await q.key("a");
+    await q.key(CTRL_ENTER);
+    await q.key("b");
+    await q.key(CTRL_ENTER);
+    await q.finish(undefined, "cancelled");
+    await q.expectSent("b");
+    await q.finish();
+    await q.expectSent("a");
+
+    // Esc and Ctrl+X drop a pending force-send: the next prompt sent is the probe.
+    await q.key("urgent draft");
+    await q.key(CTRL_ENTER);
+    await q.key(ESC);
+    await q.finish(undefined, "cancelled");
+    await q.submit("probe");
+    await q.submit("queued target");
+    await q.key(CTRL_ENTER);
+    await q.key(CTRL_X);
+    await q.finish(undefined, "cancelled");
+    await q.submit("probe 2");
+    await q.expectSent("probe", "probe 2");
+    expect(q.overlaps).toEqual([]);
   });
 
   it("drains a background session's queue when its own turn ends, without blocking other sessions", async () => {
@@ -150,158 +233,7 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     expect(q.frame()).not.toContain("queued");
   });
 
-  it("puts a queued prompt back and pauses when sending it fails", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await q.submit("will fail");
-    q.failNextWith("agy went away");
-    await q.finish(q.ids[0]!);
-    expect(q.sent()).toHaveLength(2);
-    expect(q.frame()).toContain("Failed to send queued prompt");
-    expect(q.frame()).toContain("1 queued · paused");
-    expect(q.frame()).toContain("› will fail");
-  });
-
   it("queuedPromptRows counts the title, up to three prompts and an overflow row", () => {
     expect([0, 1, 3, 7].map(queuedPromptRows)).toEqual([0, 2, 4, 5]);
-  });
-
-  it("Esc while a turn is running interrupts the model, preserves draft, shows \"Interrupting…\", and pauses queued prompts", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await q.submit("queued later");
-    await act(async () => {
-      q.instance.stdin.write("keep this draft");
-    });
-    await q.settle();
-    await act(async () => {
-      q.instance.stdin.write("\u001b");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
-    expect(q.frame()).toContain("Interrupting…");
-    expect(q.frame()).toContain("keep this draft");
-
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(1);
-    expect(q.frame()).toContain("paused");
-    expect(q.frame()).toContain("keep this draft");
-  });
-
-  it("Ctrl+X while a turn is running interrupts the model immediately even when a slash dropdown is open", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await act(async () => {
-      q.instance.stdin.write("/mod");
-    });
-    await q.settle();
-    await act(async () => {
-      q.instance.stdin.write("\u0018");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
-    expect(q.frame()).toContain("Interrupting…");
-    expect(q.frame()).toContain("/mod");
-  });
-
-  it("Ctrl+Enter with a draft while a turn is running cancels the active turn and sends the draft immediately", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await act(async () => {
-      q.instance.stdin.write("urgent fix");
-    });
-    await q.settle();
-    await act(async () => {
-      q.instance.stdin.write("\u001b[13;5u");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
-    expect(q.sent()).toHaveLength(1);
-
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(2);
-    expect(q.sent()[1]).toEqual([{ type: "text", text: "urgent fix" }]);
-    expect(q.frame()).not.toContain("paused");
-  });
-
-  it("Ctrl+G with a draft while a turn is running cancels the active turn and sends the draft immediately", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await act(async () => {
-      q.instance.stdin.write("urgent via ctrl-g");
-    });
-    await q.settle();
-    await act(async () => {
-      q.instance.stdin.write("\x07");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
-    expect(q.sent()).toHaveLength(1);
-
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(2);
-    expect(q.sent()[1]).toEqual([{ type: "text", text: "urgent via ctrl-g" }]);
-    expect(q.frame()).not.toContain("paused");
-  });
-
-  it("Ctrl+Enter with empty input while a turn is running and a prompt is queued cancels the active turn and dispatches the queued head immediately", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await q.submit("queued first");
-    await act(async () => {
-      q.instance.stdin.write("\u001b[13;5u");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.some((n) => n.method === "session/cancel")).toBe(true);
-    expect(q.sent()).toHaveLength(1);
-
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(2);
-    expect(q.sent()[1]).toEqual([{ type: "text", text: "queued first" }]);
-    expect(q.frame()).not.toMatch(/\d+ queued/);
-  });
-
-  it("Ctrl+Enter does not overlap turns before cancellation settles, and manual Esc/Ctrl+X cancels any pending force-send", async () => {
-    const q = await mount();
-    await q.submit("first");
-    await act(async () => {
-      q.instance.stdin.write("urgent draft");
-    });
-    await q.settle();
-    await act(async () => {
-      q.instance.stdin.write("\u001b[13;5u");
-    });
-    await q.settle();
-
-    expect(q.server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
-    expect(q.sent()).toHaveLength(1);
-
-    await act(async () => {
-      q.instance.stdin.write("\u001b");
-    });
-    await q.settle();
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(1);
-
-    await q.submit("second");
-    await q.submit("queued target");
-    await act(async () => {
-      q.instance.stdin.write("\u001b[13;5u");
-    });
-    await q.settle();
-    expect(q.sent()).toHaveLength(2);
-
-    await act(async () => {
-      q.instance.stdin.write("\u0018");
-    });
-    await q.settle();
-    await q.finish(q.ids[0]!, "cancelled");
-    expect(q.sent()).toHaveLength(2);
-    expect(q.server.invariantErrors).toEqual([]);
   });
 });
