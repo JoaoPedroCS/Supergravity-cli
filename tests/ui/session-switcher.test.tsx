@@ -25,6 +25,7 @@ import {
   type AgentsGeminiQuotaLine,
 } from "../../src/ui/quota-format.js";
 import type { QuotaViewState } from "../../src/acp/quota.js";
+import { pressEsc } from "../helpers/ui.js";
 
 function makeBadges(): BadgeSummary[] {
   return [
@@ -2217,9 +2218,9 @@ describe("Agents view input, scrolling and loading", () => {
   });
 
   describe("draft bar", () => {
-    function renderDraftBar(overrides: { onClose?: () => void } = {}) {
+    function renderDraftBar() {
       const onSubmitPrompt = vi.fn(() => true);
-      const onClose = overrides.onClose ?? vi.fn();
+      const onClose = vi.fn();
       const instance = render(
         React.createElement(AgentsDraftBar, {
           defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
@@ -2234,10 +2235,7 @@ describe("Agents view input, scrolling and loading", () => {
     }
 
     it("keeps every key of a chunk that types, deletes and types again", async () => {
-      let bar!: ReturnType<typeof renderDraftBar>;
-      await act(async () => {
-        bar = renderDraftBar();
-      });
+      const bar = await act(async () => renderDraftBar());
       await act(async () => {
         bar.instance.stdin.write("ab\u007fc");
       });
@@ -2248,10 +2246,7 @@ describe("Agents view input, scrolling and loading", () => {
     });
 
     it.each(["\n", "\r", "\r\n"])("keeps the line breaks of a bracketed paste (%j)", async (lineBreak) => {
-      let bar!: ReturnType<typeof renderDraftBar>;
-      await act(async () => {
-        bar = renderDraftBar();
-      });
+      const bar = await act(async () => renderDraftBar());
       await act(async () => {
         bar.instance.stdin.write(`\u001b[200~first line${lineBreak}second line\u001b[201~`);
       });
@@ -2262,30 +2257,18 @@ describe("Agents view input, scrolling and loading", () => {
     });
 
     it("clears the draft only on a second Esc", async () => {
-      let bar!: ReturnType<typeof renderDraftBar>;
-      await act(async () => {
-        bar = renderDraftBar();
-      });
+      const bar = await act(async () => renderDraftBar());
       await act(async () => {
         bar.instance.stdin.write("keep me");
       });
-      await act(async () => {
-        bar.instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(bar.instance.stdin);
       const armed = bar.instance.lastFrame() ?? "";
       expect(armed).toContain("keep me");
       expect(armed).toContain("Esc again");
-      await act(async () => {
-        bar.instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(bar.instance.stdin);
       expect(bar.instance.lastFrame() ?? "").not.toContain("keep me");
       expect(bar.onClose).not.toHaveBeenCalled();
-      await act(async () => {
-        bar.instance.stdin.write("\u001b");
-      });
-      await new Promise((r) => setTimeout(r, 60));
+      await pressEsc(bar.instance.stdin);
       expect(bar.onClose).toHaveBeenCalledTimes(1);
     });
   });
