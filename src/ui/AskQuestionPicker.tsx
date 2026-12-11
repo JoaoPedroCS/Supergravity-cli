@@ -1,6 +1,7 @@
 import React, { useImperativeHandle, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -72,7 +73,10 @@ function AskQuestionStep({
   const isMultiSelect = Boolean(question.is_multi_select);
   const condensed = rows <= 16;
   // Condensed: title + indicators. Framed: border, title, spacer, indicators.
-  const questionLines = wrapCells(question.question, columns - (condensed ? 2 : 4));
+  const questionLines = wrapCells(
+    stripTerminalControls(question.question, { keepLayout: true }),
+    columns - (condensed ? 2 : 4),
+  );
   const chromeRows = (condensed ? 2 : 5) + questionLines.length;
   const maxVisible = Math.max(1, rows - chromeRows);
 
@@ -244,7 +248,7 @@ function AskQuestionStep({
             <Box key={`${index}-${option}`} flexDirection="row" gap={1}>
               <Text color={isFocused ? accent : undefined} bold={isFocused}>
                 {isFocused ? "❯" : " "} {isMultiSelect ? `${prefix} ` : ""}
-                {option}
+                {stripTerminalControls(option)}
               </Text>
             </Box>
           );

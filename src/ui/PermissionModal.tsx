@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PendingPermission, PermissionOption } from "../types/acp.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   buildPermissionDetailLines,
   permissionTitle,
@@ -144,7 +145,7 @@ export function PermissionModal({
       {permission.name ? (
         <Box marginTop={1}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
-          <Text bold>{permission.name}</Text>
+          <Text bold>{stripTerminalControls(permission.name)}</Text>
         </Box>
       ) : null}
 
@@ -219,7 +220,7 @@ export function PermissionModal({
                   color={isReject ? semantic.statusError : isSelected ? semantic.statusWarning : undefined}
                   bold={isSelected}
                 >
-                  {isSelected ? "❯" : " "} {opt.name}
+                  {isSelected ? "❯" : " "} {stripTerminalControls(opt.name)}
                 </Text>
               </Box>
             );
