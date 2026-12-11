@@ -6,7 +6,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Box, Text, useInput, useStdin } from "ink";
+import { Box, Text, useInput } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -379,23 +379,6 @@ export function App({
     },
     { isActive: overlay === null && activeSessionId !== null },
   );
-
-  const { stdin } = useStdin();
-  useEffect(() => {
-    if (!stdin || overlay !== null || !activeSessionId) {
-      return undefined;
-    }
-    const onData = (chunk: string | Buffer) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      if (text === "\u001b[111;5u") {
-        toggleTranscriptExpanded();
-      }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
-  }, [stdin, overlay, activeSessionId, toggleTranscriptExpanded]);
 
   const isTurnRunning =
     activeSession !== null && isSessionTurnRunning(activeSession.status);

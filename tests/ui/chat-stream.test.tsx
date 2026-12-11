@@ -350,13 +350,15 @@ describe("transcript scenario over the real App", () => {
     expect(balancedExpanded).toContain("Plan: inspect files first");
   }, 20000);
 
-  // Bug: Ink already decodes the kitty CSI-u Ctrl+O, and App.tsx also matches the raw bytes,
-  // so one key press toggles twice. Remove `.fails` once the duplicate handler is gone.
-  it.fails("kitty-encoded Ctrl+O toggles expanded details exactly once", async () => {
+  // Ink decodes both encodings as Ctrl+O; a second raw-byte match would toggle twice.
+  it.each([
+    ["legacy", "\x0f"],
+    ["kitty CSI-u", "\u001b[111;5u"],
+  ])("%s Ctrl+O toggles expanded details exactly once", async (_name, keys) => {
     const { type, frame, submit } = await startApp();
     await submit("go");
     await frame((f) => f.includes("All done."));
-    await type("\u001b[111;5u");
+    await type(keys);
     await frame((f) => f.includes("transcript details"));
     await frame((f) => f.includes("Expanded transcript details") && !/more diff lines/.test(f), 500);
   }, 10000);
