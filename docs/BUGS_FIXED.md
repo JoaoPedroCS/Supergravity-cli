@@ -194,7 +194,7 @@ The initial audit fixes shipped in `1b6286e` (store), `1ca08b1` (input), `318178
 | 2 | An unavailable configured or requested builder model stops setup before prompting, consistently for fresh and reused builders. | `df03cbd` |
 | 3 | Narrow Markdown table record spacers occupy the same row in the rendered transcript and virtual copy representation. | `cb9f4cb` |
 
-## TUI UX overhaul (`bb14336`..`75eed0e`)
+## TUI UX overhaul (`bb14336`..`78203c4`)
 Fixes to the prompt, transcript, overlays, layout and terminal handling of the full-screen UI. New behaviour is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
 
 | # | Fix | Commit |
@@ -265,3 +265,5 @@ Fixes to the prompt, transcript, overlays, layout and terminal handling of the f
 | 64 | Text like `/compact.` was sent to agy as a prompt. Only a first word with a second `/` counts as a path. | `4a3950f` |
 | 65 | Heavily coloured tool output was cut short of its 4096-character cap. | `ee6394f` |
 | 66 | A setup failure after the client was created left the quota probes running. | `7e27b28` |
+| 67 | A split escape was lost when its first half opened the assistant turn, and a held escape outlived `/clear` or a closed session. | `78203c4` |
+| 68 | Tool output made almost entirely of escapes was stripped in full on every update. The work is now bounded. | `6836a91` |

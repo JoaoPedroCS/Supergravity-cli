@@ -293,7 +293,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - `App` memoizes the permission detail lines and passes them directly to its lazy `PermissionModal`. The modal remains outside `OverlayHost`, so `App` preserves permission/ask-question precedence.
   - Esc, or closing the session, answers `cancelled`.
   - Text from agy is shown, not obeyed: control bytes, lone CR, bidi and zero-width marks are spelled out in every line, tabs are expanded, and command arguments show their boundaries. Diff headers show paths under the session's workspace as relative.
-  - Every option is always on screen. In short terminals the detail rows shrink first (to a single `▼ N more lines` row, then none), then the Tool row is dropped; if the title, options and hint still don't fit, the too-small screen is shown.
+  - Every option, and the start of what is approved, is always on screen. In short terminals the Tool row is dropped first, then the detail rows shrink to at least three (or all of them when there are fewer), ending in a `▼ N more lines` row when cut; if the title, options, hint and those rows still don't fit, the too-small screen says an approval is pending and ignores keys.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.
   - SGR mouse reports and control characters are ignored in "Other".
