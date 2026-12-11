@@ -3702,7 +3702,7 @@ describe("transcript viewport and markdown", () => {
     expectEstimateMatchesFrame(entry, width, shown);
   });
 
-  const renderSqueezed = async (chatRows: number): Promise<string[]> => {
+  const renderSqueezed = async (chatRows: number, mouseInput = ""): Promise<string[]> => {
     const entries = [userEntry("u", "please refactor the thing")];
     const activeTurn = assistantEntry({ id: "a", thought: "The user wants a refactor", text: "", toolCalls: [] });
     let instance!: ReturnType<typeof render>;
@@ -3717,6 +3717,12 @@ describe("transcript viewport and markdown", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 150));
     });
+    if (mouseInput) {
+      await act(async () => {
+        instance.stdin.write(mouseInput);
+        await tick();
+      });
+    }
     return (instance.lastFrame() ?? "").split("\n");
   };
 
@@ -3727,6 +3733,11 @@ describe("transcript viewport and markdown", () => {
       expect(lines[chatRows]).toBe("FOOTER");
     }
     expect((await renderSqueezed(3)).join("\n")).toContain("Thinking");
+  });
+
+  it("keeps masked rows blank while a drag selection covers them", async () => {
+    const lines = await renderSqueezed(2, "\u001b[<0;1;1M\u001b[<32;60;2M");
+    expect(lines.slice(0, 2).every((line) => line.trim() === "")).toBe(true);
   });
 
   it("never shows the bottom border of a prompt bubble without its text", async () => {
