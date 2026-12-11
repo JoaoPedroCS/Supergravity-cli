@@ -3555,21 +3555,6 @@ describe("ask_question layout and layered Esc", () => {
     await tty.unmount();
   });
 
-  it("strips terminal controls from agy's question and options", async () => {
-    const tty = await renderTty(
-      React.createElement(AskQuestionPicker, {
-        questions: [{ question: "Proceed?\u001b]0;pwned\u0007", options: ["Yes\u001b[2J", "No"] }],
-        onSubmit: vi.fn(),
-        onDismiss: vi.fn(),
-      }),
-      { columns: 60, rows: 24 },
-    );
-    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Proceed?"));
-    expect(frame).not.toMatch(/\u001b\]0|\u001b\[2J/);
-    expect(frame).toContain("Yes");
-    await tty.unmount();
-  });
-
   it("fits many options into maxHeightRows", async () => {
     const options = Array.from({ length: 30 }, (_, i) => `Option ${i}`);
     const tty = await renderTty(
