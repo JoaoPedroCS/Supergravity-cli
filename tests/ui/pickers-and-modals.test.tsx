@@ -879,6 +879,25 @@ describe("ModelPicker", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("applies the effort step to the model moved to in the same chunk", async () => {
+    const onSelect = vi.fn();
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(ModelPicker, {
+          session: modelSession({ modelId: "gemini-4-neon", thoughtLevel: "high" }),
+          hasHistory: false,
+          onSelect,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u001b[B\u001b[C\r");
+    });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("claude-opus-5-5", "high");
+  });
+
   it("shows mid-session confirmation when switching to a different model with history, supports n/Esc back and Enter/y confirm", async () => {
     const session = modelSession({
       modelId: "gemini-4-neon",
@@ -1606,6 +1625,48 @@ describe("ModelPicker", () => {
     const frame = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "");
     expect(frame).toContain("xhigh on executors");
     expect(frame.split("\n").length).toBeLessThanOrEqual(7);
+    await act(async () => {
+      inst.unmount();
+    });
+  });
+
+  it.each([
+    ["\u001b[B\u001b[C\r", { builderModelId: "gemini-4-neon", builderEffort: "medium" }],
+    ["\t\u001b[C\r", { plannerModelId: "gemini-4-neon", plannerEffort: "xhigh" }],
+  ])("CustomOrchestratorView applies what %j reached in one chunk", async (keys, expected) => {
+    const session = modelSession({
+      modelId: "gemini-4-neon",
+      availableModels: [
+        { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      ],
+      modelThoughtLevels: {
+        "gemini-4-neon": ["low", "medium", "high"],
+        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+      },
+    });
+    const onApply = vi.fn();
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        React.createElement(CustomOrchestratorView, {
+          session,
+          models: session.availableModels,
+          orchestratorConfig: {
+            ...DEFAULT_ORCHESTRATOR_CONFIG,
+            planner: { model: "gemini-4-neon", effort: "high" },
+            builder: { model: "gemini-4-hydrogen", effort: "medium" },
+          },
+          onApply,
+          onBack: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      inst.stdin.write(keys);
+    });
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply.mock.calls[0]![0]).toMatchObject(expected);
     await act(async () => {
       inst.unmount();
     });
