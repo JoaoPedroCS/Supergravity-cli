@@ -7,7 +7,7 @@ A Claude Code-style TUI for Google's **unmodified** `agy acp` (Antigravity CLI 1
 - **It adds:** keyboard-first pickers and approvals, parallel background sessions, token, context and quota visibility, images, and per-model art.
 - **It leaves alone:** agy's agent loop, prompts, auth, tools and token usage.
 - **Stack:**
-  - Node 24+, TypeScript 7 (ESM), React 19 and Ink 8.
+  - Node 22.15+ (CI: 22.15.0 floor, latest 22 and 24), TypeScript 7 (ESM), React 19 and Ink 8.
   - `@agentclientprotocol/sdk` 2.12+, using the `unstable` `client()` and `ndJsonStream`.
   - `pngjs`, used only at build time for the sprites.
   - vitest for tests.

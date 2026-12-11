@@ -354,6 +354,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     expect(hasCommand(name, [])).toBe(present);
   });
 
+  // CI sets SGY_REQUIRE_PTY=1 on Linux and macOS: without python3 the PTY block below would skip
+  // silently and the job would pass on fewer tests.
+  it.runIf(process.env.SGY_REQUIRE_PTY === "1")("the POSIX PTY prerequisites are present", () => {
+    expect(isPosix && hasCommand("python3")).toBe(true);
+  });
+
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
     it("the import trace sees Ink, React and the ACP SDK on a normal start", async () => {
       const { env } = makeEnv();

@@ -1203,7 +1203,7 @@ Every D-row from the docs, its code rows, and its status: COVERED-BY-MAP (owned 
 | D-ID | Behavior (short) | Code IDs | Status | Note |
 |---|---|---|---|---|
 | D-001 | sgy and supergravity-cli are both installed binaries running the same dist/cli.js | ACP-025 | COVERED-BY-MAP | bin names from package.json; e2e runs dist/cli.js directly |
-| D-002 | Requires Node.js 24+ (engines.node >=24) and agy (Antigravity CLI) 1.5.0+ | ACP-044 | COVERED-BY-MAP | engines.node is a constant |
+| D-002 | Requires Node.js 22.15+ (engines.node >=22.15.0; proven by the CI floor job) and agy (Antigravity CLI) 1.5.0+ | ACP-044 | COVERED-BY-MAP | engines.node is a constant |
 | D-003 | An unknown CLI argument exits with code 2 and prints usage | ACP-001 | COVERED-BY-MAP |  |
 | D-004 | An unknown argument given together with --help/--version still reports usage and exits … | ACP-001 | COVERED-BY-MAP |  |
 | D-005 | --help/-h prints help listing --isolated, --process-per-session, --debug (mentions SUPERGRAVITY_DEBUG=1), --no-mouse, -h, --help, … | ACP-002, ACP-005 | COVERED-BY-MAP |  |

@@ -66,7 +66,7 @@ No other order dependence was found (2 full and 6 targeted shuffled runs).
 | `git` on PATH | 2 tests fail without it | Skip guard |
 | Temp dir outside a git repo | 2 tests fail when `TMPDIR` is inside a repo | `GIT_CEILING_DIRECTORIES` |
 | `python3` | PTY tests fail instead of skipping | Skip guard |
-| Node version | Suite passes on Node 22 though `package.json` asks for 24 | Nothing to fix in tests |
+| Node version | CI covers 22.15.0 (Linux only), latest 22 and 24 | Nothing to fix in tests |
 
 Not dependencies (checked): a real `agy`, the network (only loopback), the real `$HOME` (nothing written there), time zone (3 zones tried), locale (`LANG=C`).
 

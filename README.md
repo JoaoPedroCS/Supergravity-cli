@@ -30,7 +30,7 @@ With **Gemini 4 Neon** putting Antigravity back on the map — and Google's stud
 
 ## Install
 
-Requires **Node.js 24+** and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
+Requires **Node.js 22.15+** (22 LTS or 24+) and **`agy`** (Antigravity CLI 1.5.0+) logged in via `agy acp --login`.
 
 ### From source (recommended until published to npm)
 
