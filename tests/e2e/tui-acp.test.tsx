@@ -31,6 +31,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await act(async () => {
       cleanup();
     });
