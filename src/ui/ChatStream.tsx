@@ -43,6 +43,49 @@ const MOUSE_WHEEL_STEP = 3;
 /** Below this many rows the transcript is hidden rather than shown as a sliver. */
 const MIN_VISIBLE_CHAT_ROWS = 3;
 
+interface ScrollAnchor {
+  entryId: string;
+  rowOffset: number;
+}
+
+function elementChildren(node: DOMElement): DOMElement[] {
+  return node.childNodes.filter((child): child is DOMElement => child.nodeName !== "#text");
+}
+
+/** The mounted entry that holds content row `row`, and how far into it that row is. */
+function findScrollAnchor(
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
+  row: number,
+): ScrollAnchor | null {
+  const nodes = elementChildren(contentNode);
+  let anchor: ScrollAnchor | null = null;
+  for (let i = 0; i < entries.length; i += 1) {
+    const yoga = nodes[firstEntryNodeIndex + i]?.yogaNode;
+    if (!yoga) continue;
+    const top = Math.round(yoga.getComputedTop());
+    if (top > row) break;
+    anchor = { entryId: entries[i]!.id, rowOffset: row - top };
+  }
+  return anchor;
+}
+
+/** The content row of `anchor` in the current layout, or null when its entry is unmounted. */
+function locateScrollAnchor(
+  contentNode: DOMElement,
+  entries: readonly TranscriptEntry[],
+  firstEntryNodeIndex: number,
+  anchor: ScrollAnchor,
+): number | null {
+  const index = entries.findIndex((entry) => entry.id === anchor.entryId);
+  if (index === -1) return null;
+  const yoga = elementChildren(contentNode)[firstEntryNodeIndex + index]?.yogaNode;
+  if (!yoga) return null;
+  const height = Math.round(yoga.getComputedHeight());
+  return Math.round(yoga.getComputedTop()) + Math.min(anchor.rowOffset, Math.max(0, height - 1));
+}
+
 /**
  * Rows at the top of the viewport that show only the bottom border (and timestamp) of a
  * prompt bubble whose text is scrolled out, read from the last Yoga layout.
@@ -53,9 +96,7 @@ function countOrphanBubbleRows(
   offsetTop: number,
 ): number {
   if (!contentNode) return 0;
-  const elements = contentNode.childNodes.filter(
-    (child): child is DOMElement => child.nodeName !== "#text",
-  );
+  const elements = elementChildren(contentNode);
   for (const index of userEntryNodeIndexes) {
     const entryNode = elements[index];
     const bubble = entryNode?.childNodes[0];
@@ -174,14 +215,22 @@ export const ChatStream = memo(function ChatStream({
   const liveOffsetRef = useRef(offsetTop);
   liveOffsetRef.current = offsetTop;
   const rowsBelow = maxScroll - offsetTop;
-  // Content height when the view was pinned, to tell the reader that output arrived since.
-  const [pinnedContentHeight, setPinnedContentHeight] = useState<number | null>(null);
-  const nextPinnedContentHeight =
-    pinnedTop === null ? null : (pinnedContentHeight ?? content.height);
-  if (nextPinnedContentHeight !== pinnedContentHeight) {
-    setPinnedContentHeight(nextPinnedContentHeight);
+  // The transcript when the view was pinned, to tell the reader that output arrived since.
+  const [pinnedTranscript, setPinnedTranscript] = useState<{
+    entryCount: number;
+    activeTurn: TranscriptEntry | null;
+  } | null>(null);
+  if ((pinnedTop === null) !== (pinnedTranscript === null)) {
+    setPinnedTranscript(
+      pinnedTop === null
+        ? null
+        : { entryCount: visibleTranscriptEntries.length, activeTurn: visibleActiveTurn },
+    );
   }
-  const hasNewOutput = pinnedContentHeight !== null && content.height > pinnedContentHeight;
+  const hasNewOutput =
+    pinnedTranscript !== null &&
+    (pinnedTranscript.entryCount !== visibleTranscriptEntries.length ||
+      pinnedTranscript.activeTurn !== visibleActiveTurn);
   const scrollHint = hasNewOutput
     ? ` ↓ ${rowsBelow} more lines · new output · Ctrl+End to follow `
     : ` ↓ ${rowsBelow} more lines · PgDn to scroll, Ctrl+End for latest `;
@@ -294,6 +343,36 @@ export const ChatStream = memo(function ChatStream({
       offsetTop,
     ),
   );
+  // Keep the entry at the top of a scrolled-up view in place when a width or detail change
+  // reflows every row above it.
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  const reanchorRef = useRef(false);
+  useEffect(() => {
+    reanchorRef.current = true;
+  }, [contentWidth, chatDetail]);
+  useEffect(() => {
+    const contentNode = contentRef.current;
+    const anchor = scrollAnchorRef.current;
+    const reanchor = reanchorRef.current;
+    reanchorRef.current = false;
+    if (pinnedTop === null || !contentNode) {
+      scrollAnchorRef.current = null;
+      return;
+    }
+    if (reanchor && anchor) {
+      const top = locateScrollAnchor(contentNode, visibleEntries, firstEntryNodeIndex, anchor);
+      if (top !== null && top !== pinnedTop) {
+        setPinnedTop(top);
+        return;
+      }
+    }
+    scrollAnchorRef.current = findScrollAnchor(
+      contentNode,
+      visibleEntries,
+      firstEntryNodeIndex,
+      offsetTop,
+    );
+  });
   const tooShort =
     viewport.hasMeasured && viewport.height < MIN_VISIBLE_CHAT_ROWS && maxScroll > 0;
   const maskedRows = tooShort ? viewport.height : orphanBubbleRows;
@@ -311,11 +390,9 @@ export const ChatStream = memo(function ChatStream({
     if (contentYogaWidth !== contentWidth) {
       return;
     }
-    const elementChildren = contentNode.childNodes.filter(
-      (child): child is DOMElement => child.nodeName !== "#text",
-    );
+    const entryNodes = elementChildren(contentNode);
     for (let i = 0; i < visibleEntries.length; i += 1) {
-      const child = elementChildren[firstEntryNodeIndex + i];
+      const child = entryNodes[firstEntryNodeIndex + i];
       const yoga = child?.yogaNode;
       if (!child || !yoga) continue;
       const height = Math.round(yoga.getComputedHeight());

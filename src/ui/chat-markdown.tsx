@@ -414,7 +414,8 @@ function renderSegments(
     if (!seg.bold && !seg.italic && !seg.strike && !seg.code && seg.url === undefined) {
       return seg.text;
     }
-    const color = seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
+    const color =
+      seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
     return (
       <Text
         key={i}
@@ -592,7 +593,12 @@ export function scanFences(text: string): FenceSegment[] {
         segments.push({ kind: "text", lines: prose });
         prose = [];
       }
-      fence = { marker: open[2]!, indent: new RegExp(`^ {0,${open[1]!.length}}`), lang: info, lines: [] };
+      fence = {
+        marker: open[2]!,
+        indent: new RegExp(`^ {0,${open[1]!.length}}`),
+        lang: info,
+        lines: [],
+      };
     } else {
       prose.push(line);
     }

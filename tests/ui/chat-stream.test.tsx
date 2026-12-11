@@ -3930,4 +3930,35 @@ describe("W3 transcript viewport and markdown", () => {
     ]);
     expect(formatInlineLineText("go https://x.test now", { hyperlinksEnabled: false })).toBe("go https://x.test now");
   });
+
+  it("keeps the entry at the top of a scrolled-up view in place when the width changes", async () => {
+    const entries = Array.from({ length: 8 }, (_, i) => [
+      userEntry(`u${i}`, `marker ${i}`),
+      assistantEntry({ id: `a${i}`, text: "word ".repeat(30).trim(), toolCalls: [] }),
+    ]).flat();
+    const view = (width: number) => (
+      <Box width={width} height={10} flexDirection="column">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} columns={width} />
+      </Box>
+    );
+    const topRow = () => (instance.lastFrame() ?? "").split("\n")[0];
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(view(80));
+      await tick();
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        instance.stdin.write("\u001b[5~");
+        await tick();
+      });
+    }
+    expect(topRow()).toContain("marker 3");
+    await act(async () => {
+      instance.rerender(view(50));
+      await tick();
+    });
+    expect(topRow()).toContain("marker 3");
+    expect(instance.lastFrame() ?? "").not.toContain("new output");
+  });
 });
