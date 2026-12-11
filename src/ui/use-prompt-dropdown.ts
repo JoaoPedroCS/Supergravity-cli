@@ -17,7 +17,6 @@ import {
 import { iconForPath } from "./file-icons.js";
 import type { DropdownItem } from "./PromptDropdown.js";
 import {
-  isHiddenLocalSlashCommand,
   buildSlashSuggestions,
   SLASH_GROUP_LABELS,
   type SlashSuggestion,
@@ -177,11 +176,6 @@ export function usePromptDropdown({
   };
 
   const handleEnter = (current: InputState): boolean => {
-    if (!current.suggestionNavigated && isHiddenLocalSlashCommand(current.value)) {
-      resetInput(EMPTY_STATE);
-      onSubmit(current.value.trim());
-      return true;
-    }
     const currentSuggestions = getCurrentSuggestions(current);
     const currentMention = getCurrentMention(current, currentSuggestions);
     const selected =
@@ -193,6 +187,11 @@ export function usePromptDropdown({
     if (selected) {
       const typed = current.value.trim();
       if (typed === "/" && !current.suggestionNavigated) {
+        return true;
+      }
+      if (!current.suggestionNavigated && selected.aliases?.includes(typed.slice(1).toLowerCase())) {
+        resetInput(EMPTY_STATE);
+        onSubmit(typed);
         return true;
       }
       if (selected.destructive && typed.toLowerCase() !== `/${selected.name}`) {
@@ -314,7 +313,7 @@ export function usePromptDropdown({
         id: command.name,
         label: formatSlashCommandLabel(command),
         description: command.description,
-        group: SLASH_GROUP_LABELS[command.group],
+        ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
         singleLineDescription: command.group === "skills",
       }));
     }
@@ -323,7 +322,7 @@ export function usePromptDropdown({
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
       return { id: displayPath, label: icon.length > 0 ? `${icon} ${displayPath}` : displayPath };
     });
-  }, [activeSuggestions, activeMentions, fileIcons]);
+  }, [activeSuggestions, activeMentions, fileIcons, state.value]);
 
   return {
     items,
