@@ -80,15 +80,11 @@ function AskQuestionStep({
   const chromeRows = (condensed ? 2 : 5) + questionLines.length;
   const maxVisible = Math.max(1, rows - chromeRows);
 
-  const cancel = (): void => {
-    if (isEditingOther) {
-      setIsEditingOther(false);
-    } else if (questionIndex > 0) {
-      onBack();
-    } else {
-      onDismiss();
-    }
-  };
+  const [escLabel, cancel] = isEditingOther
+    ? ["Stop typing", () => setIsEditingOther(false)]
+    : questionIndex > 0
+      ? ["Back", onBack]
+      : ["Dismiss", onDismiss];
 
   const selectItem = (index: number): void => {
     if (isEditingOther) {
@@ -156,19 +152,14 @@ function AskQuestionStep({
       return;
     }
     const focused = nav.currentIndex();
-    if (key.upArrow || key.downArrow || (isEditingOther && focused !== otherIndex)) {
-      if (isEditingOther) {
-        setIsEditingOther(false);
-      }
+    if (isEditingOther && focused !== otherIndex) {
+      setIsEditingOther(false);
       return;
     }
 
     const printableInput = printableOtherInput(input);
     if (isEditingOther) {
-      if (key.delete) {
-        return;
-      }
-      if (key.backspace) {
+      if (key.backspace || key.delete) {
         setOtherText((prev) => prev.slice(0, -1));
         return;
       }
@@ -206,10 +197,7 @@ function AskQuestionStep({
     }
   });
 
-  const escLabel = isEditingOther ? "Stop typing" : questionIndex > 0 ? "Back" : "Dismiss";
-  const hint = isMultiSelect
-    ? `↑/↓ Navigate · Space Toggle · Enter Confirm · Esc ${escLabel}`
-    : `↑/↓ Navigate · Enter Select · Esc ${escLabel}`;
+  const hint = `${isMultiSelect ? "↑/↓ Navigate · Space Toggle · Enter Confirm" : "↑/↓ Navigate · Enter Select"} · Esc ${escLabel}`;
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (
