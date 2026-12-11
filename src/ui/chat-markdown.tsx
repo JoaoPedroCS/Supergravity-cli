@@ -10,6 +10,7 @@ import {
   type TableAlign,
 } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
+import { truncateCells } from "./text-layout.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 
 export { supportsHyperlinks };
@@ -625,6 +626,16 @@ export function scanFences(text: string): FenceSegment[] {
     segments.push({ kind: "text", lines: prose });
   }
   return segments;
+}
+
+/**
+ * The one-row header above a fenced code block that names its language, cut to `width`
+ * cells so it never wraps. Empty when the fence has no language.
+ */
+export function formatCodeLangHeader(lang: string, width: number): string {
+  const label = stripTerminalControls(lang).replace(/\s+/g, " ").trim();
+  if (label.length === 0) return "";
+  return truncateCells(`── ${label} ──`, width);
 }
 
 /**
