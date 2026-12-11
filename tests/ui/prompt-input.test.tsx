@@ -2434,4 +2434,26 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
   });
+
+  it("submits text and a trailing Enter that arrive in one chunk", async () => {
+    const { props, type } = await renderInput();
+
+    await type("one chunk\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("one chunk");
+
+    await type("/model\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
+  });
+
+  it("keeps line breaks and tabs of an unbracketed paste and never submits it", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("a\rb\rc");
+    await type("x\ty\nz\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("cx");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("a\nb\ncx\ty\nz\n");
+  });
 });
