@@ -208,8 +208,9 @@ export function TaskChecklist({
     resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : semantic.borderSubtle);
   const headerColor =
     resolvedAccentOverride ?? accent ?? (running ? semantic.statusWorking : undefined);
-  const activeGlyph =
-    running && clockEnabled
+  const activeGlyph = !running
+    ? "◌"
+    : clockEnabled
       ? THINKING_GLYPHS[tick % THINKING_GLYPHS.length]!
       : "⠋";
   const { done, total } = stepProgress(steps);

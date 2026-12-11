@@ -16,6 +16,7 @@ import {
   updateLatestEntry,
 } from "./session-updates.js";
 import { freezeTaskSteps } from "./task-steps.js";
+import { isUnfinishedToolCall } from "./tool-call-model.js";
 
 /** Return true when a turn is actively running (thinking, working, or awaiting approval). */
 export function isSessionTurnRunning(status: SessionStatus): boolean {
@@ -96,6 +97,20 @@ function makeEntry(
   };
 }
 
+function systemEntry(id: string, text: string, tone: "notice" | "error"): TranscriptEntry {
+  return { ...makeEntry(id, "system", text), tone };
+}
+
+function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
+  if (!turn.toolCalls.some(isUnfinishedToolCall)) return turn;
+  return {
+    ...turn,
+    toolCalls: turn.toolCalls.map((tc) =>
+      isUnfinishedToolCall(tc) ? { ...tc, interrupted: true } : tc,
+    ),
+  };
+}
+
 export function applyFinishLoad(
   session: SessionState,
   metadata: SessionMetadata,
@@ -137,9 +152,10 @@ export function applyBeginTurn(
 
 export function applyCompleteTurn(
   current: SessionState,
-  stopReason?: string | null,
-  usage?: TurnUsage | null,
-  now = Date.now(),
+  stopReason: string | null | undefined,
+  usage: TurnUsage | null | undefined,
+  now: number,
+  nextEntryId: () => string,
 ): SessionState {
   const session = freezeTaskSteps(current);
   const activeTurn = session.activeTurn;
@@ -165,13 +181,18 @@ export function applyCompleteTurn(
           ]
         : activeTurn.blocks;
     const finalizedTurn: TranscriptEntry = {
-      ...activeTurn,
+      ...(isCancelled || isError ? interruptToolCalls(activeTurn) : activeTurn),
       blocks: finalizedBlocks,
       timestamp: now,
       ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
     };
     if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
       nextEntries = [...session.entries, finalizedTurn];
+    }
+    if (isCancelled) {
+      nextEntries = [...nextEntries, systemEntry(nextEntryId(), "Interrupted", "notice")];
+    } else if (isError) {
+      nextEntries = [...nextEntries, systemEntry(nextEntryId(), "Turn failed", "error")];
     }
   }
 
@@ -251,11 +272,14 @@ export function applyInterruptTurn(
   noticeId: string,
 ): SessionState {
   const frozen = freezeTaskSteps(session);
-  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  const flushed = flushActiveTurn(
+    frozen.entries,
+    frozen.activeTurn && interruptToolCalls(frozen.activeTurn),
+  );
   return {
     ...session,
     status: "interrupted",
-    entries: [...flushed, makeEntry(noticeId, "system", reason)],
+    entries: [...flushed, systemEntry(noticeId, reason, "notice")],
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,
@@ -273,13 +297,19 @@ export function applySystemMessage(
 export function applySessionError(
   session: SessionState,
   message: string,
+  nextEntryId: () => string,
 ): SessionState {
   const frozen = freezeTaskSteps(session);
-  const flushed = flushActiveTurn(frozen.entries, frozen.activeTurn);
+  const entries = frozen.activeTurn
+    ? [
+        ...flushActiveTurn(frozen.entries, interruptToolCalls(frozen.activeTurn)),
+        systemEntry(nextEntryId(), `Turn failed: ${message}`, "error"),
+      ]
+    : frozen.entries;
   return {
     ...session,
     status: "error",
-    entries: flushed,
+    entries,
     activeTurn: null,
     taskSteps: null,
     pendingPermission: null,

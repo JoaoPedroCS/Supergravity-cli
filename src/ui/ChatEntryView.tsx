@@ -332,15 +332,22 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     const displayText = stripChoices
       ? stripTrailingNumberedChoices(entry.text)
       : entry.text;
+    const isError = entry.tone === "error";
     return (
       <Box flexDirection="row" marginBottom={1} gap={1}>
         <Box flexShrink={0}>
-          <Text bold color={semantic.statusWarning}>
-            [system]
+          <Text color={isError ? semantic.statusError : semantic.textMuted} dimColor={!isError}>
+            {isError ? "✗" : "·"}
           </Text>
         </Box>
         <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
-          <Text dimColor>{displayText}</Text>
+          {isError ? (
+            <Text color={semantic.statusError}>{displayText}</Text>
+          ) : (
+            <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+              {displayText}
+            </Text>
+          )}
         </Box>
       </Box>
     );

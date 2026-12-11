@@ -1589,7 +1589,7 @@ describe("TaskChecklist active spinner and styling", () => {
       );
     });
     expect(enabledClock.getSubscriberCount()).toBe(0);
-    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ⠋ Frozen step");
+    expect(stripAnsi(frozenInst.lastFrame() ?? "")).toContain("▎ ◌ Frozen step");
     await act(async () => {
       frozenInst.unmount();
     });
@@ -3012,7 +3012,7 @@ describe("ChatStream viewport virtualization", () => {
     const collapsed = (instance.lastFrame() ?? "").replace(/\s+/g, " ");
     expect(collapsed).toContain("(effort moves to prompt border when off)");
     expect(collapsed).toContain(
-      "[system] This is a long system message that wraps cleanly inside a narrow viewport",
+      "· This is a long system message that wraps cleanly inside a narrow viewport",
     );
   });
 
@@ -3585,5 +3585,23 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
     expect(frame).not.toContain("KEEPALIVE_DOT_SECRET");
     expect(frame).not.toContain("KEEPALIVE_REPLY_SECRET");
     expect(frame).not.toContain("KEEPALIVE_STREAMING_SECRET");
+  });
+});
+
+describe("W2 turn end state", () => {
+  it("renders an error system entry with a failure mark and a notice without the [system] tag", () => {
+    const entries: TranscriptEntry[] = [
+      { id: "n", role: "system", text: "Interrupted", tone: "notice", toolCalls: [], blocks: [] },
+      { id: "e", role: "system", text: "Turn failed: boom", tone: "error", toolCalls: [], blocks: [] },
+    ];
+    const inst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} />
+      </ThemeProvider>,
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toMatch(/^· Interrupted/m);
+    expect(frame).toMatch(/^✗ Turn failed: boom/m);
+    expect(frame).not.toContain("[system]");
   });
 });

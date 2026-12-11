@@ -1644,3 +1644,59 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     }
   });
 });
+
+describe("W2 turn end state", () => {
+  function storeWithRunningTool(id: string): SessionStore {
+    const store = new SessionStore();
+    store.upsertSession(makeSession(id));
+    store.beginTurn(id, "run");
+    store.applySessionUpdate(id, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-run",
+      name: "bash",
+      title: "Run build",
+      status: "in_progress",
+    });
+    store.applySessionUpdate(id, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-done",
+      name: "bash",
+      title: "Run lint",
+      status: "completed",
+    });
+    return store;
+  }
+
+  it("marks unfinished tool calls interrupted and appends a notice when the turn is cancelled", () => {
+    const store = storeWithRunningTool("s-cancel");
+    store.completeTurn("s-cancel", "cancelled");
+    const entries = store.getSession("s-cancel")!.entries;
+    const turn = entries.find((e) => e.role === "assistant")!;
+    expect(turn.toolCalls.map((tc) => [tc.status, tc.interrupted])).toEqual([
+      ["in_progress", true],
+      ["completed", undefined],
+    ]);
+    expect(entries.at(-1)).toMatchObject({ role: "system", tone: "notice", text: "Interrupted" });
+  });
+
+  it("appends an error marker with the message when a running turn fails", () => {
+    const store = storeWithRunningTool("s-err");
+    store.setSessionError("s-err", "agy went away");
+    const entries = store.getSession("s-err")!.entries;
+    expect(entries.find((e) => e.role === "assistant")!.toolCalls[0]!.interrupted).toBe(true);
+    expect(entries.at(-1)).toMatchObject({
+      role: "system",
+      tone: "error",
+      text: "Turn failed: agy went away",
+    });
+  });
+
+  it("adds no marker for an error outside a turn or a normal end", () => {
+    const store = storeWithRunningTool("s-ok");
+    store.completeTurn("s-ok", "end_turn");
+    store.setSessionError("s-ok", "session/load failed");
+    const entries = store.getSession("s-ok")!.entries;
+    expect(entries.some((e) => e.role === "system")).toBe(false);
+    expect(entries.at(-1)!.toolCalls[0]!.interrupted).toBeUndefined();
+  });
+});
