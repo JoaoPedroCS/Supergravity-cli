@@ -10,6 +10,7 @@ import {
   type LocalConfigPatch,
 } from "../../store/local-config.js";
 import { isSgrMouseSequence } from "../terminal.js";
+import { stripTerminalControls } from "../../util/terminal-text.js";
 import { useWindowedList } from "../use-windowed-list.js";
 import {
   buildConfigRows,
@@ -20,10 +21,6 @@ import {
   type ConfigListLayout,
   type ConfigSettingRow,
 } from "./ConfigTab.js";
-
-function sanitizePrintableInput(raw: string): string {
-  return raw.replace(/[\x00-\x1f\x7f]/g, "");
-}
 
 export interface ConfigTabCallbacks {
   onUpdateConfig: (patch: LocalConfigPatch) => void;
@@ -302,7 +299,7 @@ export function useConfigTab({
       ) {
         return;
       }
-      const clean = sanitizePrintableInput(input);
+      const clean = stripTerminalControls(input);
       if (clean.length > 0) {
         setBuffer(editBufferRef.current + clean);
       }
@@ -359,7 +356,7 @@ export function useConfigTab({
       return;
     }
 
-    let clean = sanitizePrintableInput(input);
+    let clean = stripTerminalControls(input);
     if (clean.length === 0) return;
     if (searchQueryRef.current.length === 0 && !searchFocusedRef.current && clean.startsWith("/")) {
       searchFocusedRef.current = true;
