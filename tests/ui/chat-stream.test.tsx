@@ -3917,4 +3917,17 @@ describe("W3 transcript viewport and markdown", () => {
       "◆ first sentence wraps across rows here\n\n    const value = computeSomethingVeryLongIdentifierName();",
     );
   });
+
+  it("links bare URLs and keeps balanced parentheses in link targets", () => {
+    expect(parseInlineSegments("see https://x.test/a_(b). ok")).toEqual([
+      { text: "see " },
+      { text: "https://x.test/a_(b)", url: "https://x.test/a_(b)" },
+      { text: ". ok" },
+    ]);
+    expect(parseInlineSegments("[wiki](https://w.test/Foo_(bar)), done")).toEqual([
+      { text: "wiki", url: "https://w.test/Foo_(bar)" },
+      { text: ", done" },
+    ]);
+    expect(formatInlineLineText("go https://x.test now", { hyperlinksEnabled: false })).toBe("go https://x.test now");
+  });
 });
