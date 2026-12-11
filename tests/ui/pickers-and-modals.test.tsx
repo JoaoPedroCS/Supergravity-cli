@@ -3265,7 +3265,7 @@ describe("W4 permission modal decisions", () => {
     return instance;
   }
 
-  it("shows the diff before the raw input, with workspace paths relative", async () => {
+  it("shows the diff before the raw input, relative only in the diff header", async () => {
     const instance = await renderModal({
       cwd: "/workspace/app",
       maxDetailRows: 6,
@@ -3291,7 +3291,20 @@ describe("W4 permission modal decisions", () => {
     });
     frame = instance.lastFrame() ?? "";
     expect(frame).toContain("Input:");
-    expect(frame).toContain('"TargetFile": "src/index.ts"');
+    expect(frame).toContain('"TargetFile": "/workspace/app/src/index.ts"');
+  });
+
+  it.each([
+    ["/home/u/proj", { command: "rm", args: ["-rf", "/home/u/proj/src"], cwd: "/tmp" }],
+    ["/home/u/proj", { file_path: "/home/u/proj/a.ts", content: "/home/u/proj/secret\nline2" }],
+    ["/", { path: "/etc/passwd", pattern: "/home/u/proj/./x/../y" }],
+  ])("keeps every raw input value verbatim under cwd %s", (cwd, rawInput) => {
+    const { command: _command, ...rest } = rawInput as Record<string, unknown>;
+    const expected = JSON.stringify(rest, null, 2).split("\n");
+    const rendered = buildPermissionDetailLines({ rawInput }, 400, "truecolor", cwd).map(
+      (line) => line.text,
+    );
+    expect(rendered.slice(rendered.indexOf("Input:") + 1)).toEqual(expected);
   });
 
   it("keeps the full title and the Esc hint at 60 columns", async () => {
