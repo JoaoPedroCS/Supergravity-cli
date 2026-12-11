@@ -2563,4 +2563,20 @@ describe("W1 prompt, slash menu and history", () => {
     }
     expect([...heights]).toHaveLength(1);
   });
+
+  it("moves between visual rows by cell width for wide characters and tabs", async () => {
+    const { props, type } = await renderInput({ columns: 30, historyEntries: ["older"] });
+
+    await type("日本語".repeat(5));
+    await type("\u001b[A");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith(`日本語X${"日本語".repeat(4)}`);
+
+    await type(`\u001b[200~${"\t".repeat(6)}abcdefgh\u001b[201~`);
+    await type("\u001b[A");
+    await type("X");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith(`${"\t".repeat(2)}X${"\t".repeat(4)}abcdefgh`);
+  });
 });

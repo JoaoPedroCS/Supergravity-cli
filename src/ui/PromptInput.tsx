@@ -17,8 +17,8 @@ import { usePromptDropdown } from "./use-prompt-dropdown.js";
 import { formatHistorySearchLine, useHistorySearch } from "./use-history-search.js";
 import {
   EMPTY_STATE,
-  chipId,
   collectAttachments,
+  displayDraft,
   draftToState,
   expandChips,
   getSelectionRange,
@@ -27,6 +27,7 @@ import {
   isCtrlShiftC,
   moveCursor,
   nextGraphemeBoundary,
+  promptCharWidth,
   sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
@@ -144,8 +145,6 @@ export interface PromptInputProps {
 
 const EMPTY_HISTORY: readonly string[] = [];
 
-const chipCharWidth = (ch: string): number => (chipId(ch) !== null ? expandChips(ch).length : 1);
-
 interface VisualRowsCache {
   value: string;
   width: number;
@@ -218,7 +217,7 @@ export const PromptInput = React.memo(function PromptInput({
     if (cached?.value === value && cached.width === innerWidth) {
       return cached.rows;
     }
-    const rows = computeVisualRows(value, innerWidth, 0, chipCharWidth);
+    const rows = computeVisualRows(value, innerWidth, 0, promptCharWidth);
     visualRowsRef.current = { value, width: innerWidth, rows };
     return rows;
   };
@@ -545,7 +544,7 @@ export const PromptInput = React.memo(function PromptInput({
           innerWidth,
           {
             desiredCol: desiredColRef.current ?? undefined,
-            charWidth: chipCharWidth,
+            charWidth: promptCharWidth,
             rows: visualRowsOf(current.value),
           },
         );
@@ -650,12 +649,11 @@ export const PromptInput = React.memo(function PromptInput({
   );
 
   const selection = getSelectionRange(state);
-  const display = state.images.length > 0 ? expandChips : (text: string): string => text;
   const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
   const charAtCursor = state.value.slice(state.cursor, cursorEnd);
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
   const onBlank = charAtCursor === "" || charAtCursor === "\n";
-  const cursorChar = onBlank ? " " : display(charAtCursor);
+  const cursorChar = onBlank ? " " : displayDraft(charAtCursor);
   const afterCursorValue = state.value.slice(onBlank ? state.cursor : cursorEnd);
 
   const visualRows = visualRowsOf(state.value);
@@ -759,23 +757,22 @@ export const PromptInput = React.memo(function PromptInput({
             cursorEnd={cursorEnd}
             selection={selection}
             inverse={!disabled}
-            display={display}
           />
         ) : (
           <Text>
             {selection ? (
               <>
-                {display(state.value.slice(0, selection.start))}
+                {displayDraft(state.value.slice(0, selection.start))}
                 <Text inverse={!disabled}>
-                  {display(state.value.slice(selection.start, selection.end))}
+                  {displayDraft(state.value.slice(selection.start, selection.end))}
                 </Text>
-                {display(state.value.slice(selection.end))}
+                {displayDraft(state.value.slice(selection.end))}
               </>
             ) : (
               <>
-                {display(state.value.slice(0, state.cursor))}
+                {displayDraft(state.value.slice(0, state.cursor))}
                 <Text inverse={!disabled}>{cursorChar}</Text>
-                {display(afterCursorValue)}
+                {displayDraft(afterCursorValue)}
               </>
             )}
           </Text>
