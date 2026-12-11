@@ -15,7 +15,6 @@ import {
   resolveSemanticPalette,
   useTheme,
   type ColorMode,
-  type SemanticPalette,
 } from "./theme.js";
 import { contextLevel, contextLevelColor, usageColor, type ContextLevel } from "./usage-color.js";
 
@@ -35,23 +34,24 @@ export interface ModeDisplay {
 interface BuiltinModeStyle {
   prefix: string;
   label: string;
-  color?: (palette: SemanticPalette, colorMode: ColorMode) => string | undefined;
+  tone?: "statusSuccess" | "statusWarning" | "plan";
   dim?: boolean;
 }
 
-const BUILTIN_MODES: ReadonlyMap<string, BuiltinModeStyle> = new Map<string, BuiltinModeStyle>([
-  ["accept-edits", { prefix: "▸▸", label: "accept-edits", color: (p) => p.statusSuccess }],
-  ["auto", { prefix: "▸▸", label: "auto", color: (p) => p.statusWarning }],
-  [
-    "plan",
-    {
-      prefix: "▸▸",
-      label: "plan",
-      color: (_, colorMode) => (colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE),
-    },
-  ],
+const BUILTIN_MODES = new Map<string, BuiltinModeStyle>([
+  ["accept-edits", { prefix: "▸▸", label: "accept-edits", tone: "statusSuccess" }],
+  ["auto", { prefix: "▸▸", label: "auto", tone: "statusWarning" }],
+  ["plan", { prefix: "▸▸", label: "plan", tone: "plan" }],
   ["default", { prefix: "▸", label: "default", dim: true }],
 ]);
+
+function builtinModeColor(
+  tone: NonNullable<BuiltinModeStyle["tone"]>,
+  colorMode: ColorMode,
+): string | undefined {
+  if (tone === "plan") return colorMode === "ansi16" ? "blue" : AGY_DEFAULT_BLUE;
+  return resolveSemanticPalette(colorMode)[tone];
+}
 
 export function formatModeDisplay(
   modeId: string,
@@ -65,9 +65,7 @@ export function formatModeDisplay(
       return { prefix: builtin.prefix, label: builtin.label, dim: true };
     }
     const color =
-      colorMode === "none"
-        ? undefined
-        : builtin.color?.(resolveSemanticPalette(colorMode), colorMode);
+      colorMode === "none" || !builtin.tone ? undefined : builtinModeColor(builtin.tone, colorMode);
     return { prefix: builtin.prefix, label: builtin.label, color };
   }
   const name = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
