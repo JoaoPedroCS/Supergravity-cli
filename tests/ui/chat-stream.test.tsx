@@ -3636,3 +3636,27 @@ describe("W2 tool outcome", () => {
     expect(row.split("✗")).toHaveLength(2);
   });
 });
+
+describe("W2 minimal summary", () => {
+  it("counts only settled calls and marks a turn with unfinished calls as interrupted", () => {
+    const entries = [
+      assistantEntry({
+        id: "min",
+        text: "Stopped.",
+        toolCalls: [
+          { toolCallId: "r", name: "view", title: "Read a.ts", kind: "read", status: "completed", locations: [] },
+          { toolCallId: "e", name: "edit", title: "Edit a.ts", kind: "edit", status: "pending", interrupted: true, locations: [] },
+        ],
+      }),
+    ];
+    const inst = render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream entries={entries} activeTurn={null} hideTrailingChoices={false} chatDetail="minimal" />
+      </ThemeProvider>,
+    );
+    const frame = inst.lastFrame() ?? "";
+    expect(frame).toContain("Read 1 file");
+    expect(frame).not.toMatch(/edited|✓/);
+    expect(frame).toContain("⊘");
+  });
+});

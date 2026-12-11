@@ -6,6 +6,7 @@ import {
   formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
+  toolActivityMark,
 } from "./ChatEntryView.js";
 import {
   formatInlineLineText,
@@ -725,13 +726,17 @@ function renderEntryPlainLines(
       if (item.kind === "thought_summary") {
         blocks.push({ kind: "thought", lines: wrapTextInkCompat(item.label, innerWidth) });
       } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
+        blocks.push({
+          kind: "tool_call",
+          lines: wrapTextInkCompat(item.summary, innerWidth) });
       } else if (item.kind === "tool_call") {
         const label =
           item.toolCall.subagent?.role ??
           item.toolCall.summary ??
           (item.toolCall.title || item.toolCall.name);
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+        blocks.push({
+          kind: "tool_call",
+          lines: wrapTextInkCompat(label, innerWidth) });
       } else if (item.kind === "text") {
         blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
       } else if (item.kind === "steps" && item.steps.length > 0) {
@@ -742,7 +747,10 @@ function renderEntryPlainLines(
     if (isMinimal) {
       const summary = formatToolActivitySummary(entry.toolCalls);
       if (summary.length > 0) {
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(`✓ ${summary}`, innerWidth) });
+        blocks.push({
+          kind: "tool_call",
+          lines: wrapTextInkCompat(`${toolActivityMark(entry.toolCalls)} ${summary}`, innerWidth),
+        });
       }
     }
     for (let i = 0; i < entry.blocks.length; i += 1) {
@@ -775,7 +783,9 @@ function renderEntryPlainLines(
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {
           const label = tc.subagent?.role ?? tc.summary ?? (tc.title || tc.name);
-          blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+          blocks.push({
+          kind: "tool_call",
+          lines: wrapTextInkCompat(label, innerWidth) });
         }
       }
     }
