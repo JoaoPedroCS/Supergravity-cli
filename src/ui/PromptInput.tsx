@@ -55,7 +55,10 @@ import { useTheme } from "./theme.js";
 
 /** Imperative handle the App uses for Ctrl+C. */
 export interface PromptInputHandle {
-  /** Clear the typed text and attached images; returns false if there was nothing to clear. */
+  /**
+   * Close Ctrl+R search and clear the typed text and attached images, keeping the text
+   * for ↑; returns false if there was nothing to close or clear.
+   */
   clear(): boolean;
   /**
    * Put a draft back (e.g. after a failed send). `text` is the text the user saw, with
@@ -202,6 +205,8 @@ export const PromptInput = React.memo(function PromptInput({
   const stateRef = useRef<InputState>(state);
   const desiredColRef = useRef<number | null>(null);
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
+  // The draft Ctrl+C last cleared: the newest entry ↑ recalls until the next submit.
+  const stashRef = useRef<string | null>(null);
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
@@ -304,10 +309,16 @@ export const PromptInput = React.memo(function PromptInput({
       clear: () => {
         // Invalidate any in-flight clipboard read even when there is nothing to clear.
         paste.invalidate();
+        const searching = historySearch.active;
+        if (searching) {
+          historySearch.close();
+        }
         const current = stateRef.current;
         if (current.value.length === 0 && current.images.length === 0) {
-          return false;
+          return searching;
         }
+        const { text } = collectAttachments(current);
+        stashRef.current = text.trim().length > 0 ? text : null;
         resetInput(EMPTY_STATE);
         return true;
       },
@@ -321,7 +332,6 @@ export const PromptInput = React.memo(function PromptInput({
       },
       copySelection: () => copySelectedTextRef.current(),
     }),
-    [],
   );
 
   const dispatchWithAttachments = (
@@ -329,6 +339,7 @@ export const PromptInput = React.memo(function PromptInput({
     handler: (text: string, attachments?: PromptAttachments) => void,
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
+    stashRef.current = null;
     resetInput(EMPTY_STATE);
     if (images.length > 0) {
       handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
@@ -546,7 +557,13 @@ export const PromptInput = React.memo(function PromptInput({
             commitState(moveCursor(current, boundary, true), false, true);
           }
         } else {
-          const step = stepHistory(current, direction, historyNavRef.current, historyEntries);
+          const stash = stashRef.current;
+          const step = stepHistory(
+            current,
+            direction,
+            historyNavRef.current,
+            stash === null ? historyEntries : [...historyEntries, stash],
+          );
           if (step) {
             historyNavRef.current = step.nav;
             commitState(step.state, false, true);

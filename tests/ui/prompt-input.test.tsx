@@ -2505,4 +2505,36 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenLastCalledWith("/thought");
   });
+
+  it("Ctrl+C closes history search and stashes the cleared draft where ↑ finds it", async () => {
+    const ref = React.createRef<PromptInputHandle>();
+    const { instance, props, type } = await renderInput({ ref, historyEntries: ["older"] });
+    const frame = () => instance.lastFrame() ?? "";
+
+    await type("\x12");
+    expect(frame()).toContain("reverse-i-search");
+    await act(async () => {
+      expect(ref.current?.clear()).toBe(true);
+    });
+    expect(frame()).not.toContain("reverse-i-search");
+
+    await type("half-written idea");
+    await act(async () => {
+      ref.current?.clear();
+    });
+    expect(frame()).not.toContain("half-written idea");
+
+    await type("\u001b[A");
+    expect(frame()).toContain("> half-written idea");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+
+    await type("\u001b[B");
+    await type("\u001b[B");
+    await type("sent");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("sent");
+    await type("\u001b[A");
+    expect(frame()).toContain("> older");
+  });
 });
