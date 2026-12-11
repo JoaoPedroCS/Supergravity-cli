@@ -142,13 +142,15 @@ export function useHistorySearch({
     }
     const plainCtrl = key.ctrl && !key.meta && !key.shift;
     if ((plainCtrl && input === "r") || key.upArrow) {
-      if (matches.length > 0) {
-        setMatchIndex((clampedIndex + 1) % matches.length);
+      const count = matches.length;
+      if (count > 0) {
+        setMatchIndex((prev) => (Math.min(prev, count - 1) + 1) % count);
       }
       return true;
     }
     if ((plainCtrl && input === "s") || key.downArrow) {
-      setMatchIndex(Math.max(0, clampedIndex - 1));
+      const count = matches.length;
+      setMatchIndex((prev) => Math.max(0, Math.min(prev, count - 1) - 1));
       return true;
     }
     if (key.backspace || key.delete) {
