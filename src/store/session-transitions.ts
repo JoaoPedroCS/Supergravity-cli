@@ -189,10 +189,13 @@ export function applyCompleteTurn(
     if (hasPendingAsk || hasTurnContent(finalizedTurn)) {
       nextEntries = [...session.entries, finalizedTurn];
     }
-    if (isCancelled) {
-      nextEntries = [...nextEntries, systemEntry(nextEntryId(), "Interrupted", "notice")];
-    } else if (isError) {
-      nextEntries = [...nextEntries, systemEntry(nextEntryId(), "Turn failed", "error")];
+    if (!activeTurn.hidden && (isCancelled || isError)) {
+      nextEntries = [
+        ...nextEntries,
+        isCancelled
+          ? systemEntry(nextEntryId(), "Interrupted", "notice")
+          : systemEntry(nextEntryId(), "Turn failed", "error"),
+      ];
     }
   }
 
@@ -300,10 +303,11 @@ export function applySessionError(
   nextEntryId: () => string,
 ): SessionState {
   const frozen = freezeTaskSteps(session);
-  const entries = frozen.activeTurn
+  const turn = frozen.activeTurn;
+  const entries = turn
     ? [
-        ...flushActiveTurn(frozen.entries, interruptToolCalls(frozen.activeTurn)),
-        systemEntry(nextEntryId(), `Turn failed: ${message}`, "error"),
+        ...flushActiveTurn(frozen.entries, interruptToolCalls(turn)),
+        ...(turn.hidden ? [] : [systemEntry(nextEntryId(), `Turn failed: ${message}`, "error")]),
       ]
     : frozen.entries;
   return {

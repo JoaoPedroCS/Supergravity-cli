@@ -457,7 +457,10 @@ export class SessionStore {
       return;
     }
     const ts = this.now();
-    this.commitSession(session, applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()));
+    this.commitSession(
+      session,
+      applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
+    );
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
         this.onTurnCompleted({
