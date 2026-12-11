@@ -294,6 +294,7 @@ The client spawning N processes was rejected: it needs about 2.5× the RAM and c
   - Esc, or closing the session, answers `cancelled`.
   - Text from agy is shown, not obeyed: control bytes, lone CR, bidi and zero-width marks are spelled out in every line, tabs are expanded, and command arguments show their boundaries. Diff headers show paths under the session's workspace as relative.
   - Every option, and the start of what is approved, is always on screen. In short terminals the modal gives up the Tool row first. When fewer than three detail rows would be left it turns compact: no blank rows, no `Command:` label, and the tool name and key hints move to the title row. The details always scroll (PgUp/PgDn/Home/End) and hidden lines are always marked, with `▲`/`▼` rows or, when only one detail row fits, on its rail. If the title, the options and one detail row still don't fit, the too-small screen says an approval is pending and ignores keys.
+  - While the modal is up the prompt is disabled, and a tall draft shrinks to leave the modal its rows. The draft itself is kept.
 - **`ask_question` picker:**
   - Single-select, multi-select and "Other". agy's numbered text is hidden while it is up.
   - SGR mouse reports and control characters are ignored in "Other".

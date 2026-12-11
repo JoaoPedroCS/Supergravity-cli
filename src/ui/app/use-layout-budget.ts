@@ -99,7 +99,10 @@ export interface LayoutBudget {
   headerRows: number;
   /** How the banner renders when there is one: boxed, or squeezed onto one line. */
   bannerForm: "full" | "line";
-  /** Rows for the prompt box and its dropdown: everything but header, banner and footer. */
+  /**
+   * Rows for the prompt box and its dropdown: everything but header, banner and footer.
+   * A tall draft shrinks while the permission modal needs its rows.
+   */
   promptMaxRows: number;
   showHeaderMascot: boolean;
   overlayBudgetRows: number;
@@ -189,7 +192,10 @@ export function useLayoutBudget({
   // opening the dropdown never shrinks the header; only a taller draft can.
   const restingMode = pickHeaderMode(bannerLineRows, 0);
   const restingHeaderRows = rowsForHeaderMode(restingMode);
-  const headerMode = pickHeaderMode(bannerLineRows, Math.max(0, promptRows - PROMPT_ROWS));
+  // The prompt is disabled under the permission modal, so there a tall draft gives up rows instead.
+  const headerMode = modalShown
+    ? restingMode
+    : pickHeaderMode(bannerLineRows, Math.max(0, promptRows - PROMPT_ROWS));
   const headerRows = rowsForHeaderMode(headerMode);
   const boxedBannerFits =
     rows - restingHeaderRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS >= MIN_CONTENT_ROWS;
@@ -202,8 +208,22 @@ export function useLayoutBudget({
   const visibleBannerRows = bannerForm === "full" ? bannerRows : bannerLineRows;
   const showHeaderMascot = wantsHeaderMascot && headerMode === "full";
 
+  const promptMaxRows = modalShown
+    ? Math.max(
+        PROMPT_ROWS,
+        rows -
+          headerRows -
+          visibleBannerRows -
+          FOOTER_ROWS -
+          modalRowsWith(MIN_MODAL_DETAIL_ROWS, "full"),
+      )
+    : rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS;
+  const visiblePromptRows = Math.max(
+    PROMPT_ROWS,
+    modalShown ? Math.min(promptRows, promptMaxRows) : promptRows,
+  );
   const contentRows =
-    rows - headerRows - visibleBannerRows - Math.max(promptRows, PROMPT_ROWS) - FOOTER_ROWS;
+    rows - headerRows - visibleBannerRows - visiblePromptRows - FOOTER_ROWS;
   const overlayBudgetRows = Math.max(1, contentRows);
   // The details outrank the "Tool:" row and the blank rows, which show only above the
   // details' minimum.
@@ -241,7 +261,7 @@ export function useLayoutBudget({
     headerMode,
     headerRows,
     bannerForm,
-    promptMaxRows: rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS,
+    promptMaxRows,
     dockMaxRows,
     showHeaderMascot,
     overlayBudgetRows,
