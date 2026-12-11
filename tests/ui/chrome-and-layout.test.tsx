@@ -3381,3 +3381,53 @@ describe("W5 header status glyphs", () => {
     expect(await statusCell("interrupted")).not.toBe(await statusCell("idle"));
   });
 });
+
+describe("W5 Ctrl+L redraw", () => {
+  it("clears the screen and repaints the whole frame, keeping the draft", async () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(layoutSession({ entries: makeLongEntries(4) }));
+    store.setActiveSession("s-1");
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    let written = "";
+    stdout.on("data", (chunk: Buffer) => {
+      written += chunk.toString();
+    });
+    const stdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => stdin,
+      ref: () => stdin,
+      unref: () => stdin,
+    });
+    const inst = inkRender(
+      React.createElement(App, { store, client: layoutClient(), workspaceRoot: "/workspace/app" }),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    const settle = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+    await settle();
+    await act(async () => {
+      stdin.write("draft kept");
+    });
+    await settle();
+    written = "";
+    await act(async () => {
+      stdin.write("\u000c");
+    });
+    await settle();
+    inst.unmount();
+    expect(written).toContain("\u001b[2J");
+    const repaint = written.slice(written.indexOf("\u001b[2J"));
+    expect(repaint).toContain("Message line 4");
+    expect(repaint).toContain("draft kept");
+    expect(repaint).not.toContain("draft keptl");
+    expect(repaint).toContain("Ctx");
+  });
+});
