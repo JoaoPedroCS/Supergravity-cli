@@ -1693,6 +1693,18 @@ describe("W2 turn end state", () => {
     return store;
   }
 
+  it.each(["max_tokens", "max_turn_requests", "refusal"])(
+    "settles unfinished calls without a marker when the turn stops with %s",
+    (stopReason) => {
+      const store = storeWithRunningTool(`s-${stopReason}`);
+      store.completeTurn(`s-${stopReason}`, stopReason);
+      const entries = store.getSession(`s-${stopReason}`)!.entries;
+      const turn = entries.find((e) => e.role === "assistant")!;
+      expect(turn.toolCalls.map((tc) => tc.interrupted)).toEqual([true, undefined]);
+      expect(entries.some((e) => e.role === "system")).toBe(false);
+    },
+  );
+
   it("marks unfinished tool calls interrupted and appends a notice when the turn is cancelled", () => {
     const store = storeWithRunningTool("s-cancel");
     store.completeTurn("s-cancel", "cancelled");

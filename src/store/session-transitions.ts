@@ -111,6 +111,9 @@ function interruptToolCalls(turn: TranscriptEntry): TranscriptEntry {
   };
 }
 
+/** Stop reasons besides cancel and error after which no call of the turn can still finish. */
+const CUT_SHORT_STOP_REASONS = new Set(["max_tokens", "max_turn_requests", "refusal"]);
+
 export function applyFinishLoad(
   session: SessionState,
   metadata: SessionMetadata,
@@ -163,6 +166,8 @@ export function applyCompleteTurn(
   const normalizedStopReason = normalizeStopReason(stopReason);
   const isCancelled = normalizedStopReason === "cancelled";
   const isError = normalizedStopReason === "error";
+  const cutShort =
+    isCancelled || isError || CUT_SHORT_STOP_REASONS.has(normalizedStopReason);
   const hasPendingAsk =
     normalizedStopReason === "end_turn" &&
     activeTurn !== null &&
@@ -182,7 +187,7 @@ export function applyCompleteTurn(
           ]
         : activeTurn.blocks;
     const finalizedTurn: TranscriptEntry = {
-      ...(isCancelled || isError ? interruptToolCalls(activeTurn) : activeTurn),
+      ...(cutShort ? interruptToolCalls(activeTurn) : activeTurn),
       blocks: finalizedBlocks,
       timestamp: now,
       ...(hasPendingAsk ? { hideNumberedChoices: true } : {}),
