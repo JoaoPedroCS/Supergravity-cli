@@ -2412,3 +2412,26 @@ describe("PromptInput history cycling (ArrowUp/ArrowDown) and Ctrl+R search", ()
     expect(props.onSubmit).toHaveBeenCalledWith("add dark theme");
   });
 });
+
+describe("W1 prompt, slash menu and history", () => {
+  it("never runs a slash command on a bare `/` and needs the full name for destructive ones", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("/");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /");
+
+    await type("cl");
+    await type("\r");
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(instance.lastFrame() ?? "").toContain("> /clear");
+
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenCalledWith("/clear");
+
+    await type("/mod");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("/model");
+  });
+});

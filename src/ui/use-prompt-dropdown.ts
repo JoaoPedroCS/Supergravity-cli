@@ -191,7 +191,14 @@ export function usePromptDropdown({
           ]
         : undefined;
     if (selected) {
-      if (selected.pickerKind || !selected.hint) {
+      const typed = current.value.trim();
+      if (typed === "/" && !current.suggestionNavigated) {
+        return true;
+      }
+      if (selected.destructive && typed.toLowerCase() !== `/${selected.name}`) {
+        const name = `/${selected.name}`;
+        resetInput({ ...EMPTY_STATE, value: name, cursor: name.length });
+      } else if (selected.pickerKind || !selected.hint) {
         resetInput(EMPTY_STATE);
         onSubmit(`/${selected.name}`);
       } else {
