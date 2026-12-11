@@ -193,6 +193,17 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
 /**
  * Format the visible completion notice appended after a `/compact` turn finishes.
  */
+/** Empty-prompt hints, longest first: the prompt shows the longest that fits. */
+export const PROMPT_PLACEHOLDERS: readonly string[] = [
+  "/commands to see available commands",
+  "/ commands · ? help",
+  "? for help",
+];
+
+export function promptPlaceholder(width: number): string {
+  return PROMPT_PLACEHOLDERS.find((text) => text.length <= width) ?? PROMPT_PLACEHOLDERS.at(-1)!;
+}
+
 /** One-line note shown in `/help` and the `/resume` picker. */
 export const EXTERNAL_TURNS_NOTE = "Turns made in a separate agy window appear after restarting Supergravity.";
 

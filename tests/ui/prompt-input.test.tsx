@@ -2537,4 +2537,11 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\u001b[A");
     expect(frame()).toContain("> older");
   });
+
+  it("keeps the empty prompt three rows tall on a narrow terminal", async () => {
+    for (const columns of [24, 40, 60, 100]) {
+      const { instance } = await renderInput({ columns });
+      expect((instance.lastFrame() ?? "").split("\n")).toHaveLength(3);
+    }
+  });
 });
