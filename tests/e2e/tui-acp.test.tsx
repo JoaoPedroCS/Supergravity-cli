@@ -17,8 +17,9 @@ import { supportsTruecolor } from "../../src/ui/terminal.js";
 import { resolveColorMode } from "../../src/ui/theme.js";
 import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
-import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers } from "../helpers/fake-agy.js";
+import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers, type FakeChildProcess } from "../helpers/fake-agy.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
+import { isPosix } from "../helpers/env.js";
 
 describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   const stopClients: Array<() => Promise<void>> = [];
@@ -93,119 +94,642 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await flushMicrotasks();
   }
 
-  it("enforces zero prompt overhead, slash gating, /compact feedback, /plan, /permissions, and /init", async () => {
-    const workspace = mkTemp("sgy-e2e-slash-");
+  it("editing session: multi-line edit, history ↑ and Ctrl+R, image chips, failed-send restore, Shift+Tab guard, ?, copy, Ctrl+C window, ←", async () => {
+    let failSend = false;
+    let holdModeRpc: ((res: unknown) => void) | null = null;
+    const writeClipboardText = vi.fn(async (_text: string) => {});
     const { server, store, sessionId, instance } = await mountRealApp(
       {
-        availableCommands: [
-          { name: "compact", description: "Compact" },
-          { name: "plan", description: "Plan" },
-        ],
+        onSetConfigOption: (msg, child) => {
+          if (msg.params?.configId === "mode") holdModeRpc = (res) => child.respond(msg.id!, res);
+          else child.respond(msg.id!, {});
+        },
         onSessionPrompt: (msg, child) => {
-          const text = (msg.params?.prompt as Array<{ text?: string }>)?.[0]?.text ?? "";
-          if (text.startsWith("/compact")) {
-            child.notify("session/update", {
-              sessionId: msg.params?.sessionId,
-              update: {
-                sessionUpdate: "usage_update",
-                used: 60_000,
-                size: 1_048_576,
-              },
-            });
-          }
-          child.respond(msg.id!, { stopReason: "end_turn" });
+          if (failSend) child.respondError(msg.id!, -32000, "send failed");
+          else child.respond(msg.id!, { stopReason: "end_turn" });
         },
       },
       {
-        workspaceRoot: workspace,
-        launchAutoCompact: parseAutoCompactOverride("600K"),
-        readClipboardImage: async () => ({
-          data: "QUFB",
-          mimeType: "image/png",
-        }),
+        readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+        writeClipboardText,
+        ctrlCExitWindowMs: 60_000,
       },
     );
+    const frame = () => instance.lastFrame() ?? "";
+    const UP = "\u001b[A";
+    const sent = async (n: number) => {
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(n));
+      return server.prompts[n - 1]!.prompt;
+    };
 
-    // Unadvertised slash, bare / (after dismissing slash menu), and slash+image never hit wire
-    await typeAndSubmit(instance, "/bogus arg");
-    expect(instance.lastFrame() ?? "").toContain("Unknown command: /bogus");
-    await act(async () => instance.stdin.write("/"));
-    await pressEsc(instance.stdin);
-    await act(async () => instance.stdin.write("\r"));
-    await flushMicrotasks();
-    expect(instance.lastFrame() ?? "").toContain("Unknown command: /");
-    await act(async () => instance.stdin.write("/usage "));
-    await act(async () => instance.stdin.write("\u0016"));
-    await act(async () => instance.stdin.write("\r"));
-    expect(instance.lastFrame() ?? "").toContain("Images can't be attached to slash commands.");
-    expect(server.prompts).toHaveLength(0);
+    // Alt+Enter inserts a line break; ↑ moves to the first line, Ctrl+A to its start.
+    await writeKeys(instance, ["hello", "\u001b\r", "world", UP, "\u0001", "X", "\r"]);
+    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
 
-    // Plain prompt and image-first /etc/hosts prompt go verbatim (no wrapper text)
-    await typeAndSubmit(instance, "plain question");
-    await act(async () => instance.stdin.write("\u0016"));
+    // ↑ on the empty prompt recalls the last prompt; Ctrl+C clears it without the exit notice.
+    await writeKeys(instance, [UP]);
+    await waitForFrame(frame, (f) => f.includes("Xhello"));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("> Xhello"));
+    expect(frame()).not.toContain("Press Ctrl+C again");
+
+    // Ctrl+R finds it again: Enter accepts the match, the next Enter sends it.
+    await writeKeys(instance, ["\u0012", "hel"]);
+    await writeKeys(instance, ["\r"]);
+    await writeKeys(instance, ["\r"]);
+    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
+
+    // An image chip before a path-like prompt: the image block goes first, the text verbatim.
+    await writeKeys(instance, ["\u0016"]);
+    await waitForFrame(frame, (f) => f.includes("[Image #1]"));
     await typeAndSubmit(instance, "/etc/hosts explain");
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(2));
-    expect(server.prompts[0]?.prompt).toEqual([{ type: "text", text: "plain question" }]);
-    expect(server.prompts[1]?.prompt).toEqual([
+    expect(await sent(3)).toEqual([
       { type: "image", data: "QUFB", mimeType: "image/png" },
       { type: "text", text: "/etc/hosts explain" },
     ]);
 
-    // Image-first advertised command: agy 1.5.25 runs `/compact` from a text block after an
-    // image (live probe), so it is refused like any slash command with an image.
-    await act(async () => instance.stdin.write("\u0016"));
-    await typeAndSubmit(instance, "/compact now");
-    expect(instance.lastFrame() ?? "").toContain("Images can't be attached to slash commands.");
-    expect(server.prompts).toHaveLength(2);
+    // A failed send restores the draft and its chip.
+    failSend = true;
+    await writeKeys(instance, ["keep me ", "\u0016"]);
+    await waitForFrame(frame, (f) => f.includes("keep me [Image #1]"));
+    await writeKeys(instance, ["\r"]);
+    await vi.waitFor(() => expect(frame()).toContain("send failed"));
+    expect(frame()).toContain("keep me [Image #1]");
+    failSend = false;
 
-    // /compact forwards verbatim and computes before -> after using launch-time 600K window
-    store.applySessionUpdate(sessionId!, {
-      sessionUpdate: "usage_update",
-      used: 300_000,
-      size: 1_048_576,
-    });
-    await typeAndSubmit(instance, "/compact keep types");
-    await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("Conversation compacted · context 50% → 10%"),
-    );
-    expect(server.prompts[2]?.prompt).toEqual([{ type: "text", text: "/compact keep types" }]);
-
-    // /plan without args uses session/set_config_option; /plan <task> forwards; /permissions opens mode picker
-    expect(instance.lastFrame() ?? "").toContain("▸ default");
-    expect(instance.lastFrame() ?? "").not.toContain("default permissions");
-    await typeAndSubmit(instance, "/plan");
+    // Shift+Tab twice while the first mode change is in flight sends one change; the draft stays.
+    await writeKeys(instance, ["\u001b[Z", "\u001b[Z"]);
+    expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
+    holdModeRpc!({});
     await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("▸▸ plan");
-      expect(frame).not.toContain("plan mode on");
+    expect(frame()).toContain("keep me [Image #1]");
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("> keep me"));
+
+    // ? on the empty prompt opens the help in the chat and sends nothing.
+    await writeKeys(instance, ["?"]);
+    await waitForFrame(frame, (f) => f.includes("/compact"));
+    expect(server.prompts).toHaveLength(4);
+
+    // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
+    await writeKeys(instance, ["copy me", "\u001b[1;2D", "\u001b[1;2D", "\u001b[1;2D", "\u001b[99;6u"]);
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(" me"));
+    expect(frame()).toContain("copy me");
+
+    // Legacy Ctrl+C copies while a selection exists; with none (→) it clears the draft; the next one
+    // arms exit; once the window has passed, Ctrl+C re-arms instead of exiting.
+    await writeKeys(instance, ["\u0003"]);
+    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(2));
+    expect(frame()).toContain("> copy me");
+    await writeKeys(instance, ["\u001b[C", "\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("> copy me"));
+    expect(writeClipboardText).toHaveBeenCalledTimes(2);
+    expect(frame()).not.toContain("Press Ctrl+C again");
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => f.includes("Press Ctrl+C again"));
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 60_001);
+    await writeKeys(instance, ["\u0003"]);
+    await writeKeys(instance, ["still here"]);
+    await waitForFrame(frame, (f) => f.includes("still here") && f.includes("Press Ctrl+C again"));
+    vi.mocked(Date.now).mockRestore();
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("> still here"));
+
+    // ← on the empty prompt opens the Agents view.
+    await writeKeys(instance, ["\u001b[D"]);
+    await waitForFrame(frame, (f) => f.includes("Supergravity · Agents"));
+    expect(server.prompts).toHaveLength(4);
+  });
+
+  describe("slash command matrix (fresh App per row)", () => {
+    const quotaWithRefresh = () => {
+      let quotaState = { enabled: true, loading: false, snapshot: null as unknown, error: null };
+      const listeners = new Set<() => void>();
+      return {
+        start: vi.fn(),
+        dispose: vi.fn(),
+        getState: () => quotaState,
+        subscribe: (fn: () => void) => (listeners.add(fn), () => listeners.delete(fn)),
+        refresh: vi.fn(async () => {
+          quotaState = {
+            enabled: true,
+            loading: false,
+            error: null,
+            snapshot: {
+              fetchedAt: Date.now(),
+              groups: [{
+                name: "Gemini Models",
+                buckets: [{ id: "gemini-weekly", window: "weekly", remainingFraction: 0.8, usedFraction: 0.2, usedPercent: 20, resetTime: null }],
+              }],
+            },
+          };
+          for (const fn of listeners) fn();
+          return quotaState;
+        }),
+        setEnabled: vi.fn(),
+        notifyTurnCompleted: vi.fn(),
+      } as unknown as QuotaManager;
+    };
+
+    const compactFails = { value: false };
+    const failNew = { value: false };
+
+    async function mountSlash(row: SlashRow) {
+      const workspace = mkTemp("sgy-e2e-slash-");
+      const props: Partial<AppProps> = { workspaceRoot: workspace, ...row.app?.(workspace) };
+      const held: Array<() => void> = [];
+      let holdPrompts = false;
+      const mounted = await mountRealApp(
+        {
+          onSessionPrompt: (msg, child) => {
+            const release = () => child.respond(msg.id!, { stopReason: "end_turn" });
+            if (holdPrompts) held.push(release);
+            else release();
+          },
+          ...row.handlers,
+        },
+        props,
+        { createInitial: !row.noSession },
+      );
+      const { server, store, instance } = mounted;
+      const frame = () => instance.lastFrame() ?? "";
+      return {
+        ...mounted,
+        workspace,
+        props,
+        frame,
+        submit: (text: string) => typeAndSubmit(instance, text),
+        keys: (...keys: string[]) => writeKeys(instance, keys),
+        texts: () => server.prompts.map((p) => p.prompt.map((b) => (b.text as string) ?? `[${String(b.type)}]`).join("")),
+        calls: (method: string) => server.requests.filter((r) => r.method === method),
+        session: () => store.getSession(mounted.sessionId!)!,
+        /** Starts a turn agy holds open until `finish()`. */
+        startTurn: async () => {
+          holdPrompts = true;
+          await typeAndSubmit(instance, "work");
+          await vi.waitFor(() => expect(held).toHaveLength(1));
+          holdPrompts = false;
+        },
+        finish: () => held.shift()!(),
+      };
+    }
+
+    type SlashCtx = Awaited<ReturnType<typeof mountSlash>>;
+    interface SlashRow {
+      name: string;
+      handlers?: FakeAgyHandlers;
+      app?: (workspace: string) => Partial<AppProps>;
+      noSession?: boolean;
+      run: (c: SlashCtx) => Promise<void>;
+    }
+    const codeAnswer: FakeAgyHandlers = {
+      onSessionPrompt: (msg, child) => {
+        child.notify("session/update", {
+          sessionId: msg.params?.sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer\n```ts\nconst a = 1;\n```" } },
+        });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    };
+    const advertise = (...names: string[]): FakeAgyHandlers => ({
+      availableCommands: names.map((name) => ({ name, description: name })),
     });
-    await typeAndSubmit(instance, "/plan refactor auth");
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(4));
-    expect(server.prompts[3]?.prompt).toEqual([{ type: "text", text: "/plan refactor auth" }]);
-    await typeAndSubmit(instance, "/permissions");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Select Mode"),
-    );
-    await pressEsc(instance.stdin);
+    const clipboardImage = (): Partial<AppProps> => ({
+      readClipboardImage: async () => ({ data: "QUFB", mimeType: "image/png" }),
+    });
 
-    // /init: immediately sends INIT_PROMPT without AGENTS.md; asks y/N when AGENTS.md exists
-    await typeAndSubmit(instance, "/init");
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(5));
-    expect(server.prompts[4]?.prompt).toEqual([{ type: "text", text: INIT_PROMPT }]);
+    const rows: SlashRow[] = [
+      {
+        name: "an unadvertised command stays local",
+        run: async (c) => {
+          await c.submit("/bogus arg");
+          expect(c.frame()).toMatch(/Unknown command: \/bogus/);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "a bare / after dismissing the menu stays local",
+        handlers: advertise("compact", "plan"),
+        run: async (c) => {
+          await c.keys("/");
+          await pressEsc(c.instance.stdin);
+          await c.keys("\r");
+          expect(c.frame()).toMatch(/Unknown command: \/(\s|$)/m);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "an image on a slash command is refused",
+        app: clipboardImage,
+        run: async (c) => {
+          await c.keys("/usage ", "\u0016", "\r");
+          expect(c.frame()).toMatch(/Images can't be attached to slash commands/);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "an image-led advertised command is refused",
+        handlers: advertise("compact"),
+        app: clipboardImage,
+        run: async (c) => {
+          await c.keys("\u0016");
+          await c.submit("/compact now");
+          expect(c.frame()).toMatch(/Images can't be attached to slash commands/);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/compact forwards verbatim and reports context before → after",
+        handlers: {
+          ...advertise("compact"),
+          onSessionPrompt: (msg, child) => {
+            child.notify("session/update", {
+              sessionId: msg.params?.sessionId,
+              update: { sessionUpdate: "usage_update", used: 60_000, size: 1_048_576 },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        },
+        app: () => ({ launchAutoCompact: parseAutoCompactOverride("600K") }),
+        run: async (c) => {
+          c.store.applySessionUpdate(c.sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
+          await c.submit("/compact keep types");
+          await vi.waitFor(() => expect(c.frame()).toMatch(/compacted.*50%.*→.*10%/));
+          expect(c.texts()).toEqual(["/compact keep types"]);
+        },
+      },
+      {
+        name: "/compact cancelled or failed never reports a compaction",
+        handlers: {
+          ...advertise("compact"),
+          onSessionPrompt: (msg, child) => {
+            if (compactFails.value) child.respondError(msg.id!, -32000, "rpc failed");
+            else child.respond(msg.id!, { stopReason: "cancelled" });
+          },
+        },
+        run: async (c) => {
+          compactFails.value = false;
+          c.store.applySessionUpdate(c.sessionId!, { sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
+          await c.submit("/compact");
+          await vi.waitFor(() => expect(c.session().status).toBe("interrupted"));
+          compactFails.value = true;
+          await c.submit("/compact");
+          await vi.waitFor(() => expect(c.frame()).toContain("rpc failed"));
+          expect(c.texts()).toEqual(["/compact", "/compact"]);
+          expect(c.session().entries.some((e) => /compacted/i.test(e.text))).toBe(false);
+          // The failed send restored "/compact" into the prompt.
+          expect(c.frame()).toContain("> /compact");
+        },
+      },
+      {
+        name: "/plan with no task switches the mode through set_config_option",
+        run: async (c) => {
+          expect(c.frame()).toContain("▸ default");
+          expect(c.frame()).not.toContain("default permissions");
+          await c.submit("/plan");
+          await vi.waitFor(() => expect(c.session().modeId).toBe("plan"));
+          expect(c.calls("session/set_config_option").map((r) => r.params.value)).toEqual(["plan"]);
+          await waitForFrame(c.frame, (f) => f.includes("▸▸ plan"));
+          expect(c.frame()).not.toContain("plan mode on");
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/plan <task> forwards when agy advertises plan",
+        handlers: advertise("plan"),
+        run: async (c) => {
+          await c.submit("/plan refactor auth");
+          await vi.waitFor(() => expect(c.texts()).toEqual(["/plan refactor auth"]));
+        },
+      },
+      {
+        name: "/plan <task> stays local when plan is only a mode",
+        run: async (c) => {
+          await c.submit("/plan refactor auth");
+          expect(c.frame()).toMatch(/Unknown command: \/plan/);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/permissions opens the mode picker",
+        run: async (c) => {
+          await c.submit("/permissions");
+          await waitForFrame(c.frame, (f) => f.includes("Select Mode"));
+          await pressEsc(c.instance.stdin);
+          await waitForFrame(c.frame, (f) => !f.includes("Select Mode"));
+        },
+      },
+      {
+        name: "/init sends the init prompt; with AGENTS.md it asks y/N first",
+        run: async (c) => {
+          await c.submit("/init");
+          await vi.waitFor(() => expect(c.texts()).toEqual([INIT_PROMPT]));
+          fs.writeFileSync(path.join(c.workspace, "AGENTS.md"), "# Existing\n");
+          await c.submit("/init");
+          await waitForFrame(c.frame, (f) => /AGENTS\.md already exists.*y\/N/.test(f));
+          await c.keys("n");
+          expect(c.texts()).toHaveLength(1);
+          await c.submit("/init");
+          await waitForFrame(c.frame, (f) => /AGENTS\.md already exists.*y\/N/.test(f));
+          await c.keys("y");
+          await vi.waitFor(() => expect(c.texts()).toEqual([INIT_PROMPT, INIT_PROMPT]));
+        },
+      },
+      {
+        name: "/rename and /color (alias, name, default) change local metadata only",
+        run: async (c) => {
+          await c.submit("/rename Payments refactor");
+          expect(c.store.getSessionLocalMeta(c.sessionId!)?.title).toBe("Payments refactor");
+          expect(c.frame()).toContain("Payments refactor");
+          await c.submit("/color magenta");
+          expect(c.store.getSessionLocalMeta(c.sessionId!)?.color).toBe("lavender");
+          await c.submit("/color coral");
+          expect(c.store.getSessionLocalMeta(c.sessionId!)?.color).toBe("coral");
+          await c.submit("/color default");
+          expect(c.store.getSessionLocalMeta(c.sessionId!)?.color).toBeUndefined();
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/help, /usage and /context open and close without sending",
+        run: async (c) => {
+          await c.submit("/help");
+          expect(c.frame()).toContain("/compact");
+          // Wait for each lazy overlay to render before closing it.
+          for (const [overlay, marker] of [["/usage", "r Refresh quota"], ["/context", "Esc Close"]] as const) {
+            await c.submit(overlay);
+            await waitForFrame(c.frame, (f) => f.includes(marker));
+            await pressEsc(c.instance.stdin);
+            await waitForFrame(c.frame, (f) => !f.includes(marker));
+          }
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/new opens a new session and keeps the old one",
+        run: async (c) => {
+          await c.submit("/new");
+          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          expect(c.store.getSession(c.sessionId!)).toBeDefined();
+          expect(c.calls("session/new")).toHaveLength(2);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/copy: nothing yet, then several targets open the picker and copy the chosen one",
+        handlers: codeAnswer,
+        app: () => ({ writeClipboardText: vi.fn(async () => {}), quotaManager: quotaWithRefresh() }),
+        run: async (c) => {
+          await c.submit("/copy");
+          await waitForFrame(c.frame, (f) => /Nothing to copy yet/.test(f));
+          await c.submit("show code");
+          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          await c.submit("/copy");
+          await waitForFrame(c.frame, (f) => f.includes("Code block #1 (ts)"));
+          await c.keys("\u001b[B", "\r");
+          await vi.waitFor(() => expect(c.props.writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
+          // Turn completion is reported to quota polling.
+          expect(c.props.quotaManager!.notifyTurnCompleted).toHaveBeenCalledTimes(1);
+        },
+      },
+      {
+        name: "/focus cycles and sets chat detail; /config toggles the sticky header",
+        handlers: codeAnswer,
+        app: (ws) => ({ localConfigStore: createLocalConfigStore(path.join(ws, "config.json")) }),
+        run: async (c) => {
+          const cfg = c.props.localConfigStore!;
+          await c.submit("show code");
+          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          await c.submit("/focus");
+          expect(cfg.get().chatDetail).toBe("balanced");
+          await c.submit("/focus minimal");
+          expect(cfg.get().chatDetail).toBe("minimal");
+          await c.submit("/config");
+          await waitForFrame(c.frame, (f) => f.includes("Quota polling"));
+          await c.keys("header", "\r");
+          expect(cfg.get().stickyHeader).toBe(false);
+          // Esc clears the search first, the second Esc closes Settings.
+          await pressEsc(c.instance.stdin);
+          expect(c.frame()).toContain("Quota polling");
+          await pressEsc(c.instance.stdin);
+          await waitForFrame(c.frame, (f) => !f.includes("Quota polling"));
+          expect(c.texts()).toEqual(["show code"]);
+        },
+      },
+      {
+        name: "/remote-control start passes --name and --session; a bad flag shows usage",
+        app: () => ({
+          remoteControl: {
+            status: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "active", instanceName: "box", checkedAt: 1 })),
+            start: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "active", checkedAt: 1 })),
+            stop: vi.fn(async (): Promise<RemoteControlStatus> => ({ state: "inactive", checkedAt: 1 })),
+            getLast: () => null,
+            refreshIfStale: async () => {},
+            subscribe: () => () => {},
+          } satisfies RemoteControl,
+        }),
+        run: async (c) => {
+          await c.submit("/remote-control start --name box --session");
+          await vi.waitFor(() => expect(c.props.remoteControl!.start).toHaveBeenCalledWith({ name: "box", session: true }));
+          await c.submit("/remote-control start --bogus");
+          await waitForFrame(c.frame, (f) => /Usage: \/remote-control/.test(f));
+          expect(c.props.remoteControl!.start).toHaveBeenCalledTimes(1);
+        },
+      },
+      {
+        name: "/add-dir adds a quoted folder once; the escaped duplicate is reported",
+        run: async (c) => {
+          const sub = path.join(c.workspace, " sub dir");
+          fs.mkdirSync(sub);
+          await c.submit('/add-dir " sub dir"');
+          await vi.waitFor(() => expect(c.session().additionalDirectories).toEqual([sub]));
+          await c.submit("/add-dir \\ sub\\ dir");
+          expect(c.frame()).toContain("Already added");
+          expect(c.calls("session/resume")).toHaveLength(1);
+        },
+      },
+      {
+        name: "/usage re-renders when r refreshes the quota",
+        app: () => ({ quotaManager: quotaWithRefresh() }),
+        run: async (c) => {
+          await c.submit("/usage");
+          await waitForFrame(c.frame, (f) => /Quota not loaded yet/.test(f));
+          await c.keys("r");
+          await vi.waitFor(() => expect(c.frame()).toMatch(/20% used/));
+        },
+      },
+      {
+        name: "/reload and /fork keep added folders and send no prompt",
+        run: async (c) => {
+          const sub = path.join(c.workspace, "sub");
+          fs.mkdirSync(sub);
+          await c.submit("/add-dir sub");
+          await vi.waitFor(() => expect(c.session().additionalDirectories).toEqual([sub]));
+          await c.submit("/reload");
+          await vi.waitFor(() =>
+            expect(c.calls("session/load").map((r) => r.params.additionalDirectories)).toEqual([[sub]]),
+          );
+          await c.submit("/fork");
+          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          expect(c.store.getSession("s-2")?.additionalDirectories).toEqual([sub]);
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      {
+        name: "/logout asks y/N and logs out once; a second /logout only shows the banner",
+        run: async (c) => {
+          await c.submit("/new");
+          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-2"));
+          await c.submit("/logout");
+          await waitForFrame(c.frame, (f) => /Log out of agy\? y\/N/.test(f));
+          await c.keys("y");
+          await vi.waitFor(() => expect(c.frame()).toMatch(/Logged out of agy/));
+          await c.submit("/logout");
+          expect(c.calls("logout")).toHaveLength(1);
+          expect(c.frame()).toMatch(/Logged out of agy/);
+          // The logged-out background session counts as needing input.
+          expect(c.frame()).toMatch(/1 needs input/);
+        },
+      },
+      {
+        name: "/logout when agy does not advertise it shows a banner only",
+        handlers: { capabilities: { loadSession: true } },
+        run: async (c) => {
+          await c.submit("/logout");
+          await vi.waitFor(() => expect(c.frame()).toMatch(/doesn't support logout/));
+          expect(c.frame()).not.toMatch(/y\/N/);
+          expect(c.calls("logout")).toHaveLength(0);
+        },
+      },
+      {
+        name: "with no session: a prompt or /compact shows No active session; /config, /usage and /help still work",
+        noSession: true,
+        run: async (c) => {
+          await vi.waitFor(() => expect(c.frame()).toContain("No active session"));
+          await c.submit("orphan");
+          expect(c.frame()).toContain("No active session");
+          await c.submit("/config");
+          await waitForFrame(c.frame, (f) => f.includes("Quota polling:"));
+          await pressEsc(c.instance.stdin);
+          await c.submit("/usage");
+          await waitForFrame(c.frame, (f) => f.includes("r Refresh quota"));
+          await pressEsc(c.instance.stdin);
+          await c.submit("/compact");
+          await waitForFrame(c.frame, (f) => f.includes("No active session"));
+          // Sessionless /help shows a notice that stays visible in the Agents view.
+          await c.submit("/help");
+          await waitForFrame(c.frame, (f) => f.includes("Supergravity:"));
+          await c.keys("\u001b[D");
+          await waitForFrame(c.frame, (f) => f.includes("Supergravity · Agents") && f.includes("Supergravity:"));
+          expect(c.calls("session/prompt")).toHaveLength(0);
+        },
+      },
+      {
+        name: "/model opens its lazy picker on the first try and Esc closes it",
+        run: async (c) => {
+          await c.submit("/model");
+          await waitForFrame(c.frame, (f) => f.includes("Select Model"));
+          await pressEsc(c.instance.stdin);
+          await waitForFrame(c.frame, (f) => !f.includes("Select Model"));
+          expect(c.calls("session/set_model")).toHaveLength(0);
+        },
+      },
+      {
+        name: "/clear keeps the old session active when agy fails to create the new one",
+        handlers: {
+          onSessionNew: (msg, child) => {
+            if (failNew.value) child.respondError(msg.id!, -32000, "new failed");
+            else child.respond(msg.id!, defaultSessionNewPayload("s-1"));
+          },
+        },
+        run: async (c) => {
+          failNew.value = true;
+          await c.submit("/clear");
+          await waitForFrame(c.frame, (f) => f.includes("new failed"));
+          expect(c.store.getActiveSession()?.sessionId).toBe(c.sessionId);
+          expect(c.calls("session/close")).toHaveLength(0);
+          failNew.value = false;
+        },
+      },
+      {
+        name: "/clear with no session creates one with the saved defaults",
+        noSession: true,
+        app: (ws) => ({
+          localConfigStore: (() => {
+            const cfg = createLocalConfigStore(path.join(ws, "config.json"));
+            cfg.setDefaultModel("claude-opus-5-5");
+            return cfg;
+          })(),
+        }),
+        run: async (c) => {
+          await c.submit("/clear");
+          await vi.waitFor(() => expect(c.store.getActiveSession()?.sessionId).toBe("s-1"));
+          await vi.waitFor(() =>
+            expect(c.calls("session/set_model").map((r) => r.params.modelId)).toEqual(["claude-opus-5-5"]),
+          );
+        },
+      },
+      {
+        name: "/quota off turns quota polling off",
+        app: () => ({ quotaManager: quotaWithRefresh() }),
+        run: async (c) => {
+          await c.submit("/quota off");
+          await vi.waitFor(() => expect(c.props.quotaManager!.setEnabled).toHaveBeenCalledWith(false));
+          expect(c.texts()).toEqual([]);
+        },
+      },
+      ...(
+        [
+          ["/reload", "session/load"],
+          ["/fork", "session/fork"],
+          ["/add-dir sub", "session/resume"],
+          ["/init", "session/prompt"],
+        ] as const
+      ).map(([input, method]): SlashRow => ({
+        name: `${input} is refused while a turn is running`,
+        run: async (c) => {
+          fs.mkdirSync(path.join(c.workspace, "sub"));
+          await c.startTurn();
+          const before = c.calls(method).length;
+          await c.submit(input);
+          const command = input.split(" ")[0]!;
+          await waitForFrame(c.frame, (f) => f.includes(`Wait for the turn to finish before ${command}`));
+          expect(c.calls(method)).toHaveLength(before);
+          c.finish();
+          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          expect(c.texts()).toEqual(["work"]);
+        },
+      })),
+      {
+        name: "a forwarded command typed mid-turn is queued until the turn ends",
+        handlers: advertise("compact"),
+        run: async (c) => {
+          await c.startTurn();
+          await c.submit("/compact now");
+          await waitForFrame(c.frame, (f) => /1 queued/.test(f));
+          expect(c.texts()).toEqual(["work"]);
+          c.finish();
+          await vi.waitFor(() => expect(c.texts()).toEqual(["work", "/compact now"]));
+        },
+      },
+      {
+        name: "a local command typed mid-turn runs at once",
+        run: async (c) => {
+          await c.startTurn();
+          await c.submit("/rename Mid turn");
+          expect(c.store.getSessionLocalMeta(c.sessionId!)?.title).toBe("Mid turn");
+          expect(c.frame()).not.toMatch(/queued/);
+          c.finish();
+          await vi.waitFor(() => expect(c.session().status).toBe("done"));
+          expect(c.texts()).toEqual(["work"]);
+        },
+      },
+    ];
 
-    fs.writeFileSync(path.join(workspace, "AGENTS.md"), "# Existing\n");
-    await typeAndSubmit(instance, "/init");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("AGENTS.md already exists. Update it with /init? y/N"),
-    );
-    await writeKeys(instance, ["n"]);
-    expect(server.prompts).toHaveLength(5);
-    await typeAndSubmit(instance, "/init");
-    await writeKeys(instance, ["y"]);
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(6));
+    it.each(rows.map((row) => [row.name, row] as const))("%s", async (_name, row) => {
+      await row.run(await mountSlash(row));
+    });
   });
 
   function savedConfig(setup: (store: ReturnType<typeof createLocalConfigStore>) => void) {
@@ -271,64 +795,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         (r) => r.method === "session/set_config_option" && r.params?.configId === "mode",
       ),
     ).toBe(false);
-  });
-
-  it("runs every local command without sending a prompt: /new, /rename, /color, /help, /usage, /context", async () => {
-    const { server, store, sessionId, instance } = await mountRealApp();
-    await typeAndSubmit(instance, "/rename Payments refactor");
-    expect(store.getSessionLocalMeta(sessionId!)?.title).toBe("Payments refactor");
-    expect(instance.lastFrame() ?? "").toContain("Payments refactor");
-    await typeAndSubmit(instance, "/color magenta");
-    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("lavender");
-    await typeAndSubmit(instance, "/color coral");
-    expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral");
-    await typeAndSubmit(instance, "/help");
-    expect(instance.lastFrame() ?? "").toContain("/compact");
-    for (const overlay of ["/usage", "/context"]) {
-      await typeAndSubmit(instance, overlay);
-      await pressEsc(instance.stdin);
-    }
-    await typeAndSubmit(instance, "/new");
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    expect(store.getSession(sessionId!)).toBeDefined();
-    expect(server.requests.filter((r) => r.method === "session/new")).toHaveLength(2);
-    expect(server.prompts).toEqual([]);
-  });
-
-  it("never reports a compaction that was cancelled or failed, and gates /plan <task> on advertisement", async () => {
-    let compactOutcome: "cancelled" | "error" = "cancelled";
-    const { server, store, sessionId, instance } = await mountRealApp({
-      availableCommands: [{ name: "compact", description: "Compact" }],
-      onSessionPrompt: (msg, child) => {
-        if (compactOutcome === "error") child.respondError(msg.id!, -32000, "rpc failed");
-        else child.respond(msg.id!, { stopReason: "cancelled" });
-      },
-    });
-    store.applySessionUpdate(sessionId!, {
-      sessionUpdate: "usage_update",
-      used: 300_000,
-      size: 1_048_576,
-    });
-
-    await typeAndSubmit(instance, "/compact");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
-    compactOutcome = "error";
-    await typeAndSubmit(instance, "/compact");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("rpc failed"));
-    expect(server.prompts.map((p) => p.prompt)).toEqual([
-      [{ type: "text", text: "/compact" }],
-      [{ type: "text", text: "/compact" }],
-    ]);
-    const entries = store.getSession(sessionId!)?.entries ?? [];
-    expect(entries.some((e) => e.text.includes("Conversation compacted"))).toBe(false);
-
-    // The failed send restored "/compact" into the prompt; clear it first.
-    expect(instance.lastFrame() ?? "").toContain("> /compact");
-    await writeKeys(instance, ["\u0003"]);
-    // `plan` is a mode here but not an advertised command: /plan <task> must stay local.
-    await typeAndSubmit(instance, "/plan refactor auth");
-    expect(instance.lastFrame() ?? "").toContain("Unknown command: /plan");
-    expect(server.prompts).toHaveLength(2);
   });
 
   it("multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker", async () => {
@@ -567,81 +1033,76 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it("handles inline approvals and ask_question over real JSON-RPC without orphaning permissions on model failure", async () => {
-    let rejectModel = true;
-    let promptCount = 0;
+    const longCommand = Array.from({ length: 80 }, (_, i) => `echo step-${i}`).join("\n") + "\necho TAIL-MARKER";
+    const permission = (child: FakeChildProcess, id: string, sid: unknown, rawInput?: unknown) =>
+      child.requestClient(id, "session/request_permission", {
+        sessionId: sid,
+        toolCall: { toolCallId: `tc-${id}`, title: "Run shell", name: "bash", ...(rawInput ? { rawInput } : {}) },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+          { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+        ],
+      });
+    const ask = (child: FakeChildProcess, sid: unknown, question: Record<string, unknown>) => {
+      child.notify("session/update", {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: `tc-ask-${String(question.question)}`,
+          name: "ask_question",
+          title: "Ask",
+          status: "pending",
+          args: { questions: [question] },
+        },
+      });
+      const options = question.options as string[];
+      child.notify("session/update", {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: [question.question, ...options.map((o, i) => `- [${i + 1}] ${o}`)].join("\n") },
+        },
+      });
+    };
     let activePromptId: number | string | null = null;
     const { server, store, sessionId, instance } = await mountRealApp({
-      onSetModel: (msg, child) => {
-        if (rejectModel) child.respondError(msg.id!, -32000, "model down");
-        else child.respond(msg.id!, {});
-      },
+      onSetModel: (msg, child) => child.respondError(msg.id!, -32000, "model down"),
       onSessionCancel: (_msg, child) => {
-        if (activePromptId != null) {
-          child.respond(activePromptId, { stopReason: "cancelled" });
-          activePromptId = null;
-        }
+        if (activePromptId != null) child.respond(activePromptId, { stopReason: "cancelled" });
+        activePromptId = null;
       },
       onSessionPrompt: (msg, child) => {
-        promptCount += 1;
+        const sid = msg.params?.sessionId;
+        const text = (msg.params?.prompt as Array<{ text?: string }>)[0]?.text ?? "";
         activePromptId = msg.id!;
-        if (promptCount === 1) {
-          child.requestClient("perm-1", "session/request_permission", {
-            sessionId: msg.params?.sessionId,
-            toolCall: { toolCallId: "tc-1", title: "Run shell", name: "bash" },
-            options: [
-              {
-                optionId: "allow_once",
-                name: "Allow once",
-                kind: "allow_once",
-              },
-            ],
-          });
-          return;
-        }
-        if (promptCount === 2) {
-          child.notify("session/update", {
-            sessionId: msg.params?.sessionId,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId: "tc-ask",
-              name: "ask_question",
-              title: "Ask",
-              status: "pending",
-              args: {
-                questions: [{ question: "Color?", options: ["Red", "Blue"] }],
-              },
-            },
-          });
-          child.notify("session/update", {
-            sessionId: msg.params?.sessionId,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: "Color?\n- [1] Red\n- [2] Blue" },
-            },
-          });
-        }
+        if (text === "run check") return permission(child, "perm-1", sid, { command: longCommand });
+        if (text === "esc check") return permission(child, "perm-2", sid);
+        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "Blue"] });
+        if (text === "pick many") ask(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
+        if (text === "pick other") ask(child, sid, { question: "Name?", options: ["Red", "Blue"] });
+        if (text === "pick later") ask(child, sid, { question: "Size?", options: ["Small", "Large"] });
         child.respond(msg.id!, { stopReason: "end_turn" });
+        activePromptId = null;
       },
     });
+    const frame = () => instance.lastFrame() ?? "";
+    const status = () => store.getSession(sessionId!)?.status;
+    const promptTexts = () => server.prompts.map((p) => (p.prompt[0] as { text?: string }).text);
 
-    // Open /model first; while open, permission arrives -> failed /model shows banner without orphaning permission
+    // A permission arrives while /model is open (wait for the lazy picker first); the failed
+    // switch only shows a banner, and the permission stays pending and answerable.
     await typeAndSubmit(instance, "/model");
-    // The model picker is a lazy chunk: wait for it to render before the permission arrives.
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Claude Opus 5.5"));
-    server.children[0]!.requestClient("perm-0", "session/request_permission", {
-      sessionId: sessionId!,
-      toolCall: { toolCallId: "tc-0", title: "Run shell", name: "bash" },
-      options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
-    });
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    await waitForFrame(frame, (f) => f.includes("Select Model"));
+    permission(server.children[0]!, "perm-0", sessionId!);
+    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("model down"));
+    await vi.waitFor(() => expect(frame()).toContain("model down"));
     // Shift+Tab never changes the permission mode while an approval is pending.
     await writeKeys(instance, ["\u001b[Z"]);
     expect(server.requests.some((r) => r.method === "session/set_config_option")).toBe(false);
-    expect(store.getSession(sessionId!)?.status).toBe("waiting_approval");
-    expect(instance.lastFrame() ?? "").toContain("Allow once");
-    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(status()).toBe("waiting_approval");
+    expect(frame()).toContain("Allow once");
     await writeKeys(instance, ["\r"]);
     await vi.waitFor(() =>
       expect(server.clientResponses).toContainEqual({
@@ -651,118 +1112,184 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }),
     );
 
-    // Esc during waiting_approval cancels both permission and turn
+    // A long command: PgDn/End scroll to its tail; ↓↓ Enter answers with the third option.
     await typeAndSubmit(instance, "run check");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_approval"));
+    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
+    const below = () => Number(/▼ (\d+) more lines/.exec(frame())?.[1] ?? 0);
+    const initiallyBelow = below();
+    expect(initiallyBelow).toBeGreaterThan(0);
+    expect(frame()).not.toContain("TAIL-MARKER");
+    await writeKeys(instance, ["\u001b[6~"]);
+    await vi.waitFor(() => expect(below()).toBeLessThan(initiallyBelow));
+    expect(below()).toBeGreaterThan(0);
+    await writeKeys(instance, ["\u001b[F"]);
+    await waitForFrame(frame, (f) => f.includes("TAIL-MARKER") && !f.includes("▼"));
+    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
+    await vi.waitFor(() =>
+      expect(server.clientResponses).toContainEqual({
+        jsonrpc: "2.0",
+        id: "perm-1",
+        result: { outcome: { outcome: "selected", optionId: "reject_once" } },
+      }),
+    );
+    server.children[0]!.respond(activePromptId!, { stopReason: "end_turn" });
+    activePromptId = null;
+    await vi.waitFor(() => expect(status()).not.toBe("waiting_approval"));
+
+    // Esc during waiting_approval cancels both the permission and the turn.
+    await typeAndSubmit(instance, "esc check");
+    await vi.waitFor(() => expect(status()).toBe("waiting_approval"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("interrupted"));
+    await vi.waitFor(() => expect(status()).toBe("interrupted"));
     expect(server.clientResponses).toContainEqual({
       jsonrpc: "2.0",
-      id: "perm-1",
+      id: "perm-2",
       result: { outcome: { outcome: "cancelled" } },
     });
+    expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
 
-    // ask_question: hides numbered choices, submits raw "Blue" with zero wrapper overhead
+    // ask_question single-select hides the numbered choices and sends the raw "Blue".
     await typeAndSubmit(instance, "pick color");
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.status).toBe("waiting_input"));
-    expect(instance.lastFrame() ?? "").not.toContain("[1] Red");
+    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    expect(frame()).not.toContain("[1] Red");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(server.prompts).toHaveLength(3));
-    expect(server.prompts[2]?.prompt).toEqual([{ type: "text", text: "Blue" }]);
+    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("Blue"));
+
+    // Multi-select: Space, ↓, Space, Enter sends "A, B".
+    await typeAndSubmit(instance, "pick many");
+    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    await waitForFrame(frame, (f) => f.includes("Space Toggle"));
+    await writeKeys(instance, [" ", "\u001b[B", " ", "\r"]);
+    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("A, B"));
+
+    // Other: typed text, Ctrl+C clears it without leaving, then the retyped text goes verbatim.
+    await typeAndSubmit(instance, "pick other");
+    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    await waitForFrame(frame, (f) => f.includes("Name?"));
+    await writeKeys(instance, ["\u001b[B", "\u001b[B", "x", "y", "z"]);
+    await waitForFrame(frame, (f) => f.includes("Other: xyz"));
+    await writeKeys(instance, ["\u0003"]);
+    await waitForFrame(frame, (f) => !f.includes("xyz") && f.includes("Name?"));
+    await writeKeys(instance, ["n", "e", "w", " ", "o", "n", "e", "\r"]);
+    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("new one"));
+
+    // Esc dismisses the question: the choices come back in the transcript and nothing is sent.
+    const sentBefore = server.prompts.length;
+    await typeAndSubmit(instance, "pick later");
+    await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    expect(frame()).not.toContain("[2] Large");
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("[2] Large") && !f.includes("Esc Dismiss"));
+    expect(status()).toBe("idle");
+    expect(server.prompts).toHaveLength(sentBefore + 1);
   });
 
-  it("drives /model Orchestrator confirm, /effort persistence, Shift+Tab overlap guard, and draft restore on send failure", async () => {
-    const dir = mkTemp("sgy-e2e-ux-");
-    const cfgStore = createLocalConfigStore(path.join(dir, "config.json"));
-    let failSend = false;
-    let holdModeRpc: ((res: unknown) => void) | null = null;
+  it("applies every picker through the App: /model, /effort, /thought s, /permissions, /color, Config default model, Custom Orchestrator d, preset confirm", async () => {
+    const cfgStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-pickers-"), "config.json"));
+    // agy answers set_config_option without configOptions, so the client applies the value itself.
     const { server, store, sessionId, instance } = await mountRealApp(
-      {
-        onSetConfigOption: (msg, child) => {
-          if (msg.params?.configId === "mode") {
-            holdModeRpc = (res) => child.respond(msg.id!, res);
-          } else {
-            child.respond(msg.id!, {});
-          }
-        },
-        onSessionPrompt: (msg, child) => {
-          if (failSend) child.respondError(msg.id!, -32000, "send failed");
-          else child.respond(msg.id!, { stopReason: "end_turn" });
-        },
-      },
-      {
-        localConfigStore: cfgStore,
-        readClipboardImage: async () => ({
-          data: "QUFB",
-          mimeType: "image/png",
-        }),
-      },
+      { onSetConfigOption: (msg, child) => child.respond(msg.id!, {}) },
+      { localConfigStore: cfgStore },
     );
+    const frame = () => instance.lastFrame() ?? "";
+    const session = () => store.getSession(sessionId!)!;
+    const open = async (command: string, marker: string) => {
+      await typeAndSubmit(instance, command);
+      await waitForFrame(frame, (f) => f.includes(marker));
+    };
+    /** Presses ↓ until the highlighted row (marked ❯ or ▎) of the open picker starts with `label`. */
+    const highlight = async (label: string) => {
+      const row = new RegExp(`[❯▎] (\\[\\w+\\] )?${label.replace(/[()]/g, "\\$&")}\\b`);
+      for (let i = 0; i < 12; i++) {
+        if (frame().split("\n").some((l) => row.test(l))) return;
+        await writeKeys(instance, ["\u001b[B"]);
+      }
+      throw new Error(`no row ${label} in:\n${frame()}`);
+    };
+    const configCalls = (configId: string) =>
+      server.requests.filter((r) => r.method === "session/set_config_option" && r.params?.configId === configId);
 
-    // Shift+Tab cycles mode via setConfigOption while ignoring overlapping presses & preserving draft + chip
-    await act(async () => instance.stdin.write("keep me "));
-    await act(async () => instance.stdin.write("\u0016"));
-    await writeKeys(instance, ["\u001b[Z", "\u001b[Z"]);
-    expect(server.requests.filter((r) => r.method === "session/set_config_option")).toHaveLength(1);
-    holdModeRpc!({});
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.modeId).toBe("plan"));
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("▸▸ plan");
-      expect(frame).not.toContain("plan mode on");
-    });
-    expect(instance.lastFrame() ?? "").toContain("keep me [Image #1]");
-
-    // Failed sendPrompt restores draft + [Image #1] chip
-    failSend = true;
-    await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("send failed"));
-    expect(instance.lastFrame() ?? "").toContain("keep me [Image #1]");
-    failSend = false;
-    await writeKeys(instance, ["\u0003"]);
-
-    // /effort Enter session-only vs s saves defaultEffort
-    await typeAndSubmit(instance, "/effort");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Effort — Gemini 4 Neon"),
-    );
-    await writeKeys(instance, ["\u001b[C"]);
-    await writeKeys(instance, ["\r"]);
-    await vi.waitFor(() => expect(store.getSession(sessionId!)?.thoughtLevel).toBe("high"));
+    // /effort: Enter applies for this session only; /thought with s also saves the default.
+    await open("/effort", "Effort — Gemini 4 Neon");
+    await writeKeys(instance, ["\u001b[C", "\r"]);
+    await vi.waitFor(() => expect(session().thoughtLevel).toBe("high"));
     expect(cfgStore.get().defaultEffort).toBeUndefined();
-
-    await typeAndSubmit(instance, "/thought");
+    await open("/thought", "Effort — Gemini 4 Neon");
     await writeKeys(instance, ["\u001b[C", "s"]);
     await vi.waitFor(() => expect(cfgStore.get().defaultEffort).toBe("xhigh"));
+    await vi.waitFor(() => expect(session().thoughtLevel).toBe("xhigh"));
 
-    // /model -> Orchestrator preset sub-view -> mid-session confirm (after a message) -> /effort shows fixed notice
+    // /permissions: ↓ Enter sets the mode through set_config_option.
+    await open("/permissions", "Select Mode");
+    await writeKeys(instance, ["\u001b[B", "\r"]);
+    await vi.waitFor(() => expect(session().modeId).toBe("plan"));
+    expect(configCalls("mode").map((r) => r.params.value)).toEqual(["plan"]);
+
+    // /color: ↓ Enter sets a local accent color and sends nothing to agy.
+    const requestsBefore = server.requests.length;
+    await open("/color", "Select session color");
+    await writeKeys(instance, ["\u001b[B", "\r"]);
+    await vi.waitFor(() => expect(store.getSessionLocalMeta(sessionId!)?.color).toBe("coral"));
+    expect(server.requests).toHaveLength(requestsBefore);
+
+    // /model: ↓ Enter sends set_model, then the effort for the new model.
+    server.requests.length = 0;
+    await open("/model", "Select Model");
+    await writeKeys(instance, ["\u001b[B", "\r"]);
+    await vi.waitFor(() => expect(session().modelId).toMatch(/^claude-opus-5-5/));
+    await vi.waitFor(() =>
+      expect(server.requests.map((r) => [r.method, r.params?.configId])).toEqual([
+        ["session/set_model", undefined],
+        ["session/set_config_option", "thought_level"],
+      ]),
+    );
+
+    // Config tab, Default model row: the picker saves the default and reopens the Config tab.
+    await open("/config", "Quota polling");
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => !f.includes("Quota polling"));
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    expect(cfgStore.get().defaultModel).toMatch(/^claude-opus-5-5/);
+    expect(cfgStore.get().defaultRole).toBeUndefined();
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => !f.includes("Quota polling"));
+
+    // /model → Orchestrator → Custom Orchestrator, d: saves orchestrator + planner defaults and
+    // switches this session to the planner.
+    await open("/model", "Select Model");
+    await highlight("Orchestrator");
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+    await highlight("Custom Orchestrator");
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
+    await writeKeys(instance, ["d"]);
+    await vi.waitFor(() => expect(cfgStore.get().orchestrator?.enabled).toBe(true));
+    const saved = cfgStore.get();
+    expect(saved.defaultRole).toBe("planner");
+    expect(saved.defaultModel).toBe(saved.orchestrator?.planner?.model);
+    await vi.waitFor(() => expect(session().role).toBe("planner"));
+    expect(session().modelId).toBe(saved.orchestrator?.planner?.model);
+    await waitForFrame(frame, (f) => f.includes("saved as default"));
+
+    // A preset mid-session asks for confirmation first; y switches; /effort then shows the fixed notice.
     store.beginTurn(sessionId!, "hi");
     store.completeTurn(sessionId!, "end_turn");
-    await typeAndSubmit(instance, "/model");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Select Model"),
-    );
-    await writeKeys(instance, ["\u001b[B", "\u001b[B", "\r"]);
-    expect(instance.lastFrame() ?? "").toContain("Orchestrator Presets");
-    expect(instance.lastFrame() ?? "").toContain("Custom Orchestrator");
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    expect(instance.lastFrame() ?? "").toContain("Switch to Orchestrator (Neon)?");
+    await open("/model", "Select Model");
+    await highlight("Orchestrator");
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+    await highlight("Neon");
+    await writeKeys(instance, ["\r"]);
+    await waitForFrame(frame, (f) => f.includes("Switch to Orchestrator (Neon)?"));
     await writeKeys(instance, ["y"]);
-    await vi.waitFor(() =>
-      expect(store.getSession(sessionId!)?.modelId).toBe("gemini-pro-orchestrator-neon"),
-    );
-
-    await typeAndSubmit(instance, "/effort");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Effort can't be changed for"),
-    );
+    await vi.waitFor(() => expect(session().modelId).toBe("gemini-pro-orchestrator-neon"));
+    await open("/effort", "Effort can't be changed for");
     await pressEsc(instance.stdin);
   }, 15_000);
 
-  it.skipIf(process.platform === "win32")("adds a folder dropped with escaped shell characters", async () => {
+  it.runIf(isPosix)("adds a folder dropped with escaped shell characters", async () => {
     const workspace = mkTemp("sgy-add-dir-");
     const folder = path.join(workspace, "my dir (1) & notes");
     fs.mkdirSync(folder);
@@ -777,192 +1304,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       }));
     });
   });
-
-  it("supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage", async () => {
-    const dir = mkTemp("sgy-e2e-cmds-");
-    const sub = path.join(dir, " sub dir");
-    fs.mkdirSync(sub);
-    const cfgStore = createLocalConfigStore(path.join(dir, "config.json"));
-    const writeClipboardText = vi.fn(async () => {});
-
-    let quotaState = {
-      enabled: true,
-      loading: false,
-      snapshot: null as unknown,
-      error: null,
-    };
-    const quotaListeners = new Set<() => void>();
-    const quotaManager = {
-      start: vi.fn(),
-      dispose: vi.fn(),
-      getState: () => quotaState,
-      subscribe: (fn: () => void) => {
-        quotaListeners.add(fn);
-        return () => quotaListeners.delete(fn);
-      },
-      refresh: vi.fn(async () => {
-        quotaState = {
-          enabled: true,
-          loading: false,
-          error: null,
-          snapshot: {
-            fetchedAt: Date.now(),
-            groups: [
-              {
-                name: "Gemini Models",
-                buckets: [
-                  {
-                    id: "gemini-weekly",
-                    window: "weekly",
-                    remainingFraction: 0.8,
-                    usedFraction: 0.2,
-                    usedPercent: 20,
-                    resetTime: null,
-                  },
-                ],
-              },
-            ],
-          },
-        };
-        for (const fn of quotaListeners) fn();
-        return quotaState;
-      }),
-      setEnabled: vi.fn(),
-      notifyTurnCompleted: vi.fn(),
-    } as unknown as QuotaManager;
-
-    const remoteControl: RemoteControl = {
-      status: vi.fn(async (): Promise<RemoteControlStatus> => ({
-        state: "active",
-        instanceName: "box",
-        checkedAt: 1,
-      })),
-      start: vi.fn(async (): Promise<RemoteControlStatus> => ({
-        state: "active",
-        checkedAt: 1,
-      })),
-      stop: vi.fn(async (): Promise<RemoteControlStatus> => ({
-        state: "inactive",
-        checkedAt: 1,
-      })),
-      getLast: () => null,
-      refreshIfStale: async () => {},
-      subscribe: () => () => {},
-    };
-
-    const { server, store, sessionId, instance } = await mountRealApp(
-      {
-        onSessionPrompt: (msg, child) => {
-          child.notify("session/update", {
-            sessionId: msg.params?.sessionId,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: {
-                type: "text",
-                text: "Answer\n```ts\nconst a = 1;\n```",
-              },
-            },
-          });
-          child.respond(msg.id!, { stopReason: "end_turn" });
-        },
-      },
-      {
-        workspaceRoot: dir,
-        localConfigStore: cfgStore,
-        quotaManager,
-        remoteControl,
-        writeClipboardText,
-      },
-    );
-
-    // Turn completion notifies quotaManager, then /copy opens CopyPicker for code block
-    await typeAndSubmit(instance, "show code");
-    await vi.waitFor(() => expect(quotaManager.notifyTurnCompleted).toHaveBeenCalledTimes(1));
-    await typeAndSubmit(instance, "/copy");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Code block #1 (ts)"),
-    );
-    await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("const a = 1;"));
-
-    // /focus cycles chatDetail (detailed -> balanced -> minimal -> detailed)
-    await typeAndSubmit(instance, "/focus");
-    expect(cfgStore.get().chatDetail).toBe("balanced");
-    await typeAndSubmit(instance, "/focus minimal");
-    expect(cfgStore.get().chatDetail).toBe("minimal");
-    await typeAndSubmit(instance, "/config");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Quota polling"),
-    );
-    await writeKeys(instance, ["header", "\r"]);
-    expect(cfgStore.get().stickyHeader).toBe(false);
-    await pressEsc(instance.stdin);
-    await pressEsc(instance.stdin);
-    await typeAndSubmit(instance, "/remote-control start --name box --session");
-    await vi.waitFor(() =>
-      expect(remoteControl.start).toHaveBeenCalledWith({
-        name: "box",
-        session: true,
-      }),
-    );
-    await typeAndSubmit(instance, '/add-dir " sub dir"');
-    await vi.waitFor(() =>
-      expect(store.getSession(sessionId!)?.additionalDirectories).toEqual([sub]),
-    );
-    await typeAndSubmit(instance, "/add-dir \\ sub\\ dir");
-    expect(instance.lastFrame() ?? "").toContain("Already added");
-
-    // /usage re-renders when `r` refreshes the quota snapshot after mount
-    await typeAndSubmit(instance, "/usage");
-    expect(instance.lastFrame() ?? "").toContain("Quota not loaded yet");
-    await writeKeys(instance, ["r"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("20% used"));
-    await pressEsc(instance.stdin);
-
-    // /reload & /fork without prompt text
-    const promptsBefore = server.prompts.length;
-    await typeAndSubmit(instance, "/reload");
-    await typeAndSubmit(instance, "/fork");
-    await vi.waitFor(() => expect(store.getActiveSession()?.sessionId).toBe("s-2"));
-    expect(server.prompts).toHaveLength(promptsBefore);
-
-    // /logout confirms, logs out once, and a second /logout shows banner without re-sending logout
-    await typeAndSubmit(instance, "/logout");
-    await waitForFrame(
-      () => instance.lastFrame() ?? "",
-      (frame) => frame.includes("Log out of agy? y/N"),
-    );
-    await writeKeys(instance, ["y"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Logged out of agy"));
-    await typeAndSubmit(instance, "/logout");
-    expect(server.requests.filter((r) => r.method === "logout")).toHaveLength(1);
-    expect(instance.lastFrame() ?? "").toContain("Logged out of agy");
-
-    // No-session submit shows "No active session"
-    store.removeSession("s-1");
-    store.removeSession("s-2");
-    await flushMicrotasks();
-    await typeAndSubmit(instance, "orphan");
-    expect(instance.lastFrame() ?? "").toContain("No active session");
-
-    // With no active session, /config opens Settings on Config tab, /usage opens Usage tab,
-    // and /compact shows "No active session" without sending session/prompt
-    const promptsBeforeNoSession = server.prompts.length;
-    await typeAndSubmit(instance, "/config");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Quota polling:"));
-    await pressEsc(instance.stdin);
-
-    await typeAndSubmit(instance, "/usage");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("r Refresh quota"));
-    await pressEsc(instance.stdin);
-
-    await typeAndSubmit(instance, "/compact");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("No active session"));
-    expect(server.prompts).toHaveLength(promptsBeforeNoSession);
-    expect(server.invariantErrors).toEqual([]);
-  }, 15_000);
 
   it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
     const { server, store, sessionId, instance } = await mountRealApp();
@@ -994,28 +1335,6 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       const plain = stripAnsi(instance.lastFrame() ?? "");
       expect(plain).toContain(opusBigLine);
       expect(plain).not.toContain(neonBigLine);
-    });
-    expect(server.invariantErrors).toEqual([]);
-  });
-
-  it("renders statusNotice from sessionless /help on both no-session and Agents screens", async () => {
-    const { server, instance } = await mountRealApp({}, {}, { createInitial: false });
-    await vi.waitFor(() =>
-      expect(instance.lastFrame() ?? "").toContain("No active session"),
-    );
-
-    await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity:");
-    });
-
-    // Opening the Agents view should keep the statusNotice visible in the footer.
-    await writeKeys(instance, ["\x1b[D"]);
-    await vi.waitFor(() => {
-      const frame = instance.lastFrame() ?? "";
-      expect(frame).toContain("Supergravity · Agents");
-      expect(frame).toContain("Supergravity:");
     });
     expect(server.invariantErrors).toEqual([]);
   });

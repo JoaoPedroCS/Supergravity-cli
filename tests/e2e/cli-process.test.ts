@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
-import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main } from "../../src/cli.js";
+import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
 import type { QuotaManager } from "../../src/acp/quota.js";
 import { saveLocalConfig } from "../../src/store/local-config.js";
 import { loadLocalStats, type LocalStatsStore } from "../../src/store/local-stats.js";
@@ -137,7 +137,9 @@ while fds:
             while b"\\n" in stdin_buf:
                 line, stdin_buf = stdin_buf.split(b"\\n", 1)
                 parts = line.decode("utf-8", "ignore").strip().split()
-                if len(parts) == 3 and parts[0] == "resize":
+                if len(parts) == 2 and parts[0] == "send":
+                    os.write(master, bytes.fromhex(parts[1]))
+                elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
                     if proc.poll() is None:
@@ -153,10 +155,10 @@ rc = proc.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 `;
 
-  function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv) {
+  function spawnCliTty(argv: string[], env: NodeJS.ProcessEnv, nodeArgs: string[] = []) {
     const child = spawn(
       "python3",
-      ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", CLI_ENTRY, ...argv],
+      ["-c", PTY_WRAPPER, process.execPath, "--import", "tsx", ...nodeArgs, CLI_ENTRY, ...argv],
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
     children.push(child);
@@ -208,43 +210,75 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
   }
 
-  it("handles --help and -v without touching agy, and fails fast on old agy or auth error", async () => {
-    const { recordFile, env } = makeEnv();
-
-    const help = spawnCli(["--help"], {
-      ...env,
-      FAKE_AGY_RECORD_FILE: recordFile,
-    });
-
-    expect((await help.exited).code).toBe(0);
-    expect(help.getStdout()).toContain("--process-per-session");
-    expect(fs.existsSync(recordFile)).toBe(false);
-
-    const ver = spawnCli(["-v"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-    expect((await ver.exited).code).toBe(0);
-    expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
-    expect(fs.existsSync(recordFile)).toBe(false);
-
-    const oldAgy = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
-    expect((await oldAgy.exited).code).toBe(1);
-    expect(oldAgy.getStderr()).toContain("1.5.0");
-
-    const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
-    expect((await authErr.exited).code).toBe(1);
-    expect(authErr.getStderr()).toContain("agy acp --login");
-  });
-
-  it.each([[], ["--help"], ["--version"]])(
-    "rejects unknown flags with usage and exit code 2 even alongside %j",
-    async (...prefix) => {
+  it(
+    "handles --help and -v without touching agy, and fails fast on old agy or auth error",
+    { timeout: 30_000 },
+    async () => {
       const { recordFile, env } = makeEnv();
-      const typo = spawnCli([...prefix, "--isloated"], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      expect((await typo.exited).code).toBe(2);
-      expect(typo.getStderr()).toContain("Unknown option: --isloated");
-      expect(typo.getStderr()).toContain("Usage: sgy");
+      const recorded = { ...env, FAKE_AGY_RECORD_FILE: recordFile };
+      const help = spawnCli(["--help"], recorded);
+      const ver = spawnCli(["-v"], recorded);
+      const oldAgy = spawnCli([], { ...env, FAKE_AGY_HELP: "agy 1.4.0\n" });
+      const authErr = spawnCli([], { ...env, FAKE_AGY_AUTH_ERROR: "1" });
+      const [helpRes, verRes, oldRes, authRes] = await Promise.all(
+        [help, ver, oldAgy, authErr].map((run) => run.exited),
+      );
+
+      expect(helpRes!.code).toBe(0);
+      expect(help.getStdout()).toContain("--process-per-session");
+      expect(verRes!.code).toBe(0);
+      expect(ver.getStdout()).toMatch(/sgy \d+\.\d+\.\d+/);
       expect(fs.existsSync(recordFile)).toBe(false);
+      expect(oldRes!.code).toBe(1);
+      expect(oldAgy.getStderr()).toContain("1.5.0");
+      expect(authRes!.code).toBe(1);
+      expect(authErr.getStderr()).toContain("agy acp --login");
     },
   );
+
+  it.each([[[]], [["--help"]], [["--version"]], [["-v", "stray"]]])(
+    "rejects unknown flags with usage and exit code 2 even alongside %j, without touching agy",
+    async (prefix) => {
+      const errs: string[] = [];
+      const checkAgyAvailability = vi.fn();
+      const render = vi.fn();
+      const out = { write: vi.fn(), columns: 80, rows: 24 };
+      await main([...prefix, "--isloated"], {}, {
+        checkAgyAvailability,
+        render,
+        stderr: (m) => errs.push(m),
+        stdout: out as never,
+      });
+      expect(process.exitCode).toBe(2);
+      expect(errs.join("\n")).toMatch(/Unknown options?: .*--isloated/);
+      expect(errs.join("\n")).toContain("Usage: sgy");
+      expect(out.write).not.toHaveBeenCalled();
+      expect(checkAgyAvailability).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [[], {}],
+    [["--isolated"], { isolated: true }],
+    [["--process-per-session"], { isolated: true }],
+    [["--debug", "--no-mouse"], { debug: true, noMouse: true }],
+    [["-h"], { help: true }],
+    [["--help"], { help: true }],
+    [["-v"], { version: true }],
+    [["--version"], { version: true }],
+    [["--isloated", "x", "--debug"], { debug: true, unknown: ["--isloated", "x"] }],
+  ])("parseCliFlags(%j)", (argv, expected) => {
+    expect(parseCliFlags(argv)).toEqual({
+      isolated: false,
+      debug: false,
+      noMouse: false,
+      help: false,
+      version: false,
+      unknown: [],
+      ...expected,
+    });
+  });
 
   it.each([["--version"], ["-v"], ["--help"], ["--isloated"]])(
     "%s never loads Ink, React or the ACP SDK",
@@ -336,21 +370,74 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   it(
-    "warns at startup when the saved default model is no longer offered",
-    { timeout: 10_000 },
+    "turns on the alternate screen and mouse, and a double Ctrl+C typed in the PTY exits 130 restoring both",
+    { timeout: 15_000 },
     async () => {
-      const { stateHome, recordFile, env } = makeEnv();
-      fs.mkdirSync(path.join(stateHome, "supergravity"), { recursive: true });
-      fs.writeFileSync(
-        path.join(stateHome, "supergravity", "config.json"),
-        JSON.stringify({ defaultModel: "gone-model" }),
-      );
+      const { recordFile, env } = makeEnv();
       const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
-      await vi.waitFor(() => expect(proc.getStdout()).toContain("isn't available"), {
-        timeout: 8000,
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain(
+            "session/new",
+          );
+          expect(proc.getStdout()).toContain("\u001b[?1049h");
+          expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
+        },
+        { timeout: 8000 },
+      );
+      // Typed text proves the prompt reads keys; then Ctrl+C clears it, arms exit, and exits.
+      typeKeys("zqx");
+      await vi.waitFor(() => expect(proc.getStdout()).toContain("zqx"), { timeout: 5000 });
+      typeKeys("\u0003");
+      typeKeys("\u0003");
+      await vi.waitFor(() => expect(proc.getStdout()).toMatch(/Press Ctrl\+C again/), {
+        timeout: 5000,
       });
-      proc.child.kill("SIGTERM");
-      await proc.exited;
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
+    },
+  );
+
+  it(
+    "restores the terminal and exits 1 when an unhandled rejection crashes the CLI",
+    { timeout: 15_000 },
+    async () => {
+      const { tmp, recordFile, env } = makeEnv();
+      const pidFile = path.join(tmp, "sgy.pid");
+      // Preloaded into the CLI process: records its pid and rejects a promise on SIGUSR2.
+      const crashInject = `data:text/javascript,${encodeURIComponent(
+        `import fs from "node:fs";
+fs.writeFileSync(process.env.SGY_CRASH_PIDFILE, String(process.pid));
+process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("injected-rejection")); }));`,
+      )}`;
+      const proc = spawnCliTty(
+        [],
+        { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_CRASH_PIDFILE: pidFile },
+        ["--import", crashInject],
+      );
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(recordFile) ? fs.readFileSync(recordFile, "utf8") : "").toContain(
+            "session/new",
+          );
+          expect(proc.getStdout()).toContain(ENABLE_SGR_MOUSE);
+        },
+        { timeout: 8000 },
+      );
+
+      process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR2");
+      expect((await proc.exited).code).toBe(1);
+      expect(proc.getStderr()).toMatch(/Supergravity crashed: .*injected-rejection/);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
     },
   );
 
@@ -523,8 +610,11 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     await ordered;
 
     // defaultEffort equal to the session's level sends nothing; a rejected change never
-    // blocks startup.
-    const runWithDefault = async (defaultEffort: EffortLevel, rejectConfig: boolean) => {
+    // blocks startup; a saved default model agy no longer offers becomes a startup warning.
+    const runWithDefaults = async (
+      defaults: { defaultEffort?: EffortLevel; defaultModel?: string },
+      rejectConfig = false,
+    ) => {
       saveLocalConfig(
         {
           quotaEnabled: true,
@@ -533,7 +623,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           fileIcons: "unicode",
           chatDetail: "detailed",
           defaultMode: "auto",
-          defaultEffort,
+          ...defaults,
         },
         path.join(stateDir, "supergravity", "config.json"),
       );
@@ -543,7 +633,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           else child.respond(msg.id!, {});
         },
       });
-      let rendered = 0;
+      const warnings: Array<string | undefined> = [];
       await main(
         [],
         { XDG_STATE_HOME: stateDir },
@@ -559,25 +649,34 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           quotaManager: quotaStub([]),
           stderr: () => {},
           stdout: quiet as unknown as NodeJS.WriteStream,
-          render: () => {
-            rendered += 1;
+          render: (node) => {
+            warnings.push((node.props as { startupWarning?: string }).startupWarning);
             return fakeRender();
           },
         },
       );
+      expect(server.invariantErrors).toEqual([]);
       return {
-        rendered,
+        warnings,
         configCalls: server.requests.filter((r) => r.method === "session/set_config_option").length,
+        setModelCalls: server.requests.filter((r) => r.method === "session/set_model").length,
       };
     };
-    expect(await runWithDefault("medium", false)).toEqual({
-      rendered: 1,
+    expect(await runWithDefaults({ defaultEffort: "medium" })).toEqual({
+      warnings: [undefined],
       configCalls: 0,
+      setModelCalls: 0,
     });
-    expect(await runWithDefault("high", true)).toEqual({
-      rendered: 1,
+    expect(await runWithDefaults({ defaultEffort: "high" }, true)).toMatchObject({
+      warnings: [expect.stringMatching(/RPC failed|effort/i)],
       configCalls: 1,
     });
+    expect(await runWithDefaults({ defaultModel: "gone-model" })).toEqual({
+      warnings: [expect.stringMatching(/gone-model.*isn't available/)],
+      configCalls: 0,
+      setModelCalls: 0,
+    });
+    expect(slowServer.invariantErrors).toEqual([]);
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -736,5 +835,147 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       }),
     ).not.toThrow();
     expect(store2.getSession("s-x")?.status).toBe("done");
+  });
+});
+
+describe("CLI signals and crash teardown (in-process main)", () => {
+  const EVENTS = ["SIGINT", "SIGTERM", "uncaughtException", "unhandledRejection", "exit"] as const;
+  type Listener = (...args: unknown[]) => void;
+  const listenersOf = (event: (typeof EVENTS)[number]) =>
+    process.listeners(event as "exit") as unknown as Listener[];
+  let before = new Map<string, Listener[]>();
+  const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    before = new Map(EVENTS.map((e) => [e, listenersOf(e)]));
+  });
+  afterEach(() => {
+    // A hung teardown never returns from main(): drop the handlers it left behind.
+    for (const e of EVENTS) {
+      for (const l of listenersOf(e)) if (!before.get(e)!.includes(l)) process.off(e, l);
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  /** The one handler main() added for `event` (the test calls it instead of raising the signal). */
+  const handlerFor = (event: (typeof EVENTS)[number]): Listener => {
+    const added = listenersOf(event).filter((l) => !before.get(event)!.includes(l));
+    expect(added).toHaveLength(1);
+    return added[0]!;
+  };
+
+  function startMain(stopImpl?: () => Promise<void>) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-cli-signals-"));
+    tempDirs.push(stateDir);
+    const events: string[] = [];
+    const exits: number[] = [];
+    const errs: string[] = [];
+    vi.spyOn(process, "exit").mockImplementation(((code: number) => {
+      exits.push(code);
+    }) as never);
+    const server = new FakeAgyServer();
+    let releaseInk!: () => void;
+    const inkExit = new Promise<number>((r) => (releaseInk = () => r(0)));
+    const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24 });
+    let written = "";
+    stdout.on("data", (c: Buffer) => (written += c.toString()));
+    const done = main([], { XDG_STATE_HOME: stateDir }, {
+      checkAgyAvailability: async () => ({ ok: true, version: "1.5.25" }),
+      resolveWorkspaceRoot: async () => "/workspace/app",
+      createClient: (options) => {
+        const c = new AcpClient({ ...options, spawnFn: server.spawnFn, killGraceMs: 30 });
+        const origStop = c.stop.bind(c);
+        c.stop = async () => {
+          events.push("client.stop");
+          await (stopImpl ?? origStop)();
+        };
+        return c;
+      },
+      quotaManager: {
+        start() {},
+        dispose: () => events.push("quota.dispose"),
+        getState: () => ({ enabled: false, loading: false, snapshot: null, error: null }),
+        subscribe: () => () => {},
+      } as unknown as QuotaManager,
+      stderr: (m) => errs.push(m),
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      render: () =>
+        ({
+          unmount: () => events.push("unmount"),
+          waitUntilExit: () => inkExit,
+          rerender() {},
+          cleanup() {},
+          clear() {},
+          waitUntilRenderFlush: async () => {},
+        }) as never,
+    });
+    const rendered = () => vi.waitFor(() => expect(written).toContain(ENABLE_SGR_MOUSE));
+    /** Mouse reporting and auto-wrap are switched back after the last time they were enabled. */
+    const terminalRestored = () => {
+      const tail = written.slice(written.lastIndexOf(ENABLE_SGR_MOUSE));
+      return tail.includes(DISABLE_SGR_MOUSE) && tail.includes(ENABLE_AUTOWRAP);
+    };
+    return { done, events, exits, errs, server, releaseInk, rendered, terminalRestored };
+  }
+
+  it("SIGINT restores the terminal, disposes quota before client.stop, exits 130; a second signal forces exit; listeners are removed", async () => {
+    const t = startMain();
+    await t.rendered();
+    const onSigint = handlerFor("SIGINT");
+    onSigint("SIGINT");
+    expect(t.terminalRestored()).toBe(true);
+    onSigint("SIGINT");
+    // The second signal exits at once, before the graceful teardown has finished.
+    expect(t.exits).toEqual([EXIT_CODE_SIGINT]);
+    // Then the graceful teardown finishes and exits too (the mocked exit returns, so the
+    // second handler call also goes on to schedule a teardown exit of its own).
+    await vi.waitFor(() => expect(t.exits.slice(0, 2)).toEqual([EXIT_CODE_SIGINT, EXIT_CODE_SIGINT]));
+    expect(new Set(t.exits)).toEqual(new Set([EXIT_CODE_SIGINT]));
+    expect(t.events.slice(0, 3)).toEqual(["unmount", "quota.dispose", "client.stop"]);
+
+    t.releaseInk();
+    await t.done;
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it("SIGTERM with a hung client.stop exits 143 exactly at the 5 s teardown deadline", async () => {
+    const t = startMain(() => new Promise(() => {}));
+    await t.rendered();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    handlerFor("SIGTERM")("SIGTERM");
+    expect(t.terminalRestored()).toBe(true);
+    expect(t.events).toEqual(["unmount", "quota.dispose", "client.stop"]);
+    vi.advanceTimersByTime(4999);
+    expect(t.exits).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.exits).toEqual([EXIT_CODE_SIGTERM]);
+    t.releaseInk();
+    // Teardown is shared and hangs forever, so main() never returns here.
+    expect(t.server.invariantErrors).toEqual([]);
+  });
+
+  it.each([
+    ["uncaughtException", new Error("kaboom")],
+    ["unhandledRejection", "plain-reason"],
+  ] as const)("%s restores the terminal, prints the crash and exits 1", async (event, reason) => {
+    const t = startMain();
+    await t.rendered();
+    handlerFor(event)(reason);
+    expect(t.exits).toEqual([1]);
+    expect(t.terminalRestored()).toBe(true);
+    expect(t.events).toEqual(["unmount", "quota.dispose"]);
+    expect(t.errs.join("\n")).toMatch(
+      new RegExp(`Supergravity crashed: .*${reason instanceof Error ? reason.message : reason}`),
+    );
+    t.releaseInk();
+    await t.done;
+    // The synchronous crash teardown already ran, so the async one does not stop the client again.
+    expect(t.events).not.toContain("client.stop");
+    for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
+    expect(t.server.invariantErrors).toEqual([]);
   });
 });
