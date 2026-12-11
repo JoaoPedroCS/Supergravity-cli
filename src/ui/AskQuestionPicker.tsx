@@ -2,7 +2,7 @@ import React, { useImperativeHandle, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
-import { useTerminalSize } from "./text-layout.js";
+import { useTerminalSize, wrapCells } from "./text-layout.js";
 import {
   PickerFrame,
   ScrollIndicators,
@@ -26,6 +26,8 @@ export interface AskQuestionPickerProps {
   questions: AskQuestionItem[];
   onSubmit: (answerText: string) => void;
   onDismiss: () => void;
+  /** Rows the picker may use; defaults to the terminal height. */
+  maxHeightRows?: number;
 }
 
 interface AskQuestionStepProps {
@@ -33,6 +35,7 @@ interface AskQuestionStepProps {
   questionIndex: number;
   questionCount: number;
   rows: number;
+  columns: number;
   otherText: string;
   setOtherText: (update: string | ((prev: string) => string)) => void;
   isEditingOther: boolean;
@@ -40,6 +43,7 @@ interface AskQuestionStepProps {
   selectedIndices: Set<number>;
   setSelectedIndices: (update: (prev: Set<number>) => Set<number>) => void;
   onAnswer: (answer: string) => void;
+  onBack: () => void;
   onDismiss: () => void;
 }
 
@@ -48,6 +52,7 @@ function AskQuestionStep({
   questionIndex,
   questionCount,
   rows,
+  columns,
   otherText,
   setOtherText,
   isEditingOther,
@@ -55,6 +60,7 @@ function AskQuestionStep({
   selectedIndices,
   setSelectedIndices,
   onAnswer,
+  onBack,
   onDismiss,
 }: AskQuestionStepProps): React.JSX.Element {
   const options = question.options;
@@ -62,7 +68,20 @@ function AskQuestionStep({
   const itemCount = otherIndex + 1;
   const isMultiSelect = Boolean(question.is_multi_select);
   const condensed = rows <= 16;
-  const maxVisible = Math.max(1, rows - (condensed ? 3 : 6));
+  // Condensed: title + indicators. Framed: border, title, spacer, indicators.
+  const questionLines = wrapCells(question.question, columns - (condensed ? 2 : 4));
+  const chromeRows = (condensed ? 2 : 5) + questionLines.length;
+  const maxVisible = Math.max(1, rows - chromeRows);
+
+  const cancel = (): void => {
+    if (isEditingOther) {
+      setIsEditingOther(false);
+    } else if (questionIndex > 0) {
+      onBack();
+    } else {
+      onDismiss();
+    }
+  };
 
   const selectItem = (index: number): void => {
     if (isEditingOther) {
@@ -122,7 +141,7 @@ function AskQuestionStep({
     maxVisible,
     initialIndex: 0,
     onSelect: selectItem,
-    onCancel: onDismiss,
+    onCancel: cancel,
   });
 
   useInput((input, key) => {
@@ -180,9 +199,10 @@ function AskQuestionStep({
     }
   });
 
+  const escLabel = isEditingOther ? "Stop typing" : questionIndex > 0 ? "Back" : "Dismiss";
   const hint = isMultiSelect
-    ? "↑/↓ Navigate · Space Toggle · Enter Confirm · Esc Dismiss"
-    : "↑/↓ Navigate · Enter Select · Esc Dismiss";
+    ? `↑/↓ Navigate · Space Toggle · Enter Confirm · Esc ${escLabel}`
+    : `↑/↓ Navigate · Enter Select · Esc ${escLabel}`;
   const visibleCount = Math.min(maxVisible, itemCount - nav.windowStart);
 
   return (
@@ -192,10 +212,12 @@ function AskQuestionStep({
           ? `Question ${questionIndex + 1} of ${questionCount}`
           : "Question"
       }
-      subtitle={question.question}
       hint={hint}
       condensed={condensed}
     >
+      {questionLines.map((line, index) => (
+        <Text key={index}>{line}</Text>
+      ))}
       <Box flexDirection="column">
         {Array.from({ length: visibleCount }, (_, offset) => {
           const index = nav.windowStart + offset;
@@ -235,6 +257,7 @@ export function AskQuestionPicker({
   questions,
   onSubmit,
   onDismiss,
+  maxHeightRows,
 }: AskQuestionPickerProps): React.JSX.Element {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [answers, setAnswers] = useState<string[]>([]);
@@ -244,7 +267,8 @@ export function AskQuestionPicker({
   const [otherText, setOtherTextState] = useState("");
   const otherTextRef = useRef("");
   const [isEditingOther, setIsEditingOther] = useState(false);
-  const { rows } = useTerminalSize();
+  const terminal = useTerminalSize();
+  const rows = maxHeightRows ?? terminal.rows;
 
   const setOtherText = (update: string | ((prev: string) => string)): void => {
     const next =
@@ -280,6 +304,14 @@ export function AskQuestionPicker({
     }
   };
 
+  const goBack = (): void => {
+    setAnswers((prev) => prev.slice(0, -1));
+    setQuestionIndex((prev) => prev - 1);
+    setSelectedIndices(new Set());
+    setOtherText("");
+    setIsEditingOther(false);
+  };
+
   const currentQuestion = questions[questionIndex];
   useInput(
     (_input, key) => {
@@ -304,6 +336,7 @@ export function AskQuestionPicker({
       questionIndex={questionIndex}
       questionCount={questions.length}
       rows={rows}
+      columns={terminal.columns}
       otherText={otherText}
       setOtherText={setOtherText}
       isEditingOther={isEditingOther}
@@ -311,6 +344,7 @@ export function AskQuestionPicker({
       selectedIndices={selectedIndices}
       setSelectedIndices={setSelectedIndices}
       onAnswer={advanceWithAnswer}
+      onBack={goBack}
       onDismiss={onDismiss}
     />
   );
