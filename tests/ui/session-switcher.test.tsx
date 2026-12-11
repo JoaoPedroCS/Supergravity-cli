@@ -2049,4 +2049,32 @@ describe("W6 Agents view", () => {
     expect(onSelectSession).toHaveBeenCalledTimes(1);
     expect(onSelectSession).toHaveBeenCalledWith("s-working");
   });
+
+  it("asks to close an idle session on Ctrl+X instead of saying its turn was cancelled", async () => {
+    const idle = makeBadges().find((badge) => badge.sessionId === "s-idle")!;
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(SessionSwitcher, {
+          draft: "",
+          onDraftChange: vi.fn(),
+          onSubmitPrompt: vi.fn(),
+          badges: [idle],
+          activeSessionId: null,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          onCancelSession: vi.fn(),
+          onCloseSession: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    await act(async () => {
+      instance.stdin.write("\u0018");
+    });
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain('Close "Explore repo"?');
+    expect(frame).toContain("Ctrl+X again");
+    expect(frame).not.toContain("Turn cancelled");
+  });
 });
