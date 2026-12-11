@@ -462,6 +462,18 @@ const DISPATCH: DispatchRow[] = [
     banner: /Failed to create session: spawn failed/,
     check: (h) => expect(h.store.setActiveSession).not.toHaveBeenCalled(),
   },
+  {
+    // Every failed default ends up in one banner, in order.
+    input: "/new",
+    mode: "none",
+    setup: (h) => {
+      Object.assign(h.ctx, { newSessionDefaults: { modelId: "m-x", modeId: "plan" } });
+      Object.assign(h.store, { getSession: vi.fn(() => undefined) });
+      Object.assign(h.client, { setModel: fail("model down"), setConfigOption: fail("mode down") });
+    },
+    banner: /model down · .*mode down/,
+    check: (h) => expect(h.store.setActiveSession).toHaveBeenCalledWith("s-new"),
+  },
   // /restart: immediate when idle, confirm with the running-turn count, unavailable
   { input: "/restart", mode: "none", check: (h) => expect(h.ctx.restartBackend).toHaveBeenCalledTimes(1) },
   {
@@ -807,6 +819,19 @@ describe("/clear session lifecycle", () => {
       additionalDirectories: ["/extra"],
     });
     expect(store.listSessions().map((s) => s.sessionId)).toEqual(["s-2"]);
+  });
+
+  it("/clear reports every setting the replacement session refused in one banner", async () => {
+    const { ctx, store, client } = makeSessionStoreCtx();
+    client.setModel.mockRejectedValue(new Error("model down"));
+    client.setConfigOption.mockRejectedValue(new Error("mode down"));
+
+    expect(dispatchSlash(ctx as SlashContext, parse("/clear"))).toBe("handled");
+
+    await vi.waitFor(() =>
+      expect(ctx.setBannerError).toHaveBeenCalledWith(expect.stringMatching(/model down · .*mode down/)),
+    );
+    expect(store.getActiveSession()?.sessionId).toBe("s-2");
   });
 
   it("/clear leaves old session intact and active without closing it when createSession rejects", async () => {
