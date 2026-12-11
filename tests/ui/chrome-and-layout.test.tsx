@@ -3363,3 +3363,21 @@ describe("W5 token units", () => {
     expect(formatModelWindow(1_048_576)).toBe("1.0M");
   });
 });
+
+describe("W5 header status glyphs", () => {
+  it("marks an interrupted session differently from an idle one", async () => {
+    const statusCell = async (status: SessionState["status"]) => {
+      let inst!: ReturnType<typeof render>;
+      await act(async () => {
+        inst = render(
+          <ThemeProvider modelId="gemini-2.5-pro">
+            <Header session={layoutSession({ status })} mode="line" columns={80} />
+          </ThemeProvider>,
+        );
+      });
+      const frame = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+      return frame.split(/\s+/).at(-2);
+    };
+    expect(await statusCell("interrupted")).not.toBe(await statusCell("idle"));
+  });
+});
