@@ -2,6 +2,8 @@
 
 An improved terminal UI for Google's Antigravity CLI (`agy`).
 
+![Supergravity start screen with the Gemini 4 Neon theme, showing the model, effort, permission mode and weekly quota](docs/images/start-screen-neon.png)
+
 With **Gemini 4 Neon** putting Antigravity back on the map — and Google's student perks bringing a wave of new developers to `agy` — Supergravity gives `agy` a faster, cleaner, keyboard-first terminal interface. It is a pure ACP client for **unmodified** `agy acp` over JSON-RPC stdio, built with React 19, Ink 8, and TypeScript.
 
 ## Why Supergravity?
@@ -11,6 +13,20 @@ With **Gemini 4 Neon** putting Antigravity back on the map — and Google's stud
 - **Live quota & context bar:** Always-visible one-line footer showing permission mode, account quota, and context usage against the auto-compact window — plus full `/context`, `/usage`, and `/config` panels.
 - **Fast terminal ergonomics:** Fuzzy `/` slash menu and `@` file mentions, `Ctrl+V` image paste and path drop, mouse wheel scrolling, drag-to-copy selection, `/focus` mode, and per-model themes.
 - **Policy-safe by design:** Uses only unmodified `agy acp`, `agy usage --json` (agy 1.5.22+), and `agy remote-control`. Never reads agy credentials, keyrings, or `~/.gemini/`. Turn quota polling off anytime with `/quota off`.
+
+## Screenshots
+
+**Agents view:** run and switch between parallel sessions.
+
+![Agents view listing five parallel sessions, with the quota line and the new chat prompt at the bottom](docs/images/agents-view.png)
+
+**Usage panel:** account quota and context usage at a glance.
+
+![Usage panel showing weekly and 5-hour quota bars for Gemini and for Claude and GPT models, plus context window usage](docs/images/usage-panel.png)
+
+**Config panel:** defaults for model, mode, effort, layout and orchestration.
+
+![Config panel listing settings such as default model, default mode, quota polling, chat view and max parallel builders](docs/images/config-panel.png)
 
 ## Install
 
