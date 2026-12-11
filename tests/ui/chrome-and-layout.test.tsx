@@ -10,7 +10,12 @@ import { act } from "react";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { resolveModelSpec } from "../../src/domain/models.js";
 import { type QuotaManager, type QuotaViewState, type QuotaBucket } from "../../src/acp/quota.js";
-import { parseAutoCompactOverride } from "../../src/store/auto-compact.js";
+import { parseAutoCompactOverride, resolveAutoCompactWindow } from "../../src/store/auto-compact.js";
+import {
+  formatAutoCompactLine,
+  formatModelWindow,
+  formatTokenCount,
+} from "../../src/ui/token-format.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
 import { SessionStore, createSessionState } from "../../src/store/session-store.js";
 import {
@@ -1236,7 +1241,7 @@ describe("<ContextPanel />", () => {
     expect(frame).toContain("┆");
     expect(frame).toContain("300,000 / 1,048,576 tokens (28.6%)");
     expect(frame).toContain("Free: 748,576 tokens (71.4%)");
-    expect(frame).toContain("75% of auto-compact (400K) · model window 1.0M");
+    expect(frame).toContain("75% of auto-compact (400k) · model window 1.0M");
     expect(frame).toContain("No completed turns yet");
 
     // Must never invent unexposed category breakdowns
@@ -1278,7 +1283,7 @@ describe("<ContextPanel />", () => {
       );
     });
     const invalidFrame = invalidInst.lastFrame() ?? "";
-    expect(invalidFrame).toContain("75% of auto-compact (400K)");
+    expect(invalidFrame).toContain("75% of auto-compact (400k)");
     expect(invalidFrame.toLowerCase()).not.toContain("custom");
     await act(async () => {
       invalidInst.unmount();
@@ -3333,13 +3338,26 @@ describe("W5 transcript scrolling under an overlay", () => {
   });
 });
 
-describe("W5 token units", () => {
-  it("uses lowercase k and one-decimal M for every count", async () => {
-    const { formatTokenCount, formatModelWindow } = await import("../../src/ui/token-format.js");
-    expect(formatTokenCount(1_048_576)).toBe("1.0M");
-    expect(formatTokenCount(262_400)).toBe("262k");
-    expect(formatModelWindow(200_000)).toBe("200k");
-    expect(formatModelWindow(1_048_576)).toBe("1.0M");
+describe("token counts", () => {
+  const compactUnit = /^(\d{1,3}|\d{1,2}(\.\d)?k|\d{3}k|\d+\.\dM)$/;
+
+  it("never shows a four-digit k, an uppercase K or NaN", () => {
+    for (const n of [0, 999, 1_200, 99_999, 262_400, 999_600, 1_048_576, 2_000_000]) {
+      expect(formatTokenCount(n)).toMatch(compactUnit);
+      expect(formatModelWindow(n)).toMatch(compactUnit);
+    }
+    expect(formatTokenCount(Number.NaN)).not.toContain("NaN");
+    expect(formatModelWindow(999_600)).toBe(formatModelWindow(1_000_000));
+  });
+
+  it("labels the default auto-compact threshold in the same units as the window", () => {
+    const line = formatAutoCompactLine(
+      75,
+      resolveAutoCompactWindow(1_048_576, null),
+      1_048_576,
+    );
+    expect(line).toContain(`(${formatModelWindow(400_000)})`);
+    expect(line).not.toMatch(/\dK/);
   });
 });
 

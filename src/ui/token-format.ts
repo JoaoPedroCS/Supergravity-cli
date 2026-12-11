@@ -4,6 +4,9 @@ import type { SessionUsageTotals, TurnUsage } from "../types/acp.js";
  * Format a token count compactly (e.g., `340` -> `"340"`, `1200` -> `"1.2k"`, `1048576` -> `"1.0M"`).
  */
 export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count)) {
+    return "—";
+  }
   const n = Math.max(0, count);
   if (n < 1000) {
     return String(Math.round(n));
@@ -56,17 +59,19 @@ export function formatSessionTotalsLine(totals: SessionUsageTotals): string {
   return `Session totals (${turnLabel}): ${formatExactTokens(totals.inputTokens)} in · ${formatExactTokens(totals.outputTokens)} out · ${formatExactTokens(totals.thoughtTokens)} thought · ${formatExactTokens(cachedTotal)} cached`;
 }
 
-/** Model window size for labels: `1048576` -> `"1.0M"`, `200000` -> `"200k"`. */
+/** Model window size for labels, rounded to the nearest thousand: `1048576` -> `"1.0M"`, `200000` -> `"200k"`. */
 export function formatModelWindow(size: number): string {
-  const n = Math.max(0, size);
-  return n >= 1_000_000 ? formatTokenCount(n) : `${Math.round(n / 1000)}k`;
+  return formatTokenCount(Math.round(Math.max(0, size) / 1000) * 1000);
 }
 
-/** `75% of auto-compact (400K) · model window 1M`, with `(custom)` for an override. */
+/** `75% of auto-compact (400k) · model window 1.0M`, with `(custom)` for an override. */
 export function formatAutoCompactLine(
   percent: number,
-  autoCompact: { label: string; isOverride: boolean },
+  autoCompact: { windowTokens: number; label: string; isOverride: boolean },
   modelWindowSize: number,
 ): string {
-  return `${percent}% of auto-compact (${autoCompact.label}) · model window ${formatModelWindow(modelWindowSize)}${autoCompact.isOverride ? " (custom)" : ""}`;
+  const threshold = autoCompact.isOverride
+    ? autoCompact.label
+    : formatModelWindow(autoCompact.windowTokens);
+  return `${percent}% of auto-compact (${threshold}) · model window ${formatModelWindow(modelWindowSize)}${autoCompact.isOverride ? " (custom)" : ""}`;
 }
