@@ -270,7 +270,7 @@ export class SessionStore {
   /** After `logout`: every session becomes `error` with `message`. */
   markAllLoggedOut(message: string): void {
     this.commitBatch((session) =>
-      applySessionError(session, message, () => this.nextEntryId()),
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
     );
   }
 
@@ -491,7 +491,7 @@ export class SessionStore {
   markAllInFlightInterrupted(reason: string): string[] {
     return this.commitBatch((session) =>
       isSessionTurnRunning(session.status)
-        ? applyInterruptTurn(session, reason, this.nextEntryId())
+        ? applyInterruptTurn(session, reason, this.nextEntryId(), this.now())
         : null,
     );
   }
@@ -504,7 +504,7 @@ export class SessionStore {
 
   setSessionError(sessionId: string, message: string): void {
     this.transitionSession(sessionId, (session) =>
-      applySessionError(session, message, () => this.nextEntryId()),
+      applySessionError(session, message, () => this.nextEntryId(), this.now()),
     );
   }
 

@@ -1393,6 +1393,29 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(bigTc.diffs![0]!.precomputed!.added).toBeGreaterThanOrEqual(1);
   });
 
+  test("keeps the duration of a thought cut off by an error or a crash", () => {
+    let now = 10_000;
+    const store = new SessionStore({ now: () => now });
+    for (const id of ["s-err", "s-crash"]) {
+      store.upsertSession(makeSession(id));
+      store.beginTurn(id, "think");
+      store.applySessionUpdate(id, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "thinking" },
+      });
+    }
+    now = 14_000;
+    store.setSessionError("s-err", "boom");
+    store.markAllInFlightInterrupted("agy exited");
+    for (const id of ["s-err", "s-crash"]) {
+      const thought = store
+        .getSession(id)!
+        .entries.flatMap((e) => e.blocks)
+        .find((b) => b.kind === "thought");
+      expect(thought).toMatchObject({ startedAt: 10_000, endedAt: 14_000 });
+    }
+  });
+
   test("tracks thought duration on live turns and omits it on replayed history", () => {
     let now = 10_000;
     const store = new SessionStore({ now: () => now });
