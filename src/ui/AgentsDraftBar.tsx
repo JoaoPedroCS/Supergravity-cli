@@ -5,9 +5,8 @@ import { formatModeDisplay } from "./Footer.js";
 import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import { isSgrMouseSequence } from "./terminal.js";
-
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
-const PASTE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+import { normalizeNewlines } from "./prompt-editing.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 
 export interface AgentsDraftBarProps {
   defaultPreview: SessionPreviewInfo;
@@ -137,13 +136,13 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
       !input.includes("\u001b") &&
       !isSgrMouseSequence(input)
     ) {
-      append(input.replace(CONTROL_CHARS, ""));
+      append(stripTerminalControls(input));
     }
   });
 
   usePaste((text) => {
     setEscArmed(false);
-    append(text.replace(PASTE_CONTROL_CHARS, ""));
+    append(stripTerminalControls(normalizeNewlines(text), { keepLayout: true }));
   });
 
   return (
