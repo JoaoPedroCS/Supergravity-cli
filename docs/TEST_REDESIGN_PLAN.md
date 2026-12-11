@@ -14,20 +14,20 @@ The rewrite is done on branch `test/redesign-rewrite`, built on top of PR #2 (th
 
 | Measure | Before (`5146ad6`) | After (PR #2 + rewrite) |
 |---|---|---|
-| `it` blocks (an `it.each` counts as 1) | 803 | 497 |
-| Runtime cases (table rows counted) | 828 | 1,719 (1 is an `it.fails` that records a bug) |
-| Test code | 28,649 lines | 21,618 lines |
+| `it` blocks (an `it.each` counts as 1) | 803 | 507 |
+| Runtime cases (table rows counted) | 828 | 1,754 |
+| Test code (`*.test.ts(x)`) | 28,649 lines | 22,084 lines |
 | v8 coverage, lines | 90.7% | 95.1% |
 | v8 coverage, branches | 82.3% | 87.1% |
 | Needs a built `dist/` | yes | no |
 | Tests with wall-clock thresholds | 7 | 0 |
 
-The suite passed repeated normal runs, shuffled runs and runs with 4 CPUs kept busy, and CI on Linux, macOS and Windows. About 135 mutations were tried in private copies of `src/`, at least two per area. All were caught except two that don't change behavior; the few that first survived led to added rows, which now catch them.
+The suite passed repeated normal runs, shuffled runs and runs with 4 CPUs kept busy, and CI on Linux, macOS and Windows. About 135 mutations were tried in private copies of `src/` during the rewrite, and a later independent round tried 125 more aimed at user-visible behaviour. The real survivors of that round in the prompt queue, permission content and chat scrolling now have tests that kill them; the rest are listed in the PR as open gaps.
 
 Tests went from 803 to 497 mostly because inputs were folded into `it.each` tables, not because tests were deleted: of the 791 verdicts in Appendix A, 46 were DROP and 367 MERGE, and every merged input survives as a table row.
 
 Deviations from this plan:
-- The `platform` parameter of section 6 was done with `withPlatform()` in `tests/helpers/env.ts` instead of a `src/` change, so the rewrite changes no `src/` file.
+- The `platform` parameter of section 6 was done with `withPlatform()` in `tests/helpers/env.ts` instead of a `src/` change. The test rewrite itself changes no `src/` file; the bugs it found were fixed afterwards in separate commits (see `BUGS_FIXED.md`).
 - MOVE verdicts across files were left in place (they pass; moving them is cosmetic).
 - Scenarios were kept to one flow each, and each step asserts before the next runs, so a failure points at its step. The debugging cost of long scenarios, raised in a review of PR #3, is the trade-off for covering wiring once.
 
@@ -185,11 +185,11 @@ These are behaviors where the code and the docs disagree, or where the code look
 | Settled by PR #2: session titles and OSC 9 alerts are stripped of control characters (UIV-180) | `App.tsx` attention effect; reported by the same review as an escape-code leak | Owned by the attention scenario's hostile-title rows |
 | Decided by the owner: `defaultMode` defaults to `auto` and applies only to new sessions (ST-020) | `local-config.ts` FIELDS, `new-session.ts`; reported by a review of PR #3 | Owned by the "default mode for new sessions" tests in `protocol` and the config table in `persistence` |
 | Settled by PR #2: long pastes fold into chips and the prompt height is capped | Reported by the same review; not reproduced or located here | Owned by the long-paste table in `prompt-input` |
-| Kitty Ctrl+O toggles twice, so it does nothing (UIV-064) | Ink already decodes `\x1b[111;5u` as Ctrl+O and `App.tsx` also matches the raw bytes; confirmed by removing the raw handler | Fixed: the raw match is dropped, and the `it.fails` test is now a passing legacy/kitty table in `chat-stream` |
-| At 100×12 a long permission modal pushes the prompt and footer off screen | Found by the layout matrix in `chrome-and-layout` | Cap the modal height. The matrix row only checks that the frame fits |
-| The Agents view with a draft hint at 14 rows renders 15 lines | Found in `session-switcher` | Fix the row budget |
-| `listWorkspaceEntries` returns the array it caches on a cache miss, so a caller that changes it changes the cache | `workspace-files.ts`; only cache hits return a copy | Return a copy on both paths |
-| h1/h2 markdown headings use the model accent; `PROJECT_SCOPE.md` says headings stay neutral | `chat-markdown.tsx` | Fix the code or the doc. The chat-stream test leaves headings out of the accent check |
+| Fixed: kitty Ctrl+O toggled twice (UIV-086) | `App.tsx` | Owned by the Ctrl+O rows in `chat-stream` |
+| Fixed: at 100×12 a long permission modal pushed the prompt and footer off screen | `use-layout-budget.ts`, `PermissionModal.tsx` | Owned by the layout matrix rows with 2, 3 and 4 options. Still open: with the pinned (default) header, below about 16 rows, the modal can still push the footer off; a taller multi-line draft is not counted either |
+| Fixed: the Agents view at 14 rows with a draft hint rendered 15 lines | `SessionSwitcher.tsx` | Owned by the height sweep in `session-switcher` |
+| Fixed: `listWorkspaceEntries` returned its cached array on a miss | `workspace-files.ts` | Owned by the cache rows in `workspace-and-util` |
+| Fixed: h1/h2 markdown headings used the model accent | `chat-markdown.tsx` | Owned by the accent comparison in `chat-stream` |
 
 Smaller doc drift (stale numbers, `agy-process.ts` listed in `AGENTS.md` but missing, `xsel` in README) is listed in `TEST_FEATURE_MAP.md`, section "Where the docs and the code disagree".
 
