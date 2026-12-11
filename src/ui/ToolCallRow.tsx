@@ -6,6 +6,7 @@ import { toolCallOutcome, type ToolCallOutcome } from "../store/tool-call-model.
 import type { ToolCallRecord } from "../types/acp.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
 const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
@@ -151,12 +152,59 @@ export function resolveToolCallPillStyle(
   };
 }
 
-/** The bracketed status word after a tool call's header. */
-export function toolCallBadge(
+/** The words that follow a tool header; the status icon alone covers running and success. */
+export function toolCallStatusWord(
   toolCall: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
-): string {
-  const outcome = toolCallOutcome(toolCall);
-  return outcome === "interrupted" || outcome === "failed" ? outcome : toolCall.status;
+): string | undefined {
+  switch (toolCallOutcome(toolCall)) {
+    case "pending":
+      return "awaiting approval";
+    case "interrupted":
+      return "interrupted";
+    case "failed":
+      return toolCall.status === "failed" ? "failed" : undefined;
+    default:
+      return undefined;
+  }
+}
+
+const normalizeLabel = (text: string): string =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+function isNearDuplicate(a: string, b: string): boolean {
+  const x = normalizeLabel(a);
+  const y = normalizeLabel(b);
+  return x.length > 0 && y.length > 0 && (x.includes(y) || y.includes(x));
+}
+
+export interface ToolCallHeader {
+  label: string;
+  /** First touched path, shown when the label doesn't already name it. */
+  pathLabel?: string;
+  /** The raw command under the header in detailed views, unless it repeats the label or file. */
+  commandLine?: string;
+}
+
+export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string): ToolCallHeader {
+  const baseLabel = toolCall.title || toolCall.name;
+  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
+  const paths = (toolCall.diffPaths ?? toolCall.locations ?? []).map((p) =>
+    relativeToolPath(p, workspaceRoot),
+  );
+  const fullPath =
+    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
+  const pathLabel =
+    fullPath && !label.includes(fullPath) && !baseLabel.includes(fullPath) ? fullPath : undefined;
+  const command =
+    toolCall.summary !== undefined && baseLabel.length > 0 ? rawCommand(toolCall) : undefined;
+  const fileName = paths.length > 0 ? normalizeLabel(path.basename(paths[0]!)) : "";
+  const commandLine =
+    command &&
+    !isNearDuplicate(command, label) &&
+    !(fileName.length > 0 && normalizeLabel(command).includes(fileName))
+      ? command
+      : undefined;
+  return { label, pathLabel, commandLine };
 }
 
 export function relativeToolPath(p: string, workspaceRoot?: string): string {
@@ -240,31 +288,71 @@ function renderDiffDetailLine(line: DetailLine, key: string): React.JSX.Element 
   );
 }
 
+const MIN_PATH_WIDTH = 6;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function truncateMiddleCells(text: string, maxWidth: number): string {
+  if (cellWidth(text) <= maxWidth) return text;
+  const tailBudget = Math.floor((maxWidth - 1) / 2);
+  let tail = "";
+  let tailWidth = 0;
+  const parts = Array.from(graphemes.segment(text), (part) => part.segment);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const partWidth = cellWidth(parts[i]!);
+    if (tailWidth + partWidth > tailBudget) break;
+    tail = parts[i]! + tail;
+    tailWidth += partWidth;
+  }
+  return truncateCells(text, maxWidth - tailWidth) + tail;
+}
+
+/**
+ * Fit label and path into `width` cells: the label keeps at least half the room, the path is
+ * cut in the middle, and a path with too little room left is dropped.
+ */
+function fitHeader(
+  label: string,
+  path: string | undefined,
+  width: number,
+): { label: string; path?: string } {
+  const labelWidth = cellWidth(label);
+  if (!path) return { label: truncateCells(label, width) };
+  if (labelWidth + 1 + cellWidth(path) <= width) return { label, path };
+  const fittedLabel = truncateCells(
+    label,
+    Math.min(labelWidth, Math.max(Math.ceil(width / 2), width - 1 - cellWidth(path))),
+  );
+  const pathWidth = width - 1 - cellWidth(fittedLabel);
+  return pathWidth >= MIN_PATH_WIDTH
+    ? { label: fittedLabel, path: truncateMiddleCells(path, pathWidth) }
+    : { label: truncateCells(label, width) };
+}
+
 export const ToolCallPill = memo(function ToolCallPill({
   toolCall,
   workspaceRoot,
   fileIcons,
   chatDetail,
   transcriptExpanded = false,
+  width,
 }: {
   toolCall: ToolCallRecord;
   workspaceRoot?: string;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   transcriptExpanded?: boolean;
+  /** Columns available to the row; the header is fitted to one line of this width. */
+  width: number;
 }): React.JSX.Element {
   const { accent, colorMode, semantic } = useTheme();
   const detailed = chatDetail === "detailed" || transcriptExpanded;
   const style = resolveToolCallPillStyle(toolCall, accent, colorMode);
-  const baseLabel = toolCall.title || toolCall.name;
-  const label = toolCall.subagent?.role ?? toolCall.summary ?? baseLabel;
-  const failed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
+  const header = toolCallHeader(toolCall, workspaceRoot);
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => relativeToolPath(p, workspaceRoot));
-  const pathLabel =
-    paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
-  const pathIcon = rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
-  const showTitle = toolCall.summary !== undefined && baseLabel.length > 0;
+  const pathIcon =
+    header.pathLabel && rawPaths.length > 0 ? iconForPath(rawPaths[0]!, fileIcons) : "";
+  const exitFailed = typeof toolCall.exitCode === "number" && toolCall.exitCode !== 0;
+  const statusWord = toolCallStatusWord(toolCall);
   const outputLines = detailed
     ? outputPreviewLines(toolCall.rawOutput, transcriptExpanded ? 200 : undefined)
     : [];
@@ -276,58 +364,62 @@ export const ToolCallPill = memo(function ToolCallPill({
           workspaceRoot,
         })
       : null;
+  const diffStats = diffPreview
+    ? [
+        diffPreview.added > 0 ? `+${diffPreview.added}` : "",
+        diffPreview.removed > 0 ? `−${diffPreview.removed}` : "",
+      ]
+    : ["", ""];
+  const exitText = exitFailed ? `exit ${toolCall.exitCode}` : "";
+  const suffix = [...diffStats, exitText, statusWord ?? ""].filter((part) => part.length > 0);
+  const prefixWidth = cellWidth(`${style.statusIcon} ${style.glyph ? `${style.glyph} ` : ""}`);
+  const suffixWidth = suffix.length > 0 ? 1 + cellWidth(suffix.join(" ")) : 0;
+  const { label, path: pathText } = fitHeader(
+    header.label,
+    header.pathLabel && (pathIcon ? `${pathIcon} ${header.pathLabel}` : header.pathLabel),
+    width - prefixWidth - suffixWidth,
+  );
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" gap={1}>
-        <Text>
-          <Text color={style.statusColor} dimColor={style.statusDim}>
-            {style.statusIcon}
-          </Text>
-          {style.glyph ? (
-            <>
-              {" "}
-              <Text color={style.glyphColor} dimColor={style.glyphDim}>
-                {style.glyph}
-              </Text>
-            </>
-          ) : null}
-          {" "}
-          <Text color={style.labelColor} dimColor={style.labelDim} bold={style.labelBold}>
-            {label}
-          </Text>
+      <Text wrap="truncate-end">
+        <Text color={style.statusColor} dimColor={style.statusDim}>
+          {style.statusIcon}
         </Text>
-        {pathLabel && !(label.includes(pathLabel) || baseLabel.includes(pathLabel)) ? (
+        {style.glyph ? (
+          <>
+            {" "}
+            <Text color={style.glyphColor} dimColor={style.glyphDim}>
+              {style.glyph}
+            </Text>
+          </>
+        ) : null}
+        {" "}
+        <Text color={style.labelColor} dimColor={style.labelDim} bold={style.labelBold}>
+          {label}
+        </Text>
+        {pathText ? (
           <Text color={semantic.filePath} dimColor={style.labelDim}>
-            {pathIcon ? `${pathIcon} ${pathLabel}` : pathLabel}
+            {` ${pathText}`}
           </Text>
         ) : null}
-        {diffPreview && (diffPreview.added > 0 || diffPreview.removed > 0) ? (
-          <Text>
-            {diffPreview.added > 0 ? (
-              <Text color={semantic.diffAdd}>{`+${diffPreview.added}`}</Text>
-            ) : null}
-            {diffPreview.added > 0 && diffPreview.removed > 0 ? " " : null}
-            {diffPreview.removed > 0 ? (
-              <Text color={semantic.diffRemove}>{`−${diffPreview.removed}`}</Text>
-            ) : null}
+        {diffStats[0] ? <Text color={semantic.diffAdd}>{` ${diffStats[0]}`}</Text> : null}
+        {diffStats[1] ? <Text color={semantic.diffRemove}>{` ${diffStats[1]}`}</Text> : null}
+        {exitText ? <Text color={semantic.statusError}>{` ${exitText}`}</Text> : null}
+        {statusWord ? (
+          <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
+            {` ${statusWord}`}
           </Text>
         ) : null}
-        {failed ? (
-          <Text color={semantic.statusError}>{`exit ${toolCall.exitCode}`}</Text>
-        ) : null}
-        <Text color={style.badgeColor ?? semantic.textFaint} dimColor={style.badgeDim}>
-          [{toolCallBadge(toolCall)}]
-        </Text>
-      </Box>
-      {detailed && showTitle ? (
+      </Text>
+      {detailed && header.commandLine ? (
         <Box paddingLeft={2}>
           <Text
             color={style.category === "execute" ? semantic.command : undefined}
             dimColor
             wrap="truncate-end"
           >
-            {rawCommand(toolCall)}
+            {header.commandLine}
           </Text>
         </Box>
       ) : null}

@@ -357,7 +357,7 @@ describe("ChatStream", () => {
     expect(restoredFrame).toContain("• [2] Blue");
   });
 
-  it("keeps choices hidden and renders [answered] pill after ask_question submission", async () => {
+  it("keeps choices hidden and renders the answered pill after ask_question submission", async () => {
     const pendingEntry: TranscriptEntry = assistantEntry({
       id: "e1",
       role: "assistant",
@@ -410,7 +410,7 @@ describe("ChatStream", () => {
     });
     const answeredFrame = instance.lastFrame() ?? "";
     expect(answeredFrame).toContain("Choose a theme:");
-    expect(answeredFrame).toContain("[answered]");
+    expect(answeredFrame).toMatch(/✓ .*Ask/);
     expect(answeredFrame).not.toContain("- [1] Red");
     expect(answeredFrame).not.toContain("- [2] Blue");
   });
@@ -898,7 +898,7 @@ describe("ToolCallPill rich lines", () => {
     expect(frame).toContain("✓ $ npm test");
     expect(frame).toContain("✓ ⌕ Read package.json");
     expect(frame).toContain("✓ ◇ Code Reviewer");
-    expect(frame).toContain("[completed]");
+    expect(frame).not.toContain("[completed]");
   });
 
   it("renders markdown headings, inline code, links, and fenced code with semantic colors rather than model accent", async () => {
@@ -3677,5 +3677,86 @@ describe("W2 command labels", () => {
       ).lastFrame() ?? "";
     expect(frame).toContain("Ran 1 command");
     expect(frame).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\uFFFD/);
+  });
+});
+
+describe("W2 tool header", () => {
+  const longPath = "/workspace/app/src/ui/very/deep/nested/directory/ComponentWithALongName.tsx";
+  const toolsEntry = assistantEntry({
+    id: "hdr",
+    text: "Done.",
+    toolCalls: [
+      {
+        toolCallId: "t-run",
+        name: "bash",
+        title: "npm test -- --reporter verbose",
+        summary: "Run the whole test suite with the verbose reporter",
+        kind: "execute",
+        status: "completed",
+        exitCode: 1,
+        rawInput: { CommandLine: "npm test -- --reporter verbose" },
+        locations: [],
+      },
+      { toolCallId: "t-read", name: "view", title: "Read", kind: "read", status: "completed", locations: [longPath] },
+      {
+        toolCallId: "t-edit",
+        name: "edit",
+        title: "Edit ComponentWithALongName.tsx",
+        summary: "Update the component",
+        kind: "edit",
+        status: "pending",
+        locations: [longPath],
+      },
+    ],
+  });
+
+  async function renderAt(width: number, chatDetail: "minimal" | "balanced" | "detailed") {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        <Box width={width} flexDirection="column">
+          <ChatStream
+            entries={[toolsEntry]}
+            activeTurn={null}
+            hideTrailingChoices={false}
+            columns={width}
+            chatDetail={chatDetail}
+            workspaceRoot="/workspace/app"
+          />
+        </Box>,
+      );
+    });
+    return (instance.lastFrame() ?? "").trimEnd().split("\n");
+  }
+
+  it("keeps each tool header on one row with its status words and no raw status badge", async () => {
+    const lines = await renderAt(40, "detailed");
+    expect(lines.every((l) => l.length <= 40)).toBe(true);
+    const pending = lines.filter((l) => l.includes("Update") || l.includes("Edit"));
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toContain("awaiting approval");
+    expect(lines.find((l) => l.includes("Run the whole"))).toContain("exit 1");
+    expect(lines.join("\n")).not.toMatch(/\[(completed|pending|failed|in_progress)\]/);
+    expect(lines.filter((l) => l.includes("npm test"))).toHaveLength(1);
+  });
+
+  it("estimates the rendered height of tool rows at every width and detail level", async () => {
+    for (const width of [32, 50, 80]) {
+      for (const chatDetail of ["minimal", "balanced", "detailed"] as const) {
+        const estimated = estimateEntryRows(toolsEntry, width, {
+          chatDetail,
+          fileIcons: "unicode",
+          stripChoices: false,
+          workspaceRoot: "/workspace/app",
+        });
+        const lines = await renderAt(width, chatDetail);
+        expect({ width, chatDetail, rows: estimated }).toEqual({
+          width,
+          chatDetail,
+          rows: lines.length + 1,
+        });
+        cleanup();
+      }
+    }
   });
 });
