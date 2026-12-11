@@ -1,5 +1,6 @@
 import type { AvailableCommand, ContextUsage } from "../types/acp.js";
 import { fuzzyScore } from "../util/fuzzy.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { SHORTCUT_GROUPS } from "./shortcuts.js";
 import {
   computeAutoCompactPercent,
@@ -310,7 +311,7 @@ export function formatHelpText(
     for (const cmd of cmds) {
       const sig = cmd.input?.hint ? `/${cmd.name} <${cmd.input.hint}>` : `/${cmd.name}`;
       const firstLine = cmd.description.split(/\r?\n/)[0] ?? "";
-      lines.push(`  ${sig} — ${firstLine}`);
+      lines.push(stripTerminalControls(`  ${sig} — ${firstLine}`));
     }
   };
 

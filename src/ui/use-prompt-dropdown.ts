@@ -8,6 +8,7 @@ import {
   type WorkspaceEntry,
 } from "../input/workspace-files.js";
 import type { FileIconMode } from "../store/local-config.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { EMPTY_STATE, type InputState } from "./prompt-editing.js";
 import {
   adjustScrollWindow,
@@ -327,15 +328,16 @@ export function usePromptDropdown({
     if (activeSuggestions.length > 0) {
       return activeSuggestions.map((command) => ({
         id: command.name,
-        label: formatSlashCommandLabel(command),
-        description: command.description,
+        label: stripTerminalControls(formatSlashCommandLabel(command)),
+        description: stripTerminalControls(command.description),
         ...(state.value === "/" ? { group: SLASH_GROUP_LABELS[command.group] } : {}),
       }));
     }
     return activeMentions.map((entry) => {
       const icon = iconForPath(entry.path, fileIcons, entry.isDir);
       const displayPath = entry.isDir ? `${entry.path}/` : entry.path;
-      return { id: displayPath, label: icon.length > 0 ? `${icon} ${displayPath}` : displayPath };
+      const label = stripTerminalControls(icon.length > 0 ? `${icon} ${displayPath}` : displayPath);
+      return { id: displayPath, label };
     });
   }, [activeSuggestions, activeMentions, fileIcons, state.value]);
 

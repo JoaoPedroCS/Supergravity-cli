@@ -350,6 +350,12 @@ describe("formatCompactFeedback and /compact help hint", () => {
     expect(help.indexOf("agy:")).toBeLessThan(help.indexOf("Skills:"));
   });
 
+  it("formatHelpText strips terminal controls from agy commands", () => {
+    const help = formatHelpText([{ name: "evil", description: "do \u001b[31mred\u0007" }]);
+    expect(help).toContain("do red");
+    expect(help).not.toContain("\u001b");
+  });
+
   it("formatHelpText lists every shortcut", () => {
     const help = formatHelpText([]);
     for (const { shortcuts } of SHORTCUT_GROUPS) {

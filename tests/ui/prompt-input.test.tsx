@@ -2658,6 +2658,19 @@ describe("PromptInput editing, wrapping and slash gating", () => {
     expect(props.onSubmit).toHaveBeenCalledWith(lines.join("\n"));
   });
 
+  it("strips terminal controls from agy command names and descriptions", async () => {
+    const { instance, type } = await renderInput({
+      columns: 80,
+      availableCommands: [{ name: "evil\u001b]0;pwned\u0007", description: "do \u001b[31mred\u0007" }],
+    });
+
+    await type("/evil");
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("do red");
+    expect(frame).not.toContain("\u001b]0;");
+    expect(frame).not.toContain("\u0007");
+  });
+
   it("runs a typed command alias as typed", async () => {
     const { props, type } = await renderInput();
 
