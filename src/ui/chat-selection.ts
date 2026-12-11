@@ -25,7 +25,7 @@ export interface ViewportLine {
   text: string;
   minCol?: number;
   /** Set when Ink soft-wrapped this row into the next: what joins them when copied. */
-  joinNext?: "" | " ";
+  joinNext?: string;
 }
 
 export type SelectionLine = string | ViewportLine;
@@ -292,22 +292,24 @@ function formatTextLines(text: string, maxWidth: number, textWrap?: string): str
 }
 
 /**
- * For each wrapped row of `source` that Ink soft-wrapped into the next row, the text that
- * rejoins them: " " when the break fell on whitespace, "" inside a long word. Rows that
- * end a source line, and rows that cannot be traced back to `source`, get undefined.
+ * For each wrapped row of `source` that Ink soft-wrapped into the next row, the whitespace
+ * that rejoins them ("" inside a long word). Rows that end a source line, and rows that
+ * cannot be traced back to `source`, get undefined.
  */
 function softWrapJoins(source: string, rows: readonly string[]): ViewportLine["joinNext"][] {
   const joins: ViewportLine["joinNext"][] = [];
   let pos = 0;
+  let content = rows[0]?.trim() ?? "";
   for (let i = 0; i < rows.length - 1; i += 1) {
-    const content = rows[i]!.trim();
     const start = source.indexOf(content, pos);
     if (start === -1) break;
     pos = start + content.length;
-    const nextStart = source.indexOf(rows[i + 1]!.trim(), pos);
+    const next = rows[i + 1]!.trim();
+    const nextStart = source.indexOf(next, pos);
     if (nextStart === -1) break;
     const gap = source.slice(pos, nextStart);
-    if (!gap.includes("\n")) joins[i] = gap.length > 0 ? " " : "";
+    if (/^[ \t]*$/.test(gap)) joins[i] = gap;
+    content = next;
   }
   return joins;
 }

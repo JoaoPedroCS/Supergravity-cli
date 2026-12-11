@@ -3915,7 +3915,7 @@ describe("transcript viewport and markdown", () => {
     const onCopy = vi.fn();
     const entry = assistantEntry({
       id: "soft",
-      text: "first sentence wraps across rows here\n```\nconst value = computeSomethingVeryLongIdentifierName();\n```",
+      text: "first sentence wraps across rows here\n```\nconst value = compute(alpha,    betaGammaDeltaEpsilon);\n```",
       toolCalls: [],
     });
     let instance!: ReturnType<typeof render>;
@@ -3935,7 +3935,7 @@ describe("transcript viewport and markdown", () => {
       await tick();
     });
     expect(onCopy).toHaveBeenCalledWith(
-      "◆ first sentence wraps across rows here\n\n    const value = computeSomethingVeryLongIdentifierName();",
+      "◆ first sentence wraps across rows here\n\n    const value = compute(alpha,    betaGammaDeltaEpsilon);",
     );
   });
 
