@@ -3677,6 +3677,26 @@ describe("W2 minimal summary", () => {
     expect(frame).not.toMatch(/edited|✓/);
     expect(frame).toContain("⊘");
   });
+
+  it("still summarizes a turn whose calls were all interrupted", () => {
+    const entry = assistantEntry({
+      id: "cut",
+      text: "",
+      toolCalls: [
+        { toolCallId: "a", name: "bash", title: "npm run build", kind: "execute", status: "in_progress", interrupted: true, locations: [] },
+      ],
+    });
+    const frame =
+      render(
+        <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+          <ChatStream entries={[entry]} activeTurn={null} hideTrailingChoices={false} chatDetail="minimal" />
+        </ThemeProvider>,
+      ).lastFrame() ?? "";
+    expect(frame).toMatch(/1 interrupted/);
+    expect(estimateEntryRows(entry, 80, { chatDetail: "minimal", fileIcons: "unicode", stripChoices: false })).toBe(
+      frame.trimEnd().split("\n").length + 1,
+    );
+  });
 });
 
 describe("W2 command labels", () => {

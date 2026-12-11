@@ -16,7 +16,13 @@ import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
 import { formatChecklistSummary, TaskChecklist } from "./TaskChecklist.js";
 import { useTheme } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
-import { CODE_RAIL_BORDER, ToolCallPill, toolResultLines } from "./ToolCallRow.js";
+import {
+  CODE_RAIL_BORDER,
+  TOOL_STATUS_ICONS,
+  ToolCallPill,
+  toolOutcomeColor,
+  toolResultLines,
+} from "./ToolCallRow.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 export {
@@ -232,30 +238,19 @@ function classifySummaryBucket(tc: ToolCallRecord): ToolSummaryBucket {
   return "other";
 }
 
-export type ToolActivityMark = "✓" | "✗" | "⊘";
-
-/** The worst outcome among visible calls: any failure, else any unsettled call, else success. */
-export function toolActivityMark(toolCalls: readonly ToolCallRecord[]): ToolActivityMark {
-  let mark: ToolActivityMark = "✓";
-  for (const tc of toolCalls) {
-    if (isHiddenToolCall(tc)) continue;
-    const outcome = toolCallOutcome(tc);
-    if (outcome === "failed") return "✗";
-    if (outcome !== "succeeded") mark = "⊘";
-  }
-  return mark;
+export interface ToolActivitySummary {
+  /** Counts of the visible calls that ran to an end, plus any that were interrupted. */
+  text: string;
+  /** The worst outcome: any failure, else any call that never settled, else success. */
+  outcome: "succeeded" | "failed" | "interrupted";
+  /** Why the first failed call failed. */
+  failureLines: string[];
 }
 
-/** Why the first failed visible call failed, shown under the `minimal` summary. */
-export function minimalFailureLines(toolCalls: readonly ToolCallRecord[]): string[] {
-  const failed = toolCalls.find(
-    (tc) => !isHiddenToolCall(tc) && toolCallOutcome(tc) === "failed",
-  );
-  return failed ? toolResultLines(failed, false, false) : [];
-}
-
-/** A one-line summary of the visible tool calls that ran to an end, for `minimal` mode. */
-export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]): string {
+/** One pass over a turn's visible tool calls for the `minimal` summary row. */
+export function summarizeToolActivity(
+  toolCalls: readonly ToolCallRecord[],
+): ToolActivitySummary | null {
   const counts: Record<ToolSummaryBucket, number> = {
     read: 0,
     search: 0,
@@ -266,27 +261,43 @@ export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]):
     other: 0,
   };
   let failed = 0;
+  let interrupted = 0;
+  let unsettled = false;
+  let firstFailed: ToolCallRecord | undefined;
 
   for (const tc of toolCalls) {
     if (isHiddenToolCall(tc)) continue;
     const outcome = toolCallOutcome(tc);
-    if (outcome !== "succeeded" && outcome !== "failed") continue;
-    counts[classifySummaryBucket(tc)] += 1;
-    if (outcome === "failed") failed += 1;
-  }
-
-  const phrases: string[] = [];
-  for (const bucket of TOOL_SUMMARY_BUCKETS) {
-    const count = counts[bucket.key];
-    if (count > 0) {
-      phrases.push(bucket.noun(count));
+    if (outcome === "succeeded" || outcome === "failed") {
+      counts[classifySummaryBucket(tc)] += 1;
+      if (outcome === "failed") {
+        failed += 1;
+        firstFailed ??= tc;
+      }
+    } else {
+      unsettled = true;
+      if (outcome === "interrupted") interrupted += 1;
     }
   }
-  if (phrases.length === 0) return "";
+
+  const phrases = TOOL_SUMMARY_BUCKETS.flatMap((bucket) =>
+    counts[bucket.key] > 0 ? [bucket.noun(counts[bucket.key])] : [],
+  );
+  if (interrupted > 0) phrases.push(`${interrupted} interrupted`);
+  if (phrases.length === 0) return null;
 
   const joined = phrases.join(", ");
   const capitalized = joined[0]!.toUpperCase() + joined.slice(1);
-  return failed > 0 ? `${capitalized} (${failed} failed)` : capitalized;
+  return {
+    text: failed > 0 ? `${capitalized} (${failed} failed)` : capitalized,
+    outcome: firstFailed ? "failed" : unsettled ? "interrupted" : "succeeded",
+    failureLines: firstFailed ? toolResultLines(firstFailed, false, false) : [],
+  };
+}
+
+/** A one-line summary of the visible tool calls, for `minimal` mode. */
+export function formatToolActivitySummary(toolCalls: readonly ToolCallRecord[]): string {
+  return summarizeToolActivity(toolCalls)?.text ?? "";
 }
 
 type RenderedBlock =
@@ -508,25 +519,21 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         });
       }
     } else if (visibleToolCalls.length > 0) {
-      const summary = formatToolActivitySummary(visibleToolCalls);
-      if (summary.length > 0) {
-        const mark = toolActivityMark(visibleToolCalls);
-        const markColor =
-          mark === "✗"
-            ? semantic.statusError
-            : mark === "✓"
-              ? semantic.statusSuccess
-              : semantic.textMuted;
+      const summary = summarizeToolActivity(visibleToolCalls);
+      if (summary) {
+        const failed = summary.outcome === "failed";
         renderedBlocks.push({
           key: "blk-tool-summary",
           kind: "tool-summary",
           node: (
             <Box flexDirection="column">
-              <Text dimColor={mark !== "✗"}>
-                <Text color={markColor}>{mark}</Text>
-                {` ${summary}`}
+              <Text dimColor={!failed}>
+                <Text color={toolOutcomeColor(summary.outcome, semantic)}>
+                  {TOOL_STATUS_ICONS[summary.outcome]}
+                </Text>
+                {` ${summary.text}`}
               </Text>
-              {minimalFailureLines(visibleToolCalls).map((line, i) => (
+              {summary.failureLines.map((line, i) => (
                 <Box key={i} paddingLeft={2}>
                   <Text dimColor wrap="truncate-end">
                     {line}
