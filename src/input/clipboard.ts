@@ -395,12 +395,10 @@ function writeOsc52Fallback(
   return true;
 }
 
-/** How `writeClipboardText` reached the clipboard; `osc52` cannot confirm delivery. */
-export type ClipboardWriteMethod = "tool" | "tmux" | "osc52";
-
 /**
  * Write UTF-8 text to the system clipboard, falling back to `tmux load-buffer -w` inside
  * tmux and then to OSC 52 on TTYs (SSH) when native clipboard tools are unavailable or fail.
+ * Resolves `true` when only OSC 52 was emitted, so delivery could not be confirmed.
  * Throws a `ClipboardWriteError` when no tool is available and OSC 52 cannot be emitted.
  */
 export async function writeClipboardText(
@@ -411,7 +409,7 @@ export async function writeClipboardText(
     platform = process.platform,
     writeStdout,
   }: ClipboardWriteOptions = {},
-): Promise<ClipboardWriteMethod> {
+): Promise<boolean> {
   const candidates = candidatesFor("write", platform, env);
   let lastNonMissingError: unknown = null;
 
@@ -419,7 +417,7 @@ export async function writeClipboardText(
     try {
       await run(candidate.cmd, candidate.args, text);
       rememberBackend(platform, env, candidate.cmd);
-      return "tool";
+      return false;
     } catch (error) {
       if (isMissingCommand(error)) {
         continue;
@@ -430,7 +428,10 @@ export async function writeClipboardText(
   if (env.TMUX) {
     try {
       await run("tmux", ["load-buffer", "-w", "-"], text);
-      return "tmux";
+      // With tmux's set-clipboard off, load-buffer only fills the tmux buffer; the wrapped
+      // OSC 52 still reaches the system clipboard when allow-passthrough is on.
+      writeOsc52Fallback(text, env, writeStdout);
+      return false;
     } catch (error) {
       if (!isMissingCommand(error)) {
         lastNonMissingError = error;
@@ -438,7 +439,7 @@ export async function writeClipboardText(
     }
   }
   if (writeOsc52Fallback(text, env, writeStdout)) {
-    return "osc52";
+    return true;
   }
   if (lastNonMissingError !== null) {
     throw new ClipboardWriteError(`Failed to copy to clipboard: ${errorMessage(lastNonMissingError)}`);
