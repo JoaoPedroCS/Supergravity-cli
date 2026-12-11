@@ -151,16 +151,17 @@ function AskQuestionStep({
       return;
     }
 
+    const focused = nav.currentIndex();
     if (isMultiSelect && input === " ") {
-      if (nav.selectedIndex === otherIndex) {
+      if (focused === otherIndex) {
         setIsEditingOther(true);
       } else {
         setSelectedIndices((prev) => {
           const next = new Set(prev);
-          if (next.has(nav.selectedIndex)) {
-            next.delete(nav.selectedIndex);
+          if (next.has(focused)) {
+            next.delete(focused);
           } else {
-            next.add(nav.selectedIndex);
+            next.add(focused);
           }
           return next;
         });
@@ -169,7 +170,7 @@ function AskQuestionStep({
     }
 
     if (
-      nav.selectedIndex === otherIndex &&
+      focused === otherIndex &&
       printableInput &&
       !key.ctrl &&
       !key.meta

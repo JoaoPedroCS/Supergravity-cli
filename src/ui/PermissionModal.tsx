@@ -7,6 +7,7 @@ import {
 } from "./permission-details.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
   permission: PendingPermission;
@@ -46,17 +47,21 @@ export function PermissionModal({
   rows: overrideRows,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [permission.toolCallId]);
-
   const options = permission.options;
-  const clampedIndex =
-    options.length > 0
-      ? ((selectedIndex % options.length) + options.length) % options.length
-      : 0;
+  const nav = useWindowedList({
+    itemCount: options.length,
+    maxVisible: options.length,
+    initialIndex: 0,
+    listen: false,
+    resetKey: permission.toolCallId,
+    onSelect: (index) => {
+      const chosen = options[index];
+      if (chosen) {
+        onSelect(chosen.optionId);
+      }
+    },
+    onCancel,
+  });
 
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
@@ -78,16 +83,11 @@ export function PermissionModal({
   }, [permission.toolCallId]);
   const clampedScroll = Math.min(scrollTop, maxScroll);
 
-  useInput((_input, key) => {
-    if (key.escape) {
-      onCancel();
-      return;
-    }
-
+  useInput((input, key) => {
     if (key.pageDown || key.pageUp) {
       const step = Math.max(1, visibleRows - 1);
-      setScrollTop(
-        Math.max(0, Math.min(maxScroll, clampedScroll + (key.pageDown ? step : -step))),
+      setScrollTop((prev) =>
+        Math.max(0, Math.min(maxScroll, Math.min(prev, maxScroll) + (key.pageDown ? step : -step))),
       );
       return;
     }
@@ -96,26 +96,7 @@ export function PermissionModal({
       return;
     }
 
-    if (options.length === 0) {
-      return;
-    }
-
-    if (key.upArrow) {
-      setSelectedIndex((prev) => (prev - 1 + options.length) % options.length);
-      return;
-    }
-
-    if (key.downArrow) {
-      setSelectedIndex((prev) => (prev + 1) % options.length);
-      return;
-    }
-
-    if (key.return) {
-      const chosen = options[clampedIndex];
-      if (chosen) {
-        onSelect(chosen.optionId);
-      }
-    }
+    nav.handleKey(input, key);
   });
 
   return (
@@ -208,7 +189,7 @@ export function PermissionModal({
       ) : (
         <Box flexDirection="column" marginTop={1}>
           {options.map((opt, index) => {
-            const isSelected = index === clampedIndex;
+            const isSelected = index === nav.selectedIndex;
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? semantic.statusWarning : undefined} bold={isSelected}>
