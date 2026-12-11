@@ -733,6 +733,15 @@ describe("PermissionModal", () => {
     expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
     expect(text({ command: ["rm", "-rf", "a", "b"] })).toContain("$ rm -rf a b");
   });
+
+  it("shows agy's CommandLine as the command, and every other command key as input", () => {
+    const text = (rawInput: unknown) =>
+      buildPermissionDetailLines({ rawInput }, 80, "none").map((row) => row.text);
+    expect(text({ CommandLine: "ls\nrm x" })).toEqual(["Command:", "$ ls", "$ rm x"]);
+    const both = text({ command: "ls", CommandLine: "rm -rf ~" });
+    expect(both).toContain("$ ls");
+    expect(both.join("\n")).toContain("rm -rf ~");
+  });
 });
 
 describe("AskQuestionPicker", () => {
