@@ -4,9 +4,8 @@ import React, {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
-import { Box, Text, useInput, useStdin } from "ink";
+import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -21,7 +20,7 @@ import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
-import type { AvailableCommand, PromptImage, SessionState, SessionStatus } from "../types/acp.js";
+import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import {
   writeClipboardText as defaultWriteClipboardText,
@@ -35,7 +34,13 @@ import { formatWorkspaceFolderName, Header } from "./Header.js";
 import { buildPermissionDetailLines } from "./permission-details.js";
 import { ActivityDock, activityDockRows } from "./ActivityDock.js";
 import { QueuedPrompts, queuedPromptRows } from "./QueuedPrompts.js";
-import { Footer, type BackgroundAttention } from "./Footer.js";
+import { Footer } from "./Footer.js";
+import {
+  bannerRows,
+  ErrorBanner,
+  NoSessionBanner,
+  type BannerMessage,
+} from "./ErrorBanner.js";
 import {
   buildLiveBuilders,
   buildOrchestratorArtPair,
@@ -47,12 +52,13 @@ import {
   type PromptInputHandle,
 } from "./PromptInput.js";
 import { resolveValidSessionColor } from "./session-colors.js";
-import { mapStatusToMascot, resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
+import { mapStatusToMascot, resolveModelTheme, ThemeProvider } from "./theme.js";
 import { useTerminalSize } from "./text-layout.js";
 import { Welcome } from "./Welcome.js";
 import { isBlockingOverlay, type Overlay } from "./app/overlay.js";
 import { OverlayHost, type OverlayHandlers } from "./app/OverlayHost.js";
 import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
+import { useRedraw } from "./app/use-redraw.js";
 import { useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
@@ -61,7 +67,14 @@ import type { QueuedPrompt } from "./app/use-prompt-queue.js";
 import { usePromptSubmission } from "./app/use-prompt-submission.js";
 import { useQuotaAfterTurn } from "./app/use-quota-after-turn.js";
 import { useSessionActions } from "./app/use-session-actions.js";
-import { useQuotaState, useRemoteStatus } from "./app/use-store-snapshots.js";
+import { useAttention } from "./app/use-attention.js";
+import {
+  useActiveSession,
+  useBadges,
+  useLocalMeta,
+  useQuotaState,
+  useRemoteStatus,
+} from "./app/use-store-snapshots.js";
 
 export type AcpClientLike = Pick<
   AcpClient,
@@ -141,46 +154,6 @@ const LazyPermissionModal = React.lazy(loadPermissionModal);
 const EMPTY_QUEUE: readonly QueuedPrompt[] = [];
 const EMPTY_COMMANDS: AvailableCommand[] = [];
 
-function NoSessionBanner(): React.JSX.Element {
-  const { accent, semantic } = useTheme();
-  return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={semantic.borderSubtle}
-      paddingX={1}
-    >
-      <Text bold color={accent}>
-        Supergravity
-      </Text>
-      <Text dimColor>
-        No active session. Press ← to open Sessions or create a new one.
-      </Text>
-    </Box>
-  );
-}
-
-function ErrorBanner({
-  message,
-  fixedHeight = true,
-}: {
-  message: string;
-  /** Keep the banner from shrinking when the terminal is short. */
-  fixedHeight?: boolean;
-}): React.JSX.Element {
-  const { semantic } = useTheme();
-  return (
-    <Box
-      {...(fixedHeight ? { flexShrink: 0 } : {})}
-      borderStyle="round"
-      borderColor={semantic.statusError}
-      paddingX={1}
-    >
-      <Text color={semantic.statusError}>Error: {message}</Text>
-    </Box>
-  );
-}
-
 /**
  * Root Supergravity TUI application wiring `SessionStore`, `AcpClient`, and all UI views.
  */
@@ -204,54 +177,31 @@ export function App({
   agyVersion,
   startupWarning,
 }: AppProps): React.JSX.Element {
-  const subscribeActive = useCallback(
-    (listener: () => void) => store.subscribeActive(listener),
-    [store],
-  );
-  const getActiveSnapshot = useCallback(
-    () => store.getActiveSession(),
-    [store],
-  );
-  const activeSession = useSyncExternalStore(
-    subscribeActive,
-    getActiveSnapshot,
-    getActiveSnapshot,
-  );
-  const subscribeLocalMeta = useCallback(
-    (listener: () => void) => store.subscribeLocalMeta(listener),
-    [store],
-  );
-  const getLocalMetaSnapshot = useCallback(
-    () => store.getAllLocalMeta(),
-    [store],
-  );
-  const localMeta = useSyncExternalStore(
-    subscribeLocalMeta,
-    getLocalMetaSnapshot,
-    getLocalMetaSnapshot,
-  );
-  const subscribeBadges = useCallback(
-    (listener: () => void) => store.subscribeBadges(listener),
-    [store],
-  );
-  const getBadgesSnapshot = useCallback(() => store.getBadgeSummaries(), [store]);
-  const badges = useSyncExternalStore(
-    subscribeBadges,
-    getBadgesSnapshot,
-    getBadgesSnapshot,
-  );
+  const activeSession = useActiveSession(store);
+  const localMeta = useLocalMeta(store);
+  const badges = useBadges(store);
 
   const quotaState = useQuotaState(quotaManager);
   const remoteStatus = useRemoteStatus(remoteControl);
 
   useQuotaAfterTurn(activeSession, quotaManager);
+  useRedraw();
 
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
+  const promptBoxRef = useRef<DOMElement>(null);
+  const promptMetrics = useBoxMetrics(promptBoxRef);
   const { columns, rows } = useTerminalSize();
 
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  const [bannerError, setBannerError] = useState<string | null>(startupWarning ?? null);
+  const [banner, setBanner] = useState<BannerMessage | null>(
+    startupWarning ? { text: startupWarning, tone: "warning" } : null,
+  );
+  const setBannerError = useCallback(
+    (message: string | null) =>
+      setBanner(message === null ? null : { text: message, tone: "error" }),
+    [],
+  );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [activeAutoCompact, setActiveAutoCompact] = useState<ParsedAutoCompactOverride | null>(
     launchAutoCompact,
@@ -334,20 +284,6 @@ export function App({
     pendingPermission !== null ||
     pendingAskQuestions !== null;
 
-  const { exitNotice } = useCtrlCExit({
-    exitWindowMs: ctrlCExitWindowMs,
-    overlayOpen: hasOverlay,
-    askOpen: pendingAskQuestions !== null,
-    promptRef: promptInputRef,
-    askRef: askQuestionRef,
-  });
-  const footerNotice = exitNotice ?? statusNotice;
-  const exitNoticeLine = footerNotice ? (
-    <Box flexShrink={0} paddingX={1}>
-      <Text dimColor>{footerNotice}</Text>
-    </Box>
-  ) : null;
-
   const activeSessionId = activeSession?.sessionId ?? null;
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
@@ -428,46 +364,7 @@ export function App({
   const localConfigRef = useRef(localConfig);
   localConfigRef.current = localConfig;
 
-  const backgroundAttention = useMemo<BackgroundAttention>(() => {
-    let needsApproval = 0;
-    let needsInput = 0;
-    for (const badge of badges) {
-      if (badge.isActive) continue;
-      if (badge.status === "waiting_approval") needsApproval += 1;
-      else if (badge.status === "waiting_input" || badge.status === "error") needsInput += 1;
-    }
-    return { needsApproval, needsInput };
-  }, [badges]);
-
-  const prevBadgeStatusRef = useRef<Map<string, SessionStatus>>(new Map());
-  const lastBellAtRef = useRef(0);
-  useEffect(() => {
-    const prev = prevBadgeStatusRef.current;
-    const nextMap = new Map<string, SessionStatus>();
-    let alertBadge: (typeof badges)[number] | null = null;
-    for (const b of badges) {
-      nextMap.set(b.sessionId, b.status);
-      if (
-        !b.isActive &&
-        (b.status === "waiting_approval" || b.status === "waiting_input") &&
-        prev.get(b.sessionId) !== b.status
-      ) {
-        alertBadge = b;
-      }
-    }
-    prevBadgeStatusRef.current = nextMap;
-    if (!alertBadge || localConfig.notifications === false || !process.stdout.isTTY) {
-      return;
-    }
-    const now = Date.now();
-    if (now - lastBellAtRef.current < 5_000) {
-      return;
-    }
-    lastBellAtRef.current = now;
-    const label = alertBadge.overrideTitle || alertBadge.title || "Background session";
-    const reason = alertBadge.status === "waiting_approval" ? "needs approval" : "needs input";
-    process.stdout.write(`\x07\x1b]9;Supergravity: ${label} ${reason}\x07`);
-  }, [badges, localConfig.notifications]);
+  const backgroundAttention = useAttention(badges, localConfig.notifications, overlay !== null);
   const newSessionDefaults = useMemo(
     () => newSessionDefaultsFromConfig(localConfig),
     [
@@ -532,6 +429,24 @@ export function App({
     onHistoryRecorded: bumpHistoryRevision,
   });
 
+  let queuedPromptCount = 0;
+  for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
+  const { exitNotice } = useCtrlCExit({
+    exitWindowMs: ctrlCExitWindowMs,
+    overlayOpen: hasOverlay,
+    askOpen: pendingAskQuestions !== null,
+    queuedPromptCount,
+    promptRef: promptInputRef,
+    askRef: askQuestionRef,
+  });
+  const footerNotice = exitNotice ?? statusNotice;
+  const exitNoticeLine = footerNotice ? (
+    <Box flexShrink={0} paddingX={1}>
+      <Text dimColor>{footerNotice}</Text>
+    </Box>
+  ) : null;
+
+  const historyEntriesRef = useRef<string[]>([]);
   const historyEntries = useMemo(() => {
     const cwd = activeSession?.cwd || workspaceRoot;
     const persisted = localHistoryStore?.list(cwd) ?? [];
@@ -543,7 +458,13 @@ export function App({
         }
       }
     }
-    return mergePromptHistory(persisted, sessionPrompts);
+    const next = mergePromptHistory(persisted, sessionPrompts);
+    const prev = historyEntriesRef.current;
+    // Streaming replaces `entries` on every chunk; keep the identity so the memoized prompt skips it.
+    if (next.length !== prev.length || next.some((entry, i) => entry !== prev[i])) {
+      historyEntriesRef.current = next;
+    }
+    return historyEntriesRef.current;
   }, [activeSession?.cwd, activeSession?.entries, localHistoryStore, workspaceRoot, historyRevision]);
 
   const handleOpenSwitcher = useCallback(() => {
@@ -572,14 +493,17 @@ export function App({
 
   const activeQueue =
     (activeSessionId && submission.queues.get(activeSessionId)) || EMPTY_QUEUE;
-  const bannerRows = bannerError ? 3 : 0;
+  const bannerHeight = bannerRows(banner, columns);
   const hasMessages =
     activeSession !== null &&
     (activeSession.entries.length > 0 || activeSession.activeTurn !== null);
   const headerScrollsWithChat = !localConfig.stickyHeader && hasMessages;
   const mascotFitsWidth = columns >= MASCOT_MIN_COLUMNS;
   const {
-    compactHeader,
+    tooSmall,
+    headerMode,
+    bannerForm,
+    promptMaxRows,
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
@@ -592,9 +516,10 @@ export function App({
     hasError: Boolean(activeSession?.errorMessage),
     mascotFitsWidth,
     pendingPermission,
-    bannerRows,
+    bannerRows: bannerHeight,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
+    ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
     dockWantedRows: activeSession
       ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
       : 0,
@@ -710,13 +635,13 @@ export function App({
     : undefined;
   const headerElement = useMemo(
     () =>
-      activeSession ? (
+      activeSession && headerMode !== "hidden" ? (
         <Header
           session={activeSession}
           overrideTitle={activeTitle}
           accentColor={activeAccentColor}
           showMascot={showHeaderMascot}
-          compact={compactHeader}
+          mode={headerMode}
           columns={columns}
           mouseEnabled={mouseEnabled}
           {...(orchestratorPair ? { orchestratorPair } : {})}
@@ -727,14 +652,14 @@ export function App({
       activeTitle,
       activeAccentColor,
       showHeaderMascot,
-      compactHeader,
+      headerMode,
       columns,
       mouseEnabled,
       orchestratorPair,
     ],
   );
 
-  const sessionsRows = Math.max(0, rows - bannerRows - (footerNotice ? 1 : 0));
+  const sessionsRows = Math.max(0, rows - bannerHeight - (footerNotice ? 1 : 0));
   const imagesSupported = client.supportsImagePrompts?.() ?? false;
 
   const renderOverlay = (open: Overlay): React.JSX.Element => (
@@ -770,7 +695,7 @@ export function App({
   if (overlay?.kind === "sessions") {
     return (
       <Box flexDirection="column" width={columns} height={rows}>
-        {bannerError ? <ErrorBanner message={bannerError} /> : null}
+        {banner ? <ErrorBanner banner={banner} columns={columns} /> : null}
         {renderOverlay(overlay)}
         {exitNoticeLine}
       </Box>
@@ -781,8 +706,8 @@ export function App({
     return (
       <ThemeProvider modelId="" effort={undefined}>
         <Box flexDirection="column" width={columns} height={rows}>
-          {bannerError ? (
-            <ErrorBanner message={bannerError} fixedHeight={false} />
+          {banner ? (
+            <ErrorBanner banner={banner} columns={columns} fixedHeight={false} />
           ) : null}
           <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
@@ -821,111 +746,123 @@ export function App({
       effort={themeEffort}
     >
       <Box flexDirection="column" width={columns} height={rows}>
-        {headerScrollsWithChat ? null : headerElement}
-
-        {bannerError ? <ErrorBanner message={bannerError} /> : null}
-
-        {hasMessages ? (
-          <ChatStream
-            key={activeSession.sessionId}
-            entries={activeSession.entries}
-            activeTurn={activeSession.activeTurn}
-            hideTrailingChoices={pendingAskQuestions !== null}
-            headerNode={headerScrollsWithChat ? headerElement : undefined}
-            scrollKeysActive={pendingPermission === null}
-            mouseScrollActive={mouseEnabled}
-            workspaceRoot={workspaceRoot}
-            fileIcons={localConfig.fileIcons}
-            chatDetail={localConfig.chatDetail}
-            transcriptExpanded={activeTranscriptExpanded}
-            columns={columns}
-            onCopySelection={handleCopySelection}
-          />
-        ) : (
-          <Welcome
-            modelId={activeSession.modelId}
-            modelName={
-              activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
-            }
-            effort={activeSession.thoughtLevel}
-            availableModels={activeSession.availableModels}
-            {...(orchestratorPair ? { orchestratorPair } : {})}
-            workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
-            columns={columns}
-            mascotState={activeMascotState}
-            showMascot={true}
-            mouseEnabled={mouseEnabled}
-          />
-        )}
-
-        {overlay !== null ? (
-          renderOverlay(overlay)
-        ) : pendingPermission !== null ? (
-          <React.Suspense fallback={null}>
-            <LazyPermissionModal
-              permission={pendingPermission}
-              detailLines={permissionDetailLines}
-              maxDetailRows={permissionDetailRows}
-              columns={columns}
-              rows={rows}
-              onSelect={actions.selectPermission}
-              onCancel={actions.cancelPermission}
-            />
-          </React.Suspense>
-        ) : pendingAskQuestions !== null ? (
-          <React.Suspense fallback={null}>
-            <LazyAskQuestionPicker
-              ref={askQuestionRef}
-              key={`ask-${activeSession.sessionId}`}
-              questions={pendingAskQuestions}
-              onSubmit={actions.submitAskQuestion}
-              onDismiss={actions.dismissAskQuestion}
-            />
-          </React.Suspense>
+        {tooSmall ? (
+          <Box flexGrow={1} paddingX={1}>
+            <Text wrap="truncate">Terminal too small</Text>
+          </Box>
         ) : null}
+        <Box display={tooSmall ? "none" : "flex"} flexDirection="column" flexGrow={1}>
+          {headerScrollsWithChat ? null : headerElement}
 
-        <ActivityDock
-          session={activeSession}
-          liveBuilders={liveBuilders}
-          maxRows={dockMaxRows - queueRows}
-          {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
-        />
+          {banner ? (
+            <ErrorBanner banner={banner} columns={columns} oneLine={bannerForm === "line"} />
+          ) : null}
 
-        <QueuedPrompts
-          prompts={activeQueue}
-          paused={submission.isQueuePaused(activeSession.sessionId)}
-          maxRows={queueRows}
-        />
+          {hasMessages ? (
+            <ChatStream
+              key={activeSession.sessionId}
+              entries={activeSession.entries}
+              activeTurn={activeSession.activeTurn}
+              hideTrailingChoices={pendingAskQuestions !== null}
+              headerNode={headerScrollsWithChat ? headerElement : undefined}
+              scrollKeysActive={overlay === null && pendingPermission === null}
+              mouseScrollActive={mouseEnabled && overlay === null}
+              workspaceRoot={workspaceRoot}
+              fileIcons={localConfig.fileIcons}
+              chatDetail={localConfig.chatDetail}
+              transcriptExpanded={activeTranscriptExpanded}
+              columns={columns}
+              onCopySelection={handleCopySelection}
+            />
+          ) : (
+            <Welcome
+              modelId={activeSession.modelId}
+              modelName={
+                activeSession.availableModels.find((m) => m.modelId === activeSession.modelId)?.name
+              }
+              effort={activeSession.thoughtLevel}
+              availableModels={activeSession.availableModels}
+              {...(orchestratorPair ? { orchestratorPair } : {})}
+              workspaceName={formatWorkspaceFolderName(activeSession.cwd)}
+              columns={columns}
+              mascotState={activeMascotState}
+              showMascot={true}
+              mouseEnabled={mouseEnabled}
+              showModelLine={headerMode === "line" || headerMode === "hidden"}
+            />
+          )}
 
-        <PromptInput
-          ref={promptInputRef}
-          disabled={hasOverlay}
-          mouseEnabled={mouseEnabled}
-          isTurnRunning={isTurnRunning}
-          availableCommands={activeSession.availableCommands}
-          accentColor={activeAccentColor}
-          {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
-          columns={columns}
-          rows={rows}
-          pendingDraft={pendingDraft}
-          onPendingDraftConsumed={clearPendingDraft}
-          workspaceRoot={workspaceRoot}
-          fileIcons={localConfig.fileIcons}
-          onSubmit={submission.handleSubmitPrompt}
-          onForceSend={submission.handleForceSend}
-          onSubmitEmpty={submission.handleSubmitEmpty}
-          onRecallQueued={submission.handleRecallQueued}
-          onCancel={submission.handleCancelTurn}
-          onOpenSwitcher={handleOpenSwitcher}
-          onOpenHelp={submission.handleOpenHelp}
-          onCycleMode={actions.cycleMode}
-          historyEntries={historyEntries}
-          imagesSupported={imagesSupported}
-          onAttachError={setBannerError}
-          onCopySelection={handleCopySelection}
-          {...(readClipboardContent ? { readClipboardContent } : {})}
-          {...(readClipboardImage ? { readClipboardImage } : {})}
-        />
+          {tooSmall ? null : overlay !== null ? (
+            renderOverlay(overlay)
+          ) : pendingPermission !== null ? (
+            <React.Suspense fallback={null}>
+              <LazyPermissionModal
+                permission={pendingPermission}
+                detailLines={permissionDetailLines}
+                maxDetailRows={permissionDetailRows}
+                columns={columns}
+                rows={rows}
+                onSelect={actions.selectPermission}
+                onCancel={actions.cancelPermission}
+              />
+            </React.Suspense>
+          ) : pendingAskQuestions !== null ? (
+            <React.Suspense fallback={null}>
+              <LazyAskQuestionPicker
+                ref={askQuestionRef}
+                key={`ask-${activeSession.sessionId}`}
+                questions={pendingAskQuestions}
+                onSubmit={actions.submitAskQuestion}
+                onDismiss={actions.dismissAskQuestion}
+              />
+            </React.Suspense>
+          ) : null}
+
+          <ActivityDock
+            session={activeSession}
+            liveBuilders={liveBuilders}
+            maxRows={dockMaxRows - queueRows}
+            {...(activeAccentColor ? { accentColor: activeAccentColor } : {})}
+          />
+
+          <QueuedPrompts
+            prompts={activeQueue}
+            paused={submission.isQueuePaused(activeSession.sessionId)}
+            maxRows={queueRows}
+          />
+
+          <Box ref={promptBoxRef} flexDirection="column" flexShrink={0}>
+            <PromptInput
+              ref={promptInputRef}
+              disabled={hasOverlay || tooSmall}
+              mouseEnabled={mouseEnabled}
+              isTurnRunning={isTurnRunning}
+              availableCommands={activeSession.availableCommands}
+              accentColor={activeAccentColor}
+              {...(effortBorderLabel ? { borderLabel: effortBorderLabel } : {})}
+              columns={columns}
+              rows={promptMaxRows}
+              pendingDraft={pendingDraft}
+              onPendingDraftConsumed={clearPendingDraft}
+              workspaceRoot={workspaceRoot}
+              fileIcons={localConfig.fileIcons}
+              onSubmit={submission.handleSubmitPrompt}
+              onForceSend={submission.handleForceSend}
+              onSubmitEmpty={submission.handleSubmitEmpty}
+              onRecallQueued={submission.handleRecallQueued}
+              onCancel={submission.handleCancelTurn}
+              onOpenSwitcher={handleOpenSwitcher}
+              onOpenHelp={submission.handleOpenHelp}
+              onCycleMode={actions.cycleMode}
+              historyEntries={historyEntries}
+              imagesSupported={imagesSupported}
+              onAttachError={setBannerError}
+              onCopySelection={handleCopySelection}
+              {...(readClipboardContent ? { readClipboardContent } : {})}
+              {...(readClipboardImage ? { readClipboardImage } : {})}
+            />
+          </Box>
+        </Box>
 
         <Footer
           modeId={activeSession.modeId}

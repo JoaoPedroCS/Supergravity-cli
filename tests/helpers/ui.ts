@@ -77,6 +77,7 @@ export interface RenderedTty {
   stdin: PassThrough & NodeJS.ReadStream;
   getLastFrame: () => string;
   rerender: (node: React.ReactElement) => void;
+  resize: (columns: number, rows: number) => Promise<void>;
   unmount: () => Promise<void>;
 }
 
@@ -119,6 +120,12 @@ export async function renderTty(
     stdin,
     getLastFrame: () => lastFrame,
     rerender: (node) => instance.rerender(node),
+    resize: async (nextColumns, nextRows) => {
+      await act(async () => {
+        Object.assign(stdout, { columns: nextColumns, rows: nextRows });
+        stdout.emit("resize");
+      });
+    },
     unmount: async () => {
       await act(async () => {
         instance.unmount();
