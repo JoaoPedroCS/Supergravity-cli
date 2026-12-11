@@ -56,7 +56,7 @@ function splitLines(text: string): string[] {
 }
 
 function relativeDiffPath(filePath: string, workspaceRoot?: string): string {
-  if (!workspaceRoot) return filePath;
+  if (!workspaceRoot || !path.isAbsolute(filePath)) return filePath;
   const rel = path.relative(workspaceRoot, filePath);
   return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
 }
@@ -207,11 +207,12 @@ function diffToLines(
   newText: string,
   semantic: SemanticPalette,
   colorMode: ColorMode,
+  workspaceRoot: string | undefined,
 ): DetailLine[] {
   const ops = diffLines(oldText, newText);
   const collapsed = collapseDiffOps(ops, DIFF_CONTEXT_LINES);
   const header: DetailLine = {
-    text: `${oldText === null ? "New file" : "Diff"}: ${filePath}`,
+    text: `${oldText === null ? "New file" : "Diff"}: ${relativeDiffPath(filePath, workspaceRoot)}`,
     color: semantic.filePath,
     bold: true,
   };
@@ -305,30 +306,42 @@ function formatCommand(command: unknown): string | null {
   return null;
 }
 
-function stringify(value: unknown): string {
+function stringify(value: unknown, workspaceRoot: string | undefined): string {
   if (typeof value === "string") {
     return value;
   }
   try {
-    return JSON.stringify(value, null, 2) ?? String(value);
+    return (
+      JSON.stringify(
+        value,
+        (_key, field: unknown) =>
+          typeof field === "string" ? relativeDiffPath(field, workspaceRoot) : field,
+        2,
+      ) ?? String(value)
+    );
   } catch {
     return String(value);
   }
 }
 
-function inputToLines(rawInput: unknown, semantic: SemanticPalette): DetailLine[] {
+function inputToLines(
+  rawInput: unknown,
+  semantic: SemanticPalette,
+  workspaceRoot: string | undefined,
+): { command: DetailLine[]; input: DetailLine[] } {
+  const command: DetailLine[] = [];
+  const input: DetailLine[] = [];
   if (rawInput === undefined || rawInput === null) {
-    return [];
+    return { command, input };
   }
-  const lines: DetailLine[] = [];
   let rest: unknown = rawInput;
 
   if (isRecord(rawInput)) {
-    const command = formatCommand(rawInput.command ?? rawInput.cmd);
-    if (command !== null) {
-      lines.push({ text: "Command:", dim: true });
-      for (const line of splitLines(command)) {
-        lines.push({ text: `$ ${line}`, color: semantic.command, bold: true });
+    const commandText = formatCommand(rawInput.command ?? rawInput.cmd);
+    if (commandText !== null) {
+      command.push({ text: "Command:", dim: true });
+      for (const line of splitLines(commandText)) {
+        command.push({ text: `$ ${line}`, color: semantic.command, bold: true });
       }
       const { command: _c, cmd: _cmd, ...others } = rawInput;
       rest = Object.keys(others).length > 0 ? others : undefined;
@@ -336,21 +349,22 @@ function inputToLines(rawInput: unknown, semantic: SemanticPalette): DetailLine[
   }
 
   if (rest !== undefined) {
-    const text = stringify(rest).trim();
+    const text = stringify(rest, workspaceRoot).trim();
     if (text.length > 0) {
-      lines.push({ text: "Input:", dim: true });
+      input.push({ text: "Input:", dim: true });
       for (const line of splitLines(text)) {
-        lines.push({ text: line });
+        input.push({ text: line });
       }
     }
   }
-  return lines;
+  return { command, input };
 }
 
 function contentToLines(
   content: PermissionContent[],
   semantic: SemanticPalette,
   colorMode: ColorMode,
+  workspaceRoot: string | undefined,
 ): DetailLine[] {
   const lines: DetailLine[] = [];
   for (const block of content) {
@@ -358,7 +372,9 @@ function contentToLines(
       lines.push({ text: "" });
     }
     if (block.kind === "diff") {
-      lines.push(...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode));
+      lines.push(
+        ...diffToLines(block.path, block.oldText, block.newText, semantic, colorMode, workspaceRoot),
+      );
     } else {
       for (const line of splitLines(block.text)) {
         lines.push({ text: line });
@@ -454,21 +470,22 @@ export function wrapText(text: string, width: number): string[] {
 }
 
 /**
- * Build every row of the permission modal's detail area (full command, input and
- * diffs), wrapped to `width`. Nothing is truncated; the modal scrolls instead.
+ * Build every row of the permission modal's detail area, wrapped to `width`:
+ * the command and diffs first, then the raw input. Nothing is truncated; the
+ * modal scrolls instead. Absolute paths under `workspaceRoot` show relative.
  */
 export function buildPermissionDetailLines(
   permission: Pick<PendingPermission, "rawInput" | "content">,
   width: number,
   colorMode: ColorMode = "truecolor",
+  workspaceRoot?: string,
 ): DetailLine[] {
   const semantic = resolveSemanticPalette(colorMode);
-  const logical = [...inputToLines(permission.rawInput, semantic)];
-  const content = contentToLines(permission.content ?? [], semantic, colorMode);
-  if (logical.length > 0 && content.length > 0) {
-    logical.push({ text: "" });
-  }
-  logical.push(...content);
+  const { command, input } = inputToLines(permission.rawInput, semantic, workspaceRoot);
+  const content = contentToLines(permission.content ?? [], semantic, colorMode, workspaceRoot);
+  const logical = [command, content, input]
+    .filter((group) => group.length > 0)
+    .flatMap((group, index) => (index === 0 ? group : [{ text: "" }, ...group]));
 
   const rows: DetailLine[] = [];
   for (const line of logical) {

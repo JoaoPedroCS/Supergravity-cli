@@ -3229,3 +3229,112 @@ describe("W4 overlays: keys coalesced into one stdin chunk", () => {
     expect(onSubmit).toHaveBeenCalledWith("Blue");
   });
 });
+
+describe("W4 permission modal decisions", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  const pastEnterGuard = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  };
+
+  async function renderModal(
+    props: Partial<React.ComponentProps<typeof PermissionModal>> = {},
+    width = 100,
+  ): Promise<ReturnType<typeof render>> {
+    const { Box } = await import("ink");
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(
+        React.createElement(
+          Box,
+          { width, flexDirection: "column" },
+          React.createElement(PermissionModal, {
+            permission: makePermission(),
+            onSelect: vi.fn(),
+            onCancel: vi.fn(),
+            columns: width,
+            ...props,
+          }),
+        ),
+      );
+    });
+    return instance;
+  }
+
+  it("shows the diff before the raw input, with workspace paths relative", async () => {
+    const instance = await renderModal({
+      cwd: "/workspace/app",
+      maxDetailRows: 6,
+      permission: makePermission({
+        rawInput: { TargetFile: "/workspace/app/src/index.ts", Instruction: "rename" },
+        content: [
+          {
+            kind: "diff",
+            path: "/workspace/app/src/index.ts",
+            oldText: "const a = 1;",
+            newText: "const b = 1;",
+          },
+        ],
+      }),
+    });
+    let frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Diff: src/index.ts");
+    expect(frame).toContain("+ const b = 1;");
+    expect(frame).not.toContain("/workspace/app");
+
+    await act(async () => {
+      instance.stdin.write("\u001b[6~");
+    });
+    frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("Input:");
+    expect(frame).toContain('"TargetFile": "src/index.ts"');
+  });
+
+  it("keeps the full title and the Esc hint at 60 columns", async () => {
+    const title = `Run shell command: ${"npm run build && ".repeat(6)}rm -rf ./build`;
+    const instance = await renderModal({ permission: makePermission({ title }) }, 60);
+    const frame = instance.lastFrame() ?? "";
+    expect(frame.replace(/[│\s]/g, "")).toContain(title.replace(/\s/g, ""));
+    expect(frame).toMatch(/Esc cancel turn/);
+  });
+
+  it("ignores Enter right after the request appears", async () => {
+    const onSelect = vi.fn();
+    const instance = await renderModal({ onSelect });
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledWith("allow_once");
+  });
+
+  it("focuses the one-time allow even when agy lists a remembered option first", async () => {
+    const onSelect = vi.fn();
+    const instance = await renderModal({
+      onSelect,
+      permission: makePermission({
+        options: [
+          { optionId: "always", name: "Always allow", kind: "allow_always" },
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      }),
+    });
+    await pastEnterGuard();
+    await act(async () => {
+      instance.stdin.write("\r");
+    });
+    expect(onSelect).toHaveBeenCalledWith("once");
+  });
+});
