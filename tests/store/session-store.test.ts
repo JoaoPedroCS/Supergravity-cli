@@ -1702,7 +1702,8 @@ describe("W2 turn end state", () => {
       ["in_progress", true],
       ["completed", undefined],
     ]);
-    expect(entries.at(-1)).toMatchObject({ role: "system", tone: "notice", text: "Interrupted" });
+    expect(entries.at(-1)).toMatchObject({ role: "system", text: "Interrupted" });
+    expect(entries.at(-1)!.tone).toBeUndefined();
   });
 
   it("appends an error marker with the message when a running turn fails", () => {

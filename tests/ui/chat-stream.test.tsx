@@ -3592,7 +3592,7 @@ describe("3-level focus view and Ctrl+O expansion (Track 4)", () => {
 describe("W2 turn end state", () => {
   it("renders an error system entry with a failure mark and a notice without the [system] tag", () => {
     const entries: TranscriptEntry[] = [
-      { id: "n", role: "system", text: "Interrupted", tone: "notice", toolCalls: [], blocks: [] },
+      { id: "n", role: "system", text: "Interrupted", toolCalls: [], blocks: [] },
       { id: "e", role: "system", text: "Turn failed: boom", tone: "error", toolCalls: [], blocks: [] },
     ];
     const inst = render(
