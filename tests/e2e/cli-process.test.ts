@@ -74,6 +74,7 @@ describe("CLI real subprocess & terminal contract", () => {
     delete env.GITHUB_ACTIONS;
     return {
       tmp,
+      binDir,
       stateHome,
       recordFile: path.join(tmp, "agy-record.jsonl"),
       env,
@@ -726,5 +727,33 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(piped.getStdout()).not.toContain("\x1b[");
       expect(fs.existsSync(recordFile)).toBe(false);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "explains a missing, non-executable, outdated or signed-out agy in plain words",
+      async () => {
+        const missing = spawnCliTty([], { ...makeEnv().env, PATH: process.env.PATH });
+        expect((await missing.exited).code).toBe(1);
+        expect(missing.getStderr()).toContain("sgy:");
+        expect(missing.getStderr()).toContain("not found on PATH");
+        expect(missing.getStderr()).not.toContain("ENOENT");
+
+        const unexecutable = makeEnv();
+        const agyPath = path.join(unexecutable.binDir, "agy");
+        fs.rmSync(agyPath);
+        fs.writeFileSync(agyPath, "#!/bin/sh\n", { mode: 0o644 });
+        const denied = spawnCliTty([], unexecutable.env);
+        expect((await denied.exited).code).toBe(1);
+        expect(denied.getStderr()).toContain("not executable");
+
+        const oldAgy = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_HELP: "agy 1.4.0\n" });
+        expect((await oldAgy.exited).code).toBe(1);
+        expect(oldAgy.getStderr()).toContain("agy --version");
+
+        const authErr = spawnCliTty([], { ...makeEnv().env, FAKE_AGY_AUTH_ERROR: "1" });
+        expect((await authErr.exited).code).toBe(1);
+        expect(authErr.getStderr().match(/agy acp --login/g)).toHaveLength(1);
+        expect(authErr.getStderr().match(/authentication required/gi)).toHaveLength(1);
+      },
+    );
   });
 });

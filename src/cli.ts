@@ -253,7 +253,7 @@ export async function main(
   const renderApp = deps.render ?? render;
 
   if (!availability.ok) {
-    logError(availability.error);
+    logError(`sgy: ${availability.error}`);
     process.exitCode = 1;
     return;
   }
@@ -423,7 +423,7 @@ export async function main(
 
   const handleFatal = (error: unknown): void => {
     restoreTerminal();
-    logError(`Supergravity crashed: ${formatCliStartupError(error)}`);
+    logError(`sgy: crashed: ${formatCliStartupError(error)}`);
     cleanupSync();
     process.exit(1);
   };
@@ -492,7 +492,7 @@ export async function main(
       resizeController = null;
     }
   } catch (error) {
-    logError(formatCliStartupError(error));
+    logError(`sgy: ${formatCliStartupError(error)}`);
     process.exitCode = 1;
   } finally {
     restoreTerminal();
@@ -529,7 +529,7 @@ function isDirectMainModule(): boolean {
 
 function startMain(): void {
   void main().catch((error) => {
-    console.error(formatCliStartupError(error));
+    console.error(`sgy: ${formatCliStartupError(error)}`);
     process.exitCode = 1;
   });
 }
