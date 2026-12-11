@@ -6,10 +6,6 @@ import {
   formatToolActivitySummary,
   FROZEN_CHECKLIST_ROWS,
   isHiddenToolCall,
-  outputPreviewLines,
-  relativeToolPath,
-  resolveInlineDiffMaxLines,
-  resolveToolCallPillStyle,
 } from "./ChatEntryView.js";
 import {
   formatInlineLineText,
@@ -20,6 +16,12 @@ import { iconForPath } from "./file-icons.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
+import {
+  outputPreviewLines,
+  relativeToolPath,
+  resolveInlineDiffMaxLines,
+  resolveToolCallPillStyle,
+} from "./ToolCallRow.js";
 import { buildBalancedRenderItems } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
