@@ -13,11 +13,31 @@ export interface PromptHistoryEntry {
 export interface LocalHistoryStore {
   /** Workspace-filtered (or all) entries, oldest → newest. */
   list(cwd?: string): readonly PromptHistoryEntry[];
-  /** Append trimmed non-empty prompt; deduplicates consecutive duplicates; caps at 500 entries. */
+  /**
+   * Append a trimmed non-empty prompt; skips consecutive duplicates and prompts longer
+   * than MAX_HISTORY_ENTRY_LENGTH; caps the file per workspace and overall.
+   */
   record(text: string, cwd: string): void;
 }
 
-export const MAX_HISTORY_ENTRIES = 500;
+export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
+export const MAX_HISTORY_ENTRIES = 5_000;
+export const MAX_HISTORY_ENTRY_LENGTH = 16 * 1024;
+
+/** Keep the newest entries: MAX_HISTORY_ENTRIES_PER_CWD per workspace, MAX_HISTORY_ENTRIES in all. */
+function capHistory(entries: readonly PromptHistoryEntry[]): PromptHistoryEntry[] {
+  const perCwd = new Map<string, number>();
+  const kept: PromptHistoryEntry[] = [];
+  for (let i = entries.length - 1; i >= 0 && kept.length < MAX_HISTORY_ENTRIES; i -= 1) {
+    const entry = entries[i]!;
+    const count = perCwd.get(entry.cwd) ?? 0;
+    if (count < MAX_HISTORY_ENTRIES_PER_CWD) {
+      perCwd.set(entry.cwd, count + 1);
+      kept.push(entry);
+    }
+  }
+  return kept.reverse();
+}
 
 export function resolveHistoryPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -67,20 +87,7 @@ export function loadPromptHistory(
       entries.push(entry);
     }
   }
-  return entries.length > MAX_HISTORY_ENTRIES
-    ? entries.slice(-MAX_HISTORY_ENTRIES)
-    : entries;
-}
-
-export function savePromptHistory(
-  entries: readonly PromptHistoryEntry[],
-  filePath: string = resolveHistoryPath(),
-): void {
-  const capped =
-    entries.length > MAX_HISTORY_ENTRIES
-      ? entries.slice(-MAX_HISTORY_ENTRIES)
-      : entries;
-  writeJsonAtomic(filePath, capped);
+  return capHistory(entries);
 }
 
 const IMAGE_CHIP_TEXT_RE = /\[Image #\d+\] ?/g;
@@ -135,7 +142,7 @@ export function createLocalHistoryStore(
     },
     record(text: string, cwd: string): void {
       const trimmed = text.trim();
-      if (trimmed.length === 0) {
+      if (trimmed.length === 0 || trimmed.length > MAX_HISTORY_ENTRY_LENGTH) {
         return;
       }
       const latest = loadPromptHistory(filePath);
@@ -144,13 +151,9 @@ export function createLocalHistoryStore(
         entries = latest;
         return;
       }
-      const next = [...latest, { text: trimmed, ts: now(), cwd }];
-      const capped =
-        next.length > MAX_HISTORY_ENTRIES
-          ? next.slice(-MAX_HISTORY_ENTRIES)
-          : next;
-      savePromptHistory(capped, filePath);
-      entries = capped;
+      const next = capHistory([...latest, { text: trimmed, ts: now(), cwd }]);
+      writeJsonAtomic(filePath, next);
+      entries = next;
     },
   };
 }
