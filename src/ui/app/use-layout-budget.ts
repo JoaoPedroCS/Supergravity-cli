@@ -102,7 +102,7 @@ export interface LayoutBudget {
  * Pure arithmetic (no React state), so it is safe to call before early returns.
  *
  * A banner always keeps one row, so a taller terminal never gets a smaller
- * header; it is boxed only when that costs the header nothing.
+ * header; it is boxed only when that costs the empty-prompt header nothing.
  */
 export function useLayoutBudget({
   rows,
@@ -140,9 +140,8 @@ export function useLayoutBudget({
           hidden: 0,
         }[headerMode];
 
-  // Room targets assume an empty prompt; a taller draft or an open dropdown only has to fit.
-  const extraPromptRows = Math.max(0, promptRows - PROMPT_ROWS);
-  const pickHeaderMode = (reservedRows: number): LayoutHeaderMode => {
+  // Room targets assume an empty prompt; a taller draft only has to fit.
+  const pickHeaderMode = (reservedRows: number, extraPromptRows: number): LayoutHeaderMode => {
     const contentRows = (headerRows: number) =>
       rows - headerRows - PROMPT_ROWS - FOOTER_ROWS - reservedRows;
     const promptFits = (headerRows: number) => contentRows(headerRows) >= extraPromptRows;
@@ -153,7 +152,7 @@ export function useLayoutBudget({
     const leaves = (headerRows: number, minRows: number) =>
       contentRows(headerRows) >= minRows && promptFits(headerRows) && fitsModal(headerRows);
     const fullFits = headerScrollsWithChat
-      ? promptFits(fullHeaderRows)
+      ? contentRows(fullHeaderRows) >= 0
       : leaves(fullHeaderRows, hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
         (!hasOverlay || leaves(fullHeaderRows, MIN_OVERLAY_ROWS));
     if (headerSize !== "small" && fullFits) return "full";
@@ -165,12 +164,18 @@ export function useLayoutBudget({
   };
 
   const bannerLineRows = Math.min(bannerRows, BANNER_LINE_ROWS);
-  const headerMode = pickHeaderMode(bannerLineRows);
+  // The prompt and its dropdown get the rows the empty-prompt header leaves, so
+  // opening the dropdown never shrinks the header; only a taller draft can.
+  const restingMode = pickHeaderMode(bannerLineRows, 0);
+  const restingHeaderRows = rowsForHeaderMode(restingMode);
+  const headerMode = pickHeaderMode(bannerLineRows, Math.max(0, promptRows - PROMPT_ROWS));
   const headerRows = rowsForHeaderMode(headerMode);
   const boxedBannerFits =
-    rows - headerRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS >= MIN_CONTENT_ROWS;
+    rows - restingHeaderRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS >= MIN_CONTENT_ROWS;
   const bannerForm =
-    bannerRows > BANNER_LINE_ROWS && boxedBannerFits && pickHeaderMode(bannerRows) === headerMode
+    bannerRows > BANNER_LINE_ROWS &&
+    boxedBannerFits &&
+    pickHeaderMode(bannerRows, 0) === restingMode
       ? "full"
       : "line";
   const visibleBannerRows = bannerForm === "full" ? bannerRows : bannerLineRows;
@@ -205,7 +210,7 @@ export function useLayoutBudget({
     headerMode,
     headerRows,
     bannerForm,
-    promptMaxRows: rows - headerRows - visibleBannerRows - FOOTER_ROWS,
+    promptMaxRows: rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS,
     dockMaxRows,
     showHeaderMascot,
     overlayBudgetRows,
