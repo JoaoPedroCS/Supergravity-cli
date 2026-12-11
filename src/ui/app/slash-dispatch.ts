@@ -35,7 +35,6 @@ import {
 } from "../session-colors.js";
 import {
   AGY_BUILTIN_COMMANDS,
-  formatHelpText,
   isAdvertisedCommand,
   LOCAL_SLASH_COMMANDS,
   type ParsedSlashCommand,
@@ -418,14 +417,7 @@ for (const cmd of LOCAL_SLASH_COMMANDS) {
 }
 
 const helpHandler: SessionlessSlashHandler = (ctx) => {
-  if (ctx.session) {
-    ctx.store.appendSystemMessage(
-      ctx.session.sessionId,
-      formatHelpText(ctx.session.availableCommands),
-    );
-  } else {
-    ctx.showStatusNotice(formatHelpText([]));
-  }
+  ctx.openOverlay({ kind: "help" });
 };
 
 const CONFIG_USAGE = "Usage: /config [get <key> | set <key> <value>]";
