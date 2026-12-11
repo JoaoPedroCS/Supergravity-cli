@@ -33,6 +33,11 @@ export {
   type ToolCallPillStyle,
 } from "./ToolCallRow.js";
 
+/** The mark beside a system line: a failure mark for errors, a dot for notices. */
+export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
+  return entry.tone === "error" ? "✗" : "·";
+}
+
 /**
  * Maximum column width for a right-aligned user message bubble: 80% of the
  * viewport, with a 12-column floor clamped to the viewport when narrower.
@@ -374,7 +379,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
       <Box flexDirection="row" marginBottom={1} gap={1}>
         <Box flexShrink={0}>
           <Text color={isError ? semantic.statusError : semantic.textMuted} dimColor={!isError}>
-            {isError ? "✗" : "·"}
+            {systemGutter(entry)}
           </Text>
         </Box>
         <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
@@ -399,6 +404,8 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
+  /** Width beside the assistant gutter (glyph and gap). */
+  const blockWidth = Math.max(1, contentWidth - 2);
   const renderSteps = (steps: TaskStep[]): React.JSX.Element =>
     !isStreaming && !transcriptExpanded && steps.length > 0 ? (
       <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
@@ -451,7 +458,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               fileIcons={linkOptions.fileIcons}
               chatDetail={linkOptions.chatDetail}
               transcriptExpanded={transcriptExpanded}
-              width={Math.max(1, contentWidth - 2)}
+              width={blockWidth}
             />
           ),
         });
@@ -463,7 +470,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
             <FormattedMarkdown
               text={item.text}
               linkOptions={linkOptions}
-              contentWidth={Math.max(1, contentWidth - 2)}
+              contentWidth={blockWidth}
             />
           ),
         });
@@ -511,7 +518,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               fileIcons={linkOptions.fileIcons}
               chatDetail={linkOptions.chatDetail}
               transcriptExpanded={transcriptExpanded}
-              width={Math.max(1, contentWidth - 2)}
+              width={blockWidth}
             />
           ),
         });
@@ -571,7 +578,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
               <FormattedMarkdown
                 text={blockText}
                 linkOptions={linkOptions}
-                contentWidth={Math.max(1, contentWidth - 2)}
+                contentWidth={blockWidth}
               />
             ),
           });
@@ -595,7 +602,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
                 fileIcons={linkOptions.fileIcons}
                 chatDetail={linkOptions.chatDetail}
                 transcriptExpanded={transcriptExpanded}
-                width={Math.max(1, contentWidth - 2)}
+                width={blockWidth}
               />
             ),
           });
@@ -619,7 +626,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
                 fileIcons={linkOptions.fileIcons}
                 chatDetail={linkOptions.chatDetail}
                 transcriptExpanded={transcriptExpanded}
-                width={Math.max(1, contentWidth - 2)}
+                width={blockWidth}
               />
             ),
           });
