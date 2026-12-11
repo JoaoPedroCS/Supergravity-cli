@@ -18,6 +18,8 @@ const MIN_WELCOME_ROWS = 3;
 const MIN_COMPACT_CONTENT_ROWS = 2;
 /** Detail rows the permission modal gets before the header drops to one line. */
 const MIN_MODAL_DETAIL_ROWS = 6;
+
+export type LayoutHeaderMode = HeaderMode | "hidden";
 /** Permission modal rows besides its options and scrollable details. */
 const PERMISSION_MODAL_CHROME_ROWS = 8;
 /** Minimum rows reserved for overlay pickers before falling back to compact header. */
@@ -79,7 +81,7 @@ export interface LayoutBudgetInput {
 export interface LayoutBudget {
   /** Fewer rows than the prompt and footer need plus one: show only a notice and the footer. */
   tooSmall: boolean;
-  headerMode: HeaderMode | "hidden";
+  headerMode: LayoutHeaderMode;
   /** The error banner fits above the prompt and footer. */
   bannerVisible: boolean;
   /** Rows for the prompt box and its dropdown: everything but header, banner and footer. */
@@ -144,13 +146,13 @@ export function useLayoutBudget({
     : leaves(fullHeaderRows, hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
       (!hasOverlay || leaves(fullHeaderRows, MIN_OVERLAY_ROWS)) &&
       fitsModal(fullHeaderRows);
-  const pinnedMode = (): HeaderMode | "hidden" => {
+  const pinnedMode = (): LayoutHeaderMode => {
     if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS) && fitsModal(HEADER_COMPACT_ROWS)) {
       return "compact";
     }
     return leaves(HEADER_LINE_ROWS, 1) ? "line" : "hidden";
   };
-  const headerMode: HeaderMode | "hidden" =
+  const headerMode: LayoutHeaderMode =
     headerSize !== "small" && fullFits
       ? "full"
       : headerScrollsWithChat
