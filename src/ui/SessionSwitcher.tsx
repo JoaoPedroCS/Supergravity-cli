@@ -157,6 +157,7 @@ export function SessionSwitcher({
     resolvedKey,
     pendingRemoveSessionId,
     hoveredPreview,
+    getSelectedKey,
     clearConfirm,
     handleDraftEscape,
   } = useAgentsSelection({
@@ -332,10 +333,11 @@ export function SessionSwitcher({
           onSubmitPrompt={onSubmitPrompt}
           onActivateSelectedRow={() => {
             clearConfirm();
-            if (resolvedKey === NEW_KEY) {
+            const key = getSelectedKey();
+            if (key === NEW_KEY) {
               onNewSession();
             } else {
-              onSelectSession(resolvedKey);
+              onSelectSession(key);
             }
           }}
           onClose={onClose}
