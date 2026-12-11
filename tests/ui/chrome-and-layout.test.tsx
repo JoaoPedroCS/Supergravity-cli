@@ -3380,6 +3380,22 @@ describe("W5 header status glyphs", () => {
     };
     expect(await statusCell("interrupted")).not.toBe(await statusCell("idle"));
   });
+
+  it("right-aligns the status in the one-line header", async () => {
+    let inst!: ReturnType<typeof render>;
+    await act(async () => {
+      inst = render(
+        <ThemeProvider modelId="gemini-2.5-pro">
+          <Box width={80} flexDirection="column">
+            <Header session={layoutSession()} mode="line" columns={80} />
+          </Box>
+        </ThemeProvider>,
+      );
+    });
+    const line = (inst.lastFrame() ?? "").replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+    expect(line.length).toBeGreaterThan(70);
+    expect(line.endsWith("Done")).toBe(true);
+  });
 });
 
 describe("W5 Ctrl+L redraw", () => {

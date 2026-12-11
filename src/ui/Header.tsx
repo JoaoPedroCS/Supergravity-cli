@@ -191,15 +191,13 @@ export const Header = React.memo(function Header({
 
   if (mode === "line") {
     return (
-      <Box flexShrink={0} height={HEADER_LINE_ROWS} paddingX={1}>
-        <Box flexGrow={1}>
-          <HeaderTitleRow
-            displayTitle={displayTitle}
-            accentColor={validAccentColor}
-            statusMeta={statusMeta}
-            showBrand={showBrand}
-          />
-        </Box>
+      <Box flexDirection="column" flexShrink={0} height={HEADER_LINE_ROWS} paddingX={1}>
+        <HeaderTitleRow
+          displayTitle={displayTitle}
+          accentColor={validAccentColor}
+          statusMeta={statusMeta}
+          showBrand={showBrand}
+        />
       </Box>
     );
   }
