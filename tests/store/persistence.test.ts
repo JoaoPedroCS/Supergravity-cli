@@ -588,6 +588,15 @@ describe("local-session-meta", () => {
   });
 
   describe("loadSessionMeta", () => {
+    it("strips terminal controls from titles saved by older versions", () => {
+      const file = path.join(makeTempDir("sg-meta-"), "sessions.json");
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ s1: { title: "Old\u001b]0;pwn\u0007 title" }, s2: { title: "\u001b[31m" } }),
+      );
+      expect(loadSessionMeta(file)).toEqual({ s1: { title: "Old title" } });
+    });
+
     it("returns {} when file is missing, empty, or malformed JSON", () => {
       const dir = makeTempDir();
       expect(loadSessionMeta(path.join(dir, "missing.json"))).toEqual({});

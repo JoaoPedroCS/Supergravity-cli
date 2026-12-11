@@ -367,6 +367,20 @@ describe("ACP protocol & AcpClient", () => {
     expect(await second).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
   });
 
+  it("strips terminal controls from session/list titles", async () => {
+    const { client, server } = createConnectedClient({
+      onSessionList: (msg, child) =>
+        child.respond(msg.id!, {
+          sessions: [{ sessionId: "s-x", cwd: "/proj", title: "Past\u001b]52;c;aGk=\u0007 \u001b[31mwork" }],
+        }),
+    });
+    track(client, server);
+    await client.start();
+    expect(await client.listSessions()).toEqual([
+      { sessionId: "s-x", cwd: "/proj", title: "Past work" },
+    ]);
+  });
+
   it("answers overlapping session/request_permission calls independently and cancels all queued requests on cancelTurn", async () => {
     const promptIds = new Map<string, number | string>();
     const { server, store, client } = createConnectedClient({
