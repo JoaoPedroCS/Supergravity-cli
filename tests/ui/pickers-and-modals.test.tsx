@@ -3213,3 +3213,49 @@ describe("W6 Settings reduced motion", () => {
     expect(props.onUpdateConfig).toHaveBeenCalledWith({ reducedMotion: true });
   });
 });
+
+describe("W6 Settings navigation and layout", () => {
+  afterEach(async () => {
+    await act(async () => {
+      cleanup();
+    });
+  });
+
+  it("switches tabs with Tab and Shift+Tab on every tab", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, makeProps({ initialTab: "status" })));
+    });
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Quota polling");
+    await act(async () => {
+      instance.stdin.write("\t");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Gemini Models");
+    await act(async () => {
+      instance.stdin.write("\u001b[Z");
+    });
+    expect(instance.lastFrame() ?? "").toContain("Quota polling");
+    await act(async () => {
+      instance.stdin.write("\u001b[Z");
+    });
+    expect(instance.lastFrame() ?? "").toContain("sess-1234");
+  });
+
+  it("aligns config values in one column and shows a single key hint line", async () => {
+    let instance!: ReturnType<typeof render>;
+    await act(async () => {
+      instance = render(React.createElement(SettingsModal, makeProps({ initialTab: "config" })));
+    });
+    const lines = (instance.lastFrame() ?? "").split("\n");
+    const valueColumn = (label: string, value: string) => {
+      const line = lines.find((l) => l.includes(label)) ?? "";
+      return line.indexOf(value, line.indexOf(label) + label.length);
+    };
+    expect(valueColumn("Quota polling", "on")).toBeGreaterThan(0);
+    expect(valueColumn("Quota polling", "on")).toBe(valueColumn("Session header", "pinned"));
+    expect(lines.filter((l) => l.includes("Esc")).length).toBe(1);
+  });
+});
