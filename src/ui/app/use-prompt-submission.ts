@@ -31,6 +31,7 @@ import {
   type ParsedSlashCommand,
 } from "../slash-commands.js";
 import type { Overlay } from "./overlay.js";
+import type { ClipboardTextWriter } from "../copy-targets.js";
 import {
   dispatchSlash,
   type SessionlessSlashContext,
@@ -49,7 +50,7 @@ export interface PromptSubmissionDeps {
   launchAutoCompact: ParsedAutoCompactOverride | null;
   hasLocalConfigStore?: boolean;
   onAutoCompactApplied?: (next: ParsedAutoCompactOverride | null) => void;
-  writeClipboardText?: ((text: string) => Promise<void>) | undefined;
+  writeClipboardText?: ClipboardTextWriter | undefined;
   setOverlay: React.Dispatch<React.SetStateAction<Overlay | null>>;
   setBannerError: (message: string | null) => void;
   toggleQuota: (enabled: boolean) => void;

@@ -3641,3 +3641,29 @@ describe("the ask_question picker in the app", () => {
     });
   }
 });
+
+describe("the copy notice in the app", () => {
+  for (const osc52Only of [false, true]) {
+    it(`${osc52Only ? "names" : "does not name"} OSC 52 after copying from the /copy picker`, async () => {
+      const writeClipboardText = vi.fn(async () => osc52Only);
+      const tty = await mountLayoutApp(
+        80,
+        24,
+        {
+          entries: [
+            ...makeLongEntries(2),
+            assistantEntry({ id: "e-code", text: "Run this:\n```sh\nnpm test\n```" }),
+          ],
+        },
+        { writeClipboardText },
+      );
+      await typeUntil(tty, "/copy", (f) => f.includes("> /copy"));
+      await typeUntil(tty, "\r", (f) => f.includes("Last response"));
+      await typeUntil(tty, "\r", () => writeClipboardText.mock.calls.length > 0);
+      const settled = await waitForFrame(tty.getLastFrame, (f) =>
+        osc52Only ? /OSC 52/.test(f) : /copied/i.test(f),
+      );
+      expect(/OSC 52/.test(settled)).toBe(osc52Only);
+    });
+  }
+});

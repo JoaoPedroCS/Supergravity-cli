@@ -778,3 +778,24 @@ describe("UI-only commands report through the status notice", () => {
     expect(ctx.store.appendSystemMessage).not.toHaveBeenCalled();
   });
 });
+
+describe("/copy notice", () => {
+  for (const osc52Only of [false, true]) {
+    it(`${osc52Only ? "says" : "does not say"} the copy went by OSC 52 when the writer resolves ${osc52Only}`, async () => {
+      const { ctx } = makeCtx();
+      const showStatusNotice = vi.fn();
+      Object.assign(ctx, {
+        session: {
+          ...ctx.session,
+          entries: [{ id: "a-1", role: "assistant", text: "hello", toolCalls: [], blocks: [] }],
+        },
+        showStatusNotice,
+        writeClipboardText: vi.fn(async () => osc52Only),
+      });
+      expect(dispatchSlash(ctx, parse("/copy"))).toBe("handled");
+      await vi.waitFor(() => expect(showStatusNotice).toHaveBeenCalledTimes(1));
+      const notice = String(showStatusNotice.mock.calls[0]![0]);
+      expect(/OSC 52/.test(notice)).toBe(osc52Only);
+    });
+  }
+});
