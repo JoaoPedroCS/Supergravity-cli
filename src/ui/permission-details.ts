@@ -306,19 +306,12 @@ function formatCommand(command: unknown): string | null {
   return null;
 }
 
-function stringify(value: unknown, workspaceRoot: string | undefined): string {
+function stringify(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
   try {
-    return (
-      JSON.stringify(
-        value,
-        (_key, field: unknown) =>
-          typeof field === "string" ? relativeDiffPath(field, workspaceRoot) : field,
-        2,
-      ) ?? String(value)
-    );
+    return JSON.stringify(value, null, 2) ?? String(value);
   } catch {
     return String(value);
   }
@@ -327,7 +320,6 @@ function stringify(value: unknown, workspaceRoot: string | undefined): string {
 function inputToLines(
   rawInput: unknown,
   semantic: SemanticPalette,
-  workspaceRoot: string | undefined,
 ): { command: DetailLine[]; input: DetailLine[] } {
   const command: DetailLine[] = [];
   const input: DetailLine[] = [];
@@ -349,7 +341,7 @@ function inputToLines(
   }
 
   if (rest !== undefined) {
-    const text = stringify(rest, workspaceRoot).trim();
+    const text = stringify(rest).trim();
     if (text.length > 0) {
       input.push({ text: "Input:", dim: true });
       for (const line of splitLines(text)) {
@@ -472,7 +464,8 @@ export function wrapText(text: string, width: number): string[] {
 /**
  * Build every row of the permission modal's detail area, wrapped to `width`:
  * the command and diffs first, then the raw input. Nothing is truncated; the
- * modal scrolls instead. Absolute paths under `workspaceRoot` show relative.
+ * modal scrolls instead. Diff headers show paths under `workspaceRoot` relative;
+ * the raw input stays verbatim.
  */
 export function buildPermissionDetailLines(
   permission: Pick<PendingPermission, "rawInput" | "content">,
@@ -481,7 +474,7 @@ export function buildPermissionDetailLines(
   workspaceRoot?: string,
 ): DetailLine[] {
   const semantic = resolveSemanticPalette(colorMode);
-  const { command, input } = inputToLines(permission.rawInput, semantic, workspaceRoot);
+  const { command, input } = inputToLines(permission.rawInput, semantic);
   const content = contentToLines(permission.content ?? [], semantic, colorMode, workspaceRoot);
   const logical = [command, content, input]
     .filter((group) => group.length > 0)
