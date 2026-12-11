@@ -2,7 +2,7 @@ import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { toolCallOutcome } from "../store/tool-call-model.js";
-import type { ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
   formatInlineLineText,
@@ -13,7 +13,7 @@ import {
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
 import { syntaxTokenColor, tokenizeCodeLines } from "./syntax-highlight.js";
-import { TaskChecklist } from "./TaskChecklist.js";
+import { formatChecklistSummary, TaskChecklist } from "./TaskChecklist.js";
 import { useTheme } from "./theme.js";
 import { ThinkingIndicator } from "./ThinkingIndicator.js";
 import { CODE_RAIL_BORDER, ToolCallPill, toolResultLines } from "./ToolCallRow.js";
@@ -388,6 +388,19 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
     }
   }
 
+  const renderSteps = (steps: TaskStep[]): React.JSX.Element =>
+    !isStreaming && !transcriptExpanded && steps.length > 0 ? (
+      <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
+        {formatChecklistSummary(steps)}
+      </Text>
+    ) : (
+      <TaskChecklist
+        steps={steps}
+        maxRows={FROZEN_CHECKLIST_ROWS}
+        running={isStreaming}
+        clock={clock}
+      />
+    );
   const isMinimal = !transcriptExpanded && linkOptions.chatDetail === "minimal";
   const isBalanced = !transcriptExpanded && linkOptions.chatDetail === "balanced";
   const renderedBlocks: RenderedBlock[] = [];
@@ -447,14 +460,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: item.key,
           kind: "steps",
-          node: (
-            <TaskChecklist
-              steps={item.steps}
-              maxRows={FROZEN_CHECKLIST_ROWS}
-              running={isStreaming}
-              clock={clock}
-            />
-          ),
+          node: renderSteps(item.steps),
         });
       }
     }
@@ -569,14 +575,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
         renderedBlocks.push({
           key: `blk-steps-${i}`,
           kind: "steps",
-          node: (
-            <TaskChecklist
-              steps={block.steps}
-              maxRows={FROZEN_CHECKLIST_ROWS}
-              running={isStreaming}
-              clock={clock}
-            />
-          ),
+          node: renderSteps(block.steps),
         });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);

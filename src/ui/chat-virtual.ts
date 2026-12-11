@@ -22,6 +22,7 @@ import {
   toolCallHeader,
   toolResultLines,
 } from "./ToolCallRow.js";
+import { formatChecklistSummary } from "./TaskChecklist.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
 
 /** Entries at or below this count mount directly without spacer virtualization. */
@@ -235,10 +236,7 @@ export function estimateEntryRows(
       } else if (item.kind === "steps") {
         blocks.push({
           kind: "steps",
-          rows:
-            item.steps.length === 0
-              ? 0
-              : Math.min(FROZEN_CHECKLIST_ROWS, item.steps.length + 1),
+          rows: item.steps.length === 0 ? 0 : 1,
         });
       }
     }
@@ -285,7 +283,9 @@ export function estimateEntryRows(
           rows:
             block.steps.length === 0
               ? 0
-              : Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1),
+              : expanded
+                ? Math.min(FROZEN_CHECKLIST_ROWS, block.steps.length + 1)
+                : 1,
         });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
@@ -707,7 +707,7 @@ function renderEntryPlainLines(
       } else if (item.kind === "text") {
         blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
       } else if (item.kind === "steps" && item.steps.length > 0) {
-        blocks.push({ kind: "steps", lines: item.steps.map((s) => s.title) });
+        blocks.push({ kind: "steps", lines: [formatChecklistSummary(item.steps)] });
       }
     }
   } else {
@@ -748,7 +748,12 @@ function renderEntryPlainLines(
           });
         }
       } else if (block.kind === "steps" && block.steps.length > 0) {
-        blocks.push({ kind: "steps", lines: block.steps.map((s) => s.title) });
+        blocks.push({
+          kind: "steps",
+          lines: options.transcriptExpanded
+            ? block.steps.map((s) => s.title)
+            : [formatChecklistSummary(block.steps)],
+        });
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {

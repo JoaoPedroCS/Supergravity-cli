@@ -64,6 +64,13 @@ const STEP_STATUS_GLYPHS: Record<Exclude<TaskStep["status"], "in_progress">, str
   pending: "○",
 };
 
+/** One line for a finished checklist: `Tasks 2/3 · 1 failed`. */
+export function formatChecklistSummary(steps: TaskStep[]): string {
+  const { done, total } = stepProgress(steps);
+  const failed = steps.filter((step) => step.status === "failed").length;
+  return `Tasks ${done}/${total}${failed > 0 ? ` · ${failed} failed` : ""}`;
+}
+
 /** Resolve step glyph/title colors so completed steps stay subtle while active steps stand out. */
 export function resolveTaskStepStyle(
   status: TaskStep["status"],

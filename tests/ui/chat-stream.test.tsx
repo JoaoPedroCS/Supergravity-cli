@@ -765,8 +765,8 @@ describe("ToolCallPill rich lines", () => {
     });
     const frame = instance.lastFrame() ?? "";
     expect(frame).not.toContain("update_steps");
-    expect(frame).toContain("2/2 steps");
-    expect(frame).toContain("✓ one");
+    expect(frame).toContain("Tasks 2/2");
+    expect(frame).not.toContain("✓ one");
   });
 
   it("differentiates completed tool-call categories and keeps completed rows muted while active/failed states stay crisp", async () => {
@@ -1584,6 +1584,7 @@ describe("TaskChecklist active spinner and styling", () => {
             activeTurn={null}
             hideTrailingChoices={false}
             clock={enabledClock}
+            transcriptExpanded
           />
         </ThemeProvider>,
       );
@@ -3840,4 +3841,46 @@ describe("W2 failure reasons", () => {
       expect(frame).not.toContain("fourth line");
     },
   );
+});
+
+describe("W2 finished checklist", () => {
+  const entry = assistantEntry({
+    text: "Done.",
+    blocks: [
+      {
+        kind: "steps",
+        steps: [
+          { title: "Write the parser", status: "done" },
+          { title: "Wire the CLI", status: "done" },
+          { title: "Ship the docs", status: "failed" },
+        ],
+      },
+      { kind: "text", text: "Done." },
+    ],
+  });
+  const frameFor = (transcriptExpanded: boolean) =>
+    render(
+      <ThemeProvider modelId="gemini-4-neon" colorMode="none">
+        <ChatStream
+          entries={[entry]}
+          activeTurn={null}
+          hideTrailingChoices={false}
+          chatDetail="detailed"
+          transcriptExpanded={transcriptExpanded}
+        />
+      </ThemeProvider>,
+    ).lastFrame() ?? "";
+
+  it("collapses to one summary line and expands with the transcript", () => {
+    const collapsed = frameFor(false);
+    expect(collapsed).toContain("Tasks 2/3 · 1 failed");
+    expect(collapsed).not.toContain("Write the parser");
+    expect(frameFor(true)).toContain("Write the parser");
+  });
+
+  it("estimates the collapsed checklist as one row", () => {
+    const options = { chatDetail: "detailed" as const, fileIcons: "unicode" as const, stripChoices: false };
+    const lines = (frameFor(false) ?? "").trimEnd().split("\n");
+    expect(estimateEntryRows(entry, 100, options)).toBe(lines.length + 1);
+  });
 });
