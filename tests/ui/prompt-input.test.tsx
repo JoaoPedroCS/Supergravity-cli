@@ -2918,4 +2918,10 @@ describe("Enter batched with other input", () => {
     await type("hello\r\n");
     expect(props.onSubmit).toHaveBeenCalledWith("hello");
   });
+
+  it("strips escape and control characters from a bracketed paste", async () => {
+    const { type, submit } = await renderInput();
+    await type("\u001b[200~a\u001b[31mb\u001b[0mc\u0007d\u0008e\u001b[201~");
+    expect(await submit()).toBe("abcde");
+  });
 });
