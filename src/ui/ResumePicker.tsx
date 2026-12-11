@@ -3,6 +3,7 @@ import { Box, Text, useInput } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import { fuzzyFilter } from "../util/fuzzy.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
 import { EXTERNAL_TURNS_NOTE } from "./slash-commands.js";
@@ -62,16 +63,18 @@ export function ResumePicker({
     () =>
       pastSessions
         .filter((session) => localMeta?.[session.sessionId]?.role !== "builder")
-        .map((session) => ({
-          session,
-          color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
-          display: resolveSessionDisplayTitle({
+        .map((session) => {
+          const display = resolveSessionDisplayTitle({
             sessionId: session.sessionId,
             title: session.title,
-            overrideTitle:
-              localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
-          }),
-        })),
+            overrideTitle: localMeta?.[session.sessionId]?.title ?? session.overrideTitle,
+          });
+          return {
+            session,
+            color: resolveValidSessionColor(localMeta?.[session.sessionId]?.color),
+            display: { ...display, text: stripTerminalControls(display.text) },
+          };
+        }),
     [pastSessions, localMeta],
   );
   const items = useMemo(
@@ -107,7 +110,7 @@ export function ResumePicker({
       return;
     }
     const typed = extractPrintableInput(input);
-    if (typed.trim().length > 0 || (typed.length > 0 && readQuery().length > 0)) {
+    if (typed && (readQuery() || typed.trim())) {
       setQuery(readQuery() + typed);
     }
   });
@@ -161,7 +164,7 @@ export function ResumePicker({
               titleBudget - pillPadding,
             );
             const cwdBudget = rowWidth - titleBudget - 3;
-            const cwdText = truncateText(session.cwd, cwdBudget);
+            const cwdText = truncateText(stripTerminalControls(session.cwd), cwdBudget);
             return (
               <Box key={session.sessionId} flexDirection="row" gap={1}>
                 <Text color={isSelected ? accent : undefined}>
