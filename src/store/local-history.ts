@@ -13,11 +13,42 @@ export interface PromptHistoryEntry {
 export interface LocalHistoryStore {
   /** Workspace-filtered (or all) entries, oldest → newest. */
   list(cwd?: string): readonly PromptHistoryEntry[];
-  /** Append trimmed non-empty prompt; deduplicates consecutive duplicates; caps at 500 entries. */
+  /**
+   * Append a trimmed non-empty prompt; skips consecutive duplicates and prompts longer
+   * than MAX_HISTORY_ENTRY_LENGTH; caps the file per workspace and overall.
+   */
   record(text: string, cwd: string): void;
 }
 
-export const MAX_HISTORY_ENTRIES = 500;
+export const MAX_HISTORY_ENTRIES_PER_CWD = 500;
+export const MAX_HISTORY_ENTRIES = 5_000;
+/** Longest recorded prompt, in UTF-16 code units. */
+export const MAX_HISTORY_ENTRY_LENGTH = 16 * 1024;
+/** Most prompt text bytes kept in all, since every submit rewrites the file. */
+export const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Keep the newest entries: MAX_HISTORY_ENTRIES_PER_CWD per workspace, and MAX_HISTORY_ENTRIES
+ * and MAX_HISTORY_BYTES of text in all.
+ */
+function capHistory(entries: readonly PromptHistoryEntry[]): PromptHistoryEntry[] {
+  const perCwd = new Map<string, number>();
+  const kept: PromptHistoryEntry[] = [];
+  let bytes = 0;
+  for (let i = entries.length - 1; i >= 0 && kept.length < MAX_HISTORY_ENTRIES; i -= 1) {
+    const entry = entries[i]!;
+    const count = perCwd.get(entry.cwd) ?? 0;
+    if (count < MAX_HISTORY_ENTRIES_PER_CWD) {
+      bytes += Buffer.byteLength(entry.text);
+      if (bytes > MAX_HISTORY_BYTES) {
+        break;
+      }
+      perCwd.set(entry.cwd, count + 1);
+      kept.push(entry);
+    }
+  }
+  return kept.reverse();
+}
 
 export function resolveHistoryPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -67,44 +98,49 @@ export function loadPromptHistory(
       entries.push(entry);
     }
   }
-  return entries.length > MAX_HISTORY_ENTRIES
-    ? entries.slice(-MAX_HISTORY_ENTRIES)
-    : entries;
+  return capHistory(entries);
 }
 
-export function savePromptHistory(
-  entries: readonly PromptHistoryEntry[],
-  filePath: string = resolveHistoryPath(),
-): void {
-  const capped =
-    entries.length > MAX_HISTORY_ENTRIES
-      ? entries.slice(-MAX_HISTORY_ENTRIES)
-      : entries;
-  writeJsonAtomic(filePath, capped);
+const IMAGE_CHIP_TEXT_RE = /\[Image #\d+\] ?/g;
+
+function trimmedNonRepeating(texts: Iterable<string>): string[] {
+  const result: string[] = [];
+  for (const raw of texts) {
+    const text = raw.trim();
+    if (
+      text.length > 0 &&
+      text.length <= MAX_HISTORY_ENTRY_LENGTH &&
+      result[result.length - 1] !== text
+    ) {
+      result.push(text);
+    }
+  }
+  return result;
 }
 
 /**
  * Combine persisted workspace history (oldest → newest) with current session user
- * prompts (oldest → newest), deduplicating consecutive duplicates at the seam.
+ * prompts (oldest → newest, as the transcript shows them). Their `[Image #N]` chips are
+ * dropped: history recalls text only, and like `record` it skips prompts over
+ * MAX_HISTORY_ENTRY_LENGTH. Session prompts are usually already recorded at
+ * the persisted tail, so the longest such overlap is merged instead of repeated.
  */
 export function mergePromptHistory(
   persisted: readonly PromptHistoryEntry[],
   sessionPrompts: readonly string[],
 ): string[] {
-  const result: string[] = [];
-  for (const entry of persisted) {
-    const text = entry.text.trim();
-    if (text.length > 0 && result[result.length - 1] !== text) {
-      result.push(text);
-    }
+  const history = trimmedNonRepeating(persisted.map((entry) => entry.text));
+  const session = trimmedNonRepeating(
+    sessionPrompts.map((text) => text.replace(IMAGE_CHIP_TEXT_RE, "")),
+  );
+  let overlap = Math.min(history.length, session.length);
+  while (
+    overlap > 0 &&
+    !session.slice(0, overlap).every((text, i) => text === history[history.length - overlap + i])
+  ) {
+    overlap -= 1;
   }
-  for (const raw of sessionPrompts) {
-    const text = raw.trim();
-    if (text.length > 0 && result[result.length - 1] !== text) {
-      result.push(text);
-    }
-  }
-  return result;
+  return trimmedNonRepeating([...history, ...session.slice(overlap)]);
 }
 
 export function createLocalHistoryStore(
@@ -122,7 +158,7 @@ export function createLocalHistoryStore(
     },
     record(text: string, cwd: string): void {
       const trimmed = text.trim();
-      if (trimmed.length === 0) {
+      if (trimmed.length === 0 || trimmed.length > MAX_HISTORY_ENTRY_LENGTH) {
         return;
       }
       const latest = loadPromptHistory(filePath);
@@ -131,13 +167,9 @@ export function createLocalHistoryStore(
         entries = latest;
         return;
       }
-      const next = [...latest, { text: trimmed, ts: now(), cwd }];
-      const capped =
-        next.length > MAX_HISTORY_ENTRIES
-          ? next.slice(-MAX_HISTORY_ENTRIES)
-          : next;
-      savePromptHistory(capped, filePath);
-      entries = capped;
+      const next = capHistory([...latest, { text: trimmed, ts: now(), cwd }]);
+      writeJsonAtomic(filePath, next);
+      entries = next;
     },
   };
 }

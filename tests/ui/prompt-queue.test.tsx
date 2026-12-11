@@ -2,8 +2,9 @@ import React, { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import { App } from "../../src/ui/App.js";
-import { queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
+import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
+import { renderTty } from "../helpers/ui.js";
 
 /** agy over JSON-RPC whose turns stay open until `finish` ends them. */
 async function mountQueue(sessions = 1) {
@@ -303,5 +304,22 @@ describe("prompt queue (real App over JSON-RPC)", () => {
     await q.finish(q.ids[0]!, "cancelled");
     expect(q.sent()).toHaveLength(2);
     expect(q.server.invariantErrors).toEqual([]);
+  });
+});
+
+describe("prompt queue title", () => {
+  it("shortens the queue title to whole hints on a narrow terminal", async () => {
+    const prompts = [{ text: "first" }, { text: "second" }];
+    for (const paused of [false, true]) {
+      const tty = await renderTty(
+        React.createElement(QueuedPrompts, { prompts, paused, maxRows: 4 }),
+        { columns: 32 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const title = tty.getLastFrame().split("\n")[0] ?? "";
+      expect(title).toContain("2 queued");
+      expect(title).not.toContain("…");
+      await tty.unmount();
+    }
   });
 });
