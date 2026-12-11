@@ -83,28 +83,36 @@ export function savePromptHistory(
   writeJsonAtomic(filePath, capped);
 }
 
-/**
- * Combine persisted workspace history (oldest → newest) with current session user
- * prompts (oldest → newest), deduplicating consecutive duplicates at the seam.
- */
-export function mergePromptHistory(
-  persisted: readonly PromptHistoryEntry[],
-  sessionPrompts: readonly string[],
-): string[] {
+function trimmedNonRepeating(texts: Iterable<string>): string[] {
   const result: string[] = [];
-  for (const entry of persisted) {
-    const text = entry.text.trim();
-    if (text.length > 0 && result[result.length - 1] !== text) {
-      result.push(text);
-    }
-  }
-  for (const raw of sessionPrompts) {
+  for (const raw of texts) {
     const text = raw.trim();
     if (text.length > 0 && result[result.length - 1] !== text) {
       result.push(text);
     }
   }
   return result;
+}
+
+/**
+ * Combine persisted workspace history (oldest → newest) with current session user
+ * prompts (oldest → newest). Session prompts are usually already recorded at the
+ * persisted tail, so the longest such overlap is merged instead of repeated.
+ */
+export function mergePromptHistory(
+  persisted: readonly PromptHistoryEntry[],
+  sessionPrompts: readonly string[],
+): string[] {
+  const history = trimmedNonRepeating(persisted.map((entry) => entry.text));
+  const session = trimmedNonRepeating(sessionPrompts);
+  let overlap = Math.min(history.length, session.length);
+  while (
+    overlap > 0 &&
+    !session.slice(0, overlap).every((text, i) => text === history[history.length - overlap + i])
+  ) {
+    overlap -= 1;
+  }
+  return trimmedNonRepeating([...history, ...session.slice(overlap)]);
 }
 
 export function createLocalHistoryStore(
