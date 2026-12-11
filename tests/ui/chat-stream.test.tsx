@@ -3702,7 +3702,11 @@ describe("transcript viewport and markdown", () => {
     expectEstimateMatchesFrame(entry, width, shown);
   });
 
-  const renderSqueezed = async (chatRows: number, mouseInput = ""): Promise<string[]> => {
+  const renderSqueezed = async (
+    chatRows: number,
+    mouseInput = "",
+    onCopySelection?: (text: string) => void,
+  ): Promise<string[]> => {
     const entries = [userEntry("u", "please refactor the thing")];
     const activeTurn = assistantEntry({ id: "a", thought: "The user wants a refactor", text: "", toolCalls: [] });
     let instance!: ReturnType<typeof render>;
@@ -3710,7 +3714,13 @@ describe("transcript viewport and markdown", () => {
       instance = render(
         <Box flexDirection="column" width={60} height={chatRows + 1}>
           <Box flexDirection="column" height={chatRows}>
-            <ChatStream entries={entries} activeTurn={activeTurn} hideTrailingChoices={false} columns={60} />
+            <ChatStream
+              entries={entries}
+              activeTurn={activeTurn}
+              hideTrailingChoices={false}
+              columns={60}
+              onCopySelection={onCopySelection}
+            />
           </Box>
           <Text>FOOTER</Text>
         </Box>,
@@ -3735,9 +3745,12 @@ describe("transcript viewport and markdown", () => {
     expect((await renderSqueezed(3)).join("\n")).toContain("Thinking");
   });
 
-  it("keeps masked rows blank while a drag selection covers them", async () => {
+  it("neither shows nor copies masked rows under a drag selection", async () => {
     const lines = await renderSqueezed(2, "\u001b[<0;1;1M\u001b[<32;60;2M");
     expect(lines.slice(0, 2).every((line) => line.trim() === "")).toBe(true);
+    const onCopy = vi.fn();
+    await renderSqueezed(2, "\u001b[<0;1;1M\u001b[<32;60;2M\u001b[<0;60;2m", onCopy);
+    expect(onCopy.mock.calls.flat().join("").trim()).toBe("");
   });
 
   it("never shows the bottom border of a prompt bubble without its text", async () => {
