@@ -51,6 +51,25 @@ export function truncateCells(text: string, maxWidth: number): string {
   return text;
 }
 
+/**
+ * Fit `text` into `maxWidth` cells by cutting the middle: the head ends in `"…"` and the
+ * tail keeps up to half the room, so a path keeps its file name.
+ */
+export function truncateMiddleCells(text: string, maxWidth: number): string {
+  if (cellWidth(text) <= maxWidth) return text;
+  const tailBudget = Math.floor((maxWidth - 1) / 2);
+  let tail = "";
+  let tailWidth = 0;
+  const parts = Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const partWidth = segmentWidth(parts[i]!);
+    if (tailWidth + partWidth > tailBudget) break;
+    tail = parts[i]! + tail;
+    tailWidth += partWidth;
+  }
+  return truncateCells(text, maxWidth - tailWidth) + tail;
+}
+
 function splitLongToken(
   token: string,
   safeWidth: number,
