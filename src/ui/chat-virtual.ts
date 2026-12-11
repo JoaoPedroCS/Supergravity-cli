@@ -14,13 +14,10 @@ import {
   stripTrailingNumberedChoices,
 } from "./chat-markdown.js";
 import { layoutMarkdownTable } from "./markdown-table.js";
-import { buildCompactDiffPreview } from "./permission-details.js";
 import { wrapTextInkCompat, type ViewportLine } from "./chat-selection.js";
 import {
-  resolveInlineDiffMaxLines,
   TOOL_STATUS_ICONS,
-  toolCallHeader,
-  toolResultLines,
+  toolCallPlainLines,
 } from "./ToolCallRow.js";
 import { formatChecklistSummary } from "./TaskChecklist.js";
 import { buildBalancedRenderItems, finishedThoughtLabel } from "./transcript-groups.js";
@@ -123,42 +120,19 @@ function minimalSummaryLines(summary: ToolActivitySummary, innerWidth: number): 
   ];
 }
 
-function estimateToolCallRows(
+function toolRowLines(
   toolCall: ToolCallRecord,
   innerWidth: number,
-  options: Pick<EstimateEntryOptions, "chatDetail" | "workspaceRoot"> & {
+  options: Pick<EstimateEntryOptions, "chatDetail" | "fileIcons" | "workspaceRoot"> & {
     transcriptExpanded?: boolean;
   },
-): number {
-  const expanded = Boolean(options.transcriptExpanded);
-  const detailed = options.chatDetail === "detailed" || expanded;
-  const diffPreview =
-    toolCall.diffs && toolCall.diffs.length > 0
-      ? buildCompactDiffPreview(toolCall.diffs, {
-          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
-          colorMode: "none",
-          workspaceRoot: options.workspaceRoot,
-        })
-      : null;
-
-  let rows = 1;
-  if (detailed && toolCallHeader(toolCall, options.workspaceRoot).commandLine !== undefined) {
-    rows += 1;
-  }
-  if (diffPreview && diffPreview.lines.length > 0) {
-    const railWidth = Math.max(1, innerWidth - 2);
-    for (const line of diffPreview.lines) {
-      rows += wrapTextInkCompat(line.text.length > 0 ? line.text : " ", railWidth).length;
-    }
-    if (diffPreview.omittedLines > 0) {
-      rows += wrapTextInkCompat(
-        `… +${diffPreview.omittedLines} more diff lines (ctrl+o to expand)`,
-        railWidth,
-      ).length;
-    }
-  }
-  rows += toolResultLines(toolCall, detailed, expanded).length;
-  return rows;
+): string[] {
+  return toolCallPlainLines(toolCall, innerWidth, {
+    chatDetail: options.chatDetail,
+    fileIcons: options.fileIcons,
+    workspaceRoot: options.workspaceRoot,
+    transcriptExpanded: options.transcriptExpanded,
+  });
 }
 
 /**
@@ -233,7 +207,7 @@ export function estimateEntryRows(
       } else if (item.kind === "tool_call") {
         blocks.push({
           kind: "tool_call",
-          rows: estimateToolCallRows(item.toolCall, innerWidth, options),
+          rows: toolRowLines(item.toolCall, innerWidth, options).length,
         });
       } else if (item.kind === "text") {
         blocks.push({
@@ -294,7 +268,7 @@ export function estimateEntryRows(
         if (tc && !isHiddenToolCall(tc)) {
           blocks.push({
             kind: "tool_call",
-            rows: estimateToolCallRows(tc, innerWidth, options),
+            rows: toolRowLines(tc, innerWidth, options).length,
           });
         }
       }
@@ -308,7 +282,7 @@ export function estimateEntryRows(
         if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
           blocks.push({
             kind: "tool_call",
-            rows: estimateToolCallRows(tc, innerWidth, options),
+            rows: toolRowLines(tc, innerWidth, options).length,
           });
         }
       }
@@ -701,11 +675,7 @@ function renderEntryPlainLines(
       } else if (item.kind === "action_group" || item.kind === "collapsed_run") {
         blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(item.summary, innerWidth) });
       } else if (item.kind === "tool_call") {
-        const label =
-          item.toolCall.subagent?.role ??
-          item.toolCall.summary ??
-          (item.toolCall.title || item.toolCall.name);
-        blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+        blocks.push({ kind: "tool_call", lines: toolRowLines(item.toolCall, innerWidth, options) });
       } else if (item.kind === "text") {
         blocks.push({ kind: "text", lines: extractMarkdownPlainLines(item.text, innerWidth, options) });
       } else if (item.kind === "steps" && item.steps.length > 0) {
@@ -753,8 +723,17 @@ function renderEntryPlainLines(
       } else if (block.kind === "tool_call" && !isMinimal) {
         const tc = toolMap.get(block.toolCallId);
         if (tc && !isHiddenToolCall(tc)) {
-          const label = tc.subagent?.role ?? tc.summary ?? (tc.title || tc.name);
-          blocks.push({ kind: "tool_call", lines: wrapTextInkCompat(label, innerWidth) });
+          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
+        }
+      }
+    }
+    if (!isMinimal) {
+      const placedToolCallIds = new Set(
+        entry.blocks.flatMap((block) => (block.kind === "tool_call" ? [block.toolCallId] : [])),
+      );
+      for (const tc of entry.toolCalls) {
+        if (!placedToolCallIds.has(tc.toolCallId) && !isHiddenToolCall(tc)) {
+          blocks.push({ kind: "tool_call", lines: toolRowLines(tc, innerWidth, options) });
         }
       }
     }
