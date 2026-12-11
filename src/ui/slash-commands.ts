@@ -34,6 +34,8 @@ export interface SlashSuggestion {
   description: string;
   hint?: string;
   pickerKind?: PickerKind;
+  /** Runs from the menu only when its full name was typed. */
+  destructive?: boolean;
   group: SlashCommandGroup;
 }
 
@@ -104,12 +106,14 @@ interface LocalCommandDef {
   hint?: string;
   /** Opens a local config picker when present. */
   pickerKind?: PickerKind;
+  /** Runs from the menu only when its full name was typed. */
+  destructive?: boolean;
   /** Keep command runnable locally and suppress advertised duplicates without listing it in menus. */
   hiddenFromAutocomplete?: boolean;
 }
 
 export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
-  { name: "clear", description: "Reset current session context in place" },
+  { name: "clear", description: "Reset current session context in place", destructive: true },
   { name: "new", description: "Start a new session alongside current ones" },
   { name: "model", description: "Switch ACP model", pickerKind: "model" },
   {
@@ -161,7 +165,11 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
     description:
       "Rebuild this session's transcript from agy's history",
   },
-  { name: "restart", description: "Restart agy acp and reload open sessions" },
+  {
+    name: "restart",
+    description: "Restart agy acp and reload open sessions",
+    destructive: true,
+  },
   { name: "logout", description: "Log out of agy (asks first)" },
   { name: "init", description: "Inspect the repo and write or update AGENTS.md" },
   {
