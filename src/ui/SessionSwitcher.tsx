@@ -204,7 +204,7 @@ export function SessionSwitcher({
           ...(isBuilder ? { isBuilder: true } : {}),
         });
         if (pendingRemoveSessionId === badge.sessionId) {
-          list.push({ kind: "pending" });
+          list.push({ kind: "pending", badge });
         }
       }
     }
