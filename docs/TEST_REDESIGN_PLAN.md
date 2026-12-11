@@ -8,6 +8,24 @@ Companion files:
 
 This file is a plan in the `docs/*_PLAN.md` sense of `AGENTS.md`. When the redesign is done, fold the watch list into `PROJECT_SCOPE.md` and delete this file.
 
+## 0. Status (PR #4)
+
+The rewrite is done on branch `test/redesign-rewrite`. Measured on that branch, 4 CPUs, Node 22:
+
+| Measure | Before (`5146ad6`) | After |
+|---|---|---|
+| `it` blocks (an `it.each` counts as 1) | about 800 | 485 |
+| Runtime cases (table rows counted) | 828 | 1,685 (1 is an `it.fails` that records a bug) |
+| Test code | 28,649 lines | 21,161 lines |
+| v8 coverage, lines covered | 10,925 (90.7%) | 11,681 (95.1%) |
+| v8 coverage, branches covered | 9,324 (82.3%) | 10,058 (87.1%) |
+| Needs a built `dist/` | yes | no |
+| Tests with wall-clock thresholds | 7 | 0 |
+
+The suite passed 3 normal runs, a shuffled run and 2 runs with 4 CPUs kept busy. About 105 mutations were tried in private copies of `src/`, at least two per area. All were caught except two that don't change behavior; one that first survived (the `/new`, `/clear` and new-session warning banners kept only the first warning) led to three added tests, which now catch it. Tests went from about 800 to 485 mostly because inputs were folded into `it.each` tables, not because tests were deleted: of the 791 verdicts in Appendix A, 46 were DROP and 367 MERGE, and every merged input survives as a table row.
+
+Deviations from this plan: the `platform` parameter of section 6 was done with `withPlatform()` in `tests/helpers/env.ts` instead of a `src/` change, so `src/` is untouched. MOVE verdicts across files were left in place (they still pass; moving them is cosmetic). Scenarios were kept to one flow each, and each step asserts before the next runs, so a failure points at its step; the long-scenario debugging cost a review of PR #3 raised is the trade-off for covering wiring once.
+
 ## 1. Baseline (measured on `5146ad6`)
 
 | Measure | Value |
@@ -30,7 +48,7 @@ How redundancy was measured: every test was run once with V8 precise coverage ca
 
 Coverage-redundant is not the same as assertion-redundant, so every verdict in Appendix A comes from reading the test body; the numbers were only the lead. Subprocess tests (`tests/e2e/cli-process.test.ts`) are not instrumented, which is also why `src/cli.ts` reads as 68%.
 
-What the research found, in one paragraph: the suite is solid on the core invariants (a deliberate mutation that added wrapper text to prompts broke 12 tests; one that serialized sessions broke the parallel-turn test), but about half of its tests repeat what another test already proves, many single-key or single-input tests should be one table, a few important user paths are never run end to end (most of `use-session-actions.ts`, the bell/OSC 9 alert, Ctrl+O, the crash-loop cap, the CLI crash handler, the 50-entry open-sessions cap, the Windows rename retry), and seven tests depend on wall-clock speed.
+What the research found, in one paragraph: the suite is solid on the core invariants (a deliberate mutation that added wrapper text to prompts broke 12 tests; one that serialized sessions broke the parallel-turn test), but many of its tests repeat inputs another test already proves (the cut in test count comes mostly from folding inputs into tables, not from deleting tests), many single-key or single-input tests should be one table, a few important user paths are never run end to end (most of `use-session-actions.ts`, the bell/OSC 9 alert, Ctrl+O, the crash-loop cap, the CLI crash handler, the 50-entry open-sessions cap, the Windows rename retry), and seven tests depend on wall-clock speed.
 
 ## 2. Principles for the new suite
 
@@ -50,7 +68,7 @@ The 20 files stay (as `AGENTS.md` asks), with these counts. "Now" counts test bo
 |---|---|---|---|
 | tests/acp/protocol.test.ts | 63 | 42 | Session lifecycle scenario, start/stop race table, MCP raw-frame table, reaper timeline |
 | tests/acp/quota.test.ts | 36 | 16 | Parser and probe tables |
-| tests/acp/subprocess-policy.test.ts | 45 | 28 | `runAgyCommand` result table, availability contract table |
+| tests/acp/subprocess-policy.test.ts | 46 | 28 | `runAgyCommand` result table, availability contract table |
 | tests/acp/wire-parsers.test.ts | 20 | 16 | Parser tables |
 | tests/e2e/cli-process.test.ts | 11 | 9 + 2 new | Import-trace probe for `--version`; crash-restore PTY test; real SIGKILL escalation |
 | tests/store/persistence.test.ts | 44 | 22 | State-dir round trip; config field table |
@@ -68,7 +86,7 @@ The 20 files stay (as `AGENTS.md` asks), with these counts. "Now" counts test bo
 | tests/ui/session-switcher.test.tsx | 37 | 22 | Agents-view scenario |
 | tests/ui/terminal-and-exit.test.tsx | 34 | 14 | Capability and SGR tables; kitty negotiation test |
 | tests/e2e/tui-acp.test.tsx | 28 | about 23 | Editing-session, slash-matrix, approvals and pickers scenarios |
-| **Total** | **about 830** | **about 440** | Table rows keep every distinct input and add about 100 rows for gaps |
+| **Total** | **about 830** | **428** | Table rows keep every distinct input and add about 100 rows for gaps |
 
 So the suite roughly halves in test count, loses no input that is checked today, and gains the gap coverage of section 5. Exact per-test verdicts (KEEP, MERGE into X, DROP, REWRITE) are in Appendix A.
 
@@ -158,6 +176,15 @@ These are behaviors where the code and the docs disagree, or where the code look
 | `/config get|set` only accepts 8 `orchestrator.*` keys, docs imply any key | `slash-dispatch.ts:432-452` | Fix the doc or extend |
 | Dead code: `SessionStore.flushActive`, the envelope branch in `unwrapSessionUpdate`, `computeToolDiffStats`, `isUnderRoot` | No callers | Delete instead of testing |
 | Open bug D-504 (Planner should use only `delegate_task`) | ROADMAP | Test comes with the fix |
+| A newer permission request for the same session cancels the earlier one (ACP-102) | `permissions.ts` `handleRequest`; reported by a review of PR #3 as a lost approval when agy asks twice | Queue requests, or document one-at-a-time. No owner test pins either side |
+| The background alert puts the session title into OSC 9 unsanitised (UIV-180) | `App.tsx` attention effect; reported by the same review as an escape-code leak | Strip control characters from the title. The attention test matches the alert loosely |
+| `defaultMode` defaults to `auto` and is sent to every new session, overriding the mode agy or the user picked (ST-020) | `local-config.ts` FIELDS; reported by the same review | Default to no mode. Tests read the default instead of pinning it |
+| Very long pastes | Reported by the same review; not reproduced or located here | Investigate before writing a test |
+| Kitty Ctrl+O toggles twice, so it does nothing (UIV-064) | Ink already decodes `\x1b[111;5u` as Ctrl+O and `App.tsx` also matches the raw bytes; confirmed by removing the raw handler | Drop the raw match. Recorded as an `it.fails` test in `chat-stream`, which starts failing once fixed |
+| At 100×12 a long permission modal pushes the prompt and footer off screen | Found by the layout matrix in `chrome-and-layout` | Cap the modal height. The matrix row only checks that the frame fits |
+| The Agents view with a draft hint at 14 rows renders 15 lines | Found in `session-switcher` | Fix the row budget |
+| `listWorkspaceEntries` returns the array it caches on a cache miss, so a caller that changes it changes the cache | `workspace-files.ts`; only cache hits return a copy | Return a copy on both paths |
+| h1/h2 markdown headings use the model accent; `PROJECT_SCOPE.md` says headings stay neutral | `chat-markdown.tsx` | Fix the code or the doc. The chat-stream test leaves headings out of the accent check |
 
 Smaller doc drift (stale numbers, `agy-process.ts` listed in `AGENTS.md` but missing, `xsel` in README) is listed in `TEST_FEATURE_MAP.md` section 3.
 
@@ -351,7 +378,7 @@ Tally (runtime cases): KEEP 28, MERGE 18. Bodies 45 → 27, plus NEW "transport 
 | Test | Verdict |
 |---|---|
 | handles --help and -v without touching agy, and fails fast on old agy or auth error | KEEP (subprocess owner of exit codes 0/1) |
-| rejects unknown flags with usage and exit code 2 even alongside undefined / "--help" / "--version" (3 cases) | REWRITE as an in-process `main(argv)` it.each (no process spawn; add parseCliFlags rows); keep the 3 rows |
+| rejects unknown flags with usage and exit code 2 even alongside %j ([], "--help", "--version") (3 cases) | REWRITE as an in-process `main(argv)` it.each (no process spawn; add parseCliFlags rows); keep the 3 rows |
 | sgy --version exits fast without loading Ink or ACP SDK | REWRITE: replace the 120 ms budget with a `module.registerHooks` resolve probe (verified deterministic) |
 | POSIX PTY › applies --process-per-session, autoCompactOverride, defaultEffort, migration warning, and exits 143 restoring terminal on SIGTERM | KEEP |
 | POSIX PTY › warns at startup when the saved default model is no longer offered | MERGE into "overlaps startup checks…" (in-process; carry: startupWarning names the missing model) |
