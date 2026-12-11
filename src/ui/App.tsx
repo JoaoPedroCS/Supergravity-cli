@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Box, Text, useBoxMetrics, useInput, useStdin, type DOMElement } from "ink";
+import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -313,23 +313,6 @@ export function App({
     });
   }, [showStatusNotice]);
 
-  const { stdin } = useStdin();
-  useEffect(() => {
-    if (!stdin || overlay !== null || !activeSessionId) {
-      return undefined;
-    }
-    const onData = (chunk: string | Buffer) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      if (text === "\u001b[111;5u") {
-        toggleTranscriptExpanded();
-      }
-    };
-    stdin.on("data", onData);
-    return () => {
-      stdin.off("data", onData);
-    };
-  }, [stdin, overlay, activeSessionId, toggleTranscriptExpanded]);
-
   const isTurnRunning =
     activeSession !== null && isSessionTurnRunning(activeSession.status);
 
@@ -488,7 +471,7 @@ export function App({
     showHeaderMascot,
     overlayBudgetRows,
     permissionDetailRows,
-    permissionShowToolName,
+    permissionForm,
     dockMaxRows,
   } = useLayoutBudget({
     rows,
@@ -822,9 +805,10 @@ export function App({
                 permission={pendingPermission}
                 detailLines={permissionDetailLines}
                 maxDetailRows={permissionDetailRows}
-                showToolName={permissionShowToolName}
+                form={permissionForm}
                 columns={columns}
                 rows={rows}
+                hasPromptDraft={promptInputRef.current?.hasDraft() ?? false}
                 onSelect={actions.selectPermission}
                 onCancel={actions.cancelPermission}
               />

@@ -10,7 +10,9 @@ import {
   saveCachedQuotaSnapshot,
   parseAgyUsageOutput,
   probeAgyQuota,
+  type ProbeAgyQuotaOptions,
   type QuotaProbeResult,
+  type QuotaSnapshot,
 } from "../../src/acp/quota.js";
 import { formatStatusLineQuota } from "../../src/ui/quota-format.js";
 import type { LocalConfig, LocalConfigStore } from "../../src/store/local-config.js";
@@ -20,12 +22,22 @@ const fixture = fs.readFileSync(
   "utf8",
 );
 
-function usage(buckets: unknown[], overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    status: "SUCCESS",
-    command: { name: "usage", data: { groups: [{ name: "G", buckets }] } },
-    ...overrides,
-  });
+function usage(groups: unknown, overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } }, ...overrides });
+}
+const oneGroup = (buckets: unknown[]) => usage([{ name: "G", buckets }]);
+
+/** The parsed bucket for `remaining` (already clamped), with `extra` fields such as `name`. */
+function bucket(id: string, window: string, remaining: number, resetTime: string | null, extra: object = {}) {
+  return {
+    id,
+    window,
+    remainingFraction: remaining,
+    usedFraction: expect.closeTo(1 - remaining, 10),
+    usedPercent: Math.round((1 - remaining) * 100),
+    resetTime,
+    ...extra,
+  };
 }
 
 class FakeChild extends EventEmitter {
@@ -43,13 +55,13 @@ class FakeChild extends EventEmitter {
 
 function fakeSpawn() {
   const children: FakeChild[] = [];
-  const calls: { cmd: string; args: string[]; opts: any }[] = [];
-  const spawnImpl = ((cmd: string, args: string[], opts: unknown) => {
+  const calls: { cmd: string; args: string[]; opts: { env: NodeJS.ProcessEnv } }[] = [];
+  const spawnImpl = ((cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv }) => {
     const child = new FakeChild();
     children.push(child);
     calls.push({ cmd, args, opts });
     return child;
-  }) as any;
+  }) as unknown as NonNullable<ProbeAgyQuotaOptions["spawnImpl"]>;
   return { children, calls, spawnImpl };
 }
 
@@ -83,147 +95,137 @@ function quotaStore(
 }
 
 describe("parseAgyUsageOutput", () => {
-  it("inverts remaining into used percent and normalizes epoch resets", () => {
-    const snap = parseAgyUsageOutput(fixture, 123)!;
-    expect(snap.fetchedAt).toBe(123);
-    expect(snap.groups.map((g) => g.name)).toEqual(["Gemini Models", "Claude and GPT models"]);
-    const by = Object.fromEntries(snap.groups.flatMap((g) => g.buckets).map((b) => [b.id, b]));
-    expect(by["gemini-weekly"]).toMatchObject({
-      usedPercent: 1,
-      resetTime: "2026-12-13T18:03:01Z",
-      window: "weekly",
-    });
-    expect(by["gemini-5h"]).toMatchObject({
-      usedPercent: 2,
-      resetTime: "2026-12-06T23:03:01Z",
-      window: "5h",
-    });
-    expect(by["3p-weekly"]).toMatchObject({ usedPercent: 0, resetTime: null });
-    expect(by["3p-5h"]).toMatchObject({ usedPercent: 0, resetTime: null });
-  });
-
-  it("rejects invalid payloads", () => {
-    const ok = { id: "a-5h", remaining_fraction: 0.5 };
-    expect(parseAgyUsageOutput("not json")).toBeNull();
-    expect(parseAgyUsageOutput(usage([ok], { status: "ERROR" }))).toBeNull();
-    expect(
-      parseAgyUsageOutput(
-        JSON.stringify({
-          status: "SUCCESS",
-          command: { name: "x", data: { groups: [] } },
-        }),
-      ),
-    ).toBeNull();
-    expect(parseAgyUsageOutput(JSON.stringify({ status: "SUCCESS" }))).toBeNull();
-    expect(parseAgyUsageOutput(usage([]))).toBeNull();
-    expect(parseAgyUsageOutput(usage([{ id: "a", remaining_fraction: Number.NaN }]))).toBeNull();
-    expect(parseAgyUsageOutput(usage([{ id: "a", remaining_fraction: "0.5" }]))).toBeNull();
-    expect(parseAgyUsageOutput(usage([{ id: "a" }]))).toBeNull();
-  });
-
-  it("clamps overshoot and derives window from the id suffix", () => {
-    const snap = parseAgyUsageOutput(
-      usage([
+  it.each<[string, string, QuotaSnapshot | null]>([
+    [
+      "the recorded agy usage --json: used = 100 - remaining, epoch resets become null",
+      fixture,
+      {
+        fetchedAt: 123,
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              bucket("gemini-weekly", "weekly", 0.98805, "2026-12-13T18:03:01Z"),
+              bucket("gemini-5h", "5h", 0.98204, "2026-12-06T23:03:01Z"),
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [bucket("3p-weekly", "weekly", 1, null), bucket("3p-5h", "5h", 1, null)],
+          },
+        ],
+      },
+    ],
+    [
+      "overshoot is clamped and the window comes from the id suffix",
+      oneGroup([
         { id: "x-5h", remaining_fraction: -0.001, name: "N" },
         { id: "x-weekly", remaining_fraction: 1.001 },
       ]),
-    )!;
-    const [a, b] = snap.groups[0]!.buckets;
-    expect(a).toMatchObject({
-      usedPercent: 100,
-      usedFraction: 1,
-      window: "5h",
-      name: "N",
-    });
-    expect(b).toMatchObject({
-      usedPercent: 0,
-      usedFraction: 0,
-      window: "weekly",
-    });
+      { fetchedAt: 123, groups: [{ name: "G", buckets: [bucket("x-5h", "5h", 0, null, { name: "N" }), bucket("x-weekly", "weekly", 1, null)] }] },
+    ],
+    [
+      "an id without a known suffix gets the unknown window",
+      oneGroup([{ id: "x-daily", remaining_fraction: 0.5, name: 7, reset_time: "not a date" }]),
+      { fetchedAt: 123, groups: [{ name: "G", buckets: [bucket("x-daily", "unknown", 0.5, null)] }] },
+    ],
+    [
+      "malformed groups and buckets are skipped and an unnamed group is called Quota",
+      usage([
+        "junk",
+        { name: "no buckets" },
+        { name: "only bad buckets", buckets: [{ id: "a" }] },
+        { buckets: ["junk", { id: 3, remaining_fraction: 0.5 }, { id: "ok-5h", remaining_fraction: 0.25 }] },
+      ]),
+      { fetchedAt: 123, groups: [{ name: "Quota", buckets: [bucket("ok-5h", "5h", 0.25, null)] }] },
+    ],
+    ["not JSON", "not json", null],
+    ["a non-SUCCESS status", usage([{ name: "G", buckets: [{ id: "a-5h", remaining_fraction: 0.5 }] }], { status: "ERROR" }), null],
+    ["another command", usage([], { command: { name: "x", data: { groups: [] } } }), null],
+    ["no command", JSON.stringify({ status: "SUCCESS" }), null],
+    ["groups that are not an array", usage({ name: "G" }), null],
+    ["no buckets", oneGroup([]), null],
+    ["a NaN remaining fraction", oneGroup([{ id: "a", remaining_fraction: Number.NaN }]), null],
+    ["a string remaining fraction", oneGroup([{ id: "a", remaining_fraction: "0.5" }]), null],
+    ["a missing remaining fraction", oneGroup([{ id: "a" }]), null],
+  ])("%s", (_name, raw, expected) => {
+    expect(parseAgyUsageOutput(raw, 123)).toEqual(expected);
   });
 });
 
 describe("probeAgyQuota", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("spawns agy usage --json with safe env", async () => {
+  it("spawns agy usage --json with the policy env, a 30 s timeout and a 1 MiB output cap", async () => {
     const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    expect(f.calls[0]!.cmd).toBe("agy");
-    expect(f.calls[0]!.args).toEqual(["usage", "--json"]);
-    expect(f.calls[0]!.opts.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
-    expect(f.calls[0]!.opts.env.BROWSER).toBe("false");
+    const ok = probeAgyQuota({ spawnImpl: f.spawnImpl, now: () => 7 });
+    expect(f.calls[0]).toMatchObject({
+      cmd: "agy",
+      args: ["usage", "--json"],
+      opts: { env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true", BROWSER: "false" } },
+    });
     f.children[0]!.stdout.write(fixture);
     f.children[0]!.exit(0);
-    const result = await promise;
-    expect(result.ok).toBe(true);
-  });
+    expect(await ok.promise).toMatchObject({ ok: true, snapshot: { fetchedAt: 7 } });
 
-  it("enforces the policy limits by default: 30 s timeout and a 1 MiB output cap", async () => {
     vi.useFakeTimers();
-    const slow = fakeSpawn();
-    const timed = probeAgyQuota({ spawnImpl: slow.spawnImpl });
+    const timed = probeAgyQuota({ spawnImpl: f.spawnImpl });
     await vi.advanceTimersByTimeAsync(29_999);
-    expect(slow.children[0]!.killed).toEqual([]);
+    expect(f.children[1]!.killed).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(await timed.promise).toEqual({ ok: false, error: "timeout" });
     vi.useRealTimers();
 
-    const loud = fakeSpawn();
-    const capped = probeAgyQuota({ spawnImpl: loud.spawnImpl });
-    loud.children[0]!.stdout.write("x".repeat(1024 * 1024 + 1));
+    const capped = probeAgyQuota({ spawnImpl: f.spawnImpl });
+    f.children[2]!.stdout.write("x".repeat(1024 * 1024 + 1));
     expect(await capped.promise).toEqual({ ok: false, error: "error" });
-    expect(loud.children[0]!.killed[0]).toBe("SIGTERM");
+    expect(f.children[2]!.killed[0]).toBe("SIGTERM");
   });
 
-  it("short-circuits too_old by version without spawning and fails closed on unparseable version", async () => {
+  it.each<{ name: string; options?: ProbeAgyQuotaOptions; spawns?: false; act?: (child: FakeChild) => void; expected: QuotaProbeResult | { ok: true } }>([
+    { name: "agy below 1.5.22 is too_old without spawning", options: { agyVersion: "1.5.20" }, spawns: false, expected: { ok: false, error: "too_old" } },
+    { name: "an unparseable agy version fails closed without spawning", options: { agyVersion: "not-a-version" }, spawns: false, expected: { ok: false, error: "too_old" } },
+    {
+      name: "agy 1.5.22 runs the probe",
+      options: { agyVersion: "1.5.22" },
+      act: (c) => { c.stdout.write(fixture); c.exit(0); },
+      expected: { ok: true },
+    },
+    {
+      name: "an unexpected-argument error is too_old",
+      act: (c) => { c.stderr.write('error: unexpected argument "usage" found'); c.exit(2); },
+      expected: { ok: false, error: "too_old" },
+    },
+    {
+      name: "an unknown-subcommand error is too_old",
+      act: (c) => { c.stderr.write("error: unknown subcommand 'usage'"); c.exit(2); },
+      expected: { ok: false, error: "too_old" },
+    },
+    {
+      name: "a login error is auth",
+      act: (c) => { c.stderr.write("Error: not logged in. Please log in."); c.exit(1); },
+      expected: { ok: false, error: "auth" },
+    },
+    {
+      name: "words like author are not auth",
+      act: (c) => { c.stderr.write("boom at /home/author/tmp"); c.exit(1); },
+      expected: { ok: false, error: "error" },
+    },
+    { name: "a spawn failure is error", act: (c) => c.emit("error", new Error("ENOENT")), expected: { ok: false, error: "error" } },
+    {
+      name: "unparseable output is error",
+      act: (c) => { c.stdout.write("garbage"); c.exit(0); },
+      expected: { ok: false, error: "error" },
+    },
+    { name: "a hang past timeoutMs is timeout", options: { timeoutMs: 50 }, expected: { ok: false, error: "timeout" } },
+  ])("$name", async ({ options, spawns = true, act, expected }) => {
+    vi.useFakeTimers();
     const f = fakeSpawn();
-    const { promise } = probeAgyQuota({
-      spawnImpl: f.spawnImpl,
-      agyVersion: "1.5.20",
-    });
-    expect(await promise).toEqual({ ok: false, error: "too_old" });
-    const bad = probeAgyQuota({
-      spawnImpl: f.spawnImpl,
-      agyVersion: "not-a-version",
-    });
-    expect(await bad.promise).toEqual({ ok: false, error: "too_old" });
-    expect(f.calls).toHaveLength(0);
-  });
-
-  it("classifies unknown-subcommand stderr as too_old", async () => {
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    f.children[0]!.stderr.write('error: unexpected argument "usage" found');
-    f.children[0]!.exit(2);
-    expect(await promise).toEqual({ ok: false, error: "too_old" });
-  });
-
-  it("classifies auth errors", async () => {
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    f.children[0]!.stderr.write("Error: not logged in. Please log in.");
-    f.children[0]!.exit(1);
-    expect(await promise).toEqual({ ok: false, error: "auth" });
-  });
-
-  it("does not treat words like author as auth errors", async () => {
-    const f = fakeSpawn();
-    const { promise } = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    f.children[0]!.stderr.write("boom at /home/author/tmp");
-    f.children[0]!.exit(1);
-    expect(await promise).toEqual({ ok: false, error: "error" });
-  });
-
-  it("returns error on spawn failure and bad output", async () => {
-    const f = fakeSpawn();
-    const p1 = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    f.children[0]!.emit("error", new Error("ENOENT"));
-    expect(await p1.promise).toEqual({ ok: false, error: "error" });
-    const p2 = probeAgyQuota({ spawnImpl: f.spawnImpl });
-    f.children[1]!.stdout.write("garbage");
-    f.children[1]!.exit(0);
-    expect(await p2.promise).toEqual({ ok: false, error: "error" });
+    const { promise } = probeAgyQuota({ ...options, spawnImpl: f.spawnImpl });
+    expect(f.calls).toHaveLength(spawns ? 1 : 0);
+    act?.(f.children[0]!);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await promise).toMatchObject(expected);
   });
 });
 
@@ -234,11 +236,13 @@ describe("QuotaManager", () => {
   let store: LocalConfigStore;
   let pending: {
     resolve: (r: QuotaProbeResult) => void;
+    reject: (error: Error) => void;
     abort: ReturnType<typeof vi.fn>;
   }[];
-  let probe: any;
+  let probe: ReturnType<typeof vi.fn<NonNullable<ConstructorParameters<typeof QuotaManager>[0]["probe"]>>>;
 
-  const make = () => new QuotaManager({ configStore: store, probe, now: () => clock });
+  const make = (agyVersion?: string) =>
+    new QuotaManager({ configStore: store, probe, now: () => clock, ...(agyVersion ? { agyVersion } : {}) });
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -254,19 +258,24 @@ describe("QuotaManager", () => {
     );
     probe = vi.fn(() => {
       let resolve!: (r: QuotaProbeResult) => void;
-      const promise = new Promise<QuotaProbeResult>((r) => (resolve = r));
+      let reject!: (error: Error) => void;
+      const promise = new Promise<QuotaProbeResult>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
       const abort = vi.fn(() => resolve({ ok: false, error: "error" }));
-      pending.push({ resolve, abort });
+      pending.push({ resolve, reject, abort });
       return { promise, abort };
     });
   });
   afterEach(() => vi.useRealTimers());
 
-  it("deduplicates concurrent refreshes", async () => {
-    const m = make();
+  it("deduplicates concurrent refreshes and forwards the detected agy version", async () => {
+    const m = make("1.5.25");
     const a = m.refresh();
     const b = m.refresh();
     expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ agyVersion: "1.5.25" }));
     expect(m.getState().loading).toBe(true);
     pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
     const [sa, sb] = await Promise.all([a, b]);
@@ -278,6 +287,7 @@ describe("QuotaManager", () => {
   it("honors the refresh windows and force", async () => {
     const m = make();
     const p = m.refresh();
+    expect(probe.mock.calls[0]![0]).not.toHaveProperty("agyVersion");
     pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await p;
     clock += 30_000;
@@ -321,30 +331,27 @@ describe("QuotaManager", () => {
     m.dispose();
   });
 
-  it("throttles plain refresh after an error without snapshot", async () => {
+  it.each<[string, (p: (typeof pending)[number]) => void, string]>([
+    ["a failed probe", (p) => p.resolve({ ok: false, error: "auth" }), "auth"],
+    ["a rejected probe", (p) => p.reject(new Error("probe crashed")), "error"],
+  ])("after %s: throttles plain refresh without a snapshot, then keeps the old snapshot on a later error", async (_name, fail, error) => {
     const m = make();
     const p = m.refresh();
-    pending[0]!.resolve({ ok: false, error: "auth" });
+    fail(pending[0]!);
     await p;
+    expect(m.getState()).toMatchObject({ loading: false, snapshot: null, error });
     await m.refresh();
     expect(probe).toHaveBeenCalledTimes(1);
     clock += 300_000;
     const q = m.refresh();
     expect(probe).toHaveBeenCalledTimes(2);
-    pending[1]!.resolve({ ok: false, error: "auth" });
+    pending[1]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await q;
-  });
-
-  it("keeps the old snapshot on error", async () => {
-    const m = make();
-    const p = m.refresh();
-    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
-    await p;
+    expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error: null });
     const f = m.refresh({ force: true });
-    pending[1]!.resolve({ ok: false, error: "timeout" });
+    fail(pending[2]!);
     await f;
-    expect(m.getState().snapshot).not.toBeNull();
-    expect(m.getState().error).toBe("timeout");
+    expect(m.getState()).toMatchObject({ snapshot: snapshot(clock), error });
   });
 
   it("too_old is sticky: stops the timer and blocks force refresh", async () => {
@@ -363,6 +370,7 @@ describe("QuotaManager", () => {
   it("start() polls every 5 minutes", async () => {
     const m = make();
     m.start();
+    m.start();
     pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
     await vi.advanceTimersByTimeAsync(0);
     clock += 300_000;
@@ -371,63 +379,64 @@ describe("QuotaManager", () => {
     m.dispose();
   });
 
-  it("setEnabled(false) persists, aborts and clears loading", async () => {
+  it("setEnabled(false) persists, aborts and clears loading; setEnabled(true) probes again at once; both are ignored after dispose", async () => {
     const m = make();
     m.start();
     const listener = vi.fn();
     m.subscribe(listener);
     m.setEnabled(false);
-    expect(store.setQuotaEnabled).toHaveBeenCalledWith(false);
+    expect(store.setQuotaEnabled).toHaveBeenLastCalledWith(false);
     expect(pending[0]!.abort).toHaveBeenCalled();
     expect(m.getState()).toMatchObject({ enabled: false, loading: false });
     expect(listener).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(20 * 60_000);
-    expect(probe).toHaveBeenCalledTimes(1);
     await m.refresh({ force: true });
     expect(probe).toHaveBeenCalledTimes(1);
-  });
 
-  it("setEnabled(true) right after turning quota off probes again at once", async () => {
-    const m = make();
-    m.start();
-    pending[0]!.resolve({ ok: true, snapshot: snapshot(clock) });
-    await vi.advanceTimersByTimeAsync(0);
-    m.setEnabled(false);
     clock += 10_000;
     m.setEnabled(true);
+    expect(store.setQuotaEnabled).toHaveBeenLastCalledWith(true);
     expect(probe).toHaveBeenCalledTimes(2);
+    expect(m.getState()).toMatchObject({ enabled: true, loading: true });
+
     m.dispose();
+    m.setEnabled(false);
+    expect(store.setQuotaEnabled).toHaveBeenCalledTimes(2);
+    expect(m.getState().enabled).toBe(true);
   });
 
-  it("dispose() aborts in-flight probes", async () => {
+  it("dispose() aborts in-flight probes once, drops listeners and ignores late results", async () => {
     const m = make();
+    const kept = vi.fn();
+    const dropped = vi.fn();
+    m.subscribe(kept);
+    m.subscribe(dropped)();
     m.start();
+    expect(kept).toHaveBeenCalled();
+    expect(dropped).not.toHaveBeenCalled();
+    kept.mockClear();
     m.dispose();
-    expect(pending[0]!.abort).toHaveBeenCalled();
+    m.dispose();
+    expect(pending[0]!.abort).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await m.refresh({ force: true });
     expect(probe).toHaveBeenCalledTimes(1);
+    expect(kept).not.toHaveBeenCalled();
   });
 });
 
 describe("quota cache", () => {
-  const valid = {
-    fetchedAt: 1_000_000,
-    groups: [
-      {
-        name: "Gemini",
-        buckets: [
-          {
-            id: "gemini-5h",
-            window: "5h",
-            remainingFraction: 0.75,
-            usedFraction: 0.25,
-            usedPercent: 25,
-            resetTime: "2026-01-01T00:00:00Z",
-          },
-        ],
-      },
-    ],
+  const validBucket = {
+    id: "gemini-5h",
+    window: "5h",
+    remainingFraction: 0.75,
+    usedFraction: 0.25,
+    usedPercent: 25,
+    resetTime: "2026-01-01T00:00:00Z",
   };
+  const valid = { fetchedAt: 1_000_000, groups: [{ name: "Gemini", buckets: [validBucket] }] };
+  const withBucket = (patch: Record<string, unknown>) =>
+    JSON.stringify({ fetchedAt: 1, groups: [{ name: "G", buckets: [{ ...validBucket, ...patch }] }] });
   let dir: string;
   let file: string;
   beforeEach(() => {
@@ -441,63 +450,19 @@ describe("quota cache", () => {
   it.each([
     ["missing file", null],
     ["invalid JSON", "{nope"],
+    ["a non-record", "[1]"],
     ["missing fetchedAt", JSON.stringify({ groups: valid.groups })],
+    ["zero fetchedAt", JSON.stringify({ ...valid, fetchedAt: 0 })],
     ["empty groups", JSON.stringify({ fetchedAt: 1, groups: [] })],
-    [
-      "non-finite usedPercent",
-      JSON.stringify({
-        fetchedAt: 1,
-        groups: [
-          {
-            name: "G",
-            buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: "NaN" }],
-          },
-        ],
-      }),
-    ],
-    [
-      "out-of-range usedPercent",
-      JSON.stringify({
-        fetchedAt: 1,
-        groups: [
-          {
-            name: "G",
-            buckets: [{ ...valid.groups[0]!.buckets[0], usedPercent: 140 }],
-          },
-        ],
-      }),
-    ],
-    [
-      "empty group buckets",
-      JSON.stringify({
-        fetchedAt: 1,
-        groups: [{ name: "Gemini", buckets: [] }],
-      }),
-    ],
-    [
-      "out-of-range remainingFraction",
-      JSON.stringify({
-        fetchedAt: 1,
-        groups: [
-          {
-            name: "G",
-            buckets: [{ ...valid.groups[0]!.buckets[0], remainingFraction: 1.5 }],
-          },
-        ],
-      }),
-    ],
-    [
-      "negative usedFraction",
-      JSON.stringify({
-        fetchedAt: 1,
-        groups: [
-          {
-            name: "G",
-            buckets: [{ ...valid.groups[0]!.buckets[0], usedFraction: -0.1 }],
-          },
-        ],
-      }),
-    ],
+    ["a non-record group", JSON.stringify({ fetchedAt: 1, groups: ["Gemini"] })],
+    ["a non-string group name", JSON.stringify({ fetchedAt: 1, groups: [{ name: 5, buckets: [validBucket] }] })],
+    ["empty group buckets", JSON.stringify({ fetchedAt: 1, groups: [{ name: "Gemini", buckets: [] }] })],
+    ["non-finite usedPercent", withBucket({ usedPercent: "NaN" })],
+    ["out-of-range usedPercent", withBucket({ usedPercent: 140 })],
+    ["out-of-range remainingFraction", withBucket({ remainingFraction: 1.5 })],
+    ["negative usedFraction", withBucket({ usedFraction: -0.1 })],
+    ["a non-string bucket name", withBucket({ name: 3 })],
+    ["a numeric resetTime", withBucket({ resetTime: 0 })],
   ])("loads null for %s", (_name, content) => {
     if (content !== null) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -516,6 +481,8 @@ describe("quota cache", () => {
           return cfg(v);
         },
       );
+    const resolvedProbe = () =>
+      vi.fn(() => ({ promise: Promise.resolve<QuotaProbeResult>({ ok: true, snapshot: valid }), abort: vi.fn() }));
     beforeEach(() => {
       enabled = true;
     });
@@ -527,26 +494,14 @@ describe("quota cache", () => {
       m.dispose();
     });
 
-    it("does not hydrate when quota is disabled", () => {
-      saveCachedQuotaSnapshot(valid, file);
-      enabled = false;
-      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
-      expect(m.getState().snapshot).toBeNull();
-      m.dispose();
-    });
-
-    it("start() with quota off spawns no probe even when a cache exists", () => {
+    it("does not hydrate when quota is disabled, and start() spawns no probe", () => {
       saveCachedQuotaSnapshot(valid, file);
       enabled = false;
       const probe = vi.fn();
-      const m = new QuotaManager({
-        configStore: store(),
-        cacheFilePath: file,
-        probe,
-      });
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe });
+      expect(m.getState().snapshot).toBeNull();
       m.start();
       expect(probe).not.toHaveBeenCalled();
-      expect(m.getState().snapshot).toBeNull();
       m.dispose();
     });
 
@@ -563,27 +518,8 @@ describe("quota cache", () => {
       m.dispose();
     });
 
-    it("survives a corrupt cache file", () => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, "{truncated");
-      const m = new QuotaManager({ configStore: store(), cacheFilePath: file });
-      expect(m.getState().snapshot).toBeNull();
-      m.dispose();
-    });
-
     it("persists a successful probe snapshot", async () => {
-      const probe = vi.fn(() => ({
-        promise: Promise.resolve<QuotaProbeResult>({
-          ok: true,
-          snapshot: valid,
-        }),
-        abort: vi.fn(),
-      }));
-      const m = new QuotaManager({
-        configStore: store(),
-        cacheFilePath: file,
-        probe,
-      });
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: file, probe: resolvedProbe() });
       await m.refresh({ force: true });
       expect(loadCachedQuotaSnapshot(file)).toEqual(valid);
       m.dispose();
@@ -592,18 +528,7 @@ describe("quota cache", () => {
     it("keeps quota state when the cache cannot be written", async () => {
       fs.writeFileSync(path.join(dir, "blocker"), "x");
       const blocked = path.join(dir, "blocker", "quota-cache.json");
-      const probe = vi.fn(() => ({
-        promise: Promise.resolve<QuotaProbeResult>({
-          ok: true,
-          snapshot: valid,
-        }),
-        abort: vi.fn(),
-      }));
-      const m = new QuotaManager({
-        configStore: store(),
-        cacheFilePath: blocked,
-        probe,
-      });
+      const m = new QuotaManager({ configStore: store(), cacheFilePath: blocked, probe: resolvedProbe() });
       await m.refresh({ force: true });
       expect(m.getState().snapshot).toEqual(valid);
       m.dispose();

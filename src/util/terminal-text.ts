@@ -1,9 +1,10 @@
-// An OSC is `ESC ] <digits> [; body] <BEL | ESC \\>`. The body never runs past
-// the next ESC, so the scan stays linear and nested sequences are matched on
-// their own. An unterminated body ends at the line break, so the lines after
-// it survive; a stray `ESC ]` without a numeric code drops only those two bytes.
+// CSI, OSC and DCS/SOS/PM/APC sequences, with 7-bit (`ESC x`) or 8-bit (C1) introducers.
+// An OSC is `ESC ] <digits> [; body] <BEL | ESC \\ | ST>`. No body runs past the next ESC,
+// so the scan stays linear and nested sequences are matched on their own. An unterminated
+// OSC body ends at the line break, so the lines after it survive; a stray `ESC ]` without
+// a numeric code drops only those two bytes. The other strings are dropped only when closed.
 const ESCAPE_SEQUENCE_RE =
-  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][0-9]*(?:;[^\u0007\u001b\n]*)?(?:\u0007|\u001b\\)?|[\x20-\x2f]*[\x30-\x7e])/g;
+  /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b\]|\u009d)[0-9]*(?:;[^\u0007\u001b\u009c\n]*)?(?:\u0007|\u001b\\|\u009c)?|(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\u001b\u0090\u0098\u009c\u009e\u009f\n]*(?:\u001b\\|\u009c)|\u001b[\x20-\x2f]*[\x30-\x7e]/g;
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const CONTROL_EXCEPT_LAYOUT_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 

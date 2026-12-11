@@ -1,0 +1,97 @@
+# Test watch list
+
+Behaviors that automated tests can't prove, or can prove only on some systems. Every entry here was tried during the test redesign research (on Linux, Node 22, 4 CPUs, no `agy` binary, no display server), not guessed. When you change code in one of these areas, check it by hand as the last column says.
+
+See `docs/TEST_REDESIGN_PLAN.md` for the plan and `docs/TEST_FEATURE_MAP.md` for every behavior and its owner test.
+
+## 1. Can't be tested automatically: check by hand
+
+| Behavior | Why no test can prove it | What was tried | What the suite does instead | How to check by hand |
+|---|---|---|---|---|
+| The real `agy` contract: `agy acp --help` version and login text, the ACP messages, `agy usage --json` shape, `agy remote-control` | No `agy` binary in CI, and a real call needs a Google sign-in | Looked for `agy` on PATH; a logging decoy on PATH showed the suite never calls a real agy | Recorded fixtures in `tests/fixtures/` and the fake agy | After each agy release, run `sgy` once against it and re-record the fixtures. Proposed: an opt-in `AGY_CONTRACT=1` test that runs the real binary through the same parsers |
+| Windows process handling for real: `.cmd`/`.bat` through `ComSpec`, `taskkill /T /F` killing the whole tree, `.exe` preferred over `.cmd` | Needs `cmd.exe` and Windows process trees | All branch logic ran on Linux with an injected `platform` and fake PATH files | Branch-logic tests with injected platform; the Windows CI job runs the rest of the suite | On Windows: start `sgy` with a `.cmd` shim for agy, quit with Ctrl+C twice, confirm no `agy`/`node` process is left |
+| Windows rename retry clears real locks | The retry makes 4 immediate attempts with no delay; whether an antivirus or indexer lock clears in that time can't be forced, even on Windows | The retry logic itself ran on Linux with a `renameSync` spy (EPERM, EBUSY, give up after 4) | Unit test of the retry (proposed) | If Windows users report `EBUSY` on save, add a short backoff |
+| File permissions on Windows | Node maps `0600` to the read-only bit only; `stat().mode` reads `0666` | Not applicable on Linux | Mode checks run on Linux and macOS only | Nothing to check; there is no ACL handling to test |
+| Text and images really reaching or coming from the OS clipboard | No `xclip`, `wl-copy`, `pbcopy` or display in CI | Fake `xclip`, `wl-copy`, `osascript`, `powershell.exe` and `pwsh` binaries on PATH proved the exact arguments and stdin the app sends (5/5 runs) | Per-platform matrix with an injected runner, plus the fake-binary smoke test (skipped on Windows) | Copy with `/copy` and paste an image with Ctrl+V on Wayland, X11, macOS and Windows |
+| OSC 52 copy reaching the system clipboard | Depends on the terminal and, under tmux, on `allow-passthrough` and `set-clipboard` | In tmux 3.4 with default settings the tmux-wrapped OSC 52 that Supergravity sends was dropped, while raw OSC 52 was captured (see "Findings" below) | The emitted bytes are asserted | Copy over SSH and inside tmux with default settings |
+| Background alerts actually showing (bell, OSC 9 desktop notification) | Up to the terminal and the OS; tmux turns BEL into a window flag and swallows OSC 9 | The exact bytes, the 5 s throttle and the opt-outs were asserted in a real App test (6/6, and the test fails when its condition is flipped) | Attention scenario test (proposed) | Trigger a permission in a background session in iTerm2, kitty, WezTerm and Windows Terminal |
+| How colors look, truecolor vs 256 vs 16 colors | Appearance can't be observed; only the chosen mode can | In tmux: `COLORTERM=truecolor` gave 24-bit codes, plain `xterm-256color` gave 256-color codes, `NO_COLOR` and `TERM=dumb` gave none | Color-mode selection table; a NO_COLOR row in the layout matrix | Look at the app in a light and a dark theme after theme changes |
+| Wide characters and emoji widths in terminals other than the reference | Terminals disagree on emoji presentation, ZWJ sequences and flags | Our width library matched tmux 3.4 on all 16 samples tried (CJK, emoji, ZWJ family, flags, combining marks) | Width-based layout tests | Check prompts with emoji in macOS Terminal and Windows conhost |
+| Synchronized output (DEC 2026) preventing tearing | The visible effect can't be captured; tmux only exposes the final screen | The suite already asserts every repaint is wrapped in begin/end-synchronized-update | Sequence-discipline tests | Resize the window quickly in a terminal that supports mode 2026 |
+| Real terminals sending SGR mouse events; Shift+drag native selection | Terminal-side; Shift+drag never reaches the app | Raw SGR bytes injected into a PTY scrolled 3 lines per wheel notch | SGR decoding and mouse handling tests; PTY smoke (proposed) | Wheel, click and drag in each supported terminal |
+| Shift+Enter in legacy terminals | Without kitty or xterm modifyOtherKeys, Shift+Enter sends the same bytes as Enter | Sent `\r`: it submits, exactly like Enter | All distinguishable forms (`CSI 13;2u`, `CSI 27;2;13~`, raw LF) and the fallbacks (`\` + Enter, Alt+Enter) are testable | None; this is a terminal limit. Same for Ctrl+Enter vs Enter (Ctrl+G is the fallback) |
+| Which bytes a given terminal sends for Ctrl+Backspace, Ctrl+Shift+C, Ctrl+V | Terminal and user-config dependent; Windows Terminal may paste on Ctrl+V itself | Each encoding was fed to the prompt (see "Findings" for `^H`) | Key-decoding table rows | Try the keys in each supported terminal after changing key handling |
+| Whether a terminal supports the kitty keyboard protocol | Terminal-side | The negotiation itself (`CSI ? u` → `CSI >1u`, pop on exit) was proven in-process 10/10 | Kitty negotiation test (proposed) | Ctrl+Shift+C copy in kitty, WezTerm, foot, Ghostty |
+| Supergravity never reads `~/.gemini`, agy tokens or the keyring | A test can only prove a negative for the code paths it runs | `strace` on a 15 s run with a fake HOME holding a sentinel credentials file: 0 accesses in 5/5 runs; a control that does read it is caught | Proposed: a static check that greps `src/` for those paths (all platforms) plus the `strace` run as a Linux-only test | Review any new filesystem access under `$HOME` in code review |
+
+## 2. Testable only on some systems
+
+These tests are worth having, but they skip on some machines. Mark them with `describe.runIf` / `skipIf` so the skip shows in the report.
+
+| Test | Needs | Skips on |
+|---|---|---|
+| PTY terminal contract (alt screen, mouse modes, restore on exit, exit codes 130 and 143) | `python3` (its `pty` module) on POSIX | Windows; machines without `python3` |
+| PTY smoke with resize drag and raw mouse bytes (proposed) | `tmux` | Windows; machines without `tmux` |
+| Crash restores the terminal and exits 1 (proposed; 4/4 runs) | `python3` PTY wrapper | Windows |
+| `~/.gemini` never touched (proposed) | `strace` | macOS, Windows, Linux without `strace` |
+| File mode 0600/0700 checks | POSIX file modes | Windows |
+| Clipboard fake-binary smoke test | `#!/bin/sh` scripts on PATH | Windows |
+| Git workspace-root and `.gitignore` tests | `git` on PATH, temp dir outside any repo | Machines without `git`; a `TMPDIR` inside a repo breaks 2 tests today |
+| SIGTERM → SIGKILL after about 2 s on a hung agy (proposed fix; measured 2010–2020 ms) | POSIX signals, Linux `/proc` for a timing bound | Windows; assert "killed, not graceful exit" without a bound elsewhere |
+
+## 3. Tests that depend on speed today
+
+These pass on a quiet machine and fail under load. The plan replaces each with a deterministic check.
+
+| Test | Threshold | Failure rate seen | Replacement |
+|---|---|---|---|
+| `cli-process › sgy --version exits fast without loading Ink or ACP SDK` | < 120 ms (400 ms on CI or Windows) | 1/7 full runs; 6/6 with 4 busy CPUs | Import-trace hook that fails if `ink`, `react` or the ACP SDK loads (deterministic, verified) |
+| `cli-process › handles --help and -v without touching agy, …` | default 5 s test timeout for 4 cold `tsx` spawns | 1/7 full runs | Spawn the built CLI or raise the timeout |
+| `protocol › Review Focus #1: crash recovery reloads open sessions concurrently…` | < 45 ms and < 100 ms | 2/6 with 4 busy CPUs | Hold the fake `session/load` replies and assert ordering (12/12) |
+| `workspace-and-util › filters 10,000 paths in a single fast pass…` | < 50 ms | 1/6 with 4 busy CPUs | Move to `npm run bench` |
+| `chrome-and-layout › truncateCells truncates long strings in linear time…` | < 15 ms | 0/24, tight margin | Move to `npm run bench` |
+| `session-store › resolveSessionDisplayTitle truncates 200KB prompts in O(1) time` | < 10 ms | 0/24 | Move to `npm run bench` or assert work done |
+| `local-stats › computeEffortMultiplier reverse-scans 20,000 turns in <10 ms` | < 10 ms | 0/24 | Same |
+| `clipboard-images › resolves when the command exits even if a background child keeps stdio open (xclip)` | < 2000 ms | 0/24 | Assert it resolves before the child exits, with no bound |
+| `pickers-and-modals › renders Stats tab with heatmap, …` | builds "yesterday" as now − 24 h | Fails for one hour after a DST spring-forward (reproduced with a fixed clock in America/Los_Angeles) | Fixed system time; build days with `new Date(y, m, d - 1, 12)` |
+| `tui-acp › handles inline approvals and ask_question …` | keys sent before the lazy model picker loads | 4/4 when run alone; passes in the full file only because an earlier test loads the picker | Wait for the picker frame before pressing keys |
+
+No other order dependence was found (2 full and 6 targeted shuffled runs).
+
+## 4. Hidden environment dependencies
+
+| Dependency | Effect today | Fix in the plan |
+|---|---|---|
+| `dist/` built by `npm run build` | `npm test` alone fails the `--version` test, and a stale `dist/` tests old code | `globalSetup` builds, or the test stops needing `dist/` |
+| `git` on PATH | 2 tests fail without it | Skip guard |
+| Temp dir outside a git repo | 2 tests fail when `TMPDIR` is inside a repo | `GIT_CEILING_DIRECTORIES` |
+| `python3` | PTY tests fail instead of skipping | Skip guard |
+| Node version | Suite passes on Node 22 though `package.json` asks for 24 | Nothing to fix in tests |
+
+Not dependencies (checked): a real `agy`, the network (only loopback), the real `$HOME` (nothing written there), time zone (3 zones tried), locale (`LANG=C`).
+
+## 5. Findings from the research (code or docs look wrong)
+
+Each was reproduced. They are listed here because a test for them can only be written after deciding the intended behavior.
+
+| Finding | Reproduction |
+|---|---|
+| Two Supergravity instances writing `sessions.json` or `history.json` at the same time lose each other's changes | 4 processes × 50 writes lost about 61% of `sessions.json` entries and about 64% of `history.json` entries in 5/5 runs. Files are never corrupted. 2 processes × 3 writes lost nothing in 10 runs, so normal human pace is fine. `stats.jsonl` appends lost nothing (800/800) |
+| The 500-entry prompt history cap is global, not per workspace as FEATURES.md says | `src/store/local-history.ts:136` |
+| Ctrl+Backspace sent as `^H` (VTE-style terminals) deletes one character, not a word | `one two three` → `one two thre` in the prompt |
+| tmux-wrapped OSC 52 copy is dropped by tmux 3.3+ with default settings | tmux 3.4 defaults: wrapped dropped, raw captured |
+| `TERM=dumb` still switches to the alt screen and turns on mouse reporting | Verified in tmux: colors off, alt screen on |
+| The "escalates SIGTERM to SIGKILL" e2e test never sends SIGKILL | The fake agy exits by itself 22–108 ms after SIGTERM; with a keep-alive it was killed at about 2.01 s |
+| The fake agy's `usage --json` reply is not agy's real shape | `tests/helpers/fake-agy-bin.mjs` answers `{ "buckets": [] }`; the recorded sample has `status/command/data/groups/buckets` |
+
+## 6. Looked untestable, but isn't
+
+So nobody skips these by mistake. Each was proven with a working test during the research.
+
+- Double Ctrl+C within 2 s: mock `Date.now`, no real waiting.
+- Kitty keyboard negotiation and `CSI 99;6u` copy: fake TTY streams in-process.
+- CLI signal handling (SIGINT 130, second signal, 5 s deadline, uncaught exception): call `main()` in-process with injected dependencies and fake timers. Pass the signal name to `process.emit("SIGINT", "SIGINT")`, wait for the injected render before signalling, and remove leaked listeners after each test.
+- Crash-loop cap: a fake agy that crashes on every `session/load`.
+- Every Windows branch in `src/`: inject `platform` (or redefine `process.platform`) on Linux.
+- Bell and OSC 9 alerts: spy on `process.stdout.write` with `isTTY` forced on.
+- No wrapper text in prompts, and no global lock between sessions: already guarded; deliberate mutations broke 12 tests and 1 test respectively.

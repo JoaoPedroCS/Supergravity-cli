@@ -267,3 +267,29 @@ Fixes to the prompt, transcript, overlays, layout and terminal handling of the f
 | 66 | A setup failure after the client was created left the quota probes running. | `7e27b28` |
 | 67 | A split escape was lost when its first half opened the assistant turn, and a held escape outlived `/clear` or a closed session. | `78203c4` |
 | 68 | Tool output made almost entirely of escapes was stripped in full on every update. The work is now bounded. | `6836a91` |
+
+### Safety & input defects
+| Item | Fix | Commit |
+|---|---|---|
+| A1 | Session titles strip ANSI/OSC/DCS escape sequences and C0/C1 controls at store ingest and before OSC 9 terminal alerts. | `b90b8c7`, `1f2b4e1` |
+| A2 | Overlapping permission requests for a session queue FIFO (`1 of N`) instead of cancelling earlier requests; turn/session cancellation cancels all queued requests. | `1f2b4e1` |
+| A3 | `PermissionModal` guards `Enter` for 500 ms after opening or advancing to the next request and starts unselected when the prompt holds a draft; `Esc` remains instant. | `1f2b4e1` |
+| A4 | Prompt history enforces the 500-entry cap per workspace (`cwd`) with a 5,000-entry global ceiling. | `b56c029` |
+| A5 | Pastes of 10+ lines fold into `[Pasted N lines]` chips expanded verbatim on send/copy; the prompt box caps height with cursor-following scroll. | `12a8358` |
+| A6 | A folded paste survives queue recall, history and a failed send when the prompt also holds an image; the `[Pasted N lines]` label no longer replaces the text. | `ec018b9` |
+| A7 | A permission answer carries the `requestId` the modal showed and is dropped when that request is no longer the head of the queue. | `46d46fe` |
+| A8 | Titles from `session/list` and from `sessions.json` are stripped of terminal controls before the Resume picker shows them. | `d8b4cc9` |
+
+## Batch: found by the test rewrite (PR #4)
+| # | Fix | Commit |
+|---|---|---|
+| T1 | Ctrl+O sent in the kitty keyboard protocol toggled details twice, so it did nothing. Ink already decodes it; the raw-byte match is gone. | `c859b9a` |
+| T2 | h1/h2 markdown headings used the model accent. They are now the default foreground, as `PROJECT_SCOPE.md` says. | `1944886` |
+| T3 | At 100×12 a long permission modal pushed the prompt and footer off screen. The modal now has a compact form that scrolls. | `0c4df85` |
+| T4 | The Agents view could render one line more than the terminal (14 rows with a draft hint). Optional rows now give way first. | `c5e7faa` |
+| T5 | `listWorkspaceEntries` returned its cached array on a cache miss, so a caller could change the cache. | `8a4683f` |
+| T6 | `chalk` was imported by UI tests but not declared in `package.json`. | `d7b0081` |
+| T7 | The compact permission modal still overflowed at 100×12 with three or four options, and the title row count missed the `◆` prefix and the queue label. | `e000d44` |
+| T8 | Backspace, Delete and ←/→ split emoji into lone surrogates, which could be sent to agy. | `84de407` |
+| T9 | Agents view optional rows appeared and vanished as the terminal grew, and the Ctrl+X confirmation line could be off screen. | `b6d2076`, `05c69d0` |
+| T10 | The Agents view kept a blank row for a draft hint that typing had already hidden. | `62acf24` |

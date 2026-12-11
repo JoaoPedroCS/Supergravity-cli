@@ -20,6 +20,11 @@ export interface AgentsDraftBarProps {
   hint?: string | null;
   /** Shown in place of the hint until cleared; typing does not dismiss it. */
   notice?: string | null;
+  /** The hint typing dismissed, when the parent tracks it to give its row back. */
+  dismissedHint?: string | null;
+  onDismissedHintChange?: (hint: string | null) => void;
+  /** The 1-line default mode and effort strip; dropped on short terminals. */
+  showDefaults?: boolean;
   draft?: string;
   onDraftChange?: (draft: string) => void;
   onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
@@ -34,6 +39,9 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   columns = 80,
   hint,
   notice,
+  dismissedHint: controlledDismissedHint,
+  onDismissedHintChange,
+  showDefaults = true,
   draft: controlledDraft,
   onDraftChange,
   onSubmitPrompt,
@@ -43,7 +51,10 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   onActivity,
 }: AgentsDraftBarProps): React.JSX.Element {
   const [localDraft, setLocalDraft] = useState("");
-  const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const [localDismissedHint, setLocalDismissedHint] = useState<string | null>(null);
+  const dismissedHint =
+    controlledDismissedHint !== undefined ? controlledDismissedHint : localDismissedHint;
+  const setDismissedHint = onDismissedHintChange ?? setLocalDismissedHint;
   const dismissHint = () => setDismissedHint(hint ?? null);
   const [escArmed, setEscArmed] = useState(false);
   const draft = controlledDraft ?? localDraft;
@@ -160,6 +171,12 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     append(stripTerminalControls(normalizeNewlines(text), { keepLayout: true }));
   });
 
+  const escArmedNotice = (
+    <Text color={theme.semantic.statusWarning} wrap="truncate">
+      Esc again to clear the draft
+    </Text>
+  );
+
   return (
     <>
       <Box
@@ -170,7 +187,9 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
         paddingX={1}
       >
         <Text color={defaultTheme.accent}>›</Text>
-        {draft.length > 0 ? (
+        {escArmed && !showDefaults ? (
+          escArmedNotice
+        ) : draft.length > 0 ? (
           <Text wrap="truncate-start">{draft.replaceAll("\n", "↵")}</Text>
         ) : (
           <Text dimColor wrap="truncate">
@@ -183,27 +202,27 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
           {notice || hint}
         </Text>
       ) : null}
-      <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
-        {escArmed ? (
-          <Text color={theme.semantic.statusWarning} wrap="truncate">
-            Esc again to clear the draft
-          </Text>
-        ) : (
-          <>
-            <Text
-              color={modeDisplay.color}
-              dimColor={modeDisplay.dim}
-              bold={!modeDisplay.dim}
-              wrap="truncate"
-            >
-              {`${modeDisplay.prefix} ${modeDisplay.label}`}
-            </Text>
-            <Text dimColor wrap="truncate">
-              {` · effort: ${effortLabel}`}
-            </Text>
-          </>
-        )}
-      </Box>
+      {showDefaults ? (
+        <Box flexDirection="row" flexShrink={0} height={1} paddingX={1}>
+          {escArmed ? (
+            escArmedNotice
+          ) : (
+            <>
+              <Text
+                color={modeDisplay.color}
+                dimColor={modeDisplay.dim}
+                bold={!modeDisplay.dim}
+                wrap="truncate"
+              >
+                {`${modeDisplay.prefix} ${modeDisplay.label}`}
+              </Text>
+              <Text dimColor wrap="truncate">
+                {` · effort: ${effortLabel}`}
+              </Text>
+            </>
+          )}
+        </Box>
+      ) : null}
     </>
   );
 });

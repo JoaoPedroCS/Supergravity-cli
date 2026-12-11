@@ -40,7 +40,12 @@ export function stepHistory(
         state: entryState(entries[index]!),
         nav: {
           index,
-          savedDraft: { value: current.value, cursor: current.cursor, images: current.images },
+          savedDraft: {
+            value: current.value,
+            cursor: current.cursor,
+            images: current.images,
+            pastes: current.pastes,
+          },
         },
       };
     }

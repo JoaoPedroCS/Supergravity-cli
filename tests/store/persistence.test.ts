@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
-import { VALID_EFFORT_LEVELS, type EffortLevel } from "../../src/domain/models.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { VALID_EFFORT_LEVELS } from "../../src/domain/models.js";
 import { writeFileAtomic } from "../../src/store/atomic-file.js";
 import {
-  DEFAULT_AUTO_COMPACT_TOKENS,
   computeAutoCompactPercent,
   parseAutoCompactOverride,
   resolveAutoCompactWindow,
@@ -18,437 +17,338 @@ import {
   normalizeOrchestratorConfig,
   resolveConfigPath,
   saveLocalConfig,
+  type LocalConfig,
+  type LocalConfigStore,
 } from "../../src/store/local-config.js";
 import {
   createLocalSessionMetaStore,
   loadSessionMeta,
   resolveSessionsMetaPath,
-  saveSessionMeta,
 } from "../../src/store/local-session-meta.js";
 import {
   createLocalHistoryStore,
   loadPromptHistory,
-  MAX_HISTORY_ENTRIES_PER_CWD,
   MAX_HISTORY_BYTES,
+  MAX_HISTORY_ENTRIES_PER_CWD,
   MAX_HISTORY_ENTRY_LENGTH,
+  MAX_HISTORY_ENTRIES,
   mergePromptHistory,
+  resolveHistoryPath,
 } from "../../src/store/local-history.js";
 import {
   createInMemoryOpenSessionsStore,
   createLocalOpenSessionsStore,
   loadOpenSessions,
+  resolveOpenSessionsPath,
   saveOpenSessions,
 } from "../../src/store/local-open-sessions.js";
+import { createLocalStatsStore, loadLocalStats } from "../../src/store/local-stats.js";
 import {
   migrateLegacyStateDir,
   resolveLegacyStateDir,
+  resolveQuotaCachePath,
   resolveStateDir,
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
+import { isPosix, withPlatform } from "../helpers/env.js";
+
+const roots: string[] = [];
+const mk = (): string => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "sg-persist-"));
+  roots.push(d);
+  return d;
+};
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
+});
+
+const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+const mode = (p: string): number => fs.statSync(p).mode & 0o777;
+
+/** What a missing or unreadable config.json loads as. */
+const CONFIG_DEFAULTS: LocalConfig = {
+  quotaEnabled: true,
+  stickyHeader: true,
+  headerSize: "full",
+  fileIcons: "unicode",
+  chatDetail: "detailed",
+  // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
+  defaultMode: "auto",
+};
 
 // ---- atomic-file ----
 describe("writeFileAtomic", () => {
-let root: string;
-beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "atomic-"));
-});
-afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-  it("creates a 0600 file in a fresh 0700 dir", () => {
-    const file = path.join(root, "state", "a.json");
-    writeFileAtomic(file, "hello");
-    expect(fs.readFileSync(file, "utf8")).toBe("hello");
-    if (process.platform !== "win32") {
-      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
-    }
-  });
-
-  it("overwrites an existing file", () => {
-    const file = path.join(root, "a.json");
+  it("creates the file in a fresh nested dir and overwrites it in place", () => {
+    const file = path.join(mk(), "state", "a.json");
     writeFileAtomic(file, "one");
     writeFileAtomic(file, "two");
     expect(fs.readFileSync(file, "utf8")).toBe("two");
-    expect(fs.readdirSync(root)).toEqual(["a.json"]);
+    expect(fs.readdirSync(path.dirname(file))).toEqual(["a.json"]);
   });
 
-  it("leaves no tmp file when rename fails", () => {
-    const target = path.join(root, "dir-target");
-    fs.mkdirSync(target);
-    expect(() => writeFileAtomic(target, "x")).toThrow();
-    expect(fs.readdirSync(root).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  it.each([
+    {
+      row: "rename onto a directory",
+      setup: (file: string) => fs.mkdirSync(file),
+      // Windows reports a rename onto a directory as EPERM or EACCES.
+      code: isPosix ? "EISDIR" : expect.stringMatching(/^E(PERM|ACCES|ISDIR)$/),
+    },
+    {
+      row: "writeSync failure",
+      setup: () => {
+        vi.spyOn(fs, "writeSync").mockImplementation(() => {
+          throw errno("ENOSPC");
+        });
+      },
+      code: "ENOSPC",
+    },
+  ])("a failed write ($row) closes the fd, rethrows and leaves no temp file", ({ setup, code }) => {
+    const dir = mk();
+    const file = path.join(dir, "target");
+    setup(file);
+    const close = vi.spyOn(fs, "closeSync");
+    expect(() => writeFileAtomic(file, "x")).toThrow(expect.objectContaining({ code }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
 
   it("recreates a cached directory if removed externally before a subsequent write", () => {
-    const dir = path.join(root, "cached-dir");
+    const dir = path.join(mk(), "cached-dir");
     const file = path.join(dir, "state.json");
     writeFileAtomic(file, "v1");
     fs.rmSync(dir, { recursive: true, force: true });
     writeFileAtomic(file, "v2");
     expect(fs.readFileSync(file, "utf8")).toBe("v2");
   });
+
+  it.each([
+    { platform: "win32", code: "EPERM", failures: 3, calls: 4, ok: true },
+    { platform: "win32", code: "EBUSY", failures: 3, calls: 4, ok: true },
+    { platform: "win32", code: "EBUSY", failures: Infinity, calls: 4, ok: false },
+    { platform: "win32", code: "EACCES", failures: Infinity, calls: 1, ok: false },
+    { platform: "linux", code: "EBUSY", failures: Infinity, calls: 1, ok: false },
+  ] as const)("$platform: rename failing $failures times with $code is tried $calls times", ({
+    platform,
+    code,
+    failures,
+    calls,
+    ok,
+  }) => {
+    const file = path.join(mk(), "s", "f.json");
+    const realRename = fs.renameSync;
+    let n = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      n += 1;
+      if (n <= failures) throw errno(code);
+      realRename(from, to);
+    });
+    let thrown: unknown = null;
+    try {
+      withPlatform(platform, () => writeFileAtomic(file, "x"));
+    } catch (error) {
+      thrown = (error as NodeJS.ErrnoException).code;
+    }
+    expect(thrown).toBe(ok ? null : code);
+    expect(n).toBe(calls);
+    expect(fs.readdirSync(path.dirname(file))).toEqual(ok ? ["f.json"] : []);
+  });
 });
 
 // ---- state-dir ----
 describe("state-dir", () => {
-  const roots: string[] = [];
-  const mk = (): string => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), "sg-state-"));
-    roots.push(d);
-    return d;
+  const resolvers = {
+    state: resolveStateDir,
+    legacy: resolveLegacyStateDir,
+    stats: resolveStatsPath,
+    quota: resolveQuotaCachePath,
   };
-  afterEach(() => {
-    vi.restoreAllMocks();
-    for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
+  const winLocal = "C:\\Users\\Alice\\AppData\\Local";
+
+  it.each([
+    { fn: "state", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity") },
+    { fn: "legacy", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "anti-friction") },
+    { fn: "stats", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity", "stats.jsonl") },
+    { fn: "quota", env: { XDG_STATE_HOME: "/x/state" }, home: undefined, platform: "linux", expected: path.join("/x/state", "supergravity", "quota-cache.json") },
+    { fn: "state", env: {}, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
+    { fn: "state", env: { XDG_STATE_HOME: "  " }, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
+    { fn: "state", env: { XDG_STATE_HOME: "rel" }, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity") },
+    { fn: "state", env: { HOME: "/home/b" }, home: undefined, platform: "linux", expected: path.join("/home/b", ".local", "state", "supergravity") },
+    { fn: "stats", env: {}, home: "/home/a", platform: "linux", expected: path.join("/home/a", ".local", "state", "supergravity", "stats.jsonl") },
+    { fn: "stats", env: { HOME: "/home/b" }, home: undefined, platform: "linux", expected: path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl") },
+    { fn: "state", env: { XDG_STATE_HOME: "D:\\xdg-state", LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: "D:\\xdg-state\\supergravity" },
+    { fn: "state", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity` },
+    { fn: "state", env: { LOCALAPPDATA: "rel", USERPROFILE: "C:\\Users\\Alice" }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity` },
+    { fn: "legacy", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\anti-friction` },
+    { fn: "quota", env: { LOCALAPPDATA: winLocal }, home: undefined, platform: "win32", expected: `${winLocal}\\supergravity\\quota-cache.json` },
+  ] as const)("$platform $fn path for $env (home $home)", ({ fn, env, home, platform, expected }) => {
+    expect(resolvers[fn](env, home, platform)).toBe(expected);
   });
 
-  it("resolves under absolute XDG_STATE_HOME", () => {
-    expect(resolveStateDir({ XDG_STATE_HOME: "/x/state" })).toBe(
-      path.join("/x/state", "supergravity"),
-    );
-    expect(resolveLegacyStateDir({ XDG_STATE_HOME: "/x/state" })).toBe(
-      path.join("/x/state", "anti-friction"),
-    );
-    expect(resolveStatsPath({ XDG_STATE_HOME: "/x/state" })).toBe(
-      path.join("/x/state", "supergravity", "stats.jsonl"),
-    );
-  });
-
-  it("falls back to ~/.local/state when unset, blank or relative", () => {
-    const expected = path.join("/home/a", ".local", "state", "supergravity");
-    expect(resolveStateDir({}, "/home/a", "linux")).toBe(expected);
-    expect(resolveStateDir({ XDG_STATE_HOME: "  " }, "/home/a", "linux")).toBe(expected);
-    expect(resolveStateDir({ XDG_STATE_HOME: "rel" }, "/home/a", "linux")).toBe(expected);
-    expect(resolveStateDir({ HOME: "/home/b" }, undefined, "linux")).toBe(
-      path.join("/home/b", ".local", "state", "supergravity"),
-    );
-    expect(resolveStatsPath({}, "/home/a", "linux")).toBe(path.join(expected, "stats.jsonl"));
-    expect(resolveStatsPath({ HOME: "/home/b" }, undefined, "linux")).toBe(
-      path.join("/home/b", ".local", "state", "supergravity", "stats.jsonl"),
-    );
-  });
-
-  it("resolves Windows state dir via XDG_STATE_HOME, LOCALAPPDATA, or USERPROFILE fallback", () => {
-    expect(
-      resolveStateDir(
-        { XDG_STATE_HOME: "D:\\xdg-state", LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
-        undefined,
-        "win32",
-      ),
-    ).toBe("D:\\xdg-state\\supergravity");
-    expect(
-      resolveStateDir({ LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" }, undefined, "win32"),
-    ).toBe("C:\\Users\\Alice\\AppData\\Local\\supergravity");
-    expect(
-      resolveStateDir({ USERPROFILE: "C:\\Users\\Alice" }, undefined, "win32"),
-    ).toBe("C:\\Users\\Alice\\AppData\\Local\\supergravity");
-    expect(
-      resolveLegacyStateDir({ LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" }, undefined, "win32"),
-    ).toBe("C:\\Users\\Alice\\AppData\\Local\\anti-friction");
-  });
-
-  it("migrates old-only directory", () => {
+  it.each([
+    { has: ["anti-friction"], status: "migrated", warning: undefined, after: { "anti-friction": null, supergravity: "anti-friction" } },
+    { has: ["supergravity"], status: "already_new", warning: undefined, after: { "anti-friction": null, supergravity: "supergravity" } },
+    {
+      has: ["anti-friction", "supergravity"],
+      status: "conflict",
+      warning: /anti-friction.*supergravity/i,
+      after: { "anti-friction": "anti-friction", supergravity: "supergravity" },
+    },
+    { has: [], status: "none", warning: undefined, after: { "anti-friction": null, supergravity: null } },
+  ])("legacy migration with $has present: $status", ({ has, status, warning, after }) => {
     const xdg = mk();
-    const legacy = path.join(xdg, "anti-friction");
-    fs.mkdirSync(legacy);
-    fs.writeFileSync(path.join(legacy, "sessions.json"), "{\"a\":1}");
-    const res = migrateLegacyStateDir({ XDG_STATE_HOME: xdg });
-    expect(res.status).toBe("migrated");
-    expect(fs.existsSync(legacy)).toBe(false);
-    expect(fs.readFileSync(path.join(xdg, "supergravity", "sessions.json"), "utf8")).toBe("{\"a\":1}");
-  });
-
-  it("leaves new-only directory untouched", () => {
-    const xdg = mk();
-    const dir = path.join(xdg, "supergravity");
-    fs.mkdirSync(dir);
-    fs.writeFileSync(path.join(dir, "sessions.json"), "new");
-    expect(migrateLegacyStateDir({ XDG_STATE_HOME: xdg }).status).toBe("already_new");
-    expect(fs.readFileSync(path.join(dir, "sessions.json"), "utf8")).toBe("new");
-  });
-
-  it("reports conflict when both exist and touches neither", () => {
-    const xdg = mk();
-    for (const [n, c] of [["anti-friction", "old"], ["supergravity", "new"]]) {
-      fs.mkdirSync(path.join(xdg, n));
-      fs.writeFileSync(path.join(xdg, n, "sessions.json"), c);
+    for (const name of has) {
+      fs.mkdirSync(path.join(xdg, name));
+      fs.writeFileSync(path.join(xdg, name, "sessions.json"), name);
     }
     const res = migrateLegacyStateDir({ XDG_STATE_HOME: xdg });
-    expect(res).toMatchObject({
-      status: "conflict",
-      warning: expect.stringMatching(/anti-friction.*supergravity/i),
-    });
-    expect(fs.readFileSync(path.join(xdg, "supergravity", "sessions.json"), "utf8")).toBe("new");
-    expect(fs.readFileSync(path.join(xdg, "anti-friction", "sessions.json"), "utf8")).toBe("old");
-  });
-
-  it("creates nothing when neither exists", () => {
-    const xdg = mk();
-    expect(migrateLegacyStateDir({ XDG_STATE_HOME: xdg }).status).toBe("none");
-    expect(fs.readdirSync(xdg)).toEqual([]);
+    expect(res.status).toBe(status);
+    expect(res.warning).toEqual(warning === undefined ? undefined : expect.stringMatching(warning));
+    for (const [name, content] of Object.entries(after)) {
+      const file = path.join(xdg, name, "sessions.json");
+      expect(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null).toBe(content);
+    }
+    expect(fs.readdirSync(xdg).sort()).toEqual(Object.keys(after).filter((n) => after[n as keyof typeof after] !== null));
   });
 });
 
 // ---- local-config ----
 describe("local-config", () => {
-  const roots: string[] = [];
-  const mk = (): string => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), "sg-cfg-"));
-    roots.push(d);
-    return d;
-  };
-  afterEach(() => {
-    vi.restoreAllMocks();
-    for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
-  });
+  type Setter = Exclude<keyof LocalConfigStore, "get" | "update">;
+  const fields: Array<{
+    field: keyof LocalConfig;
+    setter: Setter;
+    def: unknown;
+    valid: unknown;
+    stored: unknown;
+    invalid: unknown[];
+  }> = [
+    { field: "quotaEnabled", setter: "setQuotaEnabled", def: true, valid: false, stored: false, invalid: ["no", 0] },
+    { field: "notifications", setter: "setNotifications", def: undefined, valid: false, stored: false, invalid: ["yes"] },
+    { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
+    { field: "headerSize", setter: "setHeaderSize", def: "full", valid: "small", stored: "small", invalid: ["tiny", "giant"] },
+    { field: "fileIcons", setter: "setFileIcons", def: "unicode", valid: "nerd", stored: "nerd", invalid: ["emoji"] },
+    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "minimal", stored: "minimal", invalid: ["loud"] },
+    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "balanced", stored: "balanced", invalid: ["loud"] },
+    // Legacy "focused" silently maps to "minimal".
+    { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "focused", stored: "minimal", invalid: ["loud"] },
+    { field: "defaultModel", setter: "setDefaultModel", def: undefined, valid: "claude-opus-5-5", stored: "claude-opus-5-5", invalid: ["", 42] },
+    { field: "defaultMode", setter: "setDefaultMode", def: CONFIG_DEFAULTS.defaultMode, valid: "plan", stored: "plan", invalid: ["", 7] },
+    ...VALID_EFFORT_LEVELS.map((effort) => ({
+      field: "defaultEffort" as const,
+      setter: "setDefaultEffort" as const,
+      def: undefined,
+      valid: effort,
+      stored: effort,
+      invalid: ["turbo", "", "HIGH", 42, null, true, {}],
+    })),
+    { field: "defaultRole", setter: "update" as never, def: undefined, valid: "planner", stored: "planner", invalid: ["builder"] },
+    {
+      field: "autoCompactOverride",
+      setter: "setAutoCompactOverride",
+      def: undefined,
+      valid: "600k",
+      stored: "600K",
+      invalid: ["off", "0", "-50", "0%", "150%", "50.5%", "abc", ""],
+    },
+  ];
+  // Only the file store: an in-memory store seeded with a non-record orchestrator starts from the defaults.
+  const fileOnlyFields: typeof fields = [
+    {
+      field: "orchestrator",
+      setter: "setOrchestrator",
+      def: undefined,
+      valid: { enabled: true, maxParallel: 5 },
+      stored: { ...DEFAULT_ORCHESTRATOR_CONFIG, enabled: true, maxParallel: 5 },
+      invalid: ["nope"],
+    },
+  ];
 
-  it("defaults to quotaEnabled true and stickyHeader true for missing/invalid content", () => {
-    const dir = mk();
-    const f = path.join(dir, "config.json");
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    for (const content of ["", "{nope", "[]", '{"quotaEnabled":"no","stickyHeader":"nope"}']) {
-      fs.writeFileSync(f, content);
-      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    }
-    fs.writeFileSync(f, '{"quotaEnabled":false,"stickyHeader":false}');
-    expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-  });
-
-  it("store persists across reloads", () => {
-    const f = path.join(mk(), "config.json");
-    const store = createLocalConfigStore(f);
-    expect(store.get()).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    expect(store.setQuotaEnabled(false)).toEqual({ quotaEnabled: false, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: false, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    store.setQuotaEnabled(true);
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-  });
-
-  it("saves defaultModel and defaultMode, defaulting the mode to auto", () => {
-    const f = path.join(mk(), "config.json");
-    const store = createLocalConfigStore(f);
-    expect(store.get().defaultMode).toBe("auto");
-    expect(store.get().defaultModel).toBeUndefined();
-    store.setDefaultModel("claude-opus-5-5");
-    store.setDefaultMode("plan");
-    expect(createLocalConfigStore(f).get()).toMatchObject({
-      defaultModel: "claude-opus-5-5",
-      defaultMode: "plan",
-    });
-    store.setDefaultMode("");
-    expect(store.get().defaultMode).toBe("plan");
-    store.setDefaultModel(undefined);
-    expect("defaultModel" in createLocalConfigStore(f).get()).toBe(false);
-  });
-
-  it("loads valid defaultEffort values and ignores invalid strings/numbers", () => {
-    const f = path.join(mk(), "config.json");
-    for (const effort of VALID_EFFORT_LEVELS) {
-      fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true, defaultEffort: effort }));
-      expect(loadLocalConfig(f)).toEqual({
-        quotaEnabled: true,
-        stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-        defaultEffort: effort,
-      });
-    }
-    for (const invalid of ["turbo", "", "HIGH", 42, null, true, {}]) {
-      fs.writeFileSync(f, JSON.stringify({ quotaEnabled: false, defaultEffort: invalid }));
-      expect(loadLocalConfig(f)).toEqual({ quotaEnabled: false, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    }
-  });
-
-  it("setDefaultEffort preserves quotaEnabled, setQuotaEnabled preserves defaultEffort, and undefined removes defaultEffort", () => {
-    const f = path.join(mk(), "config.json");
-    const store = createLocalConfigStore(f);
-
-    expect(store.setDefaultEffort("high" as EffortLevel)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "high",
-    });
-    expect(loadLocalConfig(f)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "high",
-    });
-
-    expect(store.setQuotaEnabled(false)).toEqual({
-      quotaEnabled: false,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "high",
-    });
-    expect(loadLocalConfig(f)).toEqual({
-      quotaEnabled: false,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "high",
-    });
-
-    // Simulate an external sibling update before calling setDefaultEffort.
-    saveLocalConfig({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto", defaultEffort: "high" }, f);
-    expect(store.setDefaultEffort(undefined)).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    const rawOnDisk = JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
-    expect(rawOnDisk).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    expect("defaultEffort" in rawOnDisk).toBe(false);
-    expect(createLocalConfigStore(f).get()).toEqual({ quotaEnabled: true, stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-  });
-
-  it("persists stickyHeader and autoCompactOverride, ignores invalid overrides, and preserves all fields across read-merge-write", () => {
-    const f = path.join(mk(), "config.json");
-    const store = createLocalConfigStore(f);
-
-    expect(store.get().stickyHeader).toBe(true);
-    expect(store.get().autoCompactOverride).toBeUndefined();
-
-    expect(store.setStickyHeader(false)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-    });
-    expect(createLocalConfigStore(f).get()).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-    });
-
-    expect(store.setAutoCompactOverride("600k")).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      autoCompactOverride: "600K",
-    });
-    expect(createLocalConfigStore(f).get()).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      autoCompactOverride: "600K",
-    });
-
-    // Invalid overrides via JSON or setter are ignored without clobbering valid values.
-    for (const bad of ["off", "0", "-50", "0%", "150%", "50.5%", "abc", ""]) {
-      expect(store.setAutoCompactOverride(bad)).toEqual({
-        quotaEnabled: true,
-        stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-        autoCompactOverride: "600K",
-      });
-    }
-
-    fs.writeFileSync(
-      f,
-      JSON.stringify({
-        quotaEnabled: false,
-        stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-        defaultEffort: "medium",
-        autoCompactOverride: "off",
-      }),
-    );
-    expect(loadLocalConfig(f)).toEqual({
-      quotaEnabled: false,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "medium",
-    });
-
-    fs.writeFileSync(
-      f,
-      JSON.stringify({
-        quotaEnabled: false,
-        stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-        defaultEffort: "medium",
-        autoCompactOverride: "150%",
-      }),
-    );
-    expect(loadLocalConfig(f)).toEqual({
-      quotaEnabled: false,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "medium",
-    });
-
-    // Simulate external sibling updates before each setter to verify read-merge-write preservation.
-    saveLocalConfig(
-      {
-        quotaEnabled: false,
-        stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-        defaultEffort: "high",
-        autoCompactOverride: "80%",
+  describe.each([
+    {
+      kind: "file store",
+      open: (raw?: Record<string, unknown>) => {
+        const f = path.join(mk(), "config.json");
+        if (raw) fs.writeFileSync(f, JSON.stringify(raw));
+        return {
+          store: createLocalConfigStore(f),
+          reload: () => createLocalConfigStore(f).get(),
+          onDisk: () => JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>,
+        };
       },
-      f,
-    );
-    expect(store.setQuotaEnabled(true)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
+      rows: [...fields, ...fileOnlyFields],
+    },
+    {
+      kind: "in-memory store",
+      open: (raw?: Record<string, unknown>) => {
+        const store = createInMemoryConfigStore(raw);
+        return { store, reload: () => store.get(), onDisk: () => ({ ...store.get() }) };
+      },
+      rows: fields,
+    },
+  ])("$kind", ({ open, rows }) => {
+    it.each(rows)("$field: default, valid $valid, invalid values and reset", ({
+      field,
+      setter,
+      def,
+      valid,
+      stored,
+      invalid,
+    }) => {
+      const set = (store: LocalConfigStore, value: unknown): LocalConfig =>
+        (setter as string) === "update"
+          ? store.update({ [field]: value })
+          : (store[setter] as (v: unknown) => LocalConfig)(value);
+      const { store, reload, onDisk } = open();
+      expect(field in store.get()).toBe(def !== undefined);
+      expect(store.get()[field]).toEqual(def);
+
+      for (const bad of invalid) {
+        expect(open({ [field]: bad }).store.get()[field]).toEqual(def);
+      }
+
+      expect(set(store, valid)[field]).toEqual(stored);
+      expect(reload()[field]).toEqual(stored);
+      for (const bad of invalid) {
+        expect(set(store, bad)[field]).toEqual(stored);
+      }
+      expect(reload()[field]).toEqual(stored);
+
+      // undefined resets a required field and deletes an optional one.
+      expect(set(store, undefined)[field]).toEqual(def);
+      expect(field in onDisk()).toBe(def !== undefined);
+      expect(reload()[field]).toEqual(def);
+    });
+  });
+
+  it("store persists across reloads: two instances read-merge-write each other's fields", () => {
+    const f = path.join(mk(), "config.json");
+    const a = createLocalConfigStore(f);
+    const b = createLocalConfigStore(f);
+    expect(a.get()).toEqual(CONFIG_DEFAULTS);
+
+    a.setQuotaEnabled(false);
+    expect(b.setDefaultEffort("high")).toEqual({ ...CONFIG_DEFAULTS, quotaEnabled: false, defaultEffort: "high" });
+    expect(a.setStickyHeader(false)).toEqual({
+      ...CONFIG_DEFAULTS,
+      quotaEnabled: false,
+      stickyHeader: false,
       defaultEffort: "high",
+    });
+
+    // An external writer adds a field; the next setter keeps it and clears only its own key.
+    saveLocalConfig({ ...loadLocalConfig(f), autoCompactOverride: "80%" }, f);
+    expect(b.setDefaultEffort(undefined)).toEqual({
+      ...CONFIG_DEFAULTS,
+      quotaEnabled: false,
+      stickyHeader: false,
       autoCompactOverride: "80%",
     });
-    expect(store.setDefaultEffort("xhigh")).toEqual({
-      quotaEnabled: true,
-      stickyHeader: false, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "xhigh",
-      autoCompactOverride: "80%",
-    });
-    expect(store.setStickyHeader(true)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "xhigh",
-      autoCompactOverride: "80%",
-    });
-    expect(store.setAutoCompactOverride(undefined)).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "xhigh",
-    });
-    const rawAfterClear = JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
-    expect(rawAfterClear).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "xhigh",
-    });
-    expect("autoCompactOverride" in rawAfterClear).toBe(false);
-    expect(createLocalConfigStore(f).get()).toEqual({
-      quotaEnabled: true,
-      stickyHeader: true, headerSize: "full", fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto",
-      defaultEffort: "xhigh",
-    });
+    expect(createLocalConfigStore(f).get()).toEqual(b.get());
   });
 
-  it("loads invalid fileIcons/chatDetail as defaults and persists setters at 0600", () => {
+  it("Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes", () => {
     const f = path.join(mk(), "config.json");
-    fs.writeFileSync(f, '{"fileIcons":"emoji","chatDetail":"loud"}');
-    expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "unicode", chatDetail: "detailed", defaultMode: "auto" });
-    const store = createLocalConfigStore(f);
-    store.setFileIcons("nerd");
-    store.setChatDetail("minimal");
-    if (process.platform !== "win32") {
-      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
-    }
-    expect(loadLocalConfig(f)).toMatchObject({ fileIcons: "nerd", chatDetail: "minimal" });
-
-    store.setChatDetail("balanced");
-    expect(loadLocalConfig(f)).toMatchObject({ chatDetail: "balanced" });
-
-    // Backwards-compatible migration: legacy "focused" maps silently to "minimal".
-    fs.writeFileSync(f, '{"chatDetail":"focused"}');
-    expect(loadLocalConfig(f)).toMatchObject({ chatDetail: "minimal" });
-  });
-
-  it("defaults headerSize to full, ignores invalid values, and persists setHeaderSize at 0600", () => {
-    const f = path.join(mk(), "config.json");
-    expect(loadLocalConfig(f)).toMatchObject({ headerSize: "full" });
-
-    fs.writeFileSync(f, '{"headerSize":"tiny"}');
-    expect(loadLocalConfig(f)).toMatchObject({ headerSize: "full" });
-
-    const store = createLocalConfigStore(f);
-    expect(store.setHeaderSize("small")).toMatchObject({ headerSize: "small" });
-    if (process.platform !== "win32") {
-      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
-    }
-    expect(loadLocalConfig(f)).toMatchObject({ headerSize: "small" });
-
-    // Invalid value passed to setter is ignored without clobbering saved "small".
-    expect(store.setHeaderSize("giant" as never)).toMatchObject({ headerSize: "small" });
-    expect(loadLocalConfig(f)).toMatchObject({ headerSize: "small" });
-  });
-
-  test("Review Focus #3: local-config.update keeps previous in-memory state on disk write failure and skips no-op writes", () => {
-    const dir = mk();
-    const f = path.join(dir, "config.json");
     const store = createLocalConfigStore(f);
     expect(store.update({ quotaEnabled: false })).toMatchObject({ quotaEnabled: false });
 
@@ -462,719 +362,582 @@ describe("local-config", () => {
     fs.mkdirSync(f);
     expect(() => store.update({ stickyHeader: false })).toThrow();
     expect(store.get()).toMatchObject({ quotaEnabled: false, stickyHeader: true });
-
-    const mem = createInMemoryConfigStore({ defaultMode: "plan" });
-    expect(mem.get().defaultMode).toBe("plan");
-    expect(mem.update({ defaultEffort: "high" }).defaultEffort).toBe("high");
   });
 
-  it("normalizes, clamps, persists orchestrator config and skips no-op writes", () => {
-    expect(DEFAULT_ORCHESTRATOR_CONFIG).toEqual({
-      enabled: false,
-      planner: {},
-      builder: {},
-      maxParallel: 3,
-      maxConsecutiveBuilderFailures: 2,
-      builderIdleTtlSeconds: 300,
-      maxBuilderTurnsBeforeRecycle: 12,
-      plannerCacheKeepalive: {
-        enabled: false,
-        onlyWhileBuildersActive: true,
-        intervalSeconds: 240,
-        maxPings: 2,
-        minContextTokens: 20_000,
-      },
-    });
+  it.each([
+    { row: "maxParallel >= 1", raw: { maxParallel: 0 }, expected: { maxParallel: 1 } },
+    { row: "maxConsecutiveBuilderFailures >= 1", raw: { maxConsecutiveBuilderFailures: -5 }, expected: { maxConsecutiveBuilderFailures: 1 } },
+    { row: "builderIdleTtlSeconds >= 60", raw: { builderIdleTtlSeconds: 10 }, expected: { builderIdleTtlSeconds: 60 } },
+    { row: "maxBuilderTurnsBeforeRecycle truncates, >= 1", raw: { maxBuilderTurnsBeforeRecycle: 0.9 }, expected: { maxBuilderTurnsBeforeRecycle: 1 } },
+    { row: "non-number keeps the base", raw: { maxParallel: "9", enabled: "yes" }, expected: { maxParallel: DEFAULT_ORCHESTRATOR_CONFIG.maxParallel, enabled: false } },
+    {
+      row: "keepalive clamps",
+      raw: { plannerCacheKeepalive: { enabled: true, onlyWhileBuildersActive: false, intervalSeconds: 5, maxPings: -2, minContextTokens: -100 } },
+      expected: { plannerCacheKeepalive: { enabled: true, onlyWhileBuildersActive: false, intervalSeconds: 30, maxPings: 0, minContextTokens: 0 } },
+    },
+    {
+      row: "role model trimmed, blank model and bad effort dropped",
+      raw: { planner: { model: "  claude-opus ", effort: "high" }, builder: { model: "   ", effort: "turbo" } },
+      expected: { planner: { model: "claude-opus", effort: "high" }, builder: {} },
+    },
+  ])("normalizeOrchestratorConfig: $row", ({ raw, expected }) => {
+    const normalized = normalizeOrchestratorConfig(raw);
+    expect(normalized).toMatchObject(expected);
+    expect(normalized.builder).toEqual(expected.builder ?? DEFAULT_ORCHESTRATOR_CONFIG.builder);
+  });
 
-    expect(
-      normalizeOrchestratorConfig({
-        enabled: true,
-        planner: { model: "claude-opus", effort: "high" },
-        builder: { model: "   ", effort: "turbo" },
-        maxParallel: 0,
-        maxConsecutiveBuilderFailures: -5,
-        builderIdleTtlSeconds: 10,
-        maxBuilderTurnsBeforeRecycle: 0.9,
-        plannerCacheKeepalive: {
-          enabled: true,
-          onlyWhileBuildersActive: false,
-          intervalSeconds: 5,
-          maxPings: -2,
-          minContextTokens: -100,
-        },
-      }),
-    ).toEqual({
-      enabled: true,
-      planner: { model: "claude-opus", effort: "high" },
-      builder: {},
-      maxParallel: 1,
-      maxConsecutiveBuilderFailures: 1,
-      builderIdleTtlSeconds: 60,
-      maxBuilderTurnsBeforeRecycle: 1,
-      plannerCacheKeepalive: {
-        enabled: true,
-        onlyWhileBuildersActive: false,
-        intervalSeconds: 30,
-        maxPings: 0,
-        minContextTokens: 0,
-      },
-    });
-
+  it("merges partial orchestrator patches into the saved config and skips identical ones", () => {
     const f = path.join(mk(), "config.json");
-    // Existing config without orchestrator loads cleanly without an orchestrator key.
-    fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true }));
-    expect(loadLocalConfig(f).orchestrator).toBeUndefined();
-
-    // Invalid orchestrator value in JSON is ignored.
-    fs.writeFileSync(f, JSON.stringify({ quotaEnabled: true, orchestrator: "nope" }));
-    expect(loadLocalConfig(f).orchestrator).toBeUndefined();
-
     const store = createLocalConfigStore(f);
-    const updated = store.setOrchestrator?.({
+    const patch = {
       enabled: true,
       maxParallel: 5,
-      builder: { model: "gemini-flash", effort: "low" },
+      builder: { model: "gemini-flash", effort: "low" as const },
       plannerCacheKeepalive: { enabled: true },
-    });
-    expect(updated?.orchestrator).toEqual({
+    };
+    const saved = store.setOrchestrator!(patch).orchestrator;
+    expect(saved).toEqual({
       ...DEFAULT_ORCHESTRATOR_CONFIG,
-      enabled: true,
-      maxParallel: 5,
-      builder: { model: "gemini-flash", effort: "low" },
-      plannerCacheKeepalive: {
-        ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive,
-        enabled: true,
-      },
+      ...patch,
+      plannerCacheKeepalive: { ...DEFAULT_ORCHESTRATOR_CONFIG.plannerCacheKeepalive, enabled: true },
     });
-    expect(createLocalConfigStore(f).get().orchestrator).toEqual(updated?.orchestrator);
 
-    // Identical nested update skips disk write.
     const renameSpy = vi.spyOn(fs, "renameSync");
-    store.setOrchestrator?.({
-      enabled: true,
-      maxParallel: 5,
-      builder: { model: "gemini-flash", effort: "low" },
-      plannerCacheKeepalive: { enabled: true },
-    });
+    store.setOrchestrator!(patch);
     expect(renameSpy).not.toHaveBeenCalled();
     renameSpy.mockRestore();
 
-    // Partial update merges without clobbering sibling orchestrator fields.
-    store.setOrchestrator?.({ planner: { effort: "xhigh" } });
+    store.setOrchestrator!({ planner: { effort: "xhigh" }, builder: { effort: undefined } });
     expect(createLocalConfigStore(f).get().orchestrator).toMatchObject({
       enabled: true,
       maxParallel: 5,
       planner: { effort: "xhigh" },
-      builder: { model: "gemini-flash", effort: "low" },
+      builder: { model: "gemini-flash" },
     });
+    expect(createLocalConfigStore(f).get().orchestrator!.builder.effort).toBeUndefined();
   });
+});
+
+// ---- unreadable state files ----
+it.each([
+  { row: "missing", content: undefined },
+  { row: "empty", content: "   \n" },
+  { row: "malformed JSON", content: "{not valid json" },
+  { row: "a JSON array", content: '["bad"]' },
+  { row: "a JSON scalar", content: "42" },
+])("$row state files load as empty or defaults", ({ content }) => {
+  const dir = mk();
+  const at = (name: string): string => {
+    const file = path.join(dir, name);
+    if (content !== undefined) fs.writeFileSync(file, content);
+    return file;
+  };
+  expect(loadSessionMeta(at("sessions.json"))).toEqual({});
+  expect(loadLocalConfig(at("config.json"))).toEqual(CONFIG_DEFAULTS);
+  expect(loadOpenSessions(at("open-sessions.json"))).toEqual({});
+  expect(loadPromptHistory(at("history.json"))).toEqual([]);
 });
 
 // ---- local-session-meta ----
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "af-meta-"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
 describe("local-session-meta", () => {
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it.each([
+    { row: "title and color", entry: { title: "Auth work", color: "cyan" }, expected: { title: "Auth work", color: "cyan" } },
+    { row: "trimmed title, color and parent", entry: { title: " t ", color: " red ", role: "builder", parentSessionId: " p " }, expected: { title: "t", color: "red", role: "builder", parentSessionId: "p" } },
+    { row: "non-string color", entry: { title: "Bugfix", color: 123 }, expected: { title: "Bugfix" } },
+    { row: "terminal controls in a title", entry: { title: "Old\u001b]0;pwn\u0007 title" }, expected: { title: "Old title" } },
+    { row: "a title of only terminal controls", entry: { title: "\u001b[31m" }, expected: undefined },
+    { row: "blank title only", entry: { title: "   " }, expected: undefined },
+    { row: "a string entry", entry: "not-an-object", expected: undefined },
+    { row: "an array entry", entry: ["nope"], expected: undefined },
+    { row: "settings", entry: { modelId: "m", thoughtLevel: "low", modeId: "plan" }, expected: { modelId: "m", thoughtLevel: "low", modeId: "plan" } },
+    { row: "non-string or empty settings", entry: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] }, expected: { title: "t" } },
+    { row: "malformed directories", entry: { title: "t", additionalDirectories: ["/a", 3, ""] }, expected: { title: "t", additionalDirectories: ["/a"] } },
+    { row: "non-array directories", entry: { additionalDirectories: "x" }, expected: undefined },
+    { row: "planner role", entry: { role: "planner", parentSessionId: "root-1" }, expected: { role: "planner", parentSessionId: "root-1" } },
+    { row: "unknown role and blank parent", entry: { role: "worker", parentSessionId: "   " }, expected: undefined },
+  ])("sanitizes a sessions.json entry on load: $row", ({ entry, expected }) => {
+    const file = path.join(mk(), "sessions.json");
+    fs.writeFileSync(file, JSON.stringify({ s: entry }));
+    expect(loadSessionMeta(file).s).toEqual(expected);
   });
 
-  describe("loadSessionMeta", () => {
-    it("returns {} when file is missing, empty, or malformed JSON", () => {
-      const dir = makeTempDir();
-      expect(loadSessionMeta(path.join(dir, "missing.json"))).toEqual({});
+  it("persists title, color, settings, directories and role across reloads without clobbering sibling fields", () => {
+    const file = path.join(mk(), "supergravity", "sessions.json");
+    const reload = (id: string) => createLocalSessionMetaStore(file).getSessionMeta(id);
+    const store = createLocalSessionMetaStore(file);
+    expect(store.getAll()).toEqual({});
 
-      const emptyFile = path.join(dir, "empty.json");
-      fs.writeFileSync(emptyFile, "   \n", "utf8");
-      expect(loadSessionMeta(emptyFile)).toEqual({});
+    store.setSessionColorOverride("s-1", "magenta");
+    store.setSessionTitleOverride("s-1", "API redesign");
+    store.setSessionSettings("s-1", { modelId: "m", thoughtLevel: "low", modeId: "plan" });
+    store.setSessionAdditionalDirectories("s-1", ["/a", "/b"]);
+    const full = {
+      color: "magenta",
+      title: "API redesign",
+      modelId: "m",
+      thoughtLevel: "low",
+      modeId: "plan",
+      additionalDirectories: ["/a", "/b"],
+    };
+    expect(reload("s-1")).toEqual(full);
 
-      const corruptFile = path.join(dir, "corrupt.json");
-      fs.writeFileSync(corruptFile, "{not valid json", "utf8");
-      expect(loadSessionMeta(corruptFile)).toEqual({});
+    // Blank values and empty settings are ignored without a write.
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    store.setSessionTitleOverride("s-1", "   ");
+    store.setSessionColorOverride("s-1", "  ");
+    store.setSessionSettings("s-1", { thoughtLevel: "" });
+    expect(renameSpy).not.toHaveBeenCalled();
+    renameSpy.mockRestore();
 
-      const arrayFile = path.join(dir, "array.json");
-      fs.writeFileSync(arrayFile, '["bad"]', "utf8");
-      expect(loadSessionMeta(arrayFile)).toEqual({});
-    });
+    // Clearing color keeps every sibling field.
+    store.setSessionColorOverride("s-1", undefined);
+    const { color: _color, ...withoutColor } = full;
+    expect(reload("s-1")).toEqual(withoutColor);
 
-    it("filters invalid entries and non-string fields while keeping valid title and color", () => {
-      const dir = makeTempDir();
-      const file = path.join(dir, "sessions.json");
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          "s-valid": { title: "Auth work", color: "cyan" },
-          "s-title-only": { title: "Bugfix", color: 123 },
-          "s-empty": { title: "   " },
-          "s-bad-entry": "not-an-object",
-          "s-array": ["nope"],
-        }),
-        "utf8",
-      );
+    // Clearing the only field of an entry removes the entry.
+    store.setSessionColorOverride("s-color-only", "green");
+    expect(reload("s-color-only")).toEqual({ color: "green" });
+    store.setSessionColorOverride("s-color-only", undefined);
+    expect(reload("s-color-only")).toBeUndefined();
 
-      expect(loadSessionMeta(file)).toEqual({
-        "s-valid": { title: "Auth work", color: "cyan" },
-        "s-title-only": { title: "Bugfix" },
-      });
-    });
+    // Role and parent: set, unchanged patch skips the write, clearing both removes the entry.
+    store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+    expect(reload("b-1")).toEqual({ role: "builder", parentSessionId: "p-1" });
+    const noWrite = vi.spyOn(fs, "renameSync");
+    store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
+    expect(noWrite).not.toHaveBeenCalled();
+    noWrite.mockRestore();
+    store.setSessionMeta("b-1", { role: undefined, parentSessionId: undefined });
+    expect(reload("b-1")).toBeUndefined();
   });
 
-  describe("createLocalSessionMetaStore", () => {
-    it("persists title and color overrides across reloads without clobbering sibling fields", () => {
-      const dir = makeTempDir();
-      const file = path.join(dir, "supergravity", "sessions.json");
-
-      const store1 = createLocalSessionMetaStore(file);
-      expect(store1.getAll()).toEqual({});
-
-      store1.setSessionColorOverride("s-1", "magenta");
-      store1.setSessionTitleOverride("s-1", "API redesign");
-      expect(store1.getSessionMeta("s-1")).toEqual({
-        color: "magenta",
-        title: "API redesign",
-      });
-
-      const store2 = createLocalSessionMetaStore(file);
-      expect(store2.getSessionMeta("s-1")).toEqual({
-        color: "magenta",
-        title: "API redesign",
-      });
-
-      // Clearing color preserves title override and persists removal.
-      store2.setSessionColorOverride("s-1", undefined);
-      expect(store2.getSessionMeta("s-1")).toEqual({
-        title: "API redesign",
-      });
-
-      const store3 = createLocalSessionMetaStore(file);
-      expect(store3.getSessionMeta("s-1")).toEqual({
-        title: "API redesign",
-      });
-
-      // Clearing color on a color-only entry removes the entry completely.
-      store3.setSessionColorOverride("s-color-only", "green");
-      expect(store3.getSessionMeta("s-color-only")).toEqual({ color: "green" });
-      store3.setSessionColorOverride("s-color-only", undefined);
-      expect(store3.getSessionMeta("s-color-only")).toBeUndefined();
-    });
-
-    it("round-trips session settings and drops non-string values", () => {
-      const dir = makeTempDir();
-      const file = path.join(dir, "supergravity", "sessions.json");
-      const store1 = createLocalSessionMetaStore(file);
-      store1.setSessionSettings("s1", { modelId: "m", thoughtLevel: "low", modeId: "plan" });
-      store1.setSessionSettings("s1", { thoughtLevel: "" });
-      expect(createLocalSessionMetaStore(file).getSessionMeta("s1")).toEqual({
-        modelId: "m",
-        thoughtLevel: "low",
-        modeId: "plan",
-      });
-
-      fs.writeFileSync(
-        file,
-        JSON.stringify({ s2: { title: "t", modelId: 5, thoughtLevel: "", modeId: ["x"] } }),
-      );
-      expect(loadSessionMeta(file)).toEqual({ s2: { title: "t" } });
-    });
-
-    it("persists and sanitizes session role and parentSessionId and skips no-op writes", () => {
-      const dir = makeTempDir();
-      const file = path.join(dir, "supergravity", "sessions.json");
-      const store = createLocalSessionMetaStore(file);
-
-      store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
-      expect(createLocalSessionMetaStore(file).getSessionMeta("b-1")).toEqual({
-        role: "builder",
-        parentSessionId: "p-1",
-      });
-
-      const renameSpy = vi.spyOn(fs, "renameSync");
-      store.setSessionMeta("b-1", { role: "builder", parentSessionId: "p-1" });
-      expect(renameSpy).not.toHaveBeenCalled();
-      renameSpy.mockRestore();
-
-      store.setSessionMeta("b-1", { role: undefined, parentSessionId: undefined });
-      expect(createLocalSessionMetaStore(file).getSessionMeta("b-1")).toBeUndefined();
-
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          "s-ok": { role: "planner", parentSessionId: "root-1" },
-          "s-bad": { role: "worker", parentSessionId: "   " },
-        }),
-      );
-      expect(loadSessionMeta(file)).toEqual({
-        "s-ok": { role: "planner", parentSessionId: "root-1" },
-      });
-    });
-  });
-});
-
-describe("local-session-meta concurrent instances (#12)", () => {
   it("keeps edits from another instance when writing", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-"));
-    try {
-      const file = path.join(dir, "sessions.json");
-      const storeA = createLocalSessionMetaStore(file);
-      const storeB = createLocalSessionMetaStore(file);
-      storeA.setSessionTitleOverride("s-1", "Alpha");
-      storeB.setSessionColorOverride("s-2", "green");
-      expect(loadSessionMeta(file)).toEqual({
-        "s-1": { title: "Alpha" },
-        "s-2": { color: "green" },
-      });
-      storeB.setSessionColorOverride("s-2", undefined);
-      expect(loadSessionMeta(file)).toEqual({ "s-1": { title: "Alpha" } });
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const file = path.join(mk(), "sessions.json");
+    const storeA = createLocalSessionMetaStore(file);
+    const storeB = createLocalSessionMetaStore(file);
+    storeA.setSessionTitleOverride("s-1", "Alpha");
+    storeB.setSessionColorOverride("s-2", "green");
+    expect(loadSessionMeta(file)).toEqual({
+      "s-1": { title: "Alpha" },
+      "s-2": { color: "green" },
+    });
+    storeB.setSessionColorOverride("s-2", undefined);
+    expect(loadSessionMeta(file)).toEqual({ "s-1": { title: "Alpha" } });
   });
 
   it("refreshes currentMap from disk when a no-op patch sees concurrent updates from another instance", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-noop-"));
-    try {
-      const file = path.join(dir, "sessions.json");
-      const storeA = createLocalSessionMetaStore(file);
-      const storeB = createLocalSessionMetaStore(file);
+    const file = path.join(mk(), "sessions.json");
+    const storeA = createLocalSessionMetaStore(file);
+    const storeB = createLocalSessionMetaStore(file);
 
-      storeA.setSessionTitleOverride("s-1", "Alpha");
-      storeB.setSessionColorOverride("s-2", "green");
+    storeA.setSessionTitleOverride("s-1", "Alpha");
+    storeB.setSessionColorOverride("s-2", "green");
 
-      const renameSpy = vi.spyOn(fs, "renameSync");
-      storeA.setSessionTitleOverride("s-1", "Alpha");
-      expect(renameSpy).not.toHaveBeenCalled();
-      expect(storeA.getSessionMeta("s-2")).toEqual({ color: "green" });
-      expect(storeA.getAll()).toEqual({
-        "s-1": { title: "Alpha" },
-        "s-2": { color: "green" },
-      });
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    storeA.setSessionTitleOverride("s-1", "Alpha");
+    expect(renameSpy).not.toHaveBeenCalled();
+    expect(storeA.getSessionMeta("s-2")).toEqual({ color: "green" });
+    expect(storeA.getAll()).toEqual({
+      "s-1": { title: "Alpha" },
+      "s-2": { color: "green" },
+    });
   });
 
-  it("guards session meta lookups against Object.prototype keys like toString and valueOf", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-proto-lookup-"));
-    try {
-      const file = path.join(dir, "sessions.json");
-      const store = createLocalSessionMetaStore(file);
-      for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
-        expect(store.getSessionMeta(key)).toBeUndefined();
-      }
-      store.setSessionMeta("toString", { title: "Safe" });
-      expect(store.getSessionMeta("toString")).toEqual({ title: "Safe" });
-      expect(store.getSessionMeta("valueOf")).toBeUndefined();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it.each([
+    { key: "__proto__", usable: false },
+    { key: "constructor", usable: false },
+    { key: "prototype", usable: false },
+    { key: "toString", usable: true },
+    { key: "valueOf", usable: true },
+    { key: "hasOwnProperty", usable: true },
+  ])("session id $key is a plain key only when it is not a prototype key", ({ key, usable }) => {
+    const dir = mk();
+    expect(createLocalSessionMetaStore(path.join(dir, "empty.json")).getSessionMeta(key)).toBeUndefined();
+
+    const file = path.join(dir, "sessions.json");
+    fs.writeFileSync(file, `{${JSON.stringify(key)}:{"title":"x"},"s-1":{"title":"ok"}}`);
+    const store = createLocalSessionMetaStore(file);
+    expect(store.getSessionMeta(key)).toEqual(usable ? { title: "x" } : undefined);
+    store.setSessionMeta(key, { title: "Safe" });
+    expect(store.getSessionMeta(key)).toEqual(usable ? { title: "Safe" } : undefined);
+    expect(Object.keys(loadSessionMeta(file))).toEqual(usable ? [key, "s-1"] : ["s-1"]);
+    expect(({} as Record<string, unknown>).title).toBeUndefined();
   });
 
-  test("Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-batch-"));
-    try {
-      const file = path.join(dir, "sessions.json");
-      const storeA = createLocalSessionMetaStore(file);
-      const storeB = createLocalSessionMetaStore(file);
-      storeB.setSessionTitleOverride("other", "Sibling session");
+  it("Review Focus #3: setSessionMeta batches full patch into 1 RMW rename while preserving another instance's entries", () => {
+    const file = path.join(mk(), "sessions.json");
+    const storeA = createLocalSessionMetaStore(file);
+    const storeB = createLocalSessionMetaStore(file);
+    storeB.setSessionTitleOverride("other", "Sibling session");
 
-      const renameSpy = vi.spyOn(fs, "renameSync");
-      storeA.setSessionMeta("s1", {
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    storeA.setSessionMeta("s1", {
+      title: "Batched title",
+      color: "cyan",
+      modelId: "gemini-4-neon",
+      modeId: "plan",
+    });
+
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    expect(loadSessionMeta(file)).toEqual({
+      other: { title: "Sibling session" },
+      s1: {
         title: "Batched title",
         color: "cyan",
         modelId: "gemini-4-neon",
         modeId: "plan",
-      });
+      },
+    });
 
-      expect(renameSpy).toHaveBeenCalledTimes(1);
-      expect(loadSessionMeta(file)).toEqual({
-        other: { title: "Sibling session" },
-        s1: {
-          title: "Batched title",
-          color: "cyan",
-          modelId: "gemini-4-neon",
-          modeId: "plan",
-        },
-      });
-
-      // No-op clear/patch on file-backed store performs 0 writes and preserves getAll() reference.
-      renameSpy.mockClear();
-      const mapBefore = storeA.getAll();
-      expect(storeA.setSessionColorOverride("other", undefined)).toBe(mapBefore);
-      expect(storeA.setSessionMeta("s1", { title: "Batched title" })).toBe(mapBefore);
-      expect(renameSpy).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("local-session-meta additionalDirectories", () => {
-  it("persists additionalDirectories at 0600 and survives color reset and reload", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-dirs-"));
-    const file = path.join(dir, "sessions.json");
-    const store = createLocalSessionMetaStore(file);
-    store.setSessionAdditionalDirectories("s1", ["/a", "/b"]);
-    store.setSessionColorOverride("s1", "red");
-    store.setSessionColorOverride("s1", undefined);
-    if (process.platform !== "win32") {
-      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    }
-    expect(loadSessionMeta(file).s1).toEqual({ additionalDirectories: ["/a", "/b"] });
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("ignores malformed additionalDirectories entries", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-meta-dirs-"));
-    const file = path.join(dir, "sessions.json");
-    fs.writeFileSync(file, JSON.stringify({ s1: { title: "t", additionalDirectories: ["/a", 3, ""] }, s2: { additionalDirectories: "x" } }));
-    expect(loadSessionMeta(file)).toEqual({ s1: { title: "t", additionalDirectories: ["/a"] } });
-    fs.rmSync(dir, { recursive: true, force: true });
+    // No-op clear/patch on file-backed store performs 0 writes and preserves getAll() reference.
+    renameSpy.mockClear();
+    const mapBefore = storeA.getAll();
+    expect(storeA.setSessionColorOverride("other", undefined)).toBe(mapBefore);
+    expect(storeA.setSessionMeta("s1", { title: "Batched title" })).toBe(mapBefore);
+    expect(renameSpy).not.toHaveBeenCalled();
   });
 });
 
 // ---- auto-compact ----
 describe("auto-compact", () => {
-  describe("parseAutoCompactOverride", () => {
-    it("parses bare positive integer token counts", () => {
-      expect(parseAutoCompactOverride("300000")).toEqual({
-        kind: "tokens",
-        tokens: 300_000,
-        normalized: "300000",
-      });
-      expect(parseAutoCompactOverride("  250000  ")).toEqual({
-        kind: "tokens",
-        tokens: 250_000,
-        normalized: "250000",
-      });
-    });
-
-    it("parses K and M shorthand with optional decimals", () => {
-      expect(parseAutoCompactOverride("300k")).toEqual({
-        kind: "tokens",
-        tokens: 300_000,
-        normalized: "300K",
-      });
-      expect(parseAutoCompactOverride("300K")).toEqual({
-        kind: "tokens",
-        tokens: 300_000,
-        normalized: "300K",
-      });
-      expect(parseAutoCompactOverride("0.5k")).toEqual({
-        kind: "tokens",
-        tokens: 500,
-        normalized: "0.5K",
-      });
-      expect(parseAutoCompactOverride("0.5m")).toEqual({
-        kind: "tokens",
-        tokens: 500_000,
-        normalized: "0.5M",
-      });
-      expect(parseAutoCompactOverride("1M")).toEqual({
-        kind: "tokens",
-        tokens: 1_000_000,
-        normalized: "1M",
-      });
-    });
-
-    it("parses integer percentages 1..100", () => {
-      expect(parseAutoCompactOverride("80%")).toEqual({
-        kind: "percent",
-        percent: 80,
-        normalized: "80%",
-      });
-      expect(parseAutoCompactOverride("1%")).toEqual({
-        kind: "percent",
-        percent: 1,
-        normalized: "1%",
-      });
-      expect(parseAutoCompactOverride("100%")).toEqual({
-        kind: "percent",
-        percent: 100,
-        normalized: "100%",
-      });
-    });
-
-    it("rejects invalid, non-positive, fractional bare/percent, or non-string inputs", () => {
-      const invalidValues: unknown[] = [
-        "off",
-        "0",
-        "-50",
-        "-100",
-        "-10%",
-        "0%",
-        "101%",
-        "150%",
-        "50.5%",
-        "12.5",
-        "abc",
-        "",
-        "   ",
-        null,
-        undefined,
-        400000,
-        "0K",
-        "0M",
-        "0.0001K",
-        "NaN",
-        "Infinity",
-        {},
-      ];
-      for (const raw of invalidValues) {
-        expect(parseAutoCompactOverride(raw)).toBeNull();
-      }
-    });
+  it.each([
+    { raw: "300000", expected: { kind: "tokens", tokens: 300_000, normalized: "300000" } },
+    { raw: "  250000  ", expected: { kind: "tokens", tokens: 250_000, normalized: "250000" } },
+    { raw: "300k", expected: { kind: "tokens", tokens: 300_000, normalized: "300K" } },
+    { raw: "300K", expected: { kind: "tokens", tokens: 300_000, normalized: "300K" } },
+    { raw: "0.5k", expected: { kind: "tokens", tokens: 500, normalized: "0.5K" } },
+    { raw: "0.5m", expected: { kind: "tokens", tokens: 500_000, normalized: "0.5M" } },
+    { raw: "1M", expected: { kind: "tokens", tokens: 1_000_000, normalized: "1M" } },
+    { raw: "80%", expected: { kind: "percent", percent: 80, normalized: "80%" } },
+    { raw: "1%", expected: { kind: "percent", percent: 1, normalized: "1%" } },
+    { raw: "100%", expected: { kind: "percent", percent: 100, normalized: "100%" } },
+    ...[
+      "off", "0", "-50", "-100", "-10%", "0%", "101%", "150%", "50.5%", "12.5", "abc", "", "   ",
+      null, undefined, 400000, "0K", "0M", "0.0001K", "NaN", "Infinity", {},
+    ].map((raw) => ({ raw: raw as unknown, expected: null })),
+  ])("parseAutoCompactOverride($raw)", ({ raw, expected }) => {
+    expect(parseAutoCompactOverride(raw)).toEqual(expected);
   });
 
-  describe("resolveAutoCompactWindow", () => {
-    it("uses default 400K clamped to model window when override is absent or invalid", () => {
-      expect(resolveAutoCompactWindow(1_048_576, null)).toEqual({
-        windowTokens: 400_000,
-        label: "400K",
-        isOverride: false,
-      });
-      expect(resolveAutoCompactWindow(200_000, null)).toEqual({
-        windowTokens: 200_000,
-        label: "200K",
-        isOverride: false,
-      });
-      expect(resolveAutoCompactWindow(1_048_576, parseAutoCompactOverride("off"))).toEqual({
-        windowTokens: 400_000,
-        label: "400K",
-        isOverride: false,
-      });
-      expect(resolveAutoCompactWindow(0, null)).toEqual({
-        windowTokens: 0,
-        label: "0K",
-        isOverride: false,
-      });
-    });
-
-    it("resolves percent and token overrides and clamps to model window", () => {
-      expect(resolveAutoCompactWindow(1_048_576, parseAutoCompactOverride("80%"))).toEqual({
-        windowTokens: Math.round(1_048_576 * 0.8),
-        label: "80%",
-        isOverride: true,
-      });
-      expect(resolveAutoCompactWindow(1_048_576, parseAutoCompactOverride("600K"))).toEqual({
-        windowTokens: 600_000,
-        label: "600K",
-        isOverride: true,
-      });
-      expect(resolveAutoCompactWindow(200_000, parseAutoCompactOverride("600K"))).toEqual({
-        windowTokens: 200_000,
-        label: "600K",
-        isOverride: true,
-      });
-    });
+  it.each([
+    { model: 1_048_576, override: null, expected: { windowTokens: 400_000, label: "400K", isOverride: false } },
+    { model: 200_000, override: null, expected: { windowTokens: 200_000, label: "200K", isOverride: false } },
+    { model: 1_048_576, override: "off", expected: { windowTokens: 400_000, label: "400K", isOverride: false } },
+    { model: 0, override: null, expected: { windowTokens: 0, label: "0K", isOverride: false } },
+    { model: 1_048_576, override: "80%", expected: { windowTokens: Math.round(1_048_576 * 0.8), label: "80%", isOverride: true } },
+    { model: 1_048_576, override: "600K", expected: { windowTokens: 600_000, label: "600K", isOverride: true } },
+    { model: 200_000, override: "600K", expected: { windowTokens: 200_000, label: "600K", isOverride: true } },
+    { model: 0, override: "600K", expected: { windowTokens: 600_000, label: "600K", isOverride: true } },
+  ])("resolveAutoCompactWindow($model, $override)", ({ model, override, expected }) => {
+    expect(resolveAutoCompactWindow(model, parseAutoCompactOverride(override))).toEqual(expected);
   });
 
-  describe("computeAutoCompactPercent", () => {
-    it("computes percent of the auto-compact window", () => {
-      expect(computeAutoCompactPercent(300_000, 600_000)).toBe(50);
-      expect(computeAutoCompactPercent(40_000, 400_000)).toBe(10);
-      expect(computeAutoCompactPercent(600_000, 400_000)).toBe(150);
-    });
-
-    it("returns 0 when the window is not positive", () => {
-      expect(computeAutoCompactPercent(100, 0)).toBe(0);
-      expect(computeAutoCompactPercent(100, -5)).toBe(0);
-    });
+  it.each([
+    { used: 300_000, window: 600_000, percent: 50 },
+    { used: 40_000, window: 400_000, percent: 10 },
+    { used: 600_000, window: 400_000, percent: 150 },
+    { used: 100, window: 0, percent: 0 },
+    { used: 100, window: -5, percent: 0 },
+  ])("computeAutoCompactPercent($used, $window) = $percent", ({ used, window, percent }) => {
+    expect(computeAutoCompactPercent(used, window)).toBe(percent);
   });
 });
 
-describe("sessions.json prototype-key guard", () => {
-  it("never turns __proto__/constructor/prototype keys into session entries", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-proto-"));
-    try {
-      const file = path.join(dir, "sessions.json");
-      fs.writeFileSync(
-        file,
-        '{"__proto__":{"title":"x"},"constructor":{"title":"y"},"prototype":{"title":"z"},"s-1":{"title":"ok"}}',
-      );
-      const meta = loadSessionMeta(file);
-      expect(Object.keys(meta)).toEqual(["s-1"]);
-      expect(({} as Record<string, unknown>).title).toBeUndefined();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
+// ---- local-open-sessions ----
 describe("local-open-sessions (open-sessions.json)", () => {
-  it("persists atomically at 0600, isolates workspaces, preserves concurrent writes, deduplicates, and handles malformed JSON", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-open-"));
-    try {
-      const file = path.join(dir, "open-sessions.json");
-      fs.writeFileSync(file, "{not-valid-json");
-      expect(loadOpenSessions(file)).toEqual({});
+  it("isolates workspaces, preserves concurrent writes, deduplicates, and guards prototype keys", () => {
+    const file = path.join(mk(), "open-sessions.json");
+    fs.writeFileSync(
+      file,
+      '{"__proto__":[{"sessionId":"bad","cwd":"/x"}],"/ws/a":[{"sessionId":"s-1","cwd":"/ws/a","title":"One"}]}',
+    );
+    expect(Object.keys(loadOpenSessions(file))).toEqual(["/ws/a"]);
 
-      // Prototype-key guard
-      fs.writeFileSync(
-        file,
-        '{"__proto__":[{"sessionId":"bad","cwd":"/x"}],"/ws/a":[{"sessionId":"s-1","cwd":"/ws/a","title":"One"}]}',
-      );
-      expect(Object.keys(loadOpenSessions(file))).toEqual(["/ws/a"]);
+    const storeA = createLocalOpenSessionsStore(file);
+    const storeB = createLocalOpenSessionsStore(file);
 
-      const storeA = createLocalOpenSessionsStore(file);
-      const storeB = createLocalOpenSessionsStore(file);
+    storeA.upsert("/ws/a", {
+      sessionId: "s-1",
+      cwd: "/ws/a",
+      title: "Alpha",
+      modelId: "gemini-4-neon",
+      thoughtLevel: "high",
+      modeId: "plan",
+    });
 
-      storeA.upsert("/ws/a", {
+    // Concurrent writer for workspace B preserves workspace A (read-merge-write)
+    storeB.upsert("/ws/b", {
+      sessionId: "s-b1",
+      cwd: "/ws/b",
+      firstPrompt: "Build beta",
+    });
+
+    const reloaded = createLocalOpenSessionsStore(file);
+    expect(reloaded.getForWorkspace("/ws/a")).toEqual([
+      {
         sessionId: "s-1",
         cwd: "/ws/a",
         title: "Alpha",
         modelId: "gemini-4-neon",
         thoughtLevel: "high",
         modeId: "plan",
-      });
-      if (process.platform !== "win32") {
-        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-      }
-
-      // Concurrent writer for workspace B preserves workspace A (read-merge-write)
-      storeB.upsert("/ws/b", {
+      },
+    ]);
+    expect(reloaded.getForWorkspace("/ws/b")).toEqual([
+      {
         sessionId: "s-b1",
         cwd: "/ws/b",
         firstPrompt: "Build beta",
-      });
+      },
+    ]);
 
-      const reloaded = createLocalOpenSessionsStore(file);
-      expect(reloaded.getForWorkspace("/ws/a")).toEqual([
-        {
-          sessionId: "s-1",
-          cwd: "/ws/a",
-          title: "Alpha",
-          modelId: "gemini-4-neon",
-          thoughtLevel: "high",
-          modeId: "plan",
-        },
-      ]);
-      expect(reloaded.getForWorkspace("/ws/b")).toEqual([
-        {
-          sessionId: "s-b1",
-          cwd: "/ws/b",
-          firstPrompt: "Build beta",
-        },
-      ]);
+    // Upsert deduplicates and moves most-recently-updated session to the front
+    reloaded.upsert("/ws/a", { sessionId: "s-2", cwd: "/ws/a", title: "Two" });
+    reloaded.upsert("/ws/a", { sessionId: "s-1", cwd: "/ws/a", title: "Alpha v2" });
+    expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
+    expect(reloaded.getForWorkspace("/ws/a")[0]?.title).toBe("Alpha v2");
 
-      // Upsert deduplicates and moves most-recently-updated session to the front
-      reloaded.upsert("/ws/a", { sessionId: "s-2", cwd: "/ws/a", title: "Two" });
-      reloaded.upsert("/ws/a", { sessionId: "s-1", cwd: "/ws/a", title: "Alpha v2" });
-      expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-1", "s-2"]);
-      expect(reloaded.getForWorkspace("/ws/a")[0]?.title).toBe("Alpha v2");
+    // Remove deletes only the targeted session
+    reloaded.remove("/ws/a", "s-1");
+    expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-2"]);
+    expect(reloaded.getForWorkspace("/ws/b").map((s) => s.sessionId)).toEqual(["s-b1"]);
 
-      // Remove deletes only the targeted session
-      reloaded.remove("/ws/a", "s-1");
-      expect(reloaded.getForWorkspace("/ws/a").map((s) => s.sessionId)).toEqual(["s-2"]);
-      expect(reloaded.getForWorkspace("/ws/b").map((s) => s.sessionId)).toEqual(["s-b1"]);
+    // In-memory store mirrors behavior without touching disk
+    const mem = createInMemoryOpenSessionsStore({
+      "/ws/m": [{ sessionId: "m-1", cwd: "/ws/m", title: "Mem" }],
+    });
+    expect(mem.getForWorkspace("/ws/m")).toHaveLength(1);
+    mem.remove("/ws/m", "m-1");
+    expect(mem.getForWorkspace("/ws/m")).toEqual([]);
+    saveOpenSessions({}, file);
+    expect(loadOpenSessions(file)).toEqual({});
 
-      // In-memory store mirrors behavior without touching disk
-      const mem = createInMemoryOpenSessionsStore({
-        "/ws/m": [{ sessionId: "m-1", cwd: "/ws/m", title: "Mem" }],
-      });
-      expect(mem.getForWorkspace("/ws/m")).toHaveLength(1);
-      mem.remove("/ws/m", "m-1");
-      expect(mem.getForWorkspace("/ws/m")).toEqual([]);
-      saveOpenSessions({}, file);
-      expect(loadOpenSessions(file)).toEqual({});
-
-      // Prototype-property keys must return [] and never invoke Object.prototype methods
-      for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
-        expect(reloaded.getForWorkspace(key)).toEqual([]);
-        expect(mem.getForWorkspace(key)).toEqual([]);
-        expect(() => reloaded.remove(key, "s-1")).not.toThrow();
-      }
-      expect(() =>
-        reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" }),
-      ).not.toThrow();
-      expect(reloaded.getForWorkspace("toString")).toEqual([
-        { sessionId: "s-proto", cwd: "toString" },
-      ]);
-      expect(reloaded.getForWorkspace("valueOf")).toEqual([]);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+    // Prototype-property keys must return [] and never invoke Object.prototype methods
+    for (const key of ["toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+      expect(reloaded.getForWorkspace(key)).toEqual([]);
+      expect(mem.getForWorkspace(key)).toEqual([]);
+      expect(() => reloaded.remove(key, "s-1")).not.toThrow();
     }
+    expect(() =>
+      reloaded.upsert("toString", { sessionId: "s-proto", cwd: "toString" }),
+    ).not.toThrow();
+    expect(reloaded.getForWorkspace("toString")).toEqual([
+      { sessionId: "s-proto", cwd: "toString" },
+    ]);
+    expect(reloaded.getForWorkspace("valueOf")).toEqual([]);
+    expect(reloaded.upsert("__proto__", { sessionId: "s-x", cwd: "/x" })).toEqual([]);
+    expect(Object.keys(loadOpenSessions(file))).toEqual(["toString"]);
+  });
+
+  it("caps each workspace at 50 on load and upsert, skips no-op writes and drops empty workspaces", () => {
+    const file = path.join(mk(), "open-sessions.json");
+    const entry = (i: number) => ({ sessionId: `s-${i}`, cwd: "/ws" });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        "/ws": [entry(0), entry(0), { sessionId: " ", cwd: "/ws" }, { sessionId: "__proto__", cwd: "/ws" }, "x", ...Array.from({ length: 60 }, (_, i) => entry(i))],
+        "/empty": [{ cwd: "/empty" }],
+        "/not-a-list": { sessionId: "s", cwd: "/x" },
+      }),
+    );
+    const loaded = loadOpenSessions(file);
+    expect(Object.keys(loaded)).toEqual(["/ws"]);
+    expect(loaded["/ws"]!.map((e) => e.sessionId)).toEqual(Array.from({ length: 50 }, (_, i) => `s-${i}`));
+
+    const store = createLocalOpenSessionsStore(file);
+    for (let i = 100; i < 105; i += 1) store.upsert("/ws", entry(i));
+    const list = store.getForWorkspace("/ws").map((e) => e.sessionId);
+    expect(list).toHaveLength(50);
+    expect(list.slice(0, 2)).toEqual(["s-104", "s-103"]);
+    expect(list.at(-1)).toBe("s-44");
+
+    const renameSpy = vi.spyOn(fs, "renameSync");
+    store.upsert("/ws", { sessionId: " s-104 ", cwd: " /ws " });
+    store.upsert("/ws", { sessionId: "", cwd: "/ws" });
+    store.remove("/ws", "missing");
+    expect(renameSpy).not.toHaveBeenCalled();
+    renameSpy.mockRestore();
+
+    store.upsert("/one", entry(1));
+    store.remove("/one", "s-1");
+    expect("/one" in loadOpenSessions(file)).toBe(false);
+  });
+});
+
+// ---- local-history ----
+const historyRun = (n: number, cwd: (i: number) => string, from = 0) =>
+  Array.from({ length: n }, (_, i) => ({ text: `e-${from + i}`, ts: from + i, cwd: cwd(from + i) }));
+
+/** Caps that loading and saving both apply: 500 per workspace, 5,000 overall, newest kept. */
+const HISTORY_CAP_ROWS = [
+  {
+    row: "more than 500 entries in one workspace",
+    entries: historyRun(600, () => "/a"),
+    expected: historyRun(500, () => "/a", 100),
+  },
+  {
+    row: "more than 500 entries in one workspace beside a quiet one",
+    entries: [{ text: "keep-b", ts: 0, cwd: "/b" }, ...historyRun(510, () => "/a")],
+    expected: [{ text: "keep-b", ts: 0, cwd: "/b" }, ...historyRun(500, () => "/a", 10)],
+  },
+  {
+    row: "more than the overall ceiling across many workspaces",
+    entries: historyRun(MAX_HISTORY_ENTRIES + 120, (i) => `/ws/tmp-${i}`),
+    expected: historyRun(MAX_HISTORY_ENTRIES, (i) => `/ws/tmp-${i}`, 120),
+  },
+];
+
+describe("local-history (history.json)", () => {
+  it("filters by cwd, deduplicates consecutive entries, caps each workspace at 500 without evicting others, and merges session prompts", () => {
+    const file = path.join(mk(), "history.json");
+    let now = 1000;
+    const store = createLocalHistoryStore(file, () => ++now);
+    store.record("   ", "/ws/a");
+    store.record("first prompt", "/ws/a");
+    store.record("first prompt", "/ws/a"); // consecutive duplicate ignored
+    store.record("other workspace", "/ws/b");
+    store.record("second prompt", "/ws/a");
+
+    const reloaded = createLocalHistoryStore(file);
+    expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual([
+      "first prompt",
+      "second prompt",
+    ]);
+    expect(reloaded.list("/ws/b").map((e) => e.text)).toEqual(["other workspace"]);
+    expect(reloaded.list().map((e) => e.text)).toEqual([
+      "first prompt",
+      "other workspace",
+      "second prompt",
+    ]);
+
+    // Seam deduplication when merging persisted + current-session prompts
+    expect(
+      mergePromptHistory(reloaded.list("/ws/a"), [
+        "second prompt",
+        "third prompt",
+        "third prompt",
+      ]),
+    ).toEqual(["first prompt", "second prompt", "third prompt"]);
+
+    // A busy workspace is capped at MAX_HISTORY_ENTRIES_PER_CWD (500) on its own; quieter workspaces
+    // keep their entries, and the file stays in chronological order across workspaces.
+    for (let i = 0; i < MAX_HISTORY_ENTRIES_PER_CWD + 25; i++) {
+      reloaded.record(`entry-${i}`, "/ws/cap");
+    }
+    reloaded.record("third prompt", "/ws/a");
+    const capped = loadPromptHistory(file);
+    const capEntries = capped.filter((e) => e.cwd === "/ws/cap");
+    expect(capEntries).toHaveLength(MAX_HISTORY_ENTRIES_PER_CWD);
+    expect(capEntries[0]?.text).toBe("entry-25");
+    expect(capEntries[capEntries.length - 1]?.text).toBe(`entry-${MAX_HISTORY_ENTRIES_PER_CWD + 24}`);
+    expect(capped.filter((e) => e.cwd !== "/ws/cap").map((e) => [e.cwd, e.text])).toEqual([
+      ["/ws/a", "first prompt"],
+      ["/ws/b", "other workspace"],
+      ["/ws/a", "second prompt"],
+      ["/ws/a", "third prompt"],
+    ]);
+    expect(capped[3]).toMatchObject({ cwd: "/ws/cap", text: "entry-25" });
+    expect(capped[capped.length - 1]).toMatchObject({ cwd: "/ws/a", text: "third prompt" });
+  });
+
+  it.each([
+    {
+      row: "invalid entries",
+      entries: [{ text: " ok ", ts: 1, cwd: "/a" }, { text: "  " }, { text: 5 }, "x", null, { text: "bare", ts: "t", cwd: 3 }],
+      expected: [
+        { text: "ok", ts: 1, cwd: "/a" },
+        { text: "bare", ts: 0, cwd: "" },
+      ],
+    },
+    ...HISTORY_CAP_ROWS,
+  ])("loadPromptHistory sanitizes $row", ({ entries, expected }) => {
+    const file = path.join(mk(), "history.json");
+    fs.writeFileSync(file, JSON.stringify(entries));
+    expect(loadPromptHistory(file)).toEqual(expected);
+  });
+
+  it("re-reads and merges history.json on record() so concurrent stores do not clobber each other", () => {
+    const file = path.join(mk(), "history.json");
+    let now = 1000;
+    const storeA = createLocalHistoryStore(file, () => ++now);
+    const storeB = createLocalHistoryStore(file, () => ++now);
+
+    storeA.record("from A", "/ws/a");
+    storeB.record("from B", "/ws/b");
+
+    expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
+    expect(storeB.list().map((e) => e.text)).toEqual(["from A", "from B"]);
+
+    // Recording an entry matching the latest disk entry deduplicates and refreshes in-memory list
+    storeA.record("from B", "/ws/b");
+    expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
+    expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
+  });
+});
+
+// ---- state dir round trip (S6) ----
+const STATE_FILES = ["config.json", "history.json", "open-sessions.json", "sessions.json", "stats.jsonl"];
+
+/** Writes one value through every file-backed store rooted at `env`'s state dir. */
+function writeEveryStore(env: NodeJS.ProcessEnv): void {
+  createLocalConfigStore(resolveConfigPath(env)).setDefaultEffort("low");
+  const meta = createLocalSessionMetaStore(resolveSessionsMetaPath(env));
+  meta.setSessionTitleOverride("s-1", "Renamed");
+  meta.setSessionSettings("s-1", { modelId: "gemini-4-neon", modeId: "plan" });
+  createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).upsert("/ws", { sessionId: "s-1", cwd: "/ws" });
+  createLocalHistoryStore(resolveHistoryPath(env), () => 7).record("hello", "/ws");
+  const stats = createLocalStatsStore(resolveStatsPath(env));
+  stats.recordTurn({ ts: 1, sessionId: "s-1", modelId: "gemini-4-neon", effort: "low", usage: { inputTokens: 3 } });
+  stats.flushSync();
+}
+
+describe("state dir round trip", () => {
+  it("migrates the legacy dir, then every store writes there and reloads what was written", () => {
+    const xdg = mk();
+    const env = { XDG_STATE_HOME: xdg };
+    fs.mkdirSync(path.join(xdg, "anti-friction"));
+    fs.writeFileSync(path.join(xdg, "anti-friction", "config.json"), '{"quotaEnabled":false}');
+    expect(migrateLegacyStateDir(env).status).toBe("migrated");
+
+    writeEveryStore(env);
+
+    expect(createLocalConfigStore(resolveConfigPath(env)).get()).toEqual({
+      ...CONFIG_DEFAULTS,
+      quotaEnabled: false,
+      defaultEffort: "low",
+    });
+    expect(createLocalSessionMetaStore(resolveSessionsMetaPath(env)).getSessionMeta("s-1")).toEqual({
+      title: "Renamed",
+      modelId: "gemini-4-neon",
+      modeId: "plan",
+    });
+    expect(createLocalOpenSessionsStore(resolveOpenSessionsPath(env)).getForWorkspace("/ws")).toEqual([
+      { sessionId: "s-1", cwd: "/ws" },
+    ]);
+    expect(createLocalHistoryStore(resolveHistoryPath(env)).list("/ws")).toEqual([{ text: "hello", ts: 7, cwd: "/ws" }]);
+    expect(loadLocalStats(resolveStatsPath(env))).toMatchObject([{ sessionId: "s-1", inputTokens: 3, totalTokens: 3 }]);
+    expect(fs.readdirSync(resolveStateDir(env)).sort()).toEqual(STATE_FILES);
+    expect(fs.readdirSync(xdg)).toEqual(["supergravity"]);
+  });
+
+  describe.runIf(isPosix)("file modes", () => {
+    it("every state file is 0600 in a freshly created 0700 dir, and an overwrite replaces a 0644 file with 0600", () => {
+      const env = { XDG_STATE_HOME: path.join(mk(), "nested", "xdg") };
+      writeEveryStore(env);
+      const stateDir = resolveStateDir(env);
+      expect(mode(stateDir)).toBe(0o700);
+      expect(fs.readdirSync(stateDir).sort()).toEqual(STATE_FILES);
+      for (const name of STATE_FILES) expect(mode(path.join(stateDir, name))).toBe(0o600);
+
+      const loose = path.join(stateDir, "loose.json");
+      fs.writeFileSync(loose, "old", { mode: 0o644 });
+      writeFileAtomic(loose, "new");
+      expect(mode(loose)).toBe(0o600);
+    });
   });
 });
 
 describe("local-history (history.json)", () => {
-  it("persists atomically at 0600, filters by cwd, deduplicates consecutive entries, caps at 500, and merges session prompts", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-"));
-    try {
-      const file = path.join(dir, "history.json");
-      fs.writeFileSync(file, "{not-valid-json");
-      expect(loadPromptHistory(file)).toEqual([]);
-
-      let now = 1000;
-      const store = createLocalHistoryStore(file, () => ++now);
-      store.record("   ", "/ws/a");
-      store.record("first prompt", "/ws/a");
-      store.record("first prompt", "/ws/a"); // consecutive duplicate ignored
-      store.record("other workspace", "/ws/b");
-      store.record("second prompt", "/ws/a");
-
-      if (process.platform !== "win32") {
-        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-      }
-
-      const reloaded = createLocalHistoryStore(file);
-      expect(reloaded.list("/ws/a").map((e) => e.text)).toEqual([
-        "first prompt",
-        "second prompt",
-      ]);
-      expect(reloaded.list("/ws/b").map((e) => e.text)).toEqual(["other workspace"]);
-      expect(reloaded.list().map((e) => e.text)).toEqual([
-        "first prompt",
-        "other workspace",
-        "second prompt",
-      ]);
-
-      // Seam deduplication when merging persisted + current-session prompts
-      expect(
-        mergePromptHistory(reloaded.list("/ws/a"), [
-          "second prompt",
-          "third prompt",
-          "third prompt",
-        ]),
-      ).toEqual(["first prompt", "second prompt", "third prompt"]);
-
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("re-reads and merges history.json on record() so concurrent stores do not clobber each other", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-hist-conc-"));
-    try {
-      const file = path.join(dir, "history.json");
-      let now = 1000;
-      const storeA = createLocalHistoryStore(file, () => ++now);
-      const storeB = createLocalHistoryStore(file, () => ++now);
-
-      storeA.record("from A", "/ws/a");
-      storeB.record("from B", "/ws/b");
-
-      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
-      expect(storeB.list().map((e) => e.text)).toEqual(["from A", "from B"]);
-
-      // Recording an entry matching the latest disk entry deduplicates and refreshes in-memory list
-      storeA.record("from B", "/ws/b");
-      expect(loadPromptHistory(file).map((e) => e.text)).toEqual(["from A", "from B"]);
-      expect(storeA.list().map((e) => e.text)).toEqual(["from A", "from B"]);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   const entry = (text: string) => ({ text, ts: 0, cwd: "/ws" });
 
   it("does not repeat session prompts that already sit at the persisted tail", () => {

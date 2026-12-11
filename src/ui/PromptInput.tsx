@@ -19,7 +19,7 @@ import {
   EMPTY_STATE,
   collectAttachments,
   draftToState,
-  expandChips,
+  expandPastes,
   getSelectionRange,
   handleEditingKey,
   insertAt,
@@ -69,6 +69,8 @@ export interface PromptInputHandle {
   restore(draft: { text: string; images?: PromptImage[] }): boolean;
   /** Copy the selected text to the clipboard; returns false when nothing is selected. */
   copySelection(): boolean;
+  /** Whether the input holds any unsent text or attachments. */
+  hasDraft(): boolean;
 }
 
 export interface PendingDraft {
@@ -148,6 +150,7 @@ const EMPTY_HISTORY: readonly string[] = [];
 
 interface VisualRowsCache {
   value: string;
+  pastes: InputState["pastes"];
   width: number;
   rows: readonly VisualRow[];
 }
@@ -215,13 +218,16 @@ export const PromptInput = React.memo(function PromptInput({
   const windowStartRef = useRef(0);
   // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text.
   const innerWidth = Math.max(1, terminalColumns - 6);
-  const visualRowsOf = (value: string): readonly VisualRow[] => {
+  const visualRowsOf = ({
+    value,
+    pastes,
+  }: Pick<InputState, "value" | "pastes">): readonly VisualRow[] => {
     const cached = visualRowsRef.current;
-    if (cached?.value === value && cached.width === innerWidth) {
+    if (cached?.value === value && cached.pastes === pastes && cached.width === innerWidth) {
       return cached.rows;
     }
-    const rows = computeVisualRows(value, innerWidth, 0, promptCharWidth);
-    visualRowsRef.current = { value, width: innerWidth, rows };
+    const rows = computeVisualRows(value, innerWidth, 0, promptCharWidth(pastes));
+    visualRowsRef.current = { value, pastes, width: innerWidth, rows };
     return rows;
   };
 
@@ -270,12 +276,7 @@ export const PromptInput = React.memo(function PromptInput({
     },
     onCancel: (draft) => {
       historyNavRef.current = IDLE_HISTORY_NAV;
-      commitState({
-        ...EMPTY_STATE,
-        value: draft.value,
-        cursor: draft.cursor,
-        images: draft.images,
-      });
+      commitState({ ...EMPTY_STATE, ...draft });
     },
   });
   const historySearchRef = useRef(historySearch);
@@ -332,6 +333,10 @@ export const PromptInput = React.memo(function PromptInput({
         return true;
       },
       copySelection: () => copySelectedTextRef.current(),
+      hasDraft: () => {
+        const current = stateRef.current;
+        return current.value.trim().length > 0 || current.images.length > 0;
+      },
     }),
   );
 
@@ -397,10 +402,7 @@ export const PromptInput = React.memo(function PromptInput({
       return false;
     }
     const current = stateRef.current;
-    const selected =
-      current.images.length > 0
-        ? expandChips(current.value.slice(sel.start, sel.end))
-        : current.value.slice(sel.start, sel.end);
+    const selected = expandPastes(current.value.slice(sel.start, sel.end), current.pastes);
     if (onCopySelection) {
       onCopySelection(selected);
       return true;
@@ -465,6 +467,7 @@ export const PromptInput = React.memo(function PromptInput({
           value: current.value,
           cursor: current.cursor,
           images: current.images,
+          pastes: current.pastes,
         });
         return;
       }
@@ -549,8 +552,8 @@ export const PromptInput = React.memo(function PromptInput({
           innerWidth,
           {
             desiredCol: desiredColRef.current ?? undefined,
-            charWidth: promptCharWidth,
-            rows: visualRowsOf(current.value),
+            charWidth: promptCharWidth(current.pastes),
+            rows: visualRowsOf(current),
           },
         );
         if (moved !== null) {
@@ -602,7 +605,7 @@ export const PromptInput = React.memo(function PromptInput({
       }
 
       if ((key.home || key.end) && !key.ctrl && !key.meta) {
-        const rows = visualRowsOf(current.value);
+        const rows = visualRowsOf(current);
         const rowIndex = visualRowOf(rows, current.cursor);
         const row = rows[rowIndex]!;
         const target = key.home
@@ -691,7 +694,7 @@ export const PromptInput = React.memo(function PromptInput({
 
   const selection = getSelectionRange(state);
   const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
-  const visualRows = visualRowsOf(state.value);
+  const visualRows = visualRowsOf(state);
   const bodyRows = promptBodyRows(terminalRows);
   const cursorRow = visualRowOf(visualRows, state.cursor);
   // A scrolling draft gives one body row to the hidden-lines count.
@@ -788,6 +791,7 @@ export const PromptInput = React.memo(function PromptInput({
         </Box>
         <PromptWindow
           value={state.value}
+          pastes={state.pastes}
           rows={visualRows}
           start={windowStart}
           height={windowHeight}

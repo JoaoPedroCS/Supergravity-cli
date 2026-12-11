@@ -8,7 +8,7 @@ import {
 import { isCandidateImagePath } from "../input/image-path.js";
 import {
   attachImage,
-  insertAt,
+  insertPasted,
   normalizeNewlines,
   sanitizeInput,
   type InputState,
@@ -76,7 +76,7 @@ export function usePromptPaste({
       return;
     }
     if (!isCandidateImagePath(text)) {
-      commitState(insertAt(stateRef.current, text));
+      commitState(insertPasted(stateRef.current, text));
       return;
     }
     const isStale = staleCheck();
@@ -85,14 +85,14 @@ export function usePromptPaste({
         if (isStale()) {
           return;
         }
-        commitState(image ? attachImage(stateRef.current, image) : insertAt(stateRef.current, text));
+        commitState(image ? attachImage(stateRef.current, image) : insertPasted(stateRef.current, text));
       },
       (error: unknown) => {
         if (isStale()) {
           return;
         }
         reportError(error);
-        commitState(insertAt(stateRef.current, text));
+        commitState(insertPasted(stateRef.current, text));
       },
     );
   };

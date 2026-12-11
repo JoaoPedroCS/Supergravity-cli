@@ -5,11 +5,13 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   buildPermissionDetailLines,
   permissionTitle,
+  withoutLeadingLabel,
   type PermissionDetailLine,
 } from "./permission-details.js";
-import { MIN_PERMISSION_DETAIL_ROWS } from "./app/use-layout-budget.js";
+import { MIN_PERMISSION_DETAIL_ROWS, type PermissionForm } from "./app/use-layout-budget.js";
 import { useTerminalSize } from "./text-layout.js";
 import { useTheme } from "./theme.js";
+import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { useScrollOffset, useWindowedList } from "./use-windowed-list.js";
 
 export interface PermissionModalProps {
@@ -24,8 +26,10 @@ export interface PermissionModalProps {
   cwd?: string;
   columns?: number;
   rows?: number;
-  /** Show the "Tool:" row (a short terminal drops it to keep every option visible). */
-  showToolName?: boolean;
+  /** Chrome to keep (a short terminal drops some to keep every option visible). */
+  form?: PermissionForm;
+  /** Start with no option selected, so an Enter meant for the prompt draft approves nothing. */
+  hasPromptDraft?: boolean;
 }
 
 // Round border (2 columns) + paddingX={1} (2 columns) + detail left-rail (2 columns).
@@ -39,7 +43,6 @@ const DETAIL_RAIL_BORDER = {
   bottomRight: "",
   bottom: "",
   bottomLeft: "",
-  left: "▎",
 } as const;
 
 /**
@@ -76,16 +79,21 @@ export function PermissionModal({
   cwd,
   columns: overrideColumns,
   rows: overrideRows,
-  showToolName = true,
+  form = "full",
+  hasPromptDraft = false,
 }: PermissionModalProps): React.JSX.Element {
   const { colorMode, semantic } = useTheme();
   const options = permission.options;
+  // Another request joining the queue re-renders this one; only a new request resets the modal.
+  const requestKey = permission.requestId ?? permission;
+  const [armed, isArmed, setArmed] = useChunkSafeState(!hasPromptDraft);
+  useEffect(() => setArmed(!hasPromptDraft), [requestKey, hasPromptDraft]);
   const nav = useWindowedList({
     itemCount: options.length,
     maxVisible: options.length,
     initialIndex: initialPermissionIndex(options),
     listen: false,
-    resetKey: permission,
+    resetKey: requestKey,
     onSelect: (index) => {
       const chosen = options[index];
       if (chosen) {
@@ -97,30 +105,31 @@ export function PermissionModal({
 
   const { columns, rows } = useTerminalSize(overrideColumns, overrideRows);
   const detailWidth = Math.max(10, columns - MODAL_HORIZONTAL_CHROME);
-  const detailLines = useMemo(
-    () =>
-      preparedDetailLines ??
-      buildPermissionDetailLines(permission, detailWidth, colorMode, cwd),
-    [preparedDetailLines, permission, detailWidth, colorMode, cwd],
-  );
+  const compact = form === "compact";
+  const detailLines = useMemo(() => {
+    const lines =
+      preparedDetailLines ?? buildPermissionDetailLines(permission, detailWidth, colorMode, cwd);
+    // The first row may be the only one on screen: it must show the command, not its label.
+    return compact ? withoutLeadingLabel(lines) : lines;
+  }, [preparedDetailLines, permission, detailWidth, colorMode, cwd, compact]);
   const viewportRows = Math.max(0, maxDetailRows ?? Math.max(3, Math.floor(rows / 2)));
   const overflows = detailLines.length > viewportRows;
-  // Too few rows to scroll: one row says how much is hidden.
-  const collapsed = overflows && viewportRows < MIN_PERMISSION_DETAIL_ROWS;
-  // Reserve two rows for the "above"/"below" indicators when scrolling.
+  // Reserve two rows for the "above"/"below" indicators when scrolling. Two rows share one
+  // indicator, and a single row marks hidden lines on its rail.
+  const splitIndicators = viewportRows >= MIN_PERMISSION_DETAIL_ROWS;
   const visibleRows = overflows ? Math.max(1, viewportRows - 2) : detailLines.length;
   const { top: clampedScroll, handleKey: scrollDetails } = useScrollOffset(
     detailLines.length,
     visibleRows,
-    { resetKey: permission },
+    { resetKey: requestKey },
   );
   // At the top there is nothing above, so its indicator row shows one more detail line.
-  const shownRows = overflows && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
+  const shownRows = overflows && splitIndicators && clampedScroll === 0 ? visibleRows + 1 : visibleRows;
   const linesBelow = detailLines.length - clampedScroll - shownRows;
   const shownAtRef = useRef(performance.now());
   useEffect(() => {
     shownAtRef.current = performance.now();
-  }, [permission]);
+  }, [requestKey]);
 
   useInput((input, key) => {
     if (scrollDetails(key)) {
@@ -130,8 +139,21 @@ export function PermissionModal({
       shownAtRef.current = performance.now();
       return;
     }
+    if (!isArmed() && options.length > 0 && !key.escape) {
+      if (key.upArrow || key.downArrow) {
+        nav.select(key.upArrow ? options.length - 1 : 0);
+        setArmed(true);
+      }
+      return;
+    }
     nav.handleKey(input, key);
   });
+
+  const gap = compact ? 0 : 1;
+  const above = `▲ ${clampedScroll} lines above (PgUp)`;
+  const oneRow = overflows && viewportRows <= 1;
+  const rail = !oneRow ? "▎" : clampedScroll === 0 ? "▼" : linesBelow > 0 ? "↕" : "▲";
+  const keyHints = "Enter confirm · Esc cancel turn · ↑/↓ select";
 
   return (
     <Box
@@ -142,11 +164,26 @@ export function PermissionModal({
       paddingX={1}
       paddingY={0}
     >
-      <Text bold color={semantic.statusWarning}>
-        {`◆ ${permissionTitle(permission)}`}
-      </Text>
+      <Box gap={2}>
+        <Box flexShrink={0}>
+          <Text bold color={semantic.statusWarning}>
+            {`◆ ${permissionTitle(permission)}`}
+          </Text>
+        </Box>
+        {compact ? (
+          <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+            {[
+              permission.name ? `Tool: ${stripTerminalControls(permission.name)}` : null,
+              overflows ? "PgUp/PgDn scroll" : null,
+              keyHints,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </Text>
+        ) : null}
+      </Box>
 
-      {permission.name && showToolName ? (
+      {permission.name && form === "full" ? (
         <Box marginTop={1}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>Tool: </Text>
           <Text bold>{stripTerminalControls(permission.name)}</Text>
@@ -156,8 +193,8 @@ export function PermissionModal({
       {detailLines.length > 0 && viewportRows > 0 ? (
         <Box
           flexDirection="column"
-          marginTop={1}
-          borderStyle={DETAIL_RAIL_BORDER}
+          marginTop={gap}
+          borderStyle={{ ...DETAIL_RAIL_BORDER, left: rail }}
           borderLeft={true}
           borderTop={false}
           borderRight={false}
@@ -165,13 +202,11 @@ export function PermissionModal({
           borderLeftColor={semantic.statusWarning}
           paddingLeft={1}
         >
-          {collapsed ? (
-            <Text color={semantic.statusWarning}>{`▼ ${detailLines.length} more lines`}</Text>
+          {overflows && splitIndicators && clampedScroll > 0 ? (
+            <Text color={semantic.statusWarning}>{above}</Text>
           ) : null}
-          {!collapsed && overflows && clampedScroll > 0 ? (
-            <Text color={semantic.statusWarning}>{`▲ ${clampedScroll} lines above (PgUp)`}</Text>
-          ) : null}
-          {(collapsed ? [] : detailLines.slice(clampedScroll, clampedScroll + shownRows))
+          {detailLines
+            .slice(clampedScroll, clampedScroll + shownRows)
             .map((line, index) => (
               <Text
                 key={clampedScroll + index}
@@ -197,8 +232,9 @@ export function PermissionModal({
                     : " "}
               </Text>
             ))}
-          {!collapsed && overflows ? (
-            <Text color={semantic.statusWarning}>
+          {overflows && viewportRows > 1 ? (
+            <Text color={semantic.statusWarning} wrap="truncate-end">
+              {!splitIndicators && clampedScroll > 0 ? `${above} · ` : ""}
               {linesBelow > 0 ? `▼ ${linesBelow} more lines (PgDn)` : "— end —"}
             </Text>
           ) : null}
@@ -206,15 +242,15 @@ export function PermissionModal({
       ) : null}
 
       {options.length === 0 ? (
-        <Box marginTop={1}>
+        <Box marginTop={gap}>
           <Text color={semantic.textMuted} dimColor={!semantic.textMuted}>
             No permission options provided.
           </Text>
         </Box>
       ) : (
-        <Box flexDirection="column" marginTop={1}>
+        <Box flexDirection="column" marginTop={gap}>
           {options.map((opt, index) => {
-            const isSelected = index === nav.selectedIndex;
+            const isSelected = armed && index === nav.selectedIndex;
             const isReject = opt.kind.startsWith("reject");
             return (
               <Box key={opt.optionId} flexDirection="row" gap={1}>
@@ -229,9 +265,11 @@ export function PermissionModal({
           })}
         </Box>
       )}
-      <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
-        {`Enter confirm · Esc cancel turn · ↑/↓ select${overflows && !collapsed ? " · PgUp/PgDn scroll" : ""}`}
-      </Text>
+      {compact ? null : (
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+          {`${keyHints}${overflows ? " · PgUp/PgDn scroll" : ""}`}
+        </Text>
+      )}
     </Box>
   );
 }

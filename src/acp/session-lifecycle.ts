@@ -6,7 +6,6 @@ import {
   type ListSessionsResponse,
   type McpServer,
   type PromptResponse,
-  type RequestPermissionOutcome,
   type SetSessionConfigOptionResponse,
 } from "@agentclientprotocol/sdk/unstable";
 import {
@@ -16,6 +15,7 @@ import {
 } from "../store/session-store.js";
 import type { PromptAttachments, SessionState, SessionStatus } from "../types/acp.js";
 import { errorMessage, isRecord } from "../util/guards.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import {
   IMAGES_UNSUPPORTED_MESSAGE,
   LOGGED_OUT_MESSAGE,
@@ -345,7 +345,7 @@ export async function sendPromptLifecycle(args: {
   isConnectionCurrent: () => boolean;
   store: SessionStore;
   activeTurns: Map<string, ActiveTurnEntry>;
-  resolvePermission: (sessionId: string, outcome: RequestPermissionOutcome) => void;
+  cancelPermissions: (sessionId: string) => void;
   sessionId: string;
   text: string;
   attachments: PromptAttachments;
@@ -356,7 +356,7 @@ export async function sendPromptLifecycle(args: {
     isConnectionCurrent,
     store,
     activeTurns,
-    resolvePermission,
+    cancelPermissions,
     sessionId,
     text,
     attachments,
@@ -418,7 +418,7 @@ export async function sendPromptLifecycle(args: {
       typeof responseRecord?.stopReason === "string" ? responseRecord.stopReason : undefined;
     const normalizedReason = normalizeStopReason(stopReason);
     if (normalizedReason === "cancelled" || normalizedReason === "error") {
-      resolvePermission(sessionId, { outcome: "cancelled" });
+      cancelPermissions(sessionId);
     }
     // Clear activeTurns before completeTurn synchronously notifies store listeners (e.g. prompt queue).
     releaseActiveTurn();
@@ -428,13 +428,13 @@ export async function sendPromptLifecycle(args: {
       return;
     }
     if (isRequestCancelledError(error)) {
-      resolvePermission(sessionId, { outcome: "cancelled" });
+      cancelPermissions(sessionId);
       releaseActiveTurn();
       store.completeTurn(sessionId, "cancelled");
       return;
     }
     // Never drop a pending permission from the store without settling it.
-    resolvePermission(sessionId, { outcome: "cancelled" });
+    cancelPermissions(sessionId);
     releaseActiveTurn();
     store.setSessionError(sessionId, errorMessage(error));
     throw error;
@@ -559,7 +559,7 @@ export async function closeSessionLifecycle(args: {
   store: SessionStore;
   activeTurns: Map<string, ActiveTurnEntry>;
   closedSessions: Set<string>;
-  resolvePermission: (sessionId: string, outcome: RequestPermissionOutcome) => void;
+  cancelPermissions: (sessionId: string) => void;
   waitForTransportReady: () => Promise<void>;
   requireConnection: () => ClientConnection;
 }): Promise<void> {
@@ -568,7 +568,7 @@ export async function closeSessionLifecycle(args: {
     store,
     activeTurns,
     closedSessions,
-    resolvePermission,
+    cancelPermissions,
     waitForTransportReady,
     requireConnection,
   } = args;
@@ -578,7 +578,7 @@ export async function closeSessionLifecycle(args: {
   const isActive =
     turnToken !== undefined || (existing !== undefined && IN_FLIGHT_STATUSES.has(existing.status));
 
-  resolvePermission(sessionId, { outcome: "cancelled" });
+  cancelPermissions(sessionId);
   if (turnToken) {
     turnToken.closed = true;
     activeTurns.delete(sessionId);
@@ -622,7 +622,7 @@ export async function listAllSessions(conn: ClientConnection): Promise<ListedSes
       collected.push({
         sessionId: info.sessionId,
         cwd: info.cwd,
-        ...(typeof info.title === "string" ? { title: info.title } : {}),
+        ...(typeof info.title === "string" ? { title: stripTerminalControls(info.title) } : {}),
         ...(typeof info.updatedAt === "string" ? { updatedAt: info.updatedAt } : {}),
       });
     }

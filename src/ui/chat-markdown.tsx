@@ -453,7 +453,6 @@ export function renderInlineLine(
   keyPrefix: string,
   linkOptions: LinkRenderOptions,
   semantic: SemanticPalette,
-  accent?: string,
 ): React.JSX.Element {
   if (HORIZONTAL_RULE_RE.test(line)) {
     return (
@@ -479,7 +478,8 @@ export function renderInlineLine(
         key={keyPrefix}
         bold
         underline={level === 1}
-        color={level <= 2 ? accent : level === 3 ? undefined : semantic.textMuted}
+        // h1/h2 stay in the default foreground, never the model accent.
+        color={level <= 2 ? undefined : semantic.textMuted}
       >
         {segments.length === 0 ? " " : renderSegments(segments, linkOptions, semantic)}
       </Text>

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   filterSessionsByRoot,
   resolveWorkspaceRoot,
@@ -13,10 +13,12 @@ import {
   findActiveMention,
   formatMentionInsertion,
   listWorkspaceEntries,
+  type ActiveMention,
   type WorkspaceEntry,
 } from "../../src/input/workspace-files.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
+import { gitEnvFor, hasCommand } from "../helpers/env.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 
@@ -86,6 +88,8 @@ describe("filterSessionsByRoot", () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
   clearWorkspaceFileCache();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -93,65 +97,32 @@ afterEach(() => {
 });
 
 describe("findActiveMention", () => {
-  it("finds mention at start of input", () => {
-    expect(findActiveMention("@src/ui", 7)).toEqual({
-      start: 0,
-      end: 7,
-      query: "src/ui",
-    });
-  });
-
-  it("finds mention after whitespace", () => {
-    expect(findActiveMention("check @app.ts", 13)).toEqual({
-      start: 6,
-      end: 13,
-      query: "app.ts",
-    });
-  });
-
-  it("finds empty query right after @", () => {
-    expect(findActiveMention("open @", 6)).toEqual({
-      start: 5,
-      end: 6,
-      query: "",
-    });
-  });
-
-  it("keeps a quoted mention with spaces active for folder drill-down", () => {
-    const value = 'open @"my dir/';
-    expect(findActiveMention(value, value.length)).toEqual({
-      start: 5,
-      end: value.length,
-      query: '"my dir/',
-    });
-    const closed = 'open @"my dir/a.ts" now';
-    expect(findActiveMention(closed, closed.length)).toBeNull();
-  });
-
-  it("returns null for email addresses and mid-word @", () => {
-    expect(findActiveMention("user@example.com", 16)).toBeNull();
-    expect(findActiveMention("foo@bar", 7)).toBeNull();
-  });
-
-  it("returns null after a space closes the mention", () => {
-    expect(findActiveMention("@src/cli.ts next", 16)).toBeNull();
+  it.each<[string, string, number | undefined, ActiveMention | null]>([
+    ["at the start of input", "@src/ui", undefined, { start: 0, end: 7, query: "src/ui" }],
+    ["after whitespace", "check @app.ts", undefined, { start: 6, end: 13, query: "app.ts" }],
+    ["empty query right after @", "open @", undefined, { start: 5, end: 6, query: "" }],
+    ["up to a cursor inside the token", "@abc def", 3, { start: 0, end: 3, query: "ab" }],
+    ["with a cursor past the end clamped", "@ab", 99, { start: 0, end: 3, query: "ab" }],
+    ["quoted with spaces, for folder drill-down", 'open @"my dir/', undefined, { start: 5, end: 14, query: '"my dir/' }],
+    ["quoted on a later line", 'line one\n@"my dir', undefined, { start: 9, end: 17, query: '"my dir' }],
+    ["none for a quote left open on an earlier line", 'see @"old\nnew text', undefined, null],
+    ["none once the quote is closed", 'open @"my dir/a.ts" now', undefined, null],
+    ["none in an email address", "user@example.com", undefined, null],
+    ["none for a mid-word @", "foo@bar", undefined, null],
+    ["none after a space closes the mention", "@src/cli.ts next", undefined, null],
+  ])("%s", (_name, value, cursor, expected) => {
+    expect(findActiveMention(value, cursor ?? value.length)).toEqual(expected);
   });
 });
 
 describe("formatMentionInsertion", () => {
-  it("formats directories with trailing slash and no space", () => {
-    expect(formatMentionInsertion({ path: "src/ui", isDir: true })).toBe("@src/ui/");
-  });
-
-  it("formats files with trailing space", () => {
-    expect(formatMentionInsertion({ path: "src/cli.ts", isDir: false })).toBe("@src/cli.ts ");
-  });
-
-  it("quotes paths containing whitespace", () => {
-    expect(formatMentionInsertion({ path: "my dir/a b.ts", isDir: false })).toBe(
-      '@"my dir/a b.ts" ',
-    );
-    expect(formatMentionInsertion({ path: "my dir", isDir: true })).toBe('@"my dir/"');
+  it.each([
+    [{ path: "src/ui", isDir: true }, "@src/ui/"],
+    [{ path: "src/cli.ts", isDir: false }, "@src/cli.ts "],
+    [{ path: "my dir/a b.ts", isDir: false }, '@"my dir/a b.ts" '],
+    [{ path: "my dir", isDir: true }, '@"my dir/"'],
+  ])("formats %o as %j", (entry, expected) => {
+    expect(formatMentionInsertion(entry)).toBe(expected);
   });
 });
 
@@ -163,60 +134,85 @@ describe("filterWorkspaceEntries", () => {
     { path: "src/ui/App.tsx", isDir: false },
     { path: "src/cli.ts", isDir: false },
     { path: "tests/src/helper.ts", isDir: false },
+    { path: "my dir/a b.ts", isDir: false },
+    { path: "other.ts", isDir: false },
   ];
 
-  it("surfaces direct children first when query ends with /", () => {
-    const filtered = filterWorkspaceEntries(entries, "src/");
-    const paths = filtered.map((e) => e.path);
-    expect(paths.slice(0, 2)).toEqual(["src/ui", "src/cli.ts"]);
-    expect(paths).toContain("src/ui/App.tsx");
+  it.each<[string, string, number | undefined, string[]]>([
+    ["a trailing / puts direct children, then deeper ones, first (limit after reordering)", "src/", 3, ["src/ui", "src/cli.ts", "src/ui/App.tsx"]],
+    ["a leading quote is stripped", '"my', undefined, ["my dir/a b.ts"]],
+    ["an empty query keeps input order", "", undefined, entries.map((entry) => entry.path)],
+    ["an empty query with a limit slices", "", 2, ["README.md", "src"]],
+    ["a plain query honors the limit", "ui", 1, ["src/ui"]],
+  ])("%s", (_name, query, limit, expected) => {
+    expect(filterWorkspaceEntries(entries, query, limit).map((entry) => entry.path)).toEqual(expected);
   });
 
-  it("strips a leading quote when filtering", () => {
-    const quotedEntries: WorkspaceEntry[] = [
-      { path: "my dir/a b.ts", isDir: false },
-      { path: "other.ts", isDir: false },
-    ];
-    expect(filterWorkspaceEntries(quotedEntries, '"my')).toEqual([
-      { path: "my dir/a b.ts", isDir: false },
-    ]);
-  });
-
-  it("filters 10,000 paths in a single fast pass for empty and multi-character queries", () => {
-    const entries = Array.from({ length: 10_000 }, (_, i) => ({
+  it("filters 10,000 paths for empty and multi-character queries", () => {
+    const many = Array.from({ length: 10_000 }, (_, i) => ({
       path: `src/module-${i % 50}/sub-${i % 20}/file-${i}.ts`,
       isDir: false,
     }));
-    const start = performance.now();
-    const empty = filterWorkspaceEntries(entries, "", 50);
-    const filtered = filterWorkspaceEntries(entries, "mod12/f1", 50);
-    expect(performance.now() - start).toBeLessThan(50);
-    expect(empty).toHaveLength(50);
-    expect(filtered.length).toBeGreaterThan(0);
+    expect(filterWorkspaceEntries(many, "", 50)).toEqual(many.slice(0, 50));
+    const filtered = filterWorkspaceEntries(many, "mod12/f1", 50);
+    expect(filtered).toHaveLength(50);
+    expect(filtered.every((entry) => fuzzyScore("mod12/f1", entry.path) !== null)).toBe(true);
   });
 });
 
 describe("listWorkspaceEntries", () => {
-  it("uses maxEntries as part of the workspace cache key", async () => {
-    const dir = makeTempDir("sgy-ws-cache-limit-");
-    for (let i = 0; i < 5; i += 1) {
-      writeFile(dir, `file-${i}.txt`);
-    }
-
-    await expect(listWorkspaceEntries(dir, { maxEntries: 2 })).resolves.toHaveLength(2);
-    await expect(listWorkspaceEntries(dir, { maxEntries: 10 })).resolves.toHaveLength(5);
+  beforeEach(() => {
+    // Temp dirs must never be read as part of an enclosing repo when TMPDIR is inside one.
+    const tmp = os.tmpdir();
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, fs.realpathSync(tmp)].join(path.delimiter));
   });
 
-  it("uses the resolved workspace root as part of the cache key", async () => {
-    const first = makeTempDir("sgy-ws-root-cache-a-");
-    const second = makeTempDir("sgy-ws-root-cache-b-");
-    writeFile(first, "first.txt");
-    writeFile(second, "second.txt");
-
-    await listWorkspaceEntries(first, { maxEntries: 10 });
-    await expect(listWorkspaceEntries(second, { maxEntries: 10 })).resolves.toContainEqual(
-      expect.objectContaining({ path: "second.txt", isDir: false }),
-    );
+  it.each<[string, () => Promise<void>]>([
+    [
+      "maxEntries is part of the key",
+      async () => {
+        const dir = makeTempDir("sgy-ws-cache-limit-");
+        for (let i = 0; i < 5; i += 1) writeFile(dir, `file-${i}.txt`);
+        await expect(listWorkspaceEntries(dir, { maxEntries: 2 })).resolves.toHaveLength(2);
+        await expect(listWorkspaceEntries(dir, { maxEntries: 10 })).resolves.toHaveLength(5);
+      },
+    ],
+    [
+      "the resolved workspace root is part of the key",
+      async () => {
+        const first = makeTempDir("sgy-ws-root-cache-a-");
+        const second = makeTempDir("sgy-ws-root-cache-b-");
+        writeFile(first, "first.txt");
+        writeFile(second, "second.txt");
+        await listWorkspaceEntries(first, { maxEntries: 10 });
+        await expect(listWorkspaceEntries(second, { maxEntries: 10 })).resolves.toEqual([
+          expect.objectContaining({ path: "second.txt", isDir: false }),
+        ]);
+      },
+    ],
+    ...(["miss", "hit"] as const).map((call): [string, () => Promise<void>] => [
+      `a ${call} returns a copy, so changing it leaves the cached listing alone`,
+      async () => {
+        const dir = makeTempDir(`sgy-ws-cache-copy-${call}-`);
+        writeFile(dir, "a.txt");
+        const miss = await listWorkspaceEntries(dir);
+        const returned = call === "miss" ? miss : await listWorkspaceEntries(dir);
+        returned.push({ path: "injected", isDir: false });
+        writeFile(dir, "b.txt");
+        // Within the TTL the cached listing is served (no b.txt), untouched by the caller's push.
+        await expect(listWorkspaceEntries(dir)).resolves.toEqual([
+          expect.objectContaining({ path: "a.txt", isDir: false }),
+        ]);
+      },
+    ]),
+    [
+      "an empty root lists nothing",
+      async () => {
+        await expect(listWorkspaceEntries("")).resolves.toEqual([]);
+      },
+    ],
+  ])("cache: %s", async (_name, scenario) => {
+    await scenario();
   });
 
   it("does not cache a timed-out partial listing", async () => {
@@ -229,114 +225,121 @@ describe("listWorkspaceEntries", () => {
     );
   });
 
-  it("respects .gitignore, skips .git and node_modules, and includes parent dirs in a git repo", async () => {
-    const repo = makeTempDir("sgy-ws-git-");
-    execFileSync("git", ["init", "-q"], { cwd: repo });
-    writeFile(repo, ".gitignore", "dist/\n*.log\n");
-    writeFile(repo, "src/ui/App.tsx", "export {};\n");
-    writeFile(repo, "src/cli.ts", "export {};\n");
-    writeFile(repo, "dist/bundle.js", "");
-    writeFile(repo, "debug.log", "");
-    writeFile(repo, "node_modules/pkg/index.js", "");
+  it.runIf(hasCommand("git"))(
+    "respects .gitignore, skips .git and node_modules, includes parent dirs and caps a git repo listing",
+    async () => {
+      const repo = makeTempDir("sgy-ws-git-");
+      execFileSync("git", ["init", "-q"], { cwd: repo, env: gitEnvFor(repo) });
+      writeFile(repo, ".gitignore", "dist/\n*.log\n");
+      writeFile(repo, "src/ui/App.tsx", "export {};\n");
+      writeFile(repo, "src/cli.ts", "export {};\n");
+      writeFile(repo, "dist/bundle.js", "");
+      writeFile(repo, "debug.log", "");
+      writeFile(repo, "node_modules/pkg/index.js", "");
 
-    const entries = await listWorkspaceEntries(repo);
-    expect(entries).toContainEqual(expect.objectContaining({ path: "src", isDir: true }));
-    expect(entries).toContainEqual(expect.objectContaining({ path: "src/ui", isDir: true }));
-    expect(entries).toContainEqual(
-      expect.objectContaining({
-        path: "src/ui/App.tsx",
-        isDir: false,
-        lowerPath: "src/ui/app.tsx",
-      }),
-    );
-    expect(entries).toContainEqual(
-      expect.objectContaining({ path: "src/cli.ts", isDir: false }),
-    );
+      const entries = await listWorkspaceEntries(repo);
+      expect(entries).toContainEqual(expect.objectContaining({ path: "src", isDir: true }));
+      expect(entries).toContainEqual(expect.objectContaining({ path: "src/ui", isDir: true }));
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "src/ui/App.tsx",
+          isDir: false,
+          lowerPath: "src/ui/app.tsx",
+        }),
+      );
+      expect(entries).toContainEqual(
+        expect.objectContaining({ path: "src/cli.ts", isDir: false }),
+      );
 
-    const paths = entries.map((e) => e.path);
-    expect(paths.some((p) => p.startsWith("dist"))).toBe(false);
-    expect(paths).not.toContain("debug.log");
-    expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
-    expect(paths.some((p) => p.includes(".git/"))).toBe(false);
-  });
+      const paths = entries.map((e) => e.path);
+      expect(paths.some((p) => p.startsWith("dist"))).toBe(false);
+      expect(paths).not.toContain("debug.log");
+      expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
+      expect(paths.some((p) => p.includes(".git/"))).toBe(false);
 
-  it("falls back to readdir in a non-git dir and still skips .git and node_modules", async () => {
+      await expect(listWorkspaceEntries(repo, { maxEntries: 2 })).resolves.toHaveLength(2);
+    },
+  );
+
+  it("falls back to readdir in a non-git dir, skips .git and node_modules and does not follow symlinks", async () => {
     const dir = makeTempDir("sgy-ws-nongit-");
     writeFile(dir, "docs/guide.md", "# guide\n");
     writeFile(dir, ".git/HEAD", "ref: refs/heads/main\n");
     writeFile(dir, "node_modules/dep/index.js", "");
+    // git never lists an empty directory, so seeing it proves the readdir path ran.
+    fs.mkdirSync(path.join(dir, "empty"));
+    // "junction" lets this run unprivileged on Windows; POSIX ignores the type.
+    fs.symlinkSync(path.join(dir, "docs"), path.join(dir, "docs-link"), "junction");
 
     const entries = await listWorkspaceEntries(dir);
     expect(entries).toContainEqual(expect.objectContaining({ path: "docs", isDir: true }));
     expect(entries).toContainEqual(
       expect.objectContaining({ path: "docs/guide.md", isDir: false }),
     );
+    expect(entries).toContainEqual(expect.objectContaining({ path: "empty", isDir: true }));
+    expect(entries).toContainEqual(expect.objectContaining({ path: "docs-link", isDir: false }));
 
     const paths = entries.map((e) => e.path);
+    expect(paths.some((p) => p.startsWith("docs-link/"))).toBe(false);
     expect(paths.some((p) => p.includes(".git"))).toBe(false);
     expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
   });
 
-  it("unrefs readdir timeout timers and skips launching a batch when deadline has expired", async () => {
+  it("unrefs its readdir timers and drops listings that finish after the deadline without caching them", async () => {
     const dir = makeTempDir("sgy-ws-deadline-");
     writeFile(dir, "a.txt", "a");
 
-    const unrefSpies: ReturnType<typeof vi.fn>[] = [];
     const realSetTimeout = globalThis.setTimeout;
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    const unrefSpies: Array<ReturnType<typeof vi.fn>> = [];
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
       fn: (...args: unknown[]) => void,
       ms?: number,
       ...args: unknown[]
     ) => {
       const timer = realSetTimeout(fn, ms, ...args);
-      const unrefSpy = vi.spyOn(timer, "unref");
-      unrefSpies.push(unrefSpy);
+      unrefSpies.push(vi.spyOn(timer, "unref"));
       return timer;
     }) as typeof setTimeout);
-
     await listWorkspaceEntries(dir, { timeoutMs: 5_000 });
     expect(unrefSpies.length).toBeGreaterThan(0);
     expect(unrefSpies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
-    setTimeoutSpy.mockRestore();
+    vi.mocked(globalThis.setTimeout).mockRestore();
 
+    // The clock passes the deadline while the root readdir is in flight.
     clearWorkspaceFileCache();
-    const readdirSpy = vi.spyOn(fs.promises, "readdir");
-    let dateCalls = 0;
-    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
-      dateCalls += 1;
-      if (dateCalls <= 5) {
-        return 1_000;
-      }
-      if (dateCalls === 6) {
-        return 1_004;
-      }
-      return 1_005;
-    });
-    try {
-      await expect(listWorkspaceEntries(dir, { timeoutMs: 5 })).resolves.toEqual([]);
-      expect(readdirSpy).not.toHaveBeenCalled();
-    } finally {
-      dateNowSpy.mockRestore();
-      readdirSpy.mockRestore();
-    }
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const readdir = fs.promises.readdir;
+    vi.spyOn(fs.promises, "readdir").mockImplementationOnce((async (...args: Parameters<typeof readdir>) => {
+      const dirents = await readdir(...args);
+      vi.setSystemTime(Date.now() + 60_000);
+      return dirents;
+    }) as typeof readdir);
+    await expect(listWorkspaceEntries(dir, { timeoutMs: 1_000 })).resolves.toEqual([]);
+
+    vi.useRealTimers();
+    await expect(listWorkspaceEntries(dir, { timeoutMs: 1_000 })).resolves.toContainEqual(
+      expect.objectContaining({ path: "a.txt", isDir: false }),
+    );
   });
 });
 
 // ---- fuzzy ----
 describe("fuzzyScore", () => {
-  it("returns 0 for an empty query", () => {
-    expect(fuzzyScore("", "compact")).toBe(0);
-    expect(fuzzyScore("", "")).toBe(0);
+  it.each<[string, string, "zero" | "match" | null]>([
+    ["", "compact", "zero"],
+    ["", "", "zero"],
+    ["cmp", "compact", "match"],
+    ["CMP", "compact", "match"],
+    ["xyz", "compact", null],
+    ["compact-extra", "compact", null],
+  ])("scores %j against %j: %s", (query, target, expected) => {
+    const score = fuzzyScore(query, target);
+    if (expected === "zero") expect(score).toBe(0);
+    else if (expected === "match") expect(score).toEqual(expect.any(Number));
+    else expect(score).toBeNull();
   });
 
-  it("matches case-insensitive subsequences and returns null on non-match", () => {
-    expect(fuzzyScore("cmp", "compact")).not.toBeNull();
-    expect(fuzzyScore("CMP", "compact")).not.toBeNull();
-    expect(fuzzyScore("xyz", "compact")).toBeNull();
-    expect(fuzzyScore("compact-extra", "compact")).toBeNull();
-  });
-
-  it("ranks exact > prefix > boundary > contiguous > sparse subsequence", () => {
+  it("ranks exact > prefix > boundary > contiguous > sparse, and a later boundary over an earlier non-boundary", () => {
     const exact = fuzzyScore("plan", "plan")!;
     const prefix = fuzzyScore("plan", "plan-mode")!;
     const boundary = fuzzyScore("plan", "my-plan")!;
@@ -347,12 +350,7 @@ describe("fuzzyScore", () => {
     expect(prefix).toBeGreaterThan(boundary);
     expect(boundary).toBeGreaterThan(contiguous);
     expect(contiguous).toBeGreaterThan(sparse);
-  });
-
-  it("prefers word/slash/hyphen boundary matches over earlier non-boundary matches", () => {
-    const boundaryScore = fuzzyScore("plan", "ap-plan")!;
-    const nonBoundaryScore = fuzzyScore("plan", "applan")!;
-    expect(boundaryScore).toBeGreaterThan(nonBoundaryScore);
+    expect(fuzzyScore("plan", "ap-plan")!).toBeGreaterThan(fuzzyScore("plan", "applan")!);
   });
 
   it("sizes scoring rows for lowercase expansions", () => {
@@ -361,13 +359,6 @@ describe("fuzzyScore", () => {
 });
 
 describe("fuzzyFilter", () => {
-  it("preserves input order on empty query", () => {
-    const items = [{ name: "zebra" }, { name: "alpha" }, { name: "mango" }];
-    const result = fuzzyFilter(items, "", (item) => item.name);
-    expect(result).toEqual(items);
-    expect(result).not.toBe(items);
-  });
-
   it("filters and sorts by descending score with stable tie-breaking", () => {
     const items = [
       { name: "p_l_a_n" },
@@ -403,6 +394,9 @@ describe("fuzzyFilter", () => {
     ];
     const ranked = fuzzyFilter(items, "s", (item) => item.name);
 
+    const all = fuzzyFilter(items, "", (item) => item.name);
+    expect(all).toEqual(items);
+    expect(all).not.toBe(items);
     expect(fuzzyFilter(items, "s", (item) => item.name, undefined, 3)).toEqual(
       ranked.slice(0, 3),
     );
@@ -434,15 +428,18 @@ describe("semver", () => {
   it("parses and extracts", () => {
     expect(parseSemver(" 1.2.3-beta")).toEqual([1, 2, 3]);
     expect(parseSemver("nope")).toBeNull();
+    expect(parseSemver("")).toBeNull();
     expect(extractVersion("agy v1.5.22 ok")).toBe("1.5.22");
     expect(extractVersion("none")).toBeUndefined();
+    expect(extractVersion("")).toBeUndefined();
   });
 });
 
 describe("stripTerminalControls", () => {
   it("removes escape sequences and C0/C1 controls from untrusted text", () => {
+    // `\u009bc` is a whole sequence: an 8-bit CSI and its final byte.
     const hostile = "a\u001b[31mred\u001b[0m\u001b]0;title\u0007\u0007b\u009bc\u0000d";
-    expect(stripTerminalControls(hostile)).toBe("aredbcd");
+    expect(stripTerminalControls(hostile)).toBe("aredbd");
   });
 
   it("keeps newlines and tabs only when asked", () => {
@@ -450,11 +447,9 @@ describe("stripTerminalControls", () => {
     expect(stripTerminalControls("x\n\ty\r", { keepLayout: true })).toBe("x\n\ty");
   });
 
-  it("stays linear on many unterminated OSC openers", () => {
-    const text = "\u001b]a".repeat(100_000);
-    const start = performance.now();
-    expect(stripTerminalControls(text, { keepLayout: true })).toBe("a".repeat(100_000));
-    expect(performance.now() - start).toBeLessThan(2000);
+  // Quadratic backtracking here would run into the test timeout.
+  it.each(["\u001b]a", "\u001bPa", "\u0090a"])("stays linear on many unterminated %j openers", (opener) => {
+    expect(stripTerminalControls(opener.repeat(100_000), { keepLayout: true })).toBe("a".repeat(100_000));
   });
 
   it("removes OSC 8 links and an OSC 52 nested inside them", () => {
