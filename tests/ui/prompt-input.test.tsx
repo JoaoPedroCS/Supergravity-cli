@@ -2456,4 +2456,27 @@ describe("W1 prompt, slash menu and history", () => {
     await type("\r");
     expect(props.onSubmit).toHaveBeenCalledWith("a\nb\ncx\ty\nz\n");
   });
+
+  it("edits and moves over whole grapheme clusters", async () => {
+    const { instance, props, type } = await renderInput();
+
+    await type("a😀");
+    await type("\u007f");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("a");
+
+    await type("👩‍💻");
+    await type("\u001b[D");
+    await type("x");
+    expect(instance.lastFrame() ?? "").not.toContain("\ufffd");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("x👩‍💻");
+
+    await type("e\u0301z");
+    await type("\u001b[D");
+    await type("\u001b[D");
+    await type("\u001b[3~");
+    await type("\r");
+    expect(props.onSubmit).toHaveBeenLastCalledWith("z");
+  });
 });

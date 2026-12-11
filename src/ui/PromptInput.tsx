@@ -26,6 +26,7 @@ import {
   insertAt,
   isCtrlShiftC,
   moveCursor,
+  nextGraphemeBoundary,
   sanitizeInput,
   type InputState,
 } from "./prompt-editing.js";
@@ -615,18 +616,12 @@ export const PromptInput = React.memo(function PromptInput({
   const beforeCursor = hasImages
     ? expandChips(state.value.slice(0, state.cursor))
     : state.value.slice(0, state.cursor);
-  const charAtCursor = state.value[state.cursor];
+  const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
+  const charAtCursor = state.value.slice(state.cursor, cursorEnd);
   // A cursor sitting on a line break is drawn as a highlighted blank before the break.
-  const cursorChar =
-    charAtCursor === undefined || charAtCursor === "\n"
-      ? " "
-      : hasImages
-        ? expandChips(charAtCursor)
-        : charAtCursor;
-  const afterCursorValue =
-    charAtCursor === "\n"
-      ? state.value.slice(state.cursor)
-      : state.value.slice(state.cursor + 1);
+  const onBlank = charAtCursor === "" || charAtCursor === "\n";
+  const cursorChar = onBlank ? " " : hasImages ? expandChips(charAtCursor) : charAtCursor;
+  const afterCursorValue = state.value.slice(onBlank ? state.cursor : cursorEnd);
   const afterCursor = hasImages ? expandChips(afterCursorValue) : afterCursorValue;
 
   const labelText = borderLabel?.text ?? "";
