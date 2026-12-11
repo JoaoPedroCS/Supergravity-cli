@@ -1256,6 +1256,60 @@ describe("ACP protocol & AcpClient", () => {
     await expect(client.reloadSession(sid)).rejects.toThrow(/before \/reload/);
   });
 
+  it.each([
+    ["sends it after the replay", false, "sent"],
+    ["still sends it when the load fails", true, "sent"],
+    ["refuses it when the session is closed meanwhile", false, "closed"],
+  ])("a prompt sent during /reload waits for the replay: %s", async (_name, failLoad, outcome) => {
+    const held: Array<() => void> = [];
+    const { server, store, client } = createConnectedClient({
+      onSessionLoad: (msg, child) => {
+        held.push(() => {
+          if (failLoad) {
+            child.respondError(msg.id!, -32000, "load boom");
+            return;
+          }
+          for (const u of RELOAD_FIXTURE.updates) {
+            child.notify("session/update", { ...u.params, sessionId: msg.params?.sessionId });
+          }
+          child.respond(msg.id!, {});
+        });
+      },
+    });
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/ws");
+    await client.sendPrompt(sid, "before");
+
+    const reload = client.reloadSession(sid).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const sent = client.sendPrompt(sid, "typed early").then(() => "sent", (error: Error) => error.message);
+    // A later request that agy answers at once: by then an unheld prompt would have reached it too.
+    await client.listSessions();
+    expect(server.prompts).toHaveLength(1);
+    expect(store.getSession(sid)?.entries).toEqual([]);
+
+    if (outcome === "closed") await client.closeSession(sid);
+    held[0]!();
+    await reload;
+    if (outcome === "closed") {
+      expect(await sent).toMatch(/closed/);
+      expect(server.prompts).toHaveLength(1);
+      return;
+    }
+    expect(await sent).toBe("sent");
+    expect(server.prompts.map((p) => p.prompt)).toEqual([
+      [{ type: "text", text: "before" }],
+      [{ type: "text", text: "typed early" }],
+    ]);
+    const users = store.getSession(sid)!.entries.filter((e) => e.role === "user").map((e) => e.text);
+    expect(users).toEqual(
+      failLoad
+        ? ["before", "typed early"]
+        : ["Reply with exactly: ALPHA", "Reply with exactly: BRAVO", "typed early"],
+    );
+  });
+
   it("handles /fork, /add-dir, capability omissions, and idempotent /logout using real agy fixture", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-fork-"));
     tempDirs.push(dir);
