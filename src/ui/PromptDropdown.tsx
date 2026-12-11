@@ -1,14 +1,14 @@
 import React, { useMemo } from "react";
 import { Box, Text } from "ink";
 import {
-  adjustScrollWindow,
+  collapseWhitespace,
   COLUMN_GAP,
   computeDropdownWidths,
   formatSingleLineDescription,
   MAX_VISIBLE_SUGGESTIONS,
   padRight,
 } from "./slash-menu-layout.js";
-import { truncateCells, wrapCells } from "./text-layout.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 
 export interface DropdownItem {
@@ -16,7 +16,6 @@ export interface DropdownItem {
   label: string;
   description?: string;
   group?: string;
-  singleLineDescription?: boolean;
 }
 
 export interface PromptDropdownProps {
@@ -30,19 +29,44 @@ export interface PromptDropdownProps {
   emptyLabel?: string;
 }
 
-function isSingleLineItem(item: DropdownItem): boolean {
-  return item.singleLineDescription === true || item.group === "Skills";
+function startsGroup(items: readonly DropdownItem[], index: number, start: number): boolean {
+  const group = items[index]!.group;
+  return group !== undefined && (index === start || group !== items[index - 1]!.group);
 }
 
-function countRenderedGroupHeaders(slice: readonly DropdownItem[]): number {
-  let count = 0;
-  for (let i = 0; i < slice.length; i += 1) {
-    const group = slice[i]!.group;
-    if (group !== undefined && (i === 0 || group !== slice[i - 1]!.group)) {
-      count += 1;
+/** End of the items from `start` that fit in `rows` rows; a group heading takes a row. */
+function fitEnd(items: readonly DropdownItem[], start: number, rows: number): number {
+  let used = 0;
+  let end = start;
+  while (end < items.length) {
+    const need = startsGroup(items, end, start) ? 2 : 1;
+    if (used + need > rows && end > start) {
+      break;
     }
+    used += need;
+    end += 1;
   }
-  return count;
+  return end;
+}
+
+/**
+ * First item of a `rows`-row window that shows `selected`, starting from `previous` and
+ * pulled back so the window ends on the last item rather than leaving rows unused.
+ */
+function windowStartFor(
+  items: readonly DropdownItem[],
+  previous: number,
+  selected: number,
+  rows: number,
+): number {
+  let start = Math.max(0, Math.min(previous, selected));
+  while (fitEnd(items, start, rows) <= selected) {
+    start += 1;
+  }
+  while (start > 0 && fitEnd(items, start - 1, rows) === items.length) {
+    start -= 1;
+  }
+  return start;
 }
 
 /**
@@ -93,72 +117,32 @@ export const PromptDropdown = React.memo(function PromptDropdown({
     );
   }
 
-  const fallbackCap = Number.isFinite(maxVisible)
+  const cap = Number.isFinite(maxVisible)
     ? Math.max(1, Math.floor(maxVisible))
     : MAX_VISIBLE_SUGGESTIONS;
-  const clampedSelected = Math.max(0, Math.min(selectedIndex, items.length - 1));
-  const selectedItem = items[clampedSelected]!;
-  const selectedDescriptionRows =
+  const selected = Math.max(0, Math.min(selectedIndex, items.length - 1));
+  const hasFooter =
     hasDescriptions &&
-    selectedItem.description &&
-    !isSingleLineItem(selectedItem)
-      ? wrapCells(selectedItem.description, widths.descColWidth)
-      : null;
-
-  let effectiveCap = Math.min(fallbackCap, items.length);
-  let effectiveWindowStart = adjustScrollWindow(
-    windowStart,
-    clampedSelected,
-    items.length,
-    effectiveCap,
-  );
-
-  if (maxHeightRows !== undefined && Number.isFinite(maxHeightRows)) {
-    const budget = Math.max(1, Math.floor(maxHeightRows));
-    let matched = false;
-    for (let cap = effectiveCap; cap >= 1; cap -= 1) {
-      const ws = adjustScrollWindow(windowStart, clampedSelected, items.length, cap);
-      const slice = items.slice(ws, ws + cap);
-      const aboveRows = ws > 0 ? 1 : 0;
-      const belowRows = ws + slice.length < items.length ? 1 : 0;
-      const headerRows = countRenderedGroupHeaders(slice);
-      let itemRows = 0;
-      for (let i = 0; i < slice.length; i += 1) {
-        const isSelected = ws + i === clampedSelected;
-        if (hasDescriptions && isSelected && selectedDescriptionRows) {
-          itemRows += selectedDescriptionRows.length;
-        } else {
-          itemRows += 1;
-        }
-      }
-      if (2 + aboveRows + belowRows + headerRows + itemRows <= budget) {
-        effectiveCap = cap;
-        effectiveWindowStart = ws;
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      effectiveCap = 1;
-      effectiveWindowStart = adjustScrollWindow(
-        windowStart,
-        clampedSelected,
-        items.length,
-        1,
-      );
-    }
-  }
-
-  const visibleItems = items.slice(
-    effectiveWindowStart,
-    effectiveWindowStart + effectiveCap,
-  );
-  const aboveCount = effectiveWindowStart;
-  const belowCount = Math.max(
-    0,
-    items.length - (effectiveWindowStart + visibleItems.length),
-  );
-  const descIndent = " ".repeat(widths.descIndentWidth);
+    items.some(
+      (item) => cellWidth(collapseWhitespace(item.description ?? "")) > widths.descColWidth,
+    );
+  const fixedRows = 2 + (hasFooter ? 1 : 0);
+  const budget =
+    maxHeightRows !== undefined && Number.isFinite(maxHeightRows)
+      ? Math.max(1, Math.floor(maxHeightRows))
+      : Infinity;
+  const allRows = items.length + items.filter((_, index) => startsGroup(items, index, 0)).length;
+  const scrolls = allRows > Math.min(cap, budget - fixedRows);
+  const rows = scrolls ? Math.max(1, Math.min(cap, budget - fixedRows - 1)) : allRows;
+  const start = scrolls ? windowStartFor(items, windowStart, selected, rows) : 0;
+  const end = fitEnd(items, start, rows);
+  const visibleItems = items.slice(start, end);
+  const headings = visibleItems.filter((_, index) => startsGroup(items, start + index, start)).length;
+  const padding = Math.max(0, rows - visibleItems.length - headings);
+  const hidden = [
+    start > 0 ? `↑ ${start} more` : "",
+    end < items.length ? `↓ ${items.length - end} more` : "",
+  ].filter(Boolean);
 
   return (
     <Box
@@ -169,16 +153,9 @@ export const PromptDropdown = React.memo(function PromptDropdown({
       borderColor={semantic.borderStrong}
       paddingX={1}
     >
-      {aboveCount > 0 ? (
-        <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-          {`↑ ${aboveCount} more`}
-        </Text>
-      ) : null}
       {visibleItems.map((item, index) => {
-        const isSelected = effectiveWindowStart + index === clampedSelected;
-        const showGroupHeader =
-          item.group !== undefined &&
-          (index === 0 || item.group !== visibleItems[index - 1]!.group);
+        const isSelected = start + index === selected;
+        const showGroupHeader = startsGroup(items, start + index, start);
         const prefix = isSelected ? "▎ " : "  ";
 
         if (!hasDescriptions) {
@@ -205,14 +182,6 @@ export const PromptDropdown = React.memo(function PromptDropdown({
           truncateCells(item.label, widths.nameColWidth),
           widths.nameColWidth,
         );
-        const desc = item.description ?? "";
-        const descLines =
-          desc.length === 0
-            ? [""]
-            : isSelected && selectedDescriptionRows
-                ? selectedDescriptionRows
-              : [formatSingleLineDescription(desc, widths.descColWidth)];
-
         return (
           <Box key={item.id} flexDirection="column">
             {showGroupHeader ? (
@@ -236,27 +205,24 @@ export const PromptDropdown = React.memo(function PromptDropdown({
                   dimColor={!isSelected && !semantic.textMuted}
                   wrap="truncate"
                 >
-                  {descLines[0]}
+                  {formatSingleLineDescription(item.description ?? "", widths.descColWidth)}
                 </Text>
               </Box>
             </Box>
-            {descLines.slice(1).map((line, lineIdx) => (
-              <Box key={lineIdx} flexDirection="row">
-                <Text
-                  color={!isSelected ? semantic.textMuted : undefined}
-                  dimColor={!isSelected && !semantic.textMuted}
-                >
-                  {descIndent}
-                  {line}
-                </Text>
-              </Box>
-            ))}
           </Box>
         );
       })}
-      {belowCount > 0 ? (
+      {Array.from({ length: padding }, (_, index) => (
+        <Text key={`pad-${index}`}> </Text>
+      ))}
+      {scrolls ? (
         <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-          {`↓ ${belowCount} more`}
+          {hidden.join("  ")}
+        </Text>
+      ) : null}
+      {hasFooter ? (
+        <Text color={semantic.textMuted} dimColor={!semantic.textMuted} wrap="truncate-end">
+          {collapseWhitespace(items[selected]!.description ?? "") || " "}
         </Text>
       ) : null}
     </Box>
