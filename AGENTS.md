@@ -40,7 +40,7 @@ When you fix a bug, move it from Open Bugs in `ROADMAP.md` to `BUGS_FIXED.md` wi
     - `local-config.ts`: `config.json`.
     - `local-session-meta.ts`: `sessions.json`.
     - `local-stats.ts`: `stats.jsonl`.
-    - `state-dir.ts`, `atomic-file.ts`.
+    - `state-dir.ts`, `atomic-file.ts`, `state-file.ts` (keeps changes in memory when a write fails).
   - `auto-compact.ts`, `ask-question.ts`, `session-title.ts`.
 - **`src/ui/`:**
   - `App.tsx`: root wiring. Its hooks live in `app/`:

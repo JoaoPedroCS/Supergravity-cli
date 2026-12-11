@@ -336,13 +336,13 @@ export class SessionStore {
     }
     if (session.modelId) {
       this.loadingSessions.delete(session.sessionId);
-      if (!prev) {
-        this.persistSettings(session);
-      }
     } else {
       this.loadingSessions.add(session.sessionId);
     }
     this.commitSession(prev, { ...session });
+    if (session.modelId && !prev) {
+      this.persistSettings(session);
+    }
   }
 
   applyConfig(sessionId: string, patch: Partial<SessionMetadata>): void {
@@ -351,8 +351,8 @@ export class SessionStore {
       return;
     }
     const next = { ...session, ...patch };
-    this.persistSettingsChange(session, next);
     this.commitSession(session, next);
+    this.persistSettingsChange(session, next);
   }
 
   /** Mark a session as loading so replayed config updates never overwrite `sessions.json`. */
@@ -443,10 +443,10 @@ export class SessionStore {
       : { nextEntryId: this.updateCtx.nextEntryId, now: this.now, isReplaying: false };
     const next = SESSION_UPDATE_HANDLERS[kind]?.(session, u, ctx);
     if (next) {
+      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
       if (kind === "current_mode_update" || kind === "config_option_update") {
         this.persistSettingsChange(session, next);
       }
-      this.commitSession(session, next, COALESCED_UPDATE_KINDS.has(kind));
     }
   }
 

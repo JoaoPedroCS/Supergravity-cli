@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "../util/guards.js";
 import { writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PromptHistoryEntry {
@@ -142,7 +143,10 @@ export function createLocalHistoryStore(
   filePath: string = resolveHistoryPath(),
   now: () => number = () => Date.now(),
 ): LocalHistoryStore {
-  let entries = loadPromptHistory(filePath);
+  const file = createStateFile(filePath, loadPromptHistory, (value, target) =>
+    writeJsonAtomic(target, value),
+  );
+  let entries = file.read();
 
   return {
     list(cwd?: string): readonly PromptHistoryEntry[] {
@@ -156,14 +160,14 @@ export function createLocalHistoryStore(
       if (trimmed.length === 0 || trimmed.length > MAX_HISTORY_ENTRY_LENGTH) {
         return;
       }
-      const latest = loadPromptHistory(filePath);
+      const latest = file.read();
       const last = latest[latest.length - 1];
       if (last && last.text === trimmed && last.cwd === cwd) {
         entries = latest;
         return;
       }
       const next = capHistory([...latest, { text: trimmed, ts: now(), cwd }]);
-      writeJsonAtomic(filePath, next);
+      file.write(next);
       entries = next;
     },
   };

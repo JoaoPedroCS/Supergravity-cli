@@ -20,6 +20,7 @@ import type { LocalOpenSessionsStore } from "../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../store/local-stats.js";
 import type { SessionStore } from "../store/session-store.js";
 import { isSessionTurnRunning } from "../store/session-transitions.js";
+import { onStateWriteError } from "../store/state-file.js";
 import type { AvailableCommand, PromptImage, SessionState } from "../types/acp.js";
 import { errorMessage } from "../util/guards.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
@@ -203,6 +204,16 @@ export function App({
     (message: string | null) =>
       setBanner(
         message === null ? null : { text: stripTerminalControls(message), tone: "error" },
+      ),
+    [],
+  );
+  useEffect(
+    () =>
+      onStateWriteError((message) =>
+        setBanner((shown) => ({
+          text: stripTerminalControls(shown ? `${shown.text} · ${message}` : message),
+          tone: "warning",
+        })),
       ),
     [],
   );

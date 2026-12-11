@@ -2123,6 +2123,27 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     }
   });
 
+  it("still sends a prompt when the state dir cannot be written, with a banner", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-ro-"));
+    try {
+      // A regular file where the state dir should be.
+      const stateDir = path.join(dir, "state");
+      fs.writeFileSync(stateDir, "");
+      const { server, instance } = await mountRealApp(
+        {},
+        { localHistoryStore: createLocalHistoryStore(path.join(stateDir, "history.json")) },
+      );
+      await typeAndSubmit(instance, "hello disk");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Couldn't save history.json"));
+      // The prompt is still recalled in this run.
+      await writeKeys(instance, ["\u001b[A"]);
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => /> hello disk/.test(f));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores keys for a hidden permission and draft while the terminal is too small", async () => {
     const prompts: string[] = [];
     const { server, store, client } = createConnectedClient({
