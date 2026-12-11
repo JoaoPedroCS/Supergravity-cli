@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
+import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
@@ -862,6 +862,23 @@ describe("SessionStore", () => {
       store.applyConfig("s3", { modelId: "later" });
       expect(metaStore.getSessionMeta("s3")?.modelId).toBe("later");
     }
+  });
+
+  it.each<[string, (store: SessionStore) => void]>([
+    ["applyConfig", (store) => store.applyConfig("s1", { modeId: "plan" })],
+    ["a mode update", (store) =>
+      store.applySessionUpdate("s1", { sessionUpdate: "current_mode_update", currentModeId: "plan" })],
+  ])("%s changes the session before saving it, so a failing save loses nothing", (_name, change) => {
+    const meta = createInMemorySessionMetaStore();
+    const store = new SessionStore({ localMetaStore: meta });
+    store.upsertSession(makeSession("s1", { modelId: "a", modeId: "default" }));
+    let modeAtSave: string | undefined;
+    vi.spyOn(meta, "setSessionSettings").mockImplementation(() => {
+      modeAtSave = store.getSession("s1")?.modeId;
+      return meta.getAll();
+    });
+    change(store);
+    expect(modeAtSave).toBe("plan");
   });
 
   it("a failed load of an open session stops blocking settings persistence", () => {

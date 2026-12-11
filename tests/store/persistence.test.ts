@@ -50,6 +50,7 @@ import {
   resolveStateDir,
   resolveStatsPath,
 } from "../../src/store/state-dir.js";
+import { onStateWriteError } from "../../src/store/state-file.js";
 import { isPosix, withPlatform } from "../helpers/env.js";
 
 const roots: string[] = [];
@@ -890,6 +891,67 @@ function writeEveryStore(env: NodeJS.ProcessEnv): void {
   stats.recordTurn({ ts: 1, sessionId: "s-1", modelId: "gemini-4-neon", effort: "low", usage: { inputTokens: 3 } });
   stats.flushSync();
 }
+
+describe("state files that cannot be written", () => {
+  const openSession = (sessionId: string) => ({ sessionId, cwd: "/w" });
+  it.each([
+    [
+      "history.json",
+      (file: string) => {
+        const store = createLocalHistoryStore(file);
+        return {
+          put: (text: string) => store.record(text, "/w"),
+          held: () => store.list("/w").map((entry) => entry.text),
+          saved: () => loadPromptHistory(file).map((entry) => entry.text),
+        };
+      },
+    ],
+    [
+      "sessions.json",
+      (file: string) => {
+        const store = createLocalSessionMetaStore(file);
+        return {
+          put: (id: string) => store.setSessionSettings(id, { modelId: "m" }),
+          held: () => Object.keys(store.getAll()),
+          saved: () => Object.keys(loadSessionMeta(file)),
+        };
+      },
+    ],
+    [
+      "open-sessions.json",
+      (file: string) => {
+        const store = createLocalOpenSessionsStore(file);
+        const ids = (list: Array<{ sessionId: string }> = []) => list.map((s) => s.sessionId).reverse();
+        return {
+          put: (id: string) => store.upsert("/w", openSession(id)),
+          held: () => ids(store.getForWorkspace("/w")),
+          saved: () => ids(loadOpenSessions(file)["/w"]),
+        };
+      },
+    ],
+  ])("%s keeps changes in memory, reports once, and saves them all when it can", (name, open) => {
+    // A regular file where the state dir should be: every write fails, for root and on Windows too.
+    const dir = path.join(mk(), "state");
+    fs.writeFileSync(dir, "");
+    const messages: string[] = [];
+    const stop = onStateWriteError((message) => messages.push(message));
+    try {
+      const store = open(path.join(dir, name));
+      store.put("one");
+      store.put("two");
+      expect(store.held()).toEqual(["one", "two"]);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain(name);
+
+      fs.rmSync(dir);
+      store.put("three");
+      expect(store.saved()).toEqual(["one", "two", "three"]);
+      expect(messages).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+});
 
 describe("state dir round trip", () => {
   it("migrates the legacy dir, then every store writes there and reloads what was written", () => {

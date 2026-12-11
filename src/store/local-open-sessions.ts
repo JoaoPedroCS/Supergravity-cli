@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "../util/guards.js";
 import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
+import { createStateFile } from "./state-file.js";
 import { resolveStateDir } from "./state-dir.js";
 
 export interface PersistedOpenSession {
@@ -203,9 +204,6 @@ export function createInMemoryOpenSessionsStore(
 export function createLocalOpenSessionsStore(
   filePath: string = resolveOpenSessionsPath(),
 ): LocalOpenSessionsStore {
-  return buildOpenSessionsStore(
-    () => loadOpenSessions(filePath),
-    (nextMap) => saveOpenSessions(nextMap, filePath),
-    loadOpenSessions(filePath),
-  );
+  const file = createStateFile(filePath, loadOpenSessions, saveOpenSessions);
+  return buildOpenSessionsStore(file.read, file.write, file.read());
 }
