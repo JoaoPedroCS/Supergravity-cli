@@ -129,7 +129,11 @@ async function openRepository(folder: string): Promise<Repository | Exclude<Work
   const root = top.stdout.toString("utf8").replace(/\r?\n$/, "");
   if (!root) return { kind: "not-a-repo", folder };
   const config = await runGit(["config", "-z", "--get-regexp", "^filter\\."], { cwd: root, env, timeoutMs: STATUS_TIMEOUT_MS, maxBytes: 1024 * 1024 });
-  // Exit 1 means no filter is configured.
+  // Exit 1 means no filter is configured. Any other failure leaves the filters unknown, and a
+  // comparison could then run one.
+  if (!config.ok && config.exitCode !== 1) {
+    return { kind: "error", message: `${describeFailure(config, "git config", STATUS_TIMEOUT_MS)}, so /diff can't switch Git filters off` };
+  }
   const overrides = filterOverrides(config.ok ? config.stdout.toString("utf8") : "");
   if (!overrides) return { kind: "error", message: "a configured Git filter can't be switched off, so /diff won't read the work tree" };
   return { root, env, filters: overrides.names, filterArgs: overrides.args };

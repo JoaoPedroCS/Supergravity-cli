@@ -741,7 +741,15 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(unstaged).toMatchObject({ filtered: true, added: null });
     expect(diffText(await readFileDiff(repo, unstaged))).toMatch(/filter/);
     expect(diffText(await readFileDiff(repo, status.files.find((f) => f.side === "staged" && f.path === "a.txt")!))).toContain("+staged");
-    expect(diffText(await readFileDiff(repo, status.files.find((f) => f.path === "b.txt")!))).toContain("+plain");
+    const plain = status.files.find((f) => f.path === "b.txt")!;
+    expect(diffText(await readFileDiff(repo, plain))).toContain("+plain");
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // When the filter query itself fails (here: more output than it may print), the filters
+    // are unknown, so no comparison may start.
+    fs.appendFileSync(path.join(repo, ".git", "config"), `[filter "pad"]\n\tsmudge = ${"x".repeat(1024 * 1024 + 1)}\n`);
+    expect(await readWorkingTreeStatus(repo)).toMatchObject({ kind: "error" });
+    expect(await readFileDiff(repo, plain)).toMatchObject({ kind: "notice" });
     expect(fs.existsSync(marker)).toBe(false);
   });
 

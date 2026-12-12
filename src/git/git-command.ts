@@ -9,7 +9,13 @@ const SAFETY_ARGS = ["--no-optional-locks", "-c", "core.quotePath=false", "-c", 
 
 export type GitResult =
   | { ok: true; stdout: Buffer }
-  | { ok: false; reason: "missing-git" | "timeout" | "too-large" | "failed"; stderr: string };
+  | {
+      ok: false;
+      reason: "missing-git" | "timeout" | "too-large" | "failed";
+      stderr: string;
+      /** Git's exit status, when it exited on its own with one. */
+      exitCode?: number;
+    };
 
 export interface GitRunOptions {
   cwd: string;
@@ -40,13 +46,19 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
           resolve({ ok: true, stdout });
           return;
         }
-        const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+        // `code` is an error name, or the exit status when git exited non-zero.
+        const failure = error as Omit<NodeJS.ErrnoException, "code"> & { code?: string | number; killed?: boolean };
         const reason =
           failure.code === "ENOENT" ? "missing-git"
           : failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "too-large"
           : failure.killed ? "timeout"
           : "failed";
-        resolve({ ok: false, reason, stderr: stderr.toString("utf8") });
+        resolve({
+          ok: false,
+          reason,
+          stderr: stderr.toString("utf8"),
+          ...(reason === "failed" && typeof failure.code === "number" ? { exitCode: failure.code } : {}),
+        });
       },
     );
     // git may exit before reading all of its input; the result above still reports why.
