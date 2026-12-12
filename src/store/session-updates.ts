@@ -195,9 +195,24 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
   // A new user turn closes the previous assistant turn (replay): freeze its checklist.
   const session =
     rawSession.activeTurn?.role === "assistant" ? freezeTaskSteps(rawSession) : rawSession;
-  const { entries, turn } = prepareActiveTurn(session, "user", ctx);
+  const prepared = prepareActiveTurn(session, "user", ctx);
+  const { entries } = prepared;
+  const key = heldEscapeKey(session.sessionId, prepared.turn.id);
+  const held = heldEscapes.get(key);
+  heldEscapes.delete(key);
+  let turn = prepared.turn;
+  let appended = "";
+  let tail = "";
+  if (isImage) {
+    // An image ends any unfinished sequence before it.
+    if (held) turn = takeHeldTail(turn, held.kind, held.tail);
+  } else {
+    const [complete, rest] = splitUnfinishedEscape((held?.tail ?? "") + chunkText!);
+    tail = rest;
+    appended = stripTerminalControls(complete, { keepLayout: true });
+  }
+  if (tail.length > 0) heldEscapes.set(key, { kind: "user", tail });
   const meta = replayImageState.get(turn);
-  let appended = chunkText ?? "";
   let nextMeta: ReplayImageMeta | undefined = meta;
   if (isImage) {
     // Replayed image blocks have no text; show the same chip the user saw.
@@ -213,7 +228,12 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
       nextMeta = { imageCount: meta.imageCount, endsWithImage: false };
     }
   }
-  const nextTurn: TranscriptEntry = { ...turn, text: `${turn.text}${appended}` };
+  // Keep a new turn whose only content so far is a held tail, so the next
+  // chunk finds the tail under the same turn id.
+  if (appended.length === 0 && turn === prepared.turn && tail.length === 0) {
+    return turn === session.activeTurn && session.entries === entries ? null : { ...session, entries, activeTurn: turn };
+  }
+  const nextTurn: TranscriptEntry = appended.length > 0 ? { ...turn, text: `${turn.text}${appended}` } : turn;
   if (nextMeta) {
     replayImageState.set(nextTurn, nextMeta);
   }
@@ -230,7 +250,8 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
  * updates in between keep it) and joined to the next chunk before stripping, so
  * no fragment of a sequence leaks into the transcript. The turn's end releases it.
  */
-const heldEscapes = new Map<string, { kind: "text" | "thought"; tail: string }>();
+type HeldKind = "text" | "thought" | "user";
+const heldEscapes = new Map<string, { kind: HeldKind; tail: string }>();
 const MAX_HELD_ESCAPE_CHARS = 512;
 const UNFINISHED_ESCAPE_RE =
   /\u001b(?:\[[0-?]*[ -/]*|\][0-9]*(?:;[^\u0007\u001b\n]*)?|[\x20-\x2f]*)$/;
@@ -268,9 +289,15 @@ function appendChunk(
       };
 }
 
-function takeHeldTail(turn: TranscriptEntry, kind: "text" | "thought", tail: string): TranscriptEntry {
+function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): TranscriptEntry {
   const chunk = stripTerminalControls(tail, { keepLayout: true });
-  return chunk.length > 0 ? appendChunk(turn, kind, chunk) : turn;
+  if (chunk.length === 0) return turn;
+  if (kind !== "user") return appendChunk(turn, kind, chunk);
+  // User text has no blocks; keep the replayed image count on the replacement turn.
+  const next = { ...turn, text: `${turn.text}${chunk}` };
+  const meta = replayImageState.get(turn);
+  if (meta) replayImageState.set(next, { imageCount: meta.imageCount, endsWithImage: false });
+  return next;
 }
 
 /** Ends the active turn's held escape tail, stripping it into the turn's text. */

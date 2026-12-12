@@ -1099,6 +1099,18 @@ describe("ACP protocol & AcpClient", () => {
     expect(store.getSession(s1)?.entries[0]?.text).toBe("[Image #1] /etc/hosts explain");
   });
 
+  it("sends a prompt with terminal escapes to agy byte for byte and shows it clean", async () => {
+    const { server, store, client } = createConnectedClient();
+    track(client, server);
+    await client.start();
+    const sid = await client.createSession("/proj");
+    const raw = "fix \u001b]52;c;cHduZWQ=\u0007this\u001b[2J\n\tnow";
+    await client.sendPrompt(sid, raw);
+    expect(server.prompts.at(-1)?.prompt).toEqual([{ type: "text", text: raw }]);
+    expect(store.getSession(sid)?.entries[0]?.text).toBe("fix this\n\tnow");
+    expect(server.invariantErrors).toEqual([]);
+  });
+
   it("recovers from single and chained crashes without reloading closed sessions or duplicating replay, and escalates stop() SIGKILL", async () => {
     const loadsByChild: string[][] = [[], [], []];
     let holdAfter = false;

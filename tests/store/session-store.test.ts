@@ -1143,6 +1143,7 @@ describe("session display title", () => {
     { row: "emoji are never split", prompt: "🚀".repeat(45), expected: `${"🚀".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
     { row: "a 200 KB prompt", prompt: `   ${"a".repeat(200_000)}`, expected: `${"a".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
     { row: "a short prompt is kept", prompt: "  Fix   it  ", expected: "Fix it" },
+    { row: "terminal escapes are stripped (restored rows)", prompt: "a\u001b[2Jb", expected: "ab" },
   ])("first-prompt titles truncate by codepoint: $row", ({ prompt, expected }) => {
     const title = resolveSessionDisplayTitle({ sessionId: "s", firstPrompt: prompt });
     expect(title.text).toBe(expected);
@@ -1867,6 +1868,57 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     send("\u001b[");
     send("31mHello");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
+  });
+
+  it("strips escapes from the prompt the user sent but keeps link text and layout", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.beginTurn("s-1", "see \u001b]8;;http://e\u0007link\u001b]8;;\u0007\n\t\u001b[8mHID\u001b[0m");
+    const session = store.getSession("s-1")!;
+    expect(session.entries.at(-1)?.text).toBe("see link\n\tHID");
+    expect(session.firstPrompt).toBe("see link\n\tHID");
+  });
+
+  it.each<[string, Array<string | "img" | "agent">, string]>([
+    ["OSC 52 and clear-screen in one chunk", ["hi \u001b]52;c;cHduZWQ=\u0007\u001b[2J"], "hi "],
+    ["an OSC split across chunks", ["a \u001b]52;c;cHdu", "ZWQ=\u0007b"], "a b"],
+    ["a first chunk that is only an unfinished escape", ["\u001b[", "31mHello"], "Hello"],
+    ["an unfinished escape before an image", ["look \u001b[", "img", "\u001b[1mafter"], "look [Image #1] after"],
+    ["an unfinished escape when the agent answers", ["q \u001b]0;ti", "agent"], "q "],
+  ])("strips escapes from replayed user text: %s", (_row, chunks, expected) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    for (const chunk of chunks) {
+      store.applySessionUpdate(
+        "s-1",
+        chunk === "agent"
+          ? agentChunk("answer")
+          : userChunk(chunk === "img" ? { type: "image", data: "AA", mimeType: "image/png" } : text(chunk)),
+      );
+    }
+    store.completeTurn("s-1", "end_turn");
+    const session = store.getSession("s-1")!;
+    const user = [...session.entries, ...(session.activeTurn ? [session.activeTurn] : [])].find(
+      (e) => e.role === "user",
+    )!;
+    expect(user.text).toBe(expected);
+    expect(user.text).not.toMatch(DANGEROUS);
+    if (expected.trim()) expect(session.firstPrompt).toBe(expected);
+  });
+
+  it("drops a held user escape when the transcript is reset", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.applySessionUpdate("s-1", userChunk(text("a \u001b[")));
+    const turnId = store.getSession("s-1")!.activeTurn!.id;
+    store.resetTranscript("s-1");
+    store.restoreTranscript("s-1", {
+      entries: [],
+      activeTurn: { id: turnId, role: "user", text: "", toolCalls: [], blocks: [] },
+      taskSteps: null,
+    });
+    store.applySessionUpdate("s-1", userChunk(text("31mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
   });
 
   it("forgets a held escape when the transcript is reset", () => {
