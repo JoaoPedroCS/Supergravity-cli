@@ -20,6 +20,11 @@ export interface ChangedFile {
   conflict?: string;
   /** The work tree side of this path goes through a configured Git filter, so it isn't read. */
   filtered?: boolean;
+  /**
+   * Its name (or its rename source) isn't valid UTF-8: `path` shows the bad bytes as U+FFFD,
+   * so Git can't be asked about it by name.
+   */
+  notUtf8?: boolean;
 }
 
 export type WorkingTreeStatus =
@@ -165,20 +170,43 @@ async function stagedBase(repo: Repository): Promise<string | GitFailure> {
   return head.exitCode === 1 ? EMPTY_TREE : head;
 }
 
-function parseNumstat(output: string): Map<string, { added: number | null; removed: number | null }> {
+/**
+ * A NUL-separated field of `-z` output, decoded. One whose bytes aren't valid UTF-8 is not
+ * `exact`: its text has U+FFFD for them, like any other such name and a real U+FFFD.
+ */
+interface Field {
+  text: string;
+  exact: boolean;
+}
+
+function splitFields(output: Buffer): Field[] {
+  const fields: Field[] = [];
+  for (let start = 0; start < output.length; ) {
+    const nul = output.indexOf(0, start);
+    const end = nul === -1 ? output.length : nul;
+    const bytes = output.subarray(start, end);
+    const text = bytes.toString("utf8");
+    fields.push({ text, exact: Buffer.from(text, "utf8").equals(bytes) });
+    start = end + 1;
+  }
+  return fields;
+}
+
+function parseNumstat(output: Buffer): Map<string, { added: number | null; removed: number | null }> {
   const counts = new Map<string, { added: number | null; removed: number | null }>();
-  const fields = output.split("\0");
+  const fields = splitFields(output);
   for (let i = 0; i < fields.length; i += 1) {
-    const field = fields[i]!;
-    const match = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(field);
+    const match = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(fields[i]!.text);
     if (!match) continue;
-    let file = match[3]!;
+    let file: Field = { text: match[3]!, exact: fields[i]!.exact };
     // A rename prints an empty path, then the source and destination as their own fields.
-    if (file === "") {
-      file = fields[i + 2] ?? "";
+    if (file.text === "") {
+      file = fields[i + 2] ?? { text: "", exact: false };
       i += 2;
     }
-    counts.set(file, {
+    // Such a name would stand for every name that decodes the same way.
+    if (!file.exact) continue;
+    counts.set(file.text, {
       added: match[1] === "-" ? null : Number(match[1]),
       removed: match[2] === "-" ? null : Number(match[2]),
     });
@@ -186,13 +214,15 @@ function parseNumstat(output: string): Map<string, { added: number | null; remov
   return counts;
 }
 
+const named = (valid: boolean): Pick<ChangedFile, "notUtf8"> => (valid ? {} : { notUtf8: true });
+
 /** Records of `git status --porcelain=v2 -z --branch`, without the counts. */
-function parseStatus(output: string): { branch: string | null; files: ChangedFile[] } {
-  const fields = output.split("\0");
+function parseStatus(output: Buffer): { branch: string | null; files: ChangedFile[] } {
+  const fields = splitFields(output);
   const files: ChangedFile[] = [];
   let branch: string | null = null;
   for (let i = 0; i < fields.length; i += 1) {
-    const record = fields[i]!;
+    const { text: record, exact } = fields[i]!;
     if (record.startsWith("# branch.head ")) {
       const head = record.slice("# branch.head ".length);
       branch = head === "(detached)" ? null : head;
@@ -202,16 +232,17 @@ function parseStatus(output: string): { branch: string | null; files: ChangedFil
       const xy = parts[1]!;
       // The path follows 8 fields, or 9 with a rename score.
       const file = parts.slice(renamed ? 9 : 8).join(" ");
-      const origPath = renamed ? fields[(i += 1)] : undefined;
+      const orig = renamed ? fields[(i += 1)] : undefined;
+      const name = named(exact && (orig?.exact ?? true));
       if (xy[0] !== ".") {
-        files.push({ path: file, side: "staged", kind: xy[0]!, added: null, removed: null, ...(origPath !== undefined ? { origPath } : {}) });
+        files.push({ path: file, side: "staged", kind: xy[0]!, added: null, removed: null, ...(orig ? { origPath: orig.text } : {}), ...name });
       }
-      if (xy[1] !== ".") files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null });
+      if (xy[1] !== ".") files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null, ...name });
     } else if (record.startsWith("u ")) {
       const parts = record.split(" ");
-      files.push({ path: parts.slice(10).join(" "), side: "unstaged", kind: "U", added: null, removed: null, conflict: parts[1]! });
+      files.push({ path: parts.slice(10).join(" "), side: "unstaged", kind: "U", added: null, removed: null, conflict: parts[1]!, ...named(exact) });
     } else if (record.startsWith("? ")) {
-      files.push({ path: record.slice(2), side: "untracked", kind: "?", added: null, removed: null });
+      files.push({ path: record.slice(2), side: "untracked", kind: "?", added: null, removed: null, ...named(exact) });
     }
   }
   return { branch, files };
@@ -241,18 +272,18 @@ export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TI
     if ("kind" in repo) return repo;
     const status = await repo.git(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"], STATUS_MAX_BYTES);
     if (!status.ok) return { kind: "error", message: status.message };
-    const { branch, files } = parseStatus(status.stdout.toString("utf8"));
+    const { branch, files } = parseStatus(status.stdout);
     const base = await stagedBase(repo);
     const [staged, unstaged] = await Promise.all([
       typeof base === "string" ? repo.git(["diff-index", "--cached", "--numstat", "-z", ...DIFF_ARGS, base], STATUS_MAX_BYTES) : base,
       repo.git(["diff-files", "--numstat", "-z", ...DIFF_ARGS], STATUS_MAX_BYTES),
     ]);
-    const stagedCounts = staged.ok ? parseNumstat(staged.stdout.toString("utf8")) : new Map();
-    const unstagedCounts = unstaged.ok ? parseNumstat(unstaged.stdout.toString("utf8")) : new Map();
+    const stagedCounts = staged.ok ? parseNumstat(staged.stdout) : new Map();
+    const unstagedCounts = unstaged.ok ? parseNumstat(unstaged.stdout) : new Map();
     const countsFailure = !staged.ok ? staged : !unstaged.ok ? unstaged : null;
-    const filtered = await filteredPaths(repo, files.filter((f) => f.side === "unstaged").map((f) => f.path));
+    const filtered = await filteredPaths(repo, files.filter((f) => f.side === "unstaged" && !f.notUtf8).map((f) => f.path));
     for (const file of files) {
-      if (file.side === "untracked") continue;
+      if (file.side === "untracked" || file.notUtf8) continue;
       if (file.side === "unstaged" && filtered.has(file.path)) {
         file.filtered = true;
         continue;
@@ -337,6 +368,9 @@ export async function readFileDiff(folder: string, file: ChangedFile, budgetMs =
     }
     if (file.filtered) {
       return { kind: "notice", message: "Not shown: this file goes through a configured Git filter, which /diff doesn't run" };
+    }
+    if (file.notUtf8) {
+      return { kind: "notice", message: "Not shown: this file name isn't valid UTF-8, so /diff can't ask Git for it by name" };
     }
     const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return { kind: "notice", message: repo.kind === "error" ? repo.message : "Not a Git repository any more" };

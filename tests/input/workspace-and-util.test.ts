@@ -720,6 +720,31 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     expect(diffText(await readFileDiff(repo, status.files.find((f) => f.path !== "link")!))).toContain("+n");
   });
 
+  it.runIf(process.platform === "linux")("keeps two file names that aren't UTF-8 apart from each other and from a name with U+FFFD", async () => {
+    const repo = repoWith();
+    const named = (bytes: number[]) => Buffer.concat([Buffer.from(`${repo}/a`), Buffer.from(bytes), Buffer.from(".txt")]);
+    fs.writeFileSync(named([0xff]), "ff\n");
+    fs.writeFileSync(named([0xfe]), "fe\n");
+    fs.writeFileSync(path.join(repo, "a\ufffd.txt"), "literal\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "names");
+    fs.appendFileSync(named([0xff]), "ff2\nff3\nff4\n");
+    fs.appendFileSync(named([0xfe]), "fe2\nfe3\n");
+    fs.appendFileSync(path.join(repo, "a\ufffd.txt"), "literal2\n");
+    const status = await readWorkingTreeStatus(repo);
+    expect(status.kind).toBe("repo");
+    if (status.kind !== "repo") return;
+    const named3 = status.files.filter((f) => f.path === "a\ufffd.txt");
+    expect(named3).toHaveLength(3);
+    const literal = named3.filter((f) => !f.notUtf8);
+    expect(literal).toMatchObject([{ added: 1, removed: 0 }]);
+    expect(diffText(await readFileDiff(repo, literal[0]!))).toContain("+literal2");
+    for (const file of named3.filter((f) => f.notUtf8)) {
+      expect(file).toMatchObject({ added: null, removed: null });
+      expect(diffText(await readFileDiff(repo, file))).toMatch(/UTF-8/);
+    }
+  });
+
   it("never runs a configured clean filter, and says which files it can't show", async () => {
     const repo = repoWith();
     const marker = path.join(real(makeTempDir("sgy-diff-marker-")), "ran");
