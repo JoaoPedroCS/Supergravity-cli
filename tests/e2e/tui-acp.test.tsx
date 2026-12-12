@@ -1894,20 +1894,43 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     expect(server.invariantErrors).toEqual([]);
   });
 
+  /** Authenticates a raw socket as the shim of the last `session/new`, as agy's shim would. */
+  const connectAsShim = (server: FakeAgyServer, sockets: net.Socket[]): net.Socket => {
+    const env = new Map(
+      (server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers as Array<{
+        env: Array<{ name: string; value: string }>;
+      }>)[0]!.env.map((e) => [e.name, e.value]),
+    );
+    const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
+    sockets.push(socket);
+    socket.write(`${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`);
+    return socket;
+  };
+  const listTools = (socket: net.Socket) =>
+    socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+  const openStatusTab = async (instance: Awaited<ReturnType<typeof mountRealApp>>["instance"]) => {
+    const frame = () => instance.lastFrame() ?? "";
+    await typeAndSubmit(instance, "/config");
+    await waitForFrame(frame, (f) => f.includes("Quota polling"));
+    await writeKeys(instance, ["\u001b[Z"]);
+  };
+  const plannerConfig = (enabled: boolean): OrchestratorConfig => ({
+    ...DEFAULT_ORCHESTRATOR_CONFIG,
+    enabled,
+    planner: { model: "gemini-4-neon", effort: "high" },
+    builder: { model: "gemini-4-hydrogen", effort: "medium" },
+    maxParallel: 3,
+  });
+
   it.each([
     { row: "off", enabled: false, attach: "label", footer: null, status: "Orchestrator: off" },
     { row: "labeled, not attached", enabled: true, attach: "label", footer: "Orch: not attached", status: "Orchestrator: not attached" },
     { row: "attached, agy never starts the shim", enabled: true, attach: "new", footer: "Orch: waiting for agy", status: "Orchestrator: attached · waiting for agy" },
+    { row: "connected, tools not listed", enabled: true, attach: "connect", footer: "Orch: waiting for agy", status: "Orchestrator: connected · tools not listed" },
     { row: "attached and listed", enabled: true, attach: "list", footer: "0/3 builders", status: "Orchestrator: delegate_task listed" },
   ] as const)("Footer and Status tell a Planner's attachment: $row", async ({ enabled, attach, footer, status }) => {
     const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-link-"), "config.json"));
-    const orchestrator: OrchestratorConfig = {
-      ...DEFAULT_ORCHESTRATOR_CONFIG,
-      enabled,
-      planner: { model: "gemini-4-neon", effort: "high" },
-      builder: { model: "gemini-4-hydrogen", effort: "medium" },
-      maxParallel: 3,
-    };
+    const orchestrator = plannerConfig(enabled);
     configStore.update({ orchestrator });
     const { server, store, client, sessionId, instance } = await mountRealApp(
       {},
@@ -1927,25 +1950,41 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await act(async () => {
         store.setActiveSession(sid);
       });
-      if (attach === "list") {
-        const env = new Map(
-          (server.requests.filter((r) => r.method === "session/new").at(-1)!.params.mcpServers as Array<{
-            env: Array<{ name: string; value: string }>;
-          }>)[0]!.env.map((e) => [e.name, e.value]),
-        );
-        const socket = net.createConnection({ host: "127.0.0.1", port: Number(env.get("SUPERGRAVITY_MCP_PORT")) });
-        sockets.push(socket);
-        socket.write(`${JSON.stringify({ type: "auth", token: env.get("SUPERGRAVITY_MCP_TOKEN"), sessionId: env.get("SUPERGRAVITY_PARENT_SESSION_ID") })}\n`);
-        socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      if (attach === "connect" || attach === "list") {
+        const socket = connectAsShim(server, sockets);
+        if (attach === "list") listTools(socket);
+        else await vi.waitFor(() => expect(store.getSession(sid)?.orchestratorLink).toBe("connected"));
       }
     }
     if (footer) await waitForFrame(frame, (f) => f.includes(footer));
     else await waitForFrame(frame, (f) => f.includes("Ctx:") && !f.includes("Orch:"));
     if (attach !== "list") expect(frame()).not.toContain("builders");
-    await typeAndSubmit(instance, "/config");
-    await waitForFrame(frame, (f) => f.includes("Quota polling"));
-    await writeKeys(instance, ["\u001b[Z"]);
+    await openStatusTab(instance);
     await waitForFrame(frame, (f) => f.includes(status));
+  });
+
+  it("updates the Status tab's Orchestrator row while it is open: attached → connected → listed → attached", async () => {
+    const configStore = createLocalConfigStore(path.join(mkTemp("sgy-e2e-orch-live-"), "config.json"));
+    const orchestrator = plannerConfig(true);
+    configStore.update({ orchestrator });
+    const { server, store, client, instance } = await mountRealApp({}, { localConfigStore: configStore });
+    client.updateOrchestratorConfig(orchestrator);
+    const frame = () => instance.lastFrame() ?? "";
+    const sockets: net.Socket[] = [];
+    onTestFinished(() => sockets.forEach((socket) => socket.destroy()));
+    const sid = await client.createSession("/workspace/app", { role: "planner" });
+    await act(async () => {
+      store.setActiveSession(sid);
+    });
+    await openStatusTab(instance);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    const socket = connectAsShim(server, sockets);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: connected · tools not listed"));
+    listTools(socket);
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: delegate_task listed"));
+    socket.destroy();
+    await waitForFrame(frame, (f) => f.includes("Orchestrator: attached · waiting for agy"));
+    expect(server.invariantErrors).toEqual([]);
   });
 
   it("displays Orch: status in Footer only for planner sessions and clears it when switching to a regular model", async () => {
