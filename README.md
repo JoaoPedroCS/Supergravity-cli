@@ -53,7 +53,7 @@ npm i -g supergravity-cli
 ```bash
 sgy              # start Supergravity
 sgy --isolated   # one agy process per session (--process-per-session)
-sgy --debug      # write JSON-RPC debug log (or set SUPERGRAVITY_DEBUG=1)
+sgy --debug      # write a bounded JSON-RPC debug log (or set SUPERGRAVITY_DEBUG=1)
 sgy --no-mouse   # disable mouse reporting
 sgy --cwd ../web # open sessions in another folder (default: the folder you launch from)
 sgy --help       # requirements, options, environment, files and in-app keys
@@ -69,9 +69,18 @@ sgy --version
 | `NODE_ENV` | Unset: sgy runs React's production build and gives agy, git and every other child exactly your environment. Any value, even empty, is kept and React applies its own rule; `NODE_ENV=development` runs the slower development build |
 | `NO_COLOR=1` | No colors (bold and inverse stay, so the caret shows); model tiles and animations off |
 | `FORCE_COLOR=0\|1\|2\|3` | No color, 16 colors, or the full palette |
-| `SUPERGRAVITY_DEBUG=1` | Same as `--debug` |
+| `SUPERGRAVITY_DEBUG=1` | Same as `--debug`. Prints surviving log paths again on exit except after SIGHUP |
 | `SUPERGRAVITY_REDUCED_MOTION=1` | Stop animations (also `reducedMotion` in `config.json`, or Settings › Config › Reduced motion) |
 | `XDG_STATE_HOME` | Base directory for the state directory (`%LOCALAPPDATA%` on Windows) |
+
+## What's new in 0.5.0
+
+- **Find a turn** with `Ctrl+T` or `/find [text]`. Type to filter, press `Enter` or `↑` for older matches and `↓` for newer ones. `Tab` and `Shift+Tab` cycle through text, failures and edits. `Ctrl+U` clears the query.
+- **Inspect a match** with `Ctrl+O` to toggle that entry or `→` to open the matched tool call in `/view`. `Esc` leaves the viewer, then another `Esc` restores your original scroll position. Press `Ctrl+T` to stay where you are. Your prompt draft stays in place.
+- **Search help** by typing a shortcut, command or action. Try `queue`. The first `q` now starts a search. `Esc` clears the filter, then closes help. With an empty filter, `?` also closes it.
+- **Make room for chat** in Settings → Config → Chrome. Compact mode uses a one-line header and a top rule above the prompt. With a pinned header and an empty prompt, an idle 80×24 window has 20 conversation rows. Standard remains the default. Both modes show the branch or detached commit when space permits.
+- **Edit drafts in Agents** with the main editor, including multiline input, selection, images, `@` completion and `Ctrl+R` history in the launch folder. Arrows navigate sessions only on an empty draft. While editing, `↑` and `↓` stop at the first and last line.
+- **Read untrusted text** with hidden direction overrides and zero-width marks shown as escapes such as `\u202e`. Ordinary language marks remain in prose. Tool commands, paths and output reveal the full set. A link labeled with a different host shows its actual destination host beside it.
 
 ## Highlights & Shortcuts
 
@@ -93,13 +102,17 @@ sgy --version
 | `/context` · `/usage` | Inspect context breakdown and account quota |
 | `/focus` · `/config` | Toggle compact focus mode or open settings |
 | `/restart` · `/reload` | Restart `agy acp` in place or replay session history |
+| `Ctrl+T` · `/find [text]` | Search chat, tool output, failures and edits locally |
+| `Ctrl+O` | Toggle transcript detail for the session, or just the current hit during search |
 | `/view` | Page through a tool call's whole command, diff and output (`[` / `]` for other calls) |
 | `/diff` | Review the repository's staged, unstaged and untracked changes (read-only; `n` / `p` move between hunks) |
-| `?` / `/help` | Open the help overlay with every command and shortcut |
+| `?` / `/help` | Search shortcuts and commands by typing in help |
 
 ## State Directory
 
 Local config, session metadata, and usage stats are stored in `~/.local/state/supergravity/` (respects `$XDG_STATE_HOME`). Existing data from `anti-friction/` (the former name) is migrated automatically on first launch.
+
+Debug logs can contain prompts and tool output. Logging is off by default. Each run keeps two parts of up to 10 MiB each. Oversized records become size notices. Rotation requires hard links. If the filesystem cannot create one, logging stops and the current file stays in place. Starting a debug run keeps the newest five runs and protects recent files and runs whose owners are alive or cannot be checked.
 
 ## Platform Support
 
