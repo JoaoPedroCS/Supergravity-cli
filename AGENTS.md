@@ -7,7 +7,7 @@ Supergravity (`supergravity-cli`, binaries `sgy` and `supergravity-cli`; formerl
 |---|---|
 | `PROJECT_SCOPE.md` | You change behavior or need history. Scope and why, the verified agy baseline and its traps, rulings, the commands and features excluded by ACP or by policy, and per-version history (features, decisions, difficulties). When a version ships, add its entry here. |
 | `PDCA/1-Pre-Plan/PENDING.md` | You pick up or plan work: every open item in one place (bugs, owner decisions, improvements, polish, manual checks, the agy watch list and ideas). |
-| `PDCA/1-Pre-Plan/MANUAL-TESTS.md` | You need, or suggest, a check that a person must do with real agy or a real terminal. |
+| `MANUAL-TESTS.html` | You need, or suggest, a check that a person must do with real agy or a real terminal. Joao opens it in Firefox, ticks boxes, saves and commits. |
 | `PDCA/` | Work in progress, by stage. See "PDCA workflow" below. |
 | `TEST_FEATURE_MAP.md` | You add or change a behavior, or need the list of shipped features to preserve: every feature by category with its test(s). |
 
@@ -122,5 +122,5 @@ Work moves through five flat stage folders. One plan's files share one name in P
 - **`4-Check/`:** review the implementation against the plan and the Do log, in `4-Check/<name>.md`.
 - **`5-Act/`:** fix what Check flagged, note the fixes in `5-Act/<name>.md`, and send the work as a PR.
 - **After the PR is merged:** update the permanent docs (`PROJECT_SCOPE.md`, `TEST_FEATURE_MAP.md`), then delete the plan's files in Plan, Do, Check and Act and remove the ideas it came from in Pre-Plan. Move anything left undone into `1-Pre-Plan/PENDING.md` with enough context to act on later.
-- **Manual tests:** whenever you suggest a test that a person must do before a merge or an npm release (real agy, a real terminal, another OS), add it to `1-Pre-Plan/MANUAL-TESTS.md`: one short line with the command and what to look for. Remove it once it passes and nothing depends on it.
+- **Manual tests:** whenever you suggest a test that a person must do before a merge or an npm release (real agy, a real terminal, another OS), add it to `docs/MANUAL-TESTS.html` as one short checkbox `<li>` under its section: what to do and what to look for. When the person must send a prompt or run a command, put the exact text in its own `<pre>` right under the check, ready to copy (no placeholders to fill in). Edit the raw HTML; keep `&`, `<`, `>` escaped. Remove a check once it passes and nothing depends on it.
 - **`6-HR/` (disagreements between agents):** if you can't confirm a finding another agent reported (couldn't reproduce it, or you disagree), don't drop it. Add an `open` entry to `6-HR/<name>.md` in the format of `6-HR/README.md`. Only Joao closes an entry.

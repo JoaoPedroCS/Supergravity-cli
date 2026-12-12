@@ -115,7 +115,7 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
 - Bridge token redacted everywhere (`--debug` had written it); `"mcp"` debug events; `npm run probe:mcp`.
 - Planner attachment facts per slot (attached / connected / listed) in footer `Orch:` and Status; mid-session Custom Orchestrator applies to new sessions only.
 - `--version`/`--help` work from a removed folder; one rule for inherited Git variables; literal black/white pill labels (bold palette black renders gray).
-- **Difficulties:** the "orchestrator never delegates" report is still open (0 of 6 prompts delegated in testing); live diagnosis in `MANUAL-TESTS.md` §1. An open disagreement on shim retry slots is in `PDCA/6-HR/v0.2.1.md`. PTY tests could type before raw mode was on.
+- **Difficulties:** the "orchestrator never delegates" report is still open (0 of 6 prompts delegated in testing); live diagnosis in `MANUAL-TESTS.html` §1. An open disagreement on shim retry slots is in `PDCA/6-HR/v0.2.1.md`. PTY tests could type before raw mode was on.
 
 ### 0.3.0 — viewer, long output, mentions, shared checkouts (PR #8, `3533a2b`, 12 December 2026)
 - `/view` tool-call pager and honest expand hints; long failing output keeps head and tail.
