@@ -156,10 +156,8 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b>Path case (macOS, Windows):</b> <code>~/Code/Repo</code> vs <code>~/code/repo</code> (or <code>C:</code> vs <code>c:</code>) → history and open sessions not split.</label></li>
 </ul>
 
-<h2>9. 0.4.0 checks (build branch <code>0.4.0</code>; see <code>PDCA/2-Plan/v0.4.0.md</code>)</h2>
+<h2>9. 0.4.0 checks (merged; build <code>master</code>)</h2>
 <ul>
-<li><label><input type="checkbox"> Build and link branch 0.4.0 instead of master for this section.</label>
-<pre>git fetch &amp;&amp; git checkout 0.4.0 &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; (command -v sgy || npm link); sgy --version</pre></li>
 <li><label><input type="checkbox"> <b>Close the window mid-turn (SIGHUP):</b> in Konsole or GNOME Console start <code>sgy</code>, send this, close the window while it runs → no <code>agy</code> left, and <code>stats.jsonl</code> has the turn.</label>
 <pre>Run this shell command: sleep 30; echo done</pre>
 <pre>pgrep -a agy; tail -n 2 ~/.local/state/supergravity/stats.jsonl</pre></li>
