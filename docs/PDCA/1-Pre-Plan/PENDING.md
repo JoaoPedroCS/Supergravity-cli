@@ -95,17 +95,7 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 - **`delegate_task` effort:** `DELEGATE_TASK_EFFORTS` in `src/acp/mcp-server.ts` accepts `xhigh` (the old `FEATURES.md` said `low|medium|high`; `TEST_FEATURE_MAP.md` §14 now follows the code). Confirm `xhigh` is intended, or fix the code and the map.
 - **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
 - **Dead code:** `SessionStore.flushActive` and `isUnderRoot` are only called from tests; `computeToolDiffStats` (`permission-details.ts`) has no callers. Delete them with their tests, or find a use.
-- **Process docs violate the repo's own rules** (0.6.0 · Grade L8 · 1 point):
-
-  **Status:** partly stale: `docs/TEST_REDESIGN_PLAN.md` is gone. Check the other two bullets.
-
-  Confidence: traced.
-
-  - **Where:**
-    - `docs/TEST_REDESIGN_PLAN.md` (1,432 lines) says the redesign is done and that the file is to be deleted.
-    - `docs/TEST_FEATURE_MAP.md` pins line numbers to old commit `5146ad6`.
-    - README calls macOS and Windows "first-class … implemented in Batch 18", which is internal jargon.
-  - **Fix:** Fold in and delete the plan, drop the line numbers, and rewrite the README platform section.
+- **README platform section uses internal jargon** (0.6.0 · Grade L8 · 1 point): `README.md` calls macOS and Windows "First-class support implemented in Batch 18". Rewrite the platform section without the batch name. (The other two L8 bullets are done: `docs/TEST_REDESIGN_PLAN.md` was deleted, and `TEST_FEATURE_MAP.md` no longer pins line numbers.)
 
 ## 3. Decisions waiting on the owner
 
