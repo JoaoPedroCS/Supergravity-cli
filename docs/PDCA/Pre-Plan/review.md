@@ -1,11 +1,146 @@
-# Supergravity CLI (`sgy`): code review and competitive grade
+# Reviews
+
+Two reviews that feed `PENDING.md`, in priority order: the v0.2.0 TUI review, then the blind grade of 11 December 2026. Finding IDs (H, M, L) are numbered separately in each, so name the review when citing one.
+
+## Supergravity v0.2.0 TUI review
+
+Reviewed `feat/v0.2.0` at `ef22b10` against `origin/master`. Findings describe the app at that revision. Their presence here does not establish that the branch introduced them.
+
+The review used source inspection, the automated suite and a Linux terminal with fake agy responses. Live agy and native Windows behavior remain unverified.
+
+### Triage
+
+Severity reflects user impact. High findings can hide important information or put concurrent work at risk. Medium findings disrupt routine work. Low findings affect convenience. No confirmed critical data-loss bug emerged.
+
+| Severity | ID | Finding | Evidence |
+| --- | --- | --- | --- |
+| High | H1 | Expanded diffs hide changes and give a misleading shortcut | Reproduced bug |
+| High | H2 | Long tool output can hide the failure summary | Source inspection |
+| High | H3 | File mentions report false negatives in large repositories | Reproduced bug |
+| High | H4 | Concurrent sessions can edit the same working tree | Design risk |
+| High | H5 | No built-in way to review all working-tree changes | Feature gap |
+| High | H6 | No turn-based recovery for file edits | Feature gap |
+| Medium | M1 | Agents drafts bypass persistent prompt history | Reproduced bug |
+| Medium | M2 | Agents drafts lack the main editor’s controls | Feature gap |
+| Medium | M3 | Long transcripts are difficult to search and navigate | Feature gap |
+| Medium | M4 | Inherited `NO_COLOR` breaks display tests | Reproduced test issue |
+| Medium | M5 | Header and input take nine rows at 80×24 | Terminal observation |
+| Medium | M6 | Shortcuts are difficult to discover | Terminal observation |
+| Low | L1 | No configurable keybindings or external prompt editor | Feature gap |
+
+### High
+
+#### H1. Expanded diffs hide changes and give a misleading shortcut
+
+Send a completed edit tool call adding 250 lines. In the detailed transcript the preview showed eight lines. Ctrl+O showed 200 and still offered Ctrl+O to reveal the remaining 50. Pressing it again returned to eight lines. This finding concerns the transcript preview, not the permission modal.
+
+**Fix and verify.** Stop offering expansion once the preview reaches its cap. Provide a paged view of the retained diff and clearly identify any content omitted upstream. Check that line 250 is reachable for this fixture and that closing the viewer restores the scroll position.
+
+See `src/ui/ToolCallRow.tsx` (`resolveInlineDiffMaxLines`, `diffOmittedText`), `src/ui/permission-details.ts` and `src/store/tool-call-model.ts`.
+
+#### H2. Long tool output can hide the failure summary
+
+`previewLines` keeps the first 200 nonempty lines in expanded mode. Output rows also truncate long lines horizontally. A failing test run can lose its final diagnostic from the visible transcript.
+
+**Improve and verify.** Show an omission count, preserve the tail on failures and offer a scrollable view of retained output. Test with a unique failure message on line 251 and a long command whose distinguishing argument is at the end.
+
+See `src/ui/ToolCallRow.tsx` (`previewLines`, `toolResultLines` and the output row renderer).
+
+#### H3. File mentions report false negatives in large repositories
+
+In a temporary Git repository with 10,000 numbered files and `z-last.ts`, Git listed the final file but typing `@z-last.ts` produced “No files match”. The initial index stops at 10,000 entries, including directories. The dropdown cannot tell a partial index from a complete one.
+
+**Fix and verify.** Track whether indexing finished. On a miss in a partial index, run a bounded query against the current session folder or indicate that results are incomplete. Verify that an exact match beyond the cap is discoverable and a late result cannot appear after switching folders.
+
+See `src/input/workspace-files.ts` and `src/ui/use-prompt-dropdown.ts`.
+
+#### H4. Concurrent sessions can edit the same working tree
+
+`--isolated` gives each session an agy process. Two sessions opened in the same checkout still share files. One can test or overwrite another’s unfinished work. No overwrite was reproduced during this review.
+
+**Improve and verify.** Show the branch and working directory in Agents, flag sessions sharing a checkout and offer an optional separate Git worktree for new work. Keep parallel execution available. Verify that two sessions in different worktrees of the same repository do not trigger a shared-checkout warning.
+
+See `src/cli.ts`, `src/acp/workspace.ts` and `src/ui/app/SessionsOverlay.tsx`.
+
+#### H5. No built-in way to review all working-tree changes
+
+Inline tool previews make users reconstruct the result of a multi-file task from individual calls. They cannot reliably identify edits from other sessions or the user.
+
+**Improve and verify.** Add a read-only `/diff` browser with file and hunk navigation. Distinguish staged, unstaged and untracked changes. Label the view as working-tree changes unless attribution is available. Check a file with both staged and unstaged hunks, a rename, a deletion and a non-Git folder.
+
+See `src/ui/slash-commands.ts`, `src/ui/app/slash-dispatch.ts` and `src/ui/ToolCallRow.tsx`.
+
+#### H6. No turn-based recovery for file edits
+
+Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
+
+**Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
+
+### Medium
+
+#### M1. Agents drafts bypass persistent prompt history
+
+Submit a prompt from Agents to start a session, then send another from the main composer. Both reached fake agy. Only the second appeared in `history.json`. The first remained in the session transcript.
+
+**Fix and verify.** Use the same workspace history recording path for both composers. In a fresh session in the same folder, confirm Ctrl+R finds both prompts once, in order, without reopening the original transcript.
+
+See `src/ui/app/use-agents-draft.ts`, `src/ui/app/use-prompt-submission.ts` and `src/store/local-history.ts`.
+
+#### M2. Agents drafts lack the main editor’s controls
+
+The draft bar appends text and deletes from the end. It lacks in-place cursor editing, word navigation, history search, file completion and image attachments. Multiline pasted text appears on one row.
+
+**Improve and verify.** Share editing behavior with the main composer. Check that users can correct a typo in the middle of a draft, complete a file path relative to the launch folder and still navigate sessions when the draft is empty.
+
+See `src/ui/AgentsDraftBar.tsx` and `src/ui/PromptInput.tsx`.
+
+#### M3. Long transcripts are difficult to search and navigate
+
+Ctrl+R searches prompts. Ctrl+O expands several categories across the transcript. Finding one old error or edit can require scrolling through unrelated output.
+
+**Improve and verify.** Add transcript search, next and previous matches, jumps to failures or edits, and per-call expansion. Test a match outside the rendered window and verify that leaving search restores the previous position. Consider bookmarks and transcript export separately.
+
+See `src/ui/ChatStream.tsx`, `src/ui/chat-virtual.ts` and `src/ui/shortcuts.ts`.
+
+#### M4. Inherited NO_COLOR breaks display tests
+
+On Node 24.22.3, `NO_COLOR=1 npm test` produced 10 failures across `tests/ui/chrome-and-layout.test.tsx` and `tests/e2e/tui-acp.test.tsx`. With `env -u NO_COLOR npm test`, 2,158 passed and 3 were skipped. Type checking passed. This establishes an environment-sensitive test failure, not a confirmed runtime rendering defect.
+
+**Fix and verify.** Explicitly set and restore the color environment for tests that depend on it. Keep dedicated no-color coverage and run the suite under both environments.
+
+#### M5. Header and input take nine rows at 80×24
+
+The five-row header, three-row composer and one-row footer leave 15 rows for conversation before activity and queue indicators. Agents also uses nested borders.
+
+**Improve and verify.** Offer compact chrome independently of transcript detail. Compare usable rows at 80×24 and narrower split panes. Keep permission mode, session identity and pending approvals visible.
+
+#### M6. Shortcuts are difficult to discover
+
+At 80×24, the first help screen showed nine commands with 54 more rows below. Queue editing, interrupt-and-send and transcript expansion are easy to miss.
+
+**Improve and verify.** Make help searchable across command names, shortcuts and action descriptions. Verify that searching for “queue” reveals the relevant editing and resume actions.
+
+See `src/ui/HelpOverlay.tsx` and `src/ui/shortcuts.ts`.
+
+### Low
+
+#### L1. No configurable keybindings or external prompt editor
+
+Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
+
+### Suggested first pass
+
+Start with H1’s misleading hint, H3’s incomplete-index reporting, M1 and M4. These are independently reproducible. Scope the full diff viewer, workspace isolation and restoration separately so each gets its own verification plan.
+
+
+## Supergravity CLI (`sgy`): code review and competitive grade
 
 - **Reviewer:** Opus 5.5; Fable was unavailable for usage credits
 - **Date:** 11 Dec 2026
 - **Commit reviewed:** `3b22c073525b8307e7da97cc0b4f8a1f14f6720f` (master, "Update the roadmap after merging the open PRs")
 - **Scope:** all of `src/` (39.6k lines), `tests/` (30.5k lines), `scripts/`, `docs/`, README, AGENTS.md, CI config.
 
-## Method, and what was and wasn't executed
+### Method, and what was and wasn't executed
 
 - **Static reading** of the ACP layer (`transport`, `client`, `session-lifecycle`, `permissions`, `mcp-server`, `mcp-shim`, `orchestrator`), the store (`session-store`, `session-updates`, `session-transitions`, `session-title`, `tool-call-model`), the CLI entry and terminal restore, the sanitizer, the permission modal, markdown/link rendering, virtualization, config and debug log, plus samples of the test suite.
 - **Executed (plain Node 22, no dependencies, in a scratch dir outside the repo):**
@@ -14,7 +149,7 @@
 - **Not executed:** `npm test`, `tsc`, `npm run bench` and the TUI itself, because `node_modules` isn't installed and installing was out of scope. Nothing that needs React or Ink was rendered, so the visual and UX grades come from code and the repo's art assets, not from a live session. CI status on GitHub could not be read (the API refused access in this session).
 - **Competitors:** checked only against official docs or pages fetched in this session (see Sources). Anything not on those pages is marked "not verified".
 
-## Summary
+### Summary
 
 | Area | Score /10 | Verdict |
 |---|---|---|
@@ -29,11 +164,11 @@
 | Security and safety | 7.0 | Best-in-class permission modal and a solid sanitizer, but one untrusted-text ingress path is not sanitized. |
 | **Overall** | **6.5** | Engineered well above typical hobby TUIs. Behind Claude Code and Codex on features and user-facing polish. |
 
-## Findings by severity
+### Findings by severity
 
 There are no HIGH findings. The code is defensive throughout, and the issues below are gaps rather than systemic defects.
 
-### MEDIUM
+#### MEDIUM
 
 **M1. User-message text reaches the terminal without escape stripping.** Confidence: reproduced at the store level with a snippet; render path traced end to end.
 
@@ -66,7 +201,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 - **Why it matters:** One stray rejection, for example a failed lazy import after an upgrade under a running process, ends every parallel session's in-flight turn with no chance to save.
 - **Fix:** Keep the fatal path for `uncaughtException`. For `unhandledRejection`, log it to the debug log and show the error banner instead of exiting. Add `.catch` to the two preloads.
 
-### LOW
+#### LOW
 
 **L1. No SIGHUP handling and no Ctrl+Z suspend.** Confidence: traced in code. The consequence relies on Node's documented default for SIGHUP (terminate without `exit` handlers), which I did not re-fetch.
 
@@ -116,15 +251,15 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
   - README calls macOS and Windows "first-class … implemented in Batch 18", which is internal jargon.
 - **Fix:** Fold in and delete the plan, drop the line numbers, and rewrite the README platform section.
 
-### Suspected, unverified
+#### Suspected, unverified
 
 - On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
 - `heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
 - Hidden planner keepalive turns (`orchestrator-reaper.ts:179-188`, opt-in) can collide with a user's Enter, so the user's prompt is queued behind a `"."` turn they can't see. The queue should cover this, but I did not trace it end to end.
 
-## Areas in detail
+### Areas in detail
 
-### 1. Correctness and robustness: 7.0
+#### 1. Correctness and robustness: 7.0
 
 **Evidence for:**
 - `AcpClient` serializes start, stop, restart and recovery through explicit promises and generations (`client.ts:150-305`, `waitForSessionRecovery` at 721-727).
@@ -141,7 +276,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** fix M3, L1 and L2, and publish green CI and bench output for the commit.
 
-### 2. TUI UX: 6.0
+#### 2. TUI UX: 6.0
 
 **Evidence for:**
 - Readline-grade editing, `↑`/`↓` history and Ctrl+R search, a prompt queue with force-send, `@` fuzzy mentions over `git ls-files` (bounded at 10k entries and 5 s, `workspace-files.ts:9-13`), image paste and path drop.
@@ -160,7 +295,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** add `$EDITOR` (with Ctrl+G freed), `!` local shell mode and Ctrl+Z.
 
-### 3. UI polish and visual design: 6.5 (not rendered; low confidence)
+#### 3. UI polish and visual design: 6.5 (not rendered; low confidence)
 
 **Evidence for:**
 - Per-model themes and a semantic palette (`theme.ts`, `semantic-colors.ts`).
@@ -175,7 +310,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** a light/high-contrast palette, consistent hint styling, and README screenshots or a GIF.
 
-### 4. Performance: 6.0
+#### 4. Performance: 6.0
 
 **Evidence for:**
 - Store-level coalescing of active-session emits and throttled badges (`session-store.ts:700-750`).
@@ -194,7 +329,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** fix M2, add async history writes, and record bench numbers in CI on a fixed runner.
 
-### 5. Code quality and architecture: 7.5
+#### 5. Code quality and architecture: 7.5
 
 **Evidence for:**
 - Strict layering: `ui → store/acp → domain/util`. No lower layer imports `ui`; I checked.
@@ -212,7 +347,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** add ESLint/Biome in CI, enable `noUncheckedIndexedAccess`, and split App into controller and view.
 
-### 6. Tests: 7.5
+#### 6. Tests: 7.5
 
 **Evidence for:**
 - 20 files and about 30.5k lines: about 744 `it` calls plus 191 `it.each` tables.
@@ -230,7 +365,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** a coverage gate, property tests for the sanitizer and markdown, and splitting the long scenarios.
 
-### 7. Docs and developer experience: 6.0
+#### 7. Docs and developer experience: 6.0
 
 **Evidence for:**
 - README covers install, flags, env vars and shortcuts.
@@ -247,7 +382,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 
 **+1 point:** publish to npm, add README screenshots and an orchestrator section, and prune the stale docs.
 
-### 8. Feature set vs competitors: 5.5
+#### 8. Feature set vs competitors: 5.5
 
 sgy adds real value over the agy native TUI:
 - parallel sessions in one view
@@ -270,7 +405,7 @@ See the comparison table below.
 
 **+1 point:** `$EDITOR`, `!` shell and `@path#Lx-y`, all local and none adding prompt overhead.
 
-### 9. Security and safety: 7.0
+#### 9. Security and safety: 7.0
 
 **Evidence for:**
 - The permission modal never truncates what is approved, spells out C0/C1, bidi and zero-width characters as escapes (`permission-details.ts:79-91`), never focuses "always allow", and has a 250 ms Enter guard that rearms on every early Enter (`PermissionModal.tsx:51-69`).
@@ -290,7 +425,7 @@ See the comparison table below.
 
 **+1 point:** fix M1, L3 and L4, and add a sanitizer property test that covers every store ingress.
 
-## Feature comparison
+### Feature comparison
 
 Columns: Supergravity (sgy), agy native TUI, Claude Code, Gemini CLI, Codex CLI, opencode, Aider, Toad. "Yes" or "No" means documented on the cited page; "n/v" means not verified on an official page this session. sgy cells come from this repo.
 
@@ -315,7 +450,7 @@ Columns: Supergravity (sgy), agy native TUI, Claude Code, Gemini CLI, Codex CLI,
 
 Context: the Gemini CLI commands page says Gemini CLI was replaced by Antigravity CLI on 18 June 2026 [6].
 
-## Top 10 recommendations, by priority
+### Top 10 recommendations, by priority
 
 1. **Sanitize user-side text at store entry (M1):** `userMessageChunk`, `applyBeginTurn` and `collapseAndTruncatePrompt`, plus test rows.
 2. **Run React in production mode (M2)** without leaking `NODE_ENV` to agy. Re-bench afterwards.
@@ -328,7 +463,7 @@ Context: the Gemini CLI commands page says Gemini CLI was replaced by Antigravit
 9. **Publish to npm, add README screenshots and an orchestrator section,** and delete or fold in the stale plan docs (L8).
 10. **Add a light/high-contrast palette,** cap and rotate the debug log (L6), and replace the all-or-nothing diff fallback (L7).
 
-## Sources
+### Sources
 
 Competitor and ecosystem pages read in this session:
 
