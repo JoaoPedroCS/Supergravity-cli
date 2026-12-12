@@ -1536,6 +1536,16 @@ describe("Agents rows that share a checkout", () => {
     expect(narrow).not.toContain("shared");
   });
 
+  it("drops a wide branch before it crowds out the shared warning", async () => {
+    const checkout = onGit("/repo", "改".repeat(15));
+    const badges = [row("a", "Alpha", checkout), row("b", "Beta", checkout)];
+    const { props } = switcherProps({ badges, activeSessionId: null, columns: 40, rows: 20 });
+    const sw = await mountSwitcher(props);
+    const line = lineOf(sw.frame(), "Alpha");
+    expect(line).toContain("⚠ shared");
+    expect(line).not.toContain("改");
+  });
+
   it("keeps the tag, the selected row and the footer inside 9 to 30 rows", async () => {
     const badges = Array.from({ length: 8 }, (_, i) => row(`s-${i}`, `Agent ${i}`, onGit("/repo")));
     let prevHeader = false;

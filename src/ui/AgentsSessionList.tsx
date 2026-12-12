@@ -8,7 +8,7 @@ import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatShortModelLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { SessionLabel } from "./SessionLabel.js";
-import { truncateText } from "./slash-menu-layout.js";
+import { cellWidth, truncateCells } from "./text-layout.js";
 import { useTheme, type SemanticPalette } from "./theme.js";
 
 export type AgentListLine =
@@ -136,10 +136,10 @@ function fitCheckoutMark(
   available: number,
 ): { ref: string | null; tag: string | null; columns: number } {
   if (!mark) return { ref: null, tag: null, columns: 0 };
-  const ref = mark.ref ? truncateText(mark.ref, MAX_REF_COLUMNS) : null;
+  const ref = mark.ref ? truncateCells(mark.ref, MAX_REF_COLUMNS) : null;
   const keep = Math.min(titleLength, TITLE_KEEP_COLUMNS);
   const cost = (withRef: boolean, tag: string | null) =>
-    (withRef && ref ? ref.length + 1 : 0) + (tag ? tag.length + 1 : 0);
+    (withRef && ref ? cellWidth(ref) + 1 : 0) + (tag ? cellWidth(tag) + 1 : 0);
   const fullTag = mark.shared ? SHARED_TAG : null;
   if (available - cost(true, fullTag) >= keep) return { ref, tag: fullTag, columns: cost(true, fullTag) };
   if (available - cost(false, fullTag) >= keep) return { ref: null, tag: fullTag, columns: cost(false, fullTag) };
@@ -259,10 +259,10 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                 2;
               const checkoutFit = fitCheckoutMark(
                 checkoutMarks?.get(badge.sessionId),
-                rawLabel.length,
+                cellWidth(rawLabel),
                 effectiveColumns - 4 - reserved,
               );
-              const labelText = truncateText(
+              const labelText = truncateCells(
                 rawLabel,
                 Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
               );
@@ -310,10 +310,10 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
               2;
             const checkoutFit = fitCheckoutMark(
               checkoutMarks?.get(badge.sessionId),
-              displayTitle.text.length,
+              cellWidth(displayTitle.text),
               effectiveColumns - 4 - reserved,
             );
-            const titleText = truncateText(
+            const titleText = truncateCells(
               displayTitle.text,
               Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
             );
