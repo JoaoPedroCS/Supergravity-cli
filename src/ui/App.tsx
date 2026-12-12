@@ -625,6 +625,7 @@ export function App({
       onConfirmInit: submission.sendInitPrompt,
       onConfirmRestart: submission.restartBackend,
       onSessionlessSlash: submission.runSessionlessSlash,
+      onHistoryRecorded: bumpHistoryRevision,
     }),
     [
       closeOverlay,
@@ -645,6 +646,7 @@ export function App({
       submission.sendInitPrompt,
       submission.restartBackend,
       submission.runSessionlessSlash,
+      bumpHistoryRevision,
     ],
   );
 
@@ -707,6 +709,7 @@ export function App({
       statsStore={statsStore}
       appVersion={appVersion}
       agyVersion={agyVersion}
+      localHistoryStore={localHistoryStore}
       handlers={overlayHandlers}
     />
   );

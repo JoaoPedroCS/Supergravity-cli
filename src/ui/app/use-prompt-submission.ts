@@ -38,6 +38,22 @@ import {
 } from "./slash-dispatch.js";
 import { usePromptQueue, type PromptQueues } from "./use-prompt-queue.js";
 
+/**
+ * Record a submitted prompt in the local history (trimmed copy; the sent text is unchanged).
+ * Both composers use it: the main prompt and the Agents draft.
+ */
+export function recordPromptHistory(
+  store: LocalHistoryStore | undefined,
+  text: string,
+  cwd: string,
+  onRecorded?: () => void,
+): void {
+  const historyText = text.trim();
+  if (historyText.length === 0 || !store) return;
+  store.record(historyText, cwd);
+  onRecorded?.();
+}
+
 export interface PromptSubmissionDeps {
   store: SessionStore;
   client: AcpClientLike;
@@ -361,10 +377,8 @@ export function usePromptSubmission({
         if (outcome === "unknown") {
           store.appendSystemMessage(sessionId, `Unknown command: /${slash.name}`);
           // Keep the text reachable with ↑ so a typo does not lose the prompt.
-          const typed = text.trim();
-          if (typed.length > 1 && localHistoryStore) {
-            localHistoryStore.record(typed, session.cwd || launchFolder);
-            onHistoryRecorded?.();
+          if (text.trim().length > 1) {
+            recordPromptHistory(localHistoryStore, text, session.cwd || launchFolder, onHistoryRecorded);
           }
           return;
         }
@@ -374,11 +388,7 @@ export function usePromptSubmission({
         text,
         ...(attachments ? { attachments } : {}),
       };
-      const historyText = text.trim();
-      if (historyText.length > 0 && localHistoryStore) {
-        localHistoryStore.record(historyText, session.cwd || launchFolder);
-        onHistoryRecorded?.();
-      }
+      recordPromptHistory(localHistoryStore, text, session.cwd || launchFolder, onHistoryRecorded);
       if (force) {
         promptQueue.forceSend(sessionId, prompt);
         return;

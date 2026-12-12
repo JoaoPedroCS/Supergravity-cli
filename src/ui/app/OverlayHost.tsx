@@ -1,4 +1,5 @@
 import React from "react";
+import type { LocalHistoryStore } from "../../store/local-history.js";
 import { useInput } from "ink";
 import { LOGOUT_UNSUPPORTED_MESSAGE } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
@@ -101,6 +102,8 @@ export interface OverlayHandlers {
   onConfirmInit: () => void;
   onConfirmRestart: () => void;
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  /** A prompt history entry was recorded (the Agents draft). */
+  onHistoryRecorded?: () => void;
 }
 
 export interface OverlayHostProps {
@@ -134,6 +137,7 @@ export interface OverlayHostProps {
   statsStore?: LocalStatsStore | undefined;
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
+  localHistoryStore?: LocalHistoryStore | undefined;
   handlers: OverlayHandlers;
 }
 
@@ -164,6 +168,7 @@ function OverlayHostContent({
   statsStore,
   appVersion,
   agyVersion,
+  localHistoryStore,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   switch (overlay.kind) {
@@ -196,6 +201,8 @@ function OverlayHostContent({
           {...(handlers.onSessionlessSlash
             ? { onSessionlessSlash: handlers.onSessionlessSlash }
             : {})}
+          localHistoryStore={localHistoryStore}
+          onHistoryRecorded={handlers.onHistoryRecorded}
         />
       );
     case "picker": {

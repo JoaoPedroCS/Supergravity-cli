@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LocalHistoryStore } from "../../store/local-history.js";
 import type { SessionStore } from "../../store/session-store.js";
 import { errorMessage } from "../../util/guards.js";
 import type { AcpClientLike } from "../App.js";
@@ -7,6 +8,7 @@ import {
   type NewSessionDefaults,
 } from "../new-session.js";
 import { parseSlashCommand, type ParsedSlashCommand } from "../slash-commands.js";
+import { recordPromptHistory } from "./use-prompt-submission.js";
 
 export const SLASH_DRAFT_HINT = "Slash commands run inside a session";
 
@@ -22,6 +24,9 @@ export interface AgentsDraftDeps {
   restorePrompt: (text: string) => void;
   /** Route slash commands typed in the Agents draft; `"handled"` clears the draft. */
   onSessionlessSlash?: (slash: ParsedSlashCommand) => "handled" | "needs_session" | "unknown";
+  /** Where a sent draft is recorded, like a main-prompt submission. */
+  localHistoryStore?: LocalHistoryStore | undefined;
+  onHistoryRecorded?: (() => void) | undefined;
 }
 
 /**
@@ -100,6 +105,12 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
       setDraftState("");
       setHint(null);
     }
+    recordPromptHistory(
+      d.localHistoryStore,
+      text,
+      d.store.getSession(sessionId)?.cwd || d.launchFolder,
+      d.onHistoryRecorded,
+    );
     try {
       await d.client.sendPrompt(sessionId, text);
     } catch (error) {
