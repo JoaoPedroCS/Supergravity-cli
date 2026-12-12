@@ -2100,6 +2100,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
   });
 
   type BridgeRow = {
+    errorIds?: Array<string | number | null>;
     frames: Array<Record<string, unknown>>;
     events: Array<Record<string, unknown>>;
   };
@@ -2114,7 +2115,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
             params: { protocolVersion: "2025-06-18", clientInfo: { name: "agy", version: "1" }, capabilities: { roots: {} } },
           },
           { method: "notifications/initialized" },
-          { id: 2, method: "tools/list" },
+          { id: "list", method: "tools/list" },
           { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "go", effort: "low" } } },
         ],
         events: [
@@ -2160,11 +2161,16 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       },
     ],
     [
-      "a tools/list without a usable id is not readiness",
+      "a malformed tools/list is not readiness",
       {
+        errorIds: [null, 5, 6, 7.5, 8],
         frames: [
           { method: "tools/list" },
           { id: null, method: "tools/list" },
+          { jsonrpc: "1.0", id: 5, method: "tools/list" },
+          { id: 6, method: "tools/list", params: "invalid" },
+          { id: 7.5, method: "tools/list" },
+          { id: 8, method: "tools/list", params: { cursor: false } },
           { id: 9, method: "ping" },
         ],
         events: [
@@ -2253,8 +2259,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     }, { timeout: 5000 });
     shim.stdin!.end();
     expect.soft(out.includes(server.getToken())).toBe(false);
+    if (row.errorIds) {
+      const replies = out.split("\n").filter(Boolean).map((line) => JSON.parse(line) as RpcMessage);
+      expect(replies.filter((reply) => reply.error).map((reply) => reply.id)).toEqual(row.errorIds);
+    }
     expect(JSON.stringify(events).includes(server.getToken())).toBe(false);
-    await vi.waitFor(() => expect(withoutConnection()).toEqual(row.events), { timeout: 5000 });
+    await vi.waitFor(() => expect(events.at(-1)?.event).toBe("disconnect"), { timeout: 5000 });
+    expect(withoutConnection()).toEqual(row.events);
     expect(new Set(events.map((event) => event.connection)).size).toBe(1);
   });
 });
