@@ -51,6 +51,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
     - `use-layout-budget.ts`: row budgeting.
     - `use-attention.ts`: the footer attention badge and the background bell.
     - `use-redraw.ts`: `Ctrl+L` clear and repaint.
+    - `use-suspend-key.ts`: `Ctrl+Z`, through `terminal-suspend.ts` (`suspendToShell`, around Ink's `suspendTerminal`).
     - `internal-errors.ts` and `use-internal-errors.ts`: the unhandled-rejection channel and its banner.
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
@@ -68,13 +69,16 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
   - `theme.ts`: the per-model theme, `useTheme()`. `animation-clock.ts`: the single shared animation timer. `usage-color.ts`: the quota gradient and context steps.
+- **`src/git/`:**
+  - `git-command.ts`: `runGit`, the one bounded Git runner (argument arrays, timeout, output cap, bytes out, optional stdin; `--no-optional-locks` and fsmonitor off on every call).
+  - `working-tree.ts`: the `/diff` reader (`readWorkingTreeStatus`, `readFileDiff`). Read-only: plumbing diffs that never rewrite the index, `--literal-pathspecs`, configured clean filters switched off.
 - **`src/domain/models.ts`:** model and effort rules.
 - **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text) and `workspace-path.ts` (`workspaceRelativePath`).
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
 ## Layering
-- `ui → store/acp → domain/util`. Lower layers never import from `ui`.
+- `ui → store/acp/git → domain/util`. Lower layers never import from `ui`.
 - Every `src` file stays under 1000 lines.
 
 ## Invariants (never break)

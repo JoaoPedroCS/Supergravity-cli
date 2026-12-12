@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { runGit as runBoundedGit } from "../git/git-command.js";
 import { gitEnvForFolder } from "./workspace.js";
 
 /**
@@ -28,28 +28,16 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 
 type GitResult = { ok: true; stdout: string } | { ok: false; stderr: string; missingGit: boolean };
 
-function runGit(
+async function runGit(
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<GitResult> {
-  if (timeoutMs <= 0) return Promise.resolve({ ok: false, stderr: "timed out", missingGit: false });
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      args as string[],
-      { cwd, env, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, encoding: "utf8" },
-      (error, stdout, stderr) => {
-        if (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          resolve({ ok: false, stderr: String(stderr ?? ""), missingGit: code === "ENOENT" });
-        } else {
-          resolve({ ok: true, stdout: String(stdout) });
-        }
-      },
-    );
-  });
+  const result = await runBoundedGit(args, { cwd, env, timeoutMs, maxBytes: MAX_OUTPUT_BYTES });
+  return result.ok
+    ? { ok: true, stdout: result.stdout.toString("utf8") }
+    : { ok: false, stderr: result.stderr, missingGit: result.reason === "missing-git" };
 }
 
 function realOrResolved(p: string): string {
