@@ -1693,6 +1693,8 @@ describe("tool result text", () => {
     ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
     ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
     ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
+    ["the tail scan starts inside a long OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`, { tail: "last line" }],
+    ["the entire bounded tail window is inside an OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`, { tail: "last line" }],
     ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();

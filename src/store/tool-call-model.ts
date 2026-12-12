@@ -162,16 +162,18 @@ function stripHead(raw: string, cap: number): { text: string; whole: boolean } {
   }
 }
 
-/** The same from the end. A window that starts mid-line drops that partial line first, so a
- * sequence cut at the window's start cannot leak its parameters as text. */
+/** If the window starts inside an OSC, its terminator precedes any opening OSC.
+ * Drop that fragment before measuring the tail, even on a very long single line. */
 function stripTail(raw: string, cap: number): string {
   let length = cap * 2;
   for (;;) {
     const start = Math.max(0, raw.length - length);
     let window = raw.slice(start);
     if (start > 0) {
-      const newline = window.indexOf("\n");
-      if (newline >= 0 && newline < 512) window = window.slice(newline + 1);
+      const boundary = /\u001b\]|\u009d|\u0007|\u001b\\|\u009c/.exec(window);
+      if (boundary && boundary[0] !== "\u001b]" && boundary[0] !== "\u009d") {
+        window = window.slice(boundary.index + boundary[0].length);
+      }
     }
     const stripped = stripTerminalControls(window, { keepLayout: true });
     if (start === 0 || length >= MAX_STRIP_WINDOW || stripped.length >= cap + STRIP_MARGIN) {
@@ -187,7 +189,7 @@ function boundResultText(raw: string): ResultText {
   if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: head.text };
   let first = head.text.slice(0, RESULT_TEXT_HALF);
   if (first.length > 0 && isHighSurrogate(first.charCodeAt(first.length - 1))) first = first.slice(0, -1);
-  let last = stripTail(raw, RESULT_TEXT_HALF);
+  let last = head.whole ? head.text.slice(-RESULT_TEXT_HALF) : stripTail(raw, RESULT_TEXT_HALF);
   if (last.length > 0 && isLowSurrogate(last.charCodeAt(0))) last = last.slice(1);
   return { text: first + last, cut: first.length };
 }
