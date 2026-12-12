@@ -74,13 +74,13 @@ Batch 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) shipped in 0.3.0 and
   - **Where:** `permission-details.ts:79-91` handles them; the transcript doesn't.
   - **Why it matters:** The transcript can visually reorder file names or commands in agent prose.
   - **Fix:** Reuse `HIDDEN_FORMAT_RE` in the transcript path and mark matches visibly, as the modal does.
-- **An 8-bit CSI split across chunks leaks its parameters as text** (0.5.0 · Grade L5 · 1 points):
+- **An 8-bit CSI split across chunks leaks its parameters as text** (0.5.0 · Grade L5 · 1 point):
 
   Confidence: reproduced. Sending `"a\u009b3"` then `"1mb"` produced the visible text `"a31mb"`. This is cosmetic only.
 
   - **Where:** `UNFINISHED_ESCAPE_RE` in `session-updates.ts:235-236` holds back only 7-bit `ESC` prefixes.
   - **Fix:** Add `[\u009b\u009d]…$` alternatives to the hold-back regex.
-- **Windows relative `PATH` entries (suspected, unverified)** (0.6.0 · Grade S1 · 1 points):
+- **Windows relative `PATH` entries (suspected, unverified)** (0.6.0 · Grade S1 · 1 point):
 
   On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
 - **Hidden keepalive turns can queue a user prompt (suspected, unverified)** (0.6.0 · Grade S3 · 2 points):
@@ -95,7 +95,7 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 - **`delegate_task` effort:** `DELEGATE_TASK_EFFORTS` in `src/acp/mcp-server.ts` accepts `xhigh` (the old `FEATURES.md` said `low|medium|high`; `TEST_FEATURE_MAP.md` §14 now follows the code). Confirm `xhigh` is intended, or fix the code and the map.
 - **`/config get|set` keys:** it accepts only 8 `orchestrator.*` keys (`src/ui/app/slash-dispatch.ts`), while the docs imply any key. Fix the doc or extend the command.
 - **Dead code:** `SessionStore.flushActive` and `isUnderRoot` are only called from tests; `computeToolDiffStats` (`permission-details.ts`) has no callers. Delete them with their tests, or find a use.
-- **Process docs violate the repo's own rules** (0.6.0 · Grade L8 · 1 points):
+- **Process docs violate the repo's own rules** (0.6.0 · Grade L8 · 1 point):
 
   **Status:** partly stale: `docs/TEST_REDESIGN_PLAN.md` is gone. Check the other two bullets.
 
@@ -140,7 +140,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **README install section is out of date:** `supergravity-cli` 0.1.0 is on npm, but `README.md` still says "recommended until published to npm" and "Once published to npm". Lead with `npm i -g supergravity-cli` and keep "from source" second.
 - **Release process** (S): 0.1.0 was published by hand. The repo still has no git tags or GitHub releases, no `CHANGELOG.md` (the [Version history](../PROJECT_SCOPE.md#version-history) in `PROJECT_SCOPE.md` is most of the content) and only `ci.yml` as a workflow. Publish later versions from a tagged GitHub Actions workflow with npm provenance (`prepublishOnly` already runs typecheck, build and tests). The package also ships declaration and source-map files (`tsconfig.json` sets `declaration` and `sourceMap`, and `files` includes all of `dist`); drop them from the package.
 - **GIF, demo mode and a comparison table** (P1 · M): the README now has screenshots (commit `30a9364`). Still missing: a short GIF at the top (two sessions running, one asks for approval, switch, approve); `sgy --demo`, which replays a scripted session with no login (the Rust TUI has one; `tests/helpers/fake-agy.ts` is a good start, and it can generate the screenshots too); and a short "Why not plain `agy`?" table that is honest that `agy` has rewind, voice and a diff viewer.
-- **Orchestrator section in the README** (0.7.0 · Extra E7 · 1 points):
+- **Orchestrator section in the README** (0.7.0 · Extra E7 · 1 point):
 
   Add it. From area 7 and recommendation 9, which also asked for npm publishing and README screenshots; both are done.
 
@@ -237,7 +237,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
   - **Where:** `src/acp/debug-log.ts:92-150`.
   - **Why it matters:** The log is opt-in and created 0600 with `O_EXCL`, which is good. But it holds full prompts and tool output, and old logs pile up in the state dir.
   - **Fix:** Cap the size, keep the last N logs, and print the path again on exit.
-- **`heldEscapes` is a hidden global (suspected, unverified)** (0.6.0 · Grade S2 · 1 points):
+- **`heldEscapes` is a hidden global (suspected, unverified)** (0.6.0 · Grade S2 · 1 point):
 
   `heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
 - **Lint, stricter types and a coverage gate** (0.6.0 · Extra E1 · 4 points):
