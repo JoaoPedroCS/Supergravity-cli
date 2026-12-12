@@ -40,10 +40,9 @@ const probeKeyOf = (root: string, revision: number, query: string): string =>
   `${root}\0${revision}\0${query}`;
 
 /** A readdir listing that stopped early may miss an exact path: look that one up on disk. */
-function wantsProbe(listing: WorkspaceListing, query: string): boolean {
+function wantsProbe(listing: WorkspaceListing, normalized: string): boolean {
   if (listing.complete || listing.source !== "readdir") return false;
-  const normalized = normalizeMentionQuery(query).replace(/\/+$/, "");
-  if (normalized.length === 0) return false;
+  if (!normalized || normalized.endsWith("/") || normalized.includes("\0")) return false;
   const lower = normalized.toLowerCase();
   return !listing.entries.some((entry) => (entry.lowerPath ?? entry.path.toLowerCase()) === lower);
 }
@@ -106,12 +105,11 @@ export function usePromptDropdown({
   }, []);
 
   const revisionRef = useRef(0);
-  // Path lookups: one in flight, the newest wanted one waiting; settled results per key.
-  const probeResultsRef = useRef(new Map<string, WorkspaceEntry | null>());
-  const probeInFlightRef = useRef<string | null>(null);
-  const probeNextRef = useRef<{ key: string; root: string; query: string } | null>(null);
-  const [probeRevision, setProbeRevision] = useState(0);
-  const matchCacheRef = useRef<{ index: WorkspaceIndex | null; query: string; probe: number; matches: WorkspaceEntry[] } | null>(null);
+  // A probe belongs to a single visit to a query. Only the latest queued visit can start.
+  const probing = useRef(false);
+  const waiting = useRef<(() => void) | null>(null);
+  const [probeResult, setProbeResult] = useState<{ key: string; hit: WorkspaceEntry | null } | null>(null);
+  const matchCacheRef = useRef<{ index: WorkspaceIndex | null; query: string; probe: typeof probeResult; matches: WorkspaceEntry[] } | null>(null);
 
   const indexFor = (idx: WorkspaceIndex | null): WorkspaceIndex | null =>
     idx !== null && idx.root === workspaceRoot ? idx : null;
@@ -119,21 +117,20 @@ export function usePromptDropdown({
   /** One matcher for render and keys, so Enter and Tab pick exactly the row shown. */
   const matchesFor = (idx: WorkspaceIndex | null, query: string): WorkspaceEntry[] => {
     const current = indexFor(idx);
-    const probeStamp = probeRevision;
     const cached = matchCacheRef.current;
-    if (cached && cached.index === current && cached.query === query && cached.probe === probeStamp) {
+    if (cached && cached.index === current && cached.query === query && cached.probe === probeResult) {
       return cached.matches;
     }
     const listing = current?.listing ?? NO_LISTING;
     let matches = matchWorkspaceListing(listing, query, MAX_MENTION_RESULTS);
-    if (current && wantsProbe(listing, query)) {
-      const key = probeKeyOf(current.root, current.revision, normalizeMentionQuery(query).replace(/\/+$/, ""));
-      const hit = probeResultsRef.current.get(key);
+    if (current && wantsProbe(listing, normalizeMentionQuery(query))) {
+      const key = probeKeyOf(current.root, current.revision, normalizeMentionQuery(query));
+      const hit = probeResult?.key === key ? probeResult.hit : null;
       if (hit) {
         matches = [hit, ...matches.filter((m) => m.path !== hit.path || m.isDir !== hit.isDir)].slice(0, MAX_MENTION_RESULTS);
       }
     }
-    matchCacheRef.current = { index: current, query, probe: probeStamp, matches };
+    matchCacheRef.current = { index: current, query, probe: probeResult, matches };
     return matches;
   };
 
@@ -146,44 +143,40 @@ export function usePromptDropdown({
       suggestions.length > 0
         ? null
         : getActiveMention(state.value, state.cursor, workspaceRoot, (q) => matchesFor(index, q)),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeRevision],
+    [suggestions.length, state.value, state.cursor, workspaceRoot, index, probeResult],
   );
 
   // Look up an exact path a partial readdir listing does not hold.
-  const probeKey =
-    mentionState && !state.dropdownDismissed && index !== null && index.root === workspaceRoot && probeWorkspacePath && wantsProbe(index.listing, mentionState.mention.query)
-      ? probeKeyOf(index.root, index.revision, normalizeMentionQuery(mentionState.mention.query).replace(/\/+$/, ""))
-      : null;
-  const probeKeyRef = useRef<string | null>(null);
-  probeKeyRef.current = probeKey;
-  const probePending = probeKey !== null && !probeResultsRef.current.has(probeKey);
+  const query = mentionState && !state.dropdownDismissed
+    ? normalizeMentionQuery(mentionState.mention.query)
+    : "";
+  const probeRoot = indexFor(index)?.root;
+  const probeKey = index && probeRoot && probeWorkspacePath && wantsProbe(index.listing, query)
+    ? probeKeyOf(probeRoot, index.revision, query)
+    : null;
+  const probePending = probeKey !== null && probeResult?.key !== probeKey;
   useEffect(() => {
-    if (probeKey === null || probeResultsRef.current.has(probeKey) || !probeWorkspacePath) return;
-    const [root, , query] = probeKey.split("\0") as [string, string, string];
-    const start = (key: string, probeRoot: string, probeQuery: string): void => {
-      probeInFlightRef.current = key;
-      const settle = (hit: WorkspaceEntry | null): void => {
-        if (!mountedRef.current) return;
-        probeInFlightRef.current = null;
-        // Only the key still wanted is kept; a stale answer is dropped.
-        if (probeKeyRef.current === key) {
-          probeResultsRef.current.set(key, hit);
-          setProbeRevision((n) => n + 1);
-        }
-        const next = probeNextRef.current;
-        probeNextRef.current = null;
-        if (next && next.key === probeKeyRef.current && !probeResultsRef.current.has(next.key)) {
-          start(next.key, next.root, next.query);
-        }
+    if (probeKey === null || !probeRoot || !probeWorkspacePath) return;
+    let current = true;
+    const start = () => {
+      probing.current = true;
+      const settle = (hit: WorkspaceEntry | null) => {
+        probing.current = false;
+        if (current) setProbeResult({ key: probeKey, hit });
+        const next = waiting.current;
+        waiting.current = null;
+        next?.();
       };
-      probeWorkspacePath(probeRoot, probeQuery).then(settle, () => settle(null));
+      probeWorkspacePath(probeRoot, query).then(settle, () => settle(null));
     };
-    if (probeInFlightRef.current !== null) {
-      if (probeInFlightRef.current !== probeKey) probeNextRef.current = { key: probeKey, root, query };
-      return;
-    }
-    start(probeKey, root, query);
-  }, [probeKey, probeWorkspacePath]);
+    if (probing.current) waiting.current = start;
+    else start();
+    return () => {
+      current = false;
+      waiting.current = null;
+      setProbeResult(null);
+    };
+  }, [probeKey, probeRoot, query, probeWorkspacePath]);
 
   useEffect(() => {
     if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
@@ -211,7 +204,6 @@ export function usePromptDropdown({
         return; // a later visit to this folder lists it again
       }
       // A new listing starts a new revision: earlier path lookups no longer apply.
-      probeResultsRef.current.clear();
       indexRef.current = next;
       setIndex(next);
     };
@@ -262,10 +254,7 @@ export function usePromptDropdown({
   const handleEscape = (current: InputState): boolean => {
     const currentSuggestions = getCurrentSuggestions(current);
     const currentMention = getCurrentMention(current, currentSuggestions);
-    if (
-      currentSuggestions.length === 0 &&
-      (currentMention?.matches.length ?? 0) === 0
-    ) {
+    if (currentSuggestions.length === 0 && currentMention === null) {
       return false;
     }
     commitState({ ...current, dropdownDismissed: true });

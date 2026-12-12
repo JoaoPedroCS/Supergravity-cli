@@ -1127,6 +1127,44 @@ describe("PromptInput @ mentions over a partial index", () => {
     await complete.press("@qqq", { wait: /No files match "qqq"/ });
   });
 
+  it.each(["dismiss", "edit", "folder", "refresh"])("invalidates an earlier lookup on %s", async (action) => {
+    const requests: Array<{ root: string; query: string; resolve: (hit: WorkspaceEntry) => void }> = [];
+    const list = vi.fn(async () => listingOf([], { complete: false, source: "readdir" }));
+    const h = await renderInput({
+      workspaceRoot: "/a",
+      fileIcons: "off",
+      isTurnRunning: true,
+      listWorkspaceEntries: list,
+      probeWorkspacePath: (root, query) => new Promise((resolve) => requests.push({ root, query, resolve })),
+    });
+    await h.press("@file", { wait: /Indexing files/ });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    if (action === "folder") {
+      await act(async () => h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/b" />));
+    } else {
+      if (action === "dismiss") {
+        await h.press(ESC);
+        expect(h.props.onCancel).not.toHaveBeenCalled();
+        expect(h.frame()).not.toContain("Indexing files");
+      }
+      if (action === "refresh") vi.setSystemTime(Date.now() + 6_000);
+      try {
+        await h.press(BS, "e");
+      } finally {
+        if (action === "refresh") vi.useRealTimers();
+      }
+    }
+    expect(requests).toHaveLength(1);
+    await act(async () => requests[0]!.resolve({ path: "stale", isDir: false }));
+    expect(h.frame()).not.toContain("stale");
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ root: action === "folder" ? "/b" : "/a", query: "file" });
+    await act(async () => requests[1]!.resolve({ path: "file", isDir: false }));
+    await h.press({ wait: /▎ file/ }, "\r");
+    expect(h.frame()).toContain("> @file ");
+    expect(h.submits()).toEqual([]);
+  });
+
   it("looks up exact paths one at a time and shows the newest without another key", async () => {
     const calls: string[] = [];
     const held = new Map<string, { resolve: (e: WorkspaceEntry | null) => void; reject: (e: Error) => void }>();
