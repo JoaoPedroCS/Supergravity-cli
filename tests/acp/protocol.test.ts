@@ -18,6 +18,7 @@ import {
   buildDelegateTaskTool,
   OrchestratorMcpServer,
   type DelegateTaskArgs,
+  type DelegateTaskResult,
 } from "../../src/acp/mcp-server.js";
 import { runMcpShim } from "../../src/acp/mcp-shim.js";
 import { formatStartupError } from "../../src/acp/startup-errors.js";
@@ -2139,6 +2140,10 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { id: 2, method: "tools/call", params: { name: "delegate_task", arguments: { task: "x", bogus: 1 } } },
           { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "fail-me" } } },
           { id: 4, method: "tools/call", params: { name: "delegate_task", arguments: { task: "throw-me" } } },
+          { id: 5, method: "tools/call", params: { name: "delegate_task", arguments: { task: "cancel-me" } } },
+          { id: 6, method: "tools/call", params: { name: "delegate_task", arguments: { task: "escalate-me" } } },
+          { id: 7, method: "tools/call", params: { name: "delegate_task", arguments: { task: "complete-with-error" } } },
+          { id: 8, method: "tools/call", params: { name: "delegate_task", arguments: { task: "complete-clean" } } },
         ],
         events: [
           { event: "connect", status: "ok", id: "slot-7" },
@@ -2146,6 +2151,10 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
           { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task", "bogus"], outcome: "invalid-arguments" },
           { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "error" },
           { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "handler-threw" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "cancelled" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "escalated" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "completed-with-error" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "ok" },
           { event: "disconnect", id: "slot-7" },
         ],
       },
@@ -2157,7 +2166,14 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 3, availableModels: [] },
       onDelegateTask: async (_parent, args) => {
         if (args.task === "throw-me") throw new Error("boom");
-        return args.task === "fail-me" ? { status: "error", error: "no" } : { status: "ok" };
+        const results: Record<string, DelegateTaskResult> = {
+          "fail-me": { status: "error", error: "no" },
+          "cancel-me": { status: "cancelled", session_id: "b-1" },
+          "escalate-me": { status: "escalated", session_id: "b-1", last_error: "tool failed" },
+          "complete-with-error": { status: "completed", session_id: "b-1", last_error: "tool failed" },
+          "complete-clean": { status: "completed", session_id: "b-1" },
+        };
+        return results[args.task] ?? { status: "ok" };
       },
       onEvent: (event) => {
         events.push(event as unknown as Record<string, unknown>);
