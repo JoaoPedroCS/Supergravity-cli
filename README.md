@@ -87,6 +87,7 @@ sgy --version
 | `Home` / `End` · `Alt+←` / `Alt+→` | Start / end of the prompt row · move by word |
 | `Ctrl+Y` · `Ctrl+D` · `Alt+D` | Paste the last deleted text · delete forward · delete the next word |
 | `Ctrl+L` | Clear and repaint the screen |
+| `Ctrl+Z` | Suspend to the shell (`fg` resumes; agy pauses with it). Not on Windows |
 | `Esc` / `Ctrl+X` | Interrupt the running turn |
 | `/model` · `/effort` | Switch model and reasoning effort mid-session |
 | `/context` · `/usage` | Inspect context breakdown and account quota |

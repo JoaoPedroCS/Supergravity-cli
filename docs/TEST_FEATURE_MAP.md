@@ -237,6 +237,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Per-model accent, 12 `/color` accents → A "applies every picker through the App" (colors themselves not tested by policy)
 - One `AnimationClock`; reduced motion (`reducedMotion`, `SUPERGRAVITY_REDUCED_MOTION`) → TE "AnimationClock"; TE "useAnimationTick"; TE "reduced motion"
 - `Ctrl+L` clear and repaint → CL "Ctrl+L redraw"
+- `Ctrl+Z` suspend: whole job stopped (agy too) with the terminal restored, `fg` brings back screen and draft; no job control → notice, app comes back; Windows → notice, nothing stopped → C "Ctrl+Z under job control"; C "Ctrl+Z without job control"; TE "on Windows shows a notice"
 - Attention badge, throttled bell, OSC 9 (`notifications`) → CL "background attention (real <App />)"; CL "background attention bell"; A "flags the active session's approval"; A "background OSC 9 alert"; shown by OS: manual
 
 ## 18. Policies and helpers (owners: SP, WU)

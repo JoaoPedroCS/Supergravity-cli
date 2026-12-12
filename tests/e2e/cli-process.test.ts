@@ -161,21 +161,43 @@ describe("CLI real subprocess & terminal contract", () => {
     };
   }
 
+  const REPLY_FOR: Record<string, string | undefined> = {
+    waitraw: "raw",
+    stopped: "stopped",
+    continued: "continued",
+  };
+
   const PTY_WRAPPER = `
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 master, slave = pty.openpty()
 slave_name = os.ttyname(slave)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-proc = subprocess.Popen(
-    sys.argv[1:],
-    stdin=slave,
-    stdout=slave,
-    stderr=subprocess.PIPE,
-    close_fds=True,
-    start_new_session=True,
-)
-os.close(slave)
+# Default: the app leads its own session, an orphaned process group, so stop signals are
+# discarded (no job control). SGY_PTY_JOB_CONTROL=1: this wrapper acts as the shell, owning the
+# session and the terminal, and runs the app as a foreground job in its own process group.
+job_control = os.environ.get("SGY_PTY_JOB_CONTROL") == "1"
+exit_rc = None
+
+def foreground_job():
+    os.setpgid(0, 0)
+    os.tcsetpgrp(0, os.getpid())
+    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+
+if job_control:
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    proc = subprocess.Popen(
+        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+        preexec_fn=foreground_job,
+    )
+else:
+    proc = subprocess.Popen(
+        sys.argv[1:], stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
 # Control replies go to fd 3: "pong" for "ping", "raw" once a pending "waitraw" sees the
 # slave with ECHO and ICANON off. Opening the slave by name works on Linux and macOS.
 ctl = os.fdopen(3, "wb", buffering=0)
@@ -205,8 +227,31 @@ def check_raw():
         waiting_raw = False
         reply("raw")
 
+def alive():
+    # With job control, stops and continues are reported to fd 3 as "stopped" / "continued".
+    global exit_rc
+    if not job_control:
+        return proc.poll() is None
+    while exit_rc is None:
+        try:
+            pid, status = os.waitpid(proc.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+        except ChildProcessError:
+            break
+        if pid == 0:
+            break
+        if os.WIFSTOPPED(status):
+            os.tcsetpgrp(slave, os.getpgrp())
+            reply("stopped")
+        elif os.WIFCONTINUED(status):
+            reply("continued")
+        elif os.WIFSIGNALED(status):
+            exit_rc = -os.WTERMSIG(status)
+        else:
+            exit_rc = os.WEXITSTATUS(status)
+    return exit_rc is None
+
 def forward_sig(signum, _frame):
-    if proc.poll() is None:
+    if alive():
         proc.send_signal(signum)
 
 signal.signal(signal.SIGTERM, forward_sig)
@@ -247,17 +292,22 @@ while fds:
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-                    if proc.poll() is None:
+                    if alive():
                         os.killpg(proc.pid, signal.SIGWINCH)
+                elif parts == ["fg"] and job_control and alive():
+                    # Like a shell's fg: give the job the terminal, then continue the whole group
+                    # (agy included) so a stopped backend can't hang the test.
+                    os.tcsetpgrp(slave, proc.pid)
+                    os.killpg(proc.pid, signal.SIGCONT)
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
     check_raw()
-    if proc.poll() is not None and not [f for f in r if f != stdin_fd]:
+    if not alive() and not [f for f in r if f != stdin_fd]:
         break
 
 os.close(master)
-rc = proc.wait()
+rc = exit_rc if job_control else proc.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 `;
 
@@ -312,11 +362,12 @@ sys.exit(rc if rc >= 0 else 128 - rc)
           reject(new Error(`PTY wrapper never answered ${what}`));
         }, 10_000);
         const check = () => {
-          const line = control.slice(index).find((l) => what !== "waitraw" || l === "raw");
+          const expected = REPLY_FOR[what];
+          const line = expected ? control.slice(index).find((l) => l === expected) : control[index];
           if (line === undefined) return;
           clearTimeout(timer);
           controlWaiters.delete(check);
-          resolve(what === "waitraw" ? line : control[index]!);
+          resolve(line);
         };
         controlWaiters.add(check);
         check();
@@ -326,6 +377,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       child.stdin?.write(`${what}\n`);
       return controlLineAt(index, what);
     };
+    /** Waits for a job-control report ("stopped" or "continued") after `index`. */
+    const report = (what: "stopped" | "continued", index: number) => controlLineAt(index, what);
     const exited = new Promise<{
       code: number | null;
       signal: NodeJS.Signals | null;
@@ -342,6 +395,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         await command("waitraw");
       },
       ping: () => command("ping"),
+      controlCount: () => control.length,
+      report,
+      /** Job-control mode only: give the job the terminal and continue it, like `fg`. */
+      fg: () => child.stdin?.write("fg\n"),
     };
   }
 
@@ -972,6 +1029,77 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       await vi.waitFor(() => {
         for (const r of spawned) expect(isAlive(r.pid!)).toBe(false);
       });
+    },
+  );
+
+  it(
+    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; fg brings the same screen and draft back",
+    { timeout: 30_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile, SGY_PTY_JOB_CONTROL: "1" });
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      typeKeys("kept draft");
+      await waitForPrompt(proc, "kept draft");
+      const agyPid = (JSON.parse(
+        fs.readFileSync(recordFile, "utf8").split("\n").find((l) => l.includes('"spawn"'))!,
+      ) as { pid: number }).pid;
+      const reports = proc.controlCount();
+      const suspendMark = proc.getStdout().length;
+      typeKeys("\u001a");
+      await proc.report("stopped", reports);
+      const suspended = proc.getStdout().slice(suspendMark);
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(suspended).toContain(restore);
+      }
+      expect(stripVTControlCharacters(suspended)).toMatch(/suspended.*fg/);
+      expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
+
+      const resumeMark = proc.getStdout().length;
+      proc.fg();
+      await proc.report("continued", reports);
+      await vi.waitFor(() => {
+        const resumed = proc.getStdout().slice(resumeMark);
+        expect(resumed).toContain("\u001b[?1049h");
+        expect(resumed).toContain(ENABLE_SGR_MOUSE);
+        expect(stripVTControlCharacters(resumed)).toContain("kept draft");
+      }, { timeout: 8000 });
+      await proc.waitForRawMode();
+      typeKeys("\u0003");
+      typeKeys("\u0003");
+      await vi.waitFor(() => expect(proc.getStdout().slice(resumeMark)).toMatch(/Press Ctrl\+C again/), {
+        timeout: 5000,
+      });
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      const tail = proc.getStdout().slice(proc.getStdout().lastIndexOf(ENABLE_SGR_MOUSE));
+      for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
+        expect(tail).toContain(restore);
+      }
+    },
+  );
+
+  it(
+    "Ctrl+Z without job control (an orphaned process group) says so and the app comes straight back",
+    { timeout: 20_000 },
+    async () => {
+      const { recordFile, env } = makeEnv();
+      const proc = spawnCliTty([], { ...env, FAKE_AGY_RECORD_FILE: recordFile });
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      const mark = proc.getStdout().length;
+      typeKeys("\u001a");
+      await vi.waitFor(() => {
+        const after = proc.getStdout().slice(mark);
+        expect(stripVTControlCharacters(after)).toMatch(/job control/);
+        expect(after).toContain("\u001b[?1049h");
+      }, { timeout: 8000 });
+      await proc.waitForRawMode();
+      typeKeys("still usable");
+      await waitForPrompt(proc, "still usable");
     },
   );
 

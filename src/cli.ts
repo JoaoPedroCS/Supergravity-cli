@@ -556,11 +556,7 @@ async function runMain(
 
   // Unmounting Ink leaves the alternate screen and shows the cursor again; it is
   // safe to call more than once. Also restore mouse reporting and auto-wrap.
-  const restoreTerminal = (): void => {
-    if (resizeController) {
-      resizeController.dispose();
-      resizeController = null;
-    }
+  const restoreModes = (): void => {
     if (mouseReportingActive) {
       mouseReportingActive = false;
       try {
@@ -577,11 +573,37 @@ async function runMain(
         // Ignore teardown write errors; best-effort restore.
       }
     }
+  };
+  let terminalReleased = false;
+  const restoreTerminal = (): void => {
+    terminalReleased = true;
+    if (resizeController) {
+      resizeController.dispose();
+      resizeController = null;
+    }
+    restoreModes();
     try {
       inkInstance?.unmount();
     } catch {
       // Ignore teardown errors; the terminal state is restored best-effort.
     }
+  };
+
+  // Ctrl+Z leaves and re-enters sgy's own modes around a suspend; never after exit began.
+  let suspendedModes: { mouse: boolean; autowrap: boolean } | null = null;
+  const terminalModes = {
+    leave: (): void => {
+      suspendedModes = { mouse: mouseReportingActive, autowrap: autowrapDisabled };
+      restoreModes();
+    },
+    enter: (): void => {
+      const modes = suspendedModes;
+      suspendedModes = null;
+      if (!modes || !inkInstance || terminalReleased) return;
+      outStream.write((modes.autowrap ? DISABLE_AUTOWRAP : "") + (modes.mouse ? ENABLE_SGR_MOUSE : ""));
+      autowrapDisabled = modes.autowrap;
+      mouseReportingActive = modes.mouse;
+    },
   };
 
   const handleSignal = (signal: ShutdownSignal): void => {
@@ -651,6 +673,7 @@ async function runMain(
         statsStore,
         appVersion,
         internalErrors,
+        terminalModes,
         ...(warnings.length > 0 ? { startupWarning: warnings.join(" · ") } : {}),
         ...(availability.version ? { agyVersion: availability.version } : {}),
       });
