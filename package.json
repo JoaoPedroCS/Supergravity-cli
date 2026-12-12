@@ -42,7 +42,8 @@
     "generate:mascot": "tsx scripts/generate-mascot.ts",
     "start": "node dist/cli.js",
     "dev": "tsx src/cli.ts",
-    "bench": "tsx scripts/bench.ts"
+    "bench": "tsx scripts/bench.ts",
+    "probe:mcp": "node scripts/mcp-probe.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",
