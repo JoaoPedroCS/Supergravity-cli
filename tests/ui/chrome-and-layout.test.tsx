@@ -53,7 +53,7 @@ import {
 } from "../../src/mascot/model-art.generated.js";
 import { ModelArt, resolveModelTileSpec } from "../../src/mascot/ModelArt.js";
 import { AnimationClock } from "../../src/ui/animation-clock.js";
-import { ThemeProvider } from "../../src/ui/theme.js";
+import { ThemeProvider, resolveColorMode } from "../../src/ui/theme.js";
 import { formatModeDisplay, formatStatusLineContext, Footer, planFooter } from "../../src/ui/Footer.js";
 import { Welcome } from "../../src/ui/Welcome.js";
 import { Box } from "ink";
@@ -555,6 +555,12 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
     const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
     const lines = expectChrome(frame, row.columns, row.rows);
     await row.check?.(lines, frame, h);
+  });
+
+  it("renders in color even when the developer's shell disables it", () => {
+    // tests/helpers/setup.ts clears an inherited NO_COLOR, FORCE_COLOR=0 or TERM=dumb;
+    // tests that want no color set it themselves.
+    expect(resolveColorMode()).not.toBe("none");
   });
 
   it("NO_COLOR removes every color escape from the App's output", async () => {
