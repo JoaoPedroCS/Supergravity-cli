@@ -1,9 +1,10 @@
-import { type ChildProcess, type spawn, execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
@@ -16,7 +17,7 @@ import {
   type AgyCommandResult,
 } from "../../src/acp/agy-command.js";
 import { AgyTransport, teardownChildAndConnection } from "../../src/acp/transport.js";
-import { createDebugLogger, isDebugEnabled } from "../../src/acp/debug-log.js";
+import { createDebugLogger, isDebugEnabled, type DebugDirection } from "../../src/acp/debug-log.js";
 import { createRemoteControl, parseRemoteControlStatus } from "../../src/acp/remote-control.js";
 import {
   filterSessionsByRoot,
@@ -27,6 +28,7 @@ import {
 } from "../../src/acp/workspace.js";
 import { compareSemver, extractVersion } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand, isPosix, withPlatform } from "../helpers/env.js";
+import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 
 vi.mock(import("node:child_process"), { spy: true });
 
@@ -759,6 +761,61 @@ describe("debug-log", () => {
     });
   });
 
+  it.each<[string, DebugDirection, Record<string, unknown>]>([
+    ["session/new", "out", { method: "session/new", params: { cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["session/load", "out", { method: "session/load", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["session/resume", "out", { method: "session/resume", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],
+    ["an echoed frame", "in", { id: 7, result: { echo: { mcpServers: [] as unknown[] } } }],
+  ])("never writes the orchestrator bridge token: %s (%s)", (_row, direction, payload) => {
+    const target = path.join(tmpDir("sgy-redact-token-"), "debug.jsonl");
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const token = "f00d".repeat(16);
+    const env = [
+      { name: "SUPERGRAVITY_MCP_PORT", value: "4242" },
+      { name: "SUPERGRAVITY_MCP_TOKEN", value: token },
+      { name: "SUPERGRAVITY_PARENT_SESSION_ID", value: "slot-1" },
+    ];
+    const servers = { name: "supergravity-orchestrator", command: "node", args: ["shim.js"], env };
+    const holder = (payload.params ?? (payload.result as { echo: Record<string, unknown> }).echo) as {
+      mcpServers: unknown[];
+    };
+    holder.mcpServers.push(servers);
+    logger.log(direction, payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    expect(written).not.toContain(token);
+    const logged = JSON.stringify(JSON.parse(written).payload);
+    expect(logged).toContain('{"name":"SUPERGRAVITY_MCP_TOKEN","value":"[redacted]"}');
+    expect(logged).toContain('{"name":"SUPERGRAVITY_MCP_PORT","value":"4242"}');
+    expect(logged).toContain('{"name":"SUPERGRAVITY_PARENT_SESSION_ID","value":"slot-1"}');
+    expect(env[1]!.value).toBe(token);
+  });
+
+  it.each<[string, DebugDirection, (token: string) => Record<string, unknown>]>([
+    ["a stringified ACP error", "in", (token) => ({
+      id: 3,
+      error: { code: -32602, message: `bad mcpServers: ${JSON.stringify([{ name: "SUPERGRAVITY_MCP_TOKEN", value: token }])}` },
+    })],
+    ["an error data string", "in", (token) => ({ id: 4, error: { code: -32603, message: "x", data: `env SUPERGRAVITY_MCP_TOKEN=${token}` } })],
+    ["MCP initialize metadata", "mcp", (token) => ({ event: "initialize", connection: 1, id: "s", clientInfo: { name: token }, capabilities: { x: [token] } })],
+    ["a key named after the token", "in", (token) => ({ id: 5, result: { [token]: true } })],
+    ["a frame without the env name", "out", (token) => ({ method: "session/prompt", params: { prompt: [{ type: "text", text: `t=${token}` }] } })],
+  ])("scrubs a registered secret wherever it appears: %s (%s)", (_row, direction, build) => {
+    const target = path.join(tmpDir("sgy-redact-secret-"), "debug.jsonl");
+    const logger = createDebugLogger({ enabled: true, filePath: target });
+    const token = "beef".repeat(16);
+    logger.redact(token);
+    const payload = build(token);
+    const before = JSON.stringify(payload);
+    logger.log(direction, payload);
+    logger.close();
+    const written = fs.readFileSync(target, "utf8");
+    expect(written).not.toContain(token);
+    expect(written).toContain("[redacted]");
+    expect(() => JSON.parse(written)).not.toThrow();
+    expect(JSON.stringify(payload)).toBe(before);
+  });
+
   it("elides base64 image data in outgoing prompts without mutating the input", () => {
     const target = path.join(tmpDir("af-redact-"), "debug.jsonl");
     const logger = createDebugLogger({ enabled: true, filePath: target });
@@ -773,6 +830,48 @@ describe("debug-log", () => {
     expect(written).toContain("[4000 chars base64 omitted]");
     expect(written).not.toContain(data);
     expect(payload.params.prompt[0]!.data).toBe(data);
+  });
+});
+
+// ---- mcp probe (scripts/mcp-probe.mjs) ----
+describe("mcp probe", () => {
+  const TSX_LOADER = pathToFileURL(path.join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs")).href;
+  const HEX_TOKEN = /[0-9a-f]{64}/;
+
+  /** A preload that, only inside the shim (it alone has the token), writes the token and fails. */
+  const leakyShimPreload = (colored = false): string => {
+    const file = path.join(tmpDir("sgy-probe-leak-"), "leak.mjs");
+    fs.writeFileSync(file, [
+      "const token = process.env.SUPERGRAVITY_MCP_TOKEN;",
+      "if (token) {",
+      colored ? '  const value = token.slice(0, 32) + "\\u001b[31m" + token.slice(32);' : "  const value = token;",
+      "  process.stdout.write(`not json ${value} \\u001b]0;title\\u0007\\n`);",
+      "  process.stderr.write(`env token=${value} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
+      "}",
+    ].join("\n"));
+    return pathToFileURL(file).href;
+  };
+
+  const runProbe = (env: NodeJS.ProcessEnv) =>
+    spawnSync(process.execPath, ["--import", TSX_LOADER, path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--src"], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined, ...env },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+
+  it.each([
+    { row: "NODE_DEBUG=child_process", env: () => ({ NODE_DEBUG: "child_process" }), status: 2, says: "NODE_DEBUG" },
+    { row: "a shim that writes its token and fails", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload()}` }), status: 1, says: "[redacted]" },
+    { row: "terminal controls inside the token", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }), status: 1, says: "[redacted]" },
+  ])("never prints the token or raw control characters: $row", ({ env, status, says }) => {
+    const result = runProbe(env());
+    const output = `${result.stdout}${result.stderr}`;
+    expect(result.status).toBe(status);
+    expect(HEX_TOKEN.test(output)).toBe(false);
+    expect(output).toContain(says);
+    expect(output).not.toContain("\u001b");
+    expect(output).not.toContain("\u0007");
   });
 });
 
@@ -891,6 +990,15 @@ describe("workspace root & filtering", () => {
       });
       expectContained(folders);
     });
+
+    // The rows are shared with IN-023 (the mention listing) in tests/input/workspace-and-util.test.ts.
+    it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
+      "groups the folder under the work tree only when it contains the folder: $row",
+      async ({ setup }) => {
+        const { sessionFolder, projectRoot } = setup(gitOverrideArea(() => tmpDir("sgy-launch-override-")));
+        expect(await resolveLaunchFolders(sessionFolder)).toEqual({ sessionFolder, projectRoot });
+      },
+    );
 
     it.each([
       { row: "work tree elsewhere than the folder", session: "src", workTree: "tests", root: "src" },

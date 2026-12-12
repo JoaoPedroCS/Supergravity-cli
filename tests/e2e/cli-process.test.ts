@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
@@ -164,6 +164,7 @@ describe("CLI real subprocess & terminal contract", () => {
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 master, slave = pty.openpty()
+slave_name = os.ttyname(slave)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 proc = subprocess.Popen(
     sys.argv[1:],
@@ -174,6 +175,34 @@ proc = subprocess.Popen(
     start_new_session=True,
 )
 os.close(slave)
+# Control replies go to fd 3: "pong" for "ping", "raw" once a pending "waitraw" sees the
+# slave with ECHO and ICANON off. Opening the slave by name works on Linux and macOS.
+ctl = os.fdopen(3, "wb", buffering=0)
+waiting_raw = False
+
+def reply(text):
+    try:
+        ctl.write((text + "\\n").encode())
+    except OSError:
+        pass
+
+def check_raw():
+    global waiting_raw
+    if not waiting_raw:
+        return
+    try:
+        fd = os.open(slave_name, os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return
+    try:
+        lflag = termios.tcgetattr(fd)[3]
+    except termios.error:
+        return
+    finally:
+        os.close(fd)
+    if not (lflag & termios.ECHO) and not (lflag & termios.ICANON):
+        waiting_raw = False
+        reply("raw")
 
 def forward_sig(signum, _frame):
     if proc.poll() is None:
@@ -208,6 +237,11 @@ while fds:
                 parts = line.decode("utf-8", "ignore").strip().split()
                 if len(parts) == 2 and parts[0] == "send":
                     os.write(master, bytes.fromhex(parts[1]))
+                elif parts == ["waitraw"]:
+                    waiting_raw = True
+                    check_raw()
+                elif parts == ["ping"]:
+                    reply("pong")
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -216,6 +250,7 @@ while fds:
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
+    check_raw()
     if proc.poll() is not None and not [f for f in r if f != stdin_fd]:
         break
 
@@ -243,7 +278,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         entry,
         ...argv,
       ],
-      { env, stdio: ["pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
+      { env, stdio: ["pipe", "pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
     );
     children.push(child);
     let stdout = "";
@@ -254,23 +289,70 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     child.stderr?.on("data", (d) => {
       stderr += String(d);
     });
+    // The wrapper's replies on fd 3, one per line, in the order it sent them.
+    const control: string[] = [];
+    let controlBuf = "";
+    const controlWaiters = new Set<() => void>();
+    (child.stdio[3] as NodeJS.ReadableStream | null)?.on("data", (d) => {
+      controlBuf += String(d);
+      let idx = controlBuf.indexOf("\n");
+      while (idx !== -1) {
+        control.push(controlBuf.slice(0, idx));
+        controlBuf = controlBuf.slice(idx + 1);
+        idx = controlBuf.indexOf("\n");
+      }
+      for (const wake of controlWaiters) wake();
+    });
+    const controlLineAt = (index: number, what: string) =>
+      new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          controlWaiters.delete(check);
+          reject(new Error(`PTY wrapper never answered ${what}`));
+        }, 10_000);
+        const check = () => {
+          const line = control.slice(index).find((l) => what !== "waitraw" || l === "raw");
+          if (line === undefined) return;
+          clearTimeout(timer);
+          controlWaiters.delete(check);
+          resolve(what === "waitraw" ? line : control[index]!);
+        };
+        controlWaiters.add(check);
+        check();
+      });
+    const command = (what: "waitraw" | "ping") => {
+      const index = control.length;
+      child.stdin?.write(`${what}\n`);
+      return controlLineAt(index, what);
+    };
     const exited = new Promise<{
       code: number | null;
       signal: NodeJS.Signals | null;
     }>((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
-    return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
+    return {
+      child,
+      getStdout: () => stdout,
+      getStderr: () => stderr,
+      exited,
+      /** Resolves once the PTY has ECHO and ICANON off (the app is in raw mode). */
+      waitForRawMode: async () => {
+        await command("waitraw");
+      },
+      ping: () => command("ping"),
+    };
   }
 
-  // The PTY can echo input before Ink enables raw mode. Wait for the prompt itself
-  // before typing. Ink can then repaint just the draft without repeating the marker.
+  // The PTY echoes input until Ink turns raw mode on, which happens after the prompt's first
+  // frame. Wait for the prompt, then for raw mode, before typing. With a draft, wait for Ink
+  // to repaint it (it can repaint just the draft without repeating the marker).
   async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
     await vi.waitFor(() => {
       const frame = stripVTControlCharacters(proc.getStdout());
       if (draft) expect(frame).toContain(draft);
       else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
     }, { timeout: 10_000 });
+    if (!draft) await proc.waitForRawMode();
   }
 
   function spawnCli(
@@ -322,6 +404,87 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(fs.existsSync(recordFile)).toBe(false);
     },
   );
+
+  // Windows cannot remove a process's current folder, so the spawned rows are POSIX only. tsx
+  // (esbuild) itself reads the current folder at load, so they run a fresh build of src/.
+  describe.runIf(isPosix)("a current folder that no longer exists", () => {
+    const buildRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-gone-cwd-${process.pid}`);
+    beforeAll(() => {
+      execFileSync(
+        process.execPath,
+        [path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"), "-p", path.resolve(__dirname, "../../tsconfig.json"), "--outDir", path.join(buildRoot, "dist")],
+        { stdio: "ignore" },
+      );
+      // dist/cli.js reads ../package.json for its version.
+      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(buildRoot, "package.json"));
+    }, 60_000);
+    afterAll(() => {
+      fs.rmSync(buildRoot, { recursive: true, force: true });
+    });
+
+    it.each([
+      { row: "--version", argv: () => ["--version"], code: 0, stdout: /^sgy \d+\.\d+\.\d+/, stderr: /^$/ },
+      { row: "--help", argv: () => ["--help"], code: 0, stdout: /--process-per-session/, stderr: /^$/ },
+      { row: "an absolute --cwd with --version", argv: (tmp: string) => ["--cwd", tmp, "--version"], code: 0, stdout: /^sgy \d/, stderr: /^$/ },
+      {
+        row: "a relative --cwd with --version",
+        argv: () => ["--cwd", "rel", "--version"],
+        code: 2,
+        stdout: /^$/,
+        stderr: /--cwd: the current folder no longer exists; use an absolute path/,
+      },
+      { row: "an unknown option", argv: () => ["--bogus"], code: 2, stdout: /^$/, stderr: /unknown option.*--bogus/ },
+      { row: "no arguments, not a TTY", argv: () => [], code: 2, stdout: /^$/, stderr: /needs an interactive terminal/ },
+    ])("$row", { timeout: 20_000 }, async ({ argv, code, stdout, stderr }) => {
+      const { tmp, env } = makeEnv();
+      const gone = path.join(tmp, "gone");
+      fs.mkdirSync(gone);
+      // `shift` drops the folder, so the CLI sees only the row's argv.
+      const child = spawn(
+        "sh",
+        ["-c", 'cd "$1" && rmdir "$1" && shift && exec "$@"', "sh", gone, process.execPath, path.join(buildRoot, "dist", "cli.js"), ...argv(tmp)],
+        { env, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      children.push(child);
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => {
+        out += String(d);
+      });
+      child.stderr.on("data", (d) => {
+        err += String(d);
+      });
+      const exitCode = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+      expect({ exitCode, out, err }).toMatchObject({ exitCode: code });
+      expect(out).toMatch(stdout);
+      expect(err).toMatch(stderr);
+      expect(fs.existsSync(gone)).toBe(false);
+    });
+
+    it("a TTY start with the folder gone exits 1 with the folder message, before Starting or agy", async () => {
+      vi.spyOn(process, "cwd").mockImplementation(() => {
+        throw Object.assign(new Error("ENOENT: process.cwd failed with error no such file or directory"), {
+          code: "ENOENT",
+        });
+      });
+      const written: string[] = [];
+      const errs: string[] = [];
+      const checkAgyAvailability = vi.fn();
+      const render = vi.fn();
+      await main([], {}, {
+        checkAgyAvailability,
+        render,
+        stderr: (m) => errs.push(m),
+        stdin: { isTTY: true },
+        stdout: fakeTtyStdout((chunk) => written.push(chunk)),
+      });
+      expect(process.exitCode).toBe(1);
+      expect(errs.join("\n")).toContain("the current folder no longer exists. cd into a folder, or pass --cwd <dir>");
+      expect(written.join("")).not.toContain("Starting agy acp");
+      expect(checkAgyAvailability).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+    });
+  });
 
   describe("argument errors exit 2 before anything is written or started", () => {
     const argErrorRows = (): Array<{ row: string; argv: (tmp: string) => string[]; message: RegExp }> => [
@@ -493,6 +656,25 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it("the raw-mode gate opens only once the terminal leaves canonical mode", { timeout: 15_000 }, async () => {
+      const { tmp, env } = makeEnv();
+      const child = path.join(tmp, "raw-child.mjs");
+      fs.writeFileSync(
+        child,
+        [
+          'process.stdout.write("cooked\\n");',
+          'process.stdin.once("data", () => { process.stdin.setRawMode(true); });',
+        ].join("\n"),
+      );
+      const proc = spawnCliTty([], env, [], child);
+      await vi.waitFor(() => expect(proc.getStdout()).toContain("cooked"), { timeout: 10_000 });
+      // The child now blocks in a canonical read: ask for the gate while the terminal is cooked.
+      const opened = proc.waitForRawMode();
+      expect(await proc.ping()).toBe("pong");
+      proc.child.stdin?.write(`send ${Buffer.from("x\n").toString("hex")}\n`);
+      await opened;
+    });
+
     it.each([
       {
         row: "launched in a git subfolder",

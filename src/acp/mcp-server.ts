@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import { scrubBridgePayload } from "./debug-log.js";
 import { isOrchestratorModel } from "../domain/models.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
 
@@ -45,16 +46,56 @@ export interface McpToolDefinition {
   };
 }
 
+export type McpToolCallOutcome =
+  | "ok"
+  | "error"
+  | "cancelled"
+  | "escalated"
+  | "completed-with-error"
+  | "invalid-arguments"
+  | "unknown-tool"
+  | "handler-threw";
+
+/**
+ * What the bridge saw, for the `--debug` log and the attachment facts. `connection` numbers
+ * each socket; `id` is the slot or session id the shim authenticated with. Never the token.
+ */
+export type McpBridgeEvent =
+  | { event: "connect"; connection: number; status: "ok"; id: string }
+  | { event: "connect"; connection: number; status: "rejected" }
+  | {
+      event: "initialize";
+      connection: number;
+      id: string;
+      protocolVersion?: unknown;
+      clientInfo?: unknown;
+      capabilities?: unknown;
+    }
+  | { event: "tools/list"; connection: number; id: string }
+  | {
+      event: "tools/call";
+      connection: number;
+      id: string;
+      tool: string;
+      argumentKeys: string[];
+      outcome: McpToolCallOutcome;
+    }
+  | { event: "list_changed"; clients: number }
+  | { event: "disconnect"; connection: number; id?: string };
+
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
   onDelegateTask: (
     parentSessionId: string,
     args: DelegateTaskArgs,
   ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  /** Optional sink for bridge events; a throwing sink never affects the bridge. */
+  onEvent?: (event: McpBridgeEvent) => void;
 }
 
 interface ClientConnectionState {
   socket: net.Socket;
+  connection: number;
   authenticated: boolean;
   sessionId: string;
   buffer: string;
@@ -170,6 +211,15 @@ function parseDelegateTaskArgs(
   return { ok: true, value: parsed };
 }
 
+/** The log outcome of a Builder result: only a clean completion is `ok`. */
+export function delegateResultOutcome(result: DelegateTaskResult): McpToolCallOutcome {
+  if (result.status === "error") return "error";
+  if (result.status === "cancelled") return "cancelled";
+  if (result.status === "escalated") return "escalated";
+  if (result.last_error !== undefined && result.last_error !== null) return "completed-with-error";
+  return "ok";
+}
+
 function timingSafeTokenMatch(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, "utf8");
   const b = Buffer.from(actual, "utf8");
@@ -194,7 +244,10 @@ function resolveShimCommandArgs(): string[] {
 
 export class OrchestratorMcpServer {
   private readonly token = crypto.randomBytes(32).toString("hex");
+  private readonly secrets = new Set([this.token]);
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
+  private readonly onEvent: OrchestratorMcpServerOptions["onEvent"];
+  private connectionSeq = 0;
   private readonly clients = new Set<ClientConnectionState>();
   private readonly sessionAliases = new Map<string, string>();
   private toolOptions: DelegateTaskToolOptions;
@@ -211,6 +264,16 @@ export class OrchestratorMcpServer {
     };
     this.serializedTool = JSON.stringify(buildDelegateTaskTool(this.toolOptions));
     this.onDelegateTask = options.onDelegateTask;
+    this.onEvent = options.onEvent;
+  }
+
+  private emit(event: McpBridgeEvent): void {
+    if (!this.onEvent) return;
+    try {
+      this.onEvent(event);
+    } catch {
+      // Diagnostics never interrupt the bridge.
+    }
   }
 
   async start(): Promise<number> {
@@ -321,15 +384,22 @@ export class OrchestratorMcpServer {
 
   notifyToolsChanged(): void {
     const payload = `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`;
+    let clients = 0;
     for (const client of this.clients) {
       if (client.authenticated && !client.socket.destroyed && !client.socket.writableEnded) {
         client.socket.write(payload);
+        clients += 1;
       }
     }
+    this.emit({ event: "list_changed", clients });
   }
 
   bindSession(aliasId: string, realSessionId: string): void {
     this.sessionAliases.set(aliasId, realSessionId);
+  }
+
+  clearSessionBindings(): void {
+    this.sessionAliases.clear();
   }
 
   unbindSession(id: string): void {
@@ -379,8 +449,10 @@ export class OrchestratorMcpServer {
     socket.setNoDelay(true);
     socket.setEncoding("utf8");
 
+    this.connectionSeq += 1;
     const state: ClientConnectionState = {
       socket,
+      connection: this.connectionSeq,
       authenticated: false,
       sessionId: "",
       buffer: "",
@@ -389,6 +461,11 @@ export class OrchestratorMcpServer {
 
     const cleanup = () => {
       this.clients.delete(state);
+      this.emit({
+        event: "disconnect",
+        connection: state.connection,
+        ...(state.authenticated ? { id: state.sessionId } : {}),
+      });
     };
     socket.once("close", cleanup);
     socket.once("error", () => {
@@ -426,9 +503,11 @@ export class OrchestratorMcpServer {
 
         if (!state.authenticated) {
           if (!this.authenticate(state, line)) {
+            this.emit({ event: "connect", connection: state.connection, status: "rejected" });
             socket.destroy();
             return;
           }
+          this.emit({ event: "connect", connection: state.connection, status: "ok", id: state.sessionId });
           continue;
         }
 
@@ -459,13 +538,13 @@ export class OrchestratorMcpServer {
       return false;
     }
     state.authenticated = true;
-    state.sessionId = sessionId;
+    state.sessionId = scrubBridgePayload(sessionId, this.secrets);
     return true;
   }
 
   private sendJson(socket: net.Socket, payload: Record<string, unknown>): void {
     if (!socket.destroyed && !socket.writableEnded) {
-      socket.write(`${JSON.stringify(payload)}\n`);
+      socket.write(`${JSON.stringify(scrubBridgePayload(payload, this.secrets))}\n`);
     }
   }
 
@@ -485,7 +564,7 @@ export class OrchestratorMcpServer {
   private async handleJsonRpcLine(state: ClientConnectionState, line: string): Promise<void> {
     let message: unknown;
     try {
-      message = JSON.parse(line);
+      message = scrubBridgePayload(JSON.parse(line) as unknown, this.secrets);
     } catch {
       this.sendError(state.socket, null, -32700, "Parse error");
       return;
@@ -506,6 +585,15 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "initialize") {
+      const params = isRecord(message.params) ? message.params : {};
+      this.emit({
+        event: "initialize",
+        connection: state.connection,
+        id: state.sessionId,
+        ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
+        ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
+        ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
+      });
       if (hasId) {
         this.sendResult(state.socket, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
@@ -524,18 +612,39 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "tools/list") {
-      if (hasId) {
-        this.sendResult(state.socket, id, {
-          tools: [buildDelegateTaskTool(this.toolOptions)],
-        });
+      if (!hasId) return;
+      if (message.jsonrpc !== "2.0" || (typeof id !== "string" && !Number.isSafeInteger(id))) {
+        this.sendError(state.socket, id, -32600, "Invalid tools/list request");
+        return;
       }
+      const params = message.params;
+      if (params !== undefined && (
+        !isRecord(params) ||
+        (params.cursor !== undefined && typeof params.cursor !== "string") ||
+        (params._meta !== undefined && !isRecord(params._meta))
+      )) {
+        this.sendError(state.socket, id, -32602, "Invalid tools/list parameters");
+        return;
+      }
+      this.sendResult(state.socket, id, { tools: [buildDelegateTaskTool(this.toolOptions)] });
+      this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
       return;
     }
 
     if (message.method === "tools/call") {
       const params = isRecord(message.params) ? message.params : null;
       const toolName = params ? nonEmptyString(params.name) : undefined;
+      const callEvent = (outcome: McpToolCallOutcome) =>
+        this.emit({
+          event: "tools/call",
+          connection: state.connection,
+          id: state.sessionId,
+          tool: toolName ?? "",
+          argumentKeys: isRecord(params?.arguments) ? Object.keys(params.arguments) : [],
+          outcome,
+        });
       if (toolName !== "delegate_task") {
+        callEvent("unknown-tool");
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Unknown tool: ${toolName ?? ""}`);
         }
@@ -544,6 +653,7 @@ export class OrchestratorMcpServer {
 
       const validated = parseDelegateTaskArgs(params?.arguments);
       if (!validated.ok) {
+        callEvent("invalid-arguments");
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Invalid arguments: ${validated.error}`);
         }
@@ -553,6 +663,7 @@ export class OrchestratorMcpServer {
       try {
         const parentSessionId = this.sessionAliases.get(state.sessionId) ?? state.sessionId;
         const result = await this.onDelegateTask(parentSessionId, validated.value);
+        callEvent(delegateResultOutcome(result));
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [{ type: "text", text: JSON.stringify(result) }],
@@ -560,6 +671,7 @@ export class OrchestratorMcpServer {
           });
         }
       } catch (err) {
+        callEvent("handler-threw");
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [

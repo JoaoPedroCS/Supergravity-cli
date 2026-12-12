@@ -38,7 +38,6 @@ import { useLocalConfig } from "../../src/ui/app/use-local-config.js";
 import { useSessionActions } from "../../src/ui/app/use-session-actions.js";
 import { truncateCells, wrapCells } from "../../src/ui/text-layout.js";
 import { supportsTruecolor } from "../../src/ui/terminal.js";
-import { resolveColorMode } from "../../src/ui/theme.js";
 import { buildOccupancyGrid, type GridCell, ContextPanel } from "../../src/ui/ContextPanel.js";
 import {
   computeFullHeaderRows,
@@ -605,6 +604,7 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
         expect(server.invariantErrors).toEqual([]);
         return written;
       };
+      vi.stubEnv("NO_COLOR", undefined);
       expect(await capture()).toMatch(colorSgr);
       vi.stubEnv("NO_COLOR", "1");
       const noColor = await capture();
@@ -1623,7 +1623,7 @@ describe("<Header />", () => {
     ],
   ] as const)("%s", (_name, props, rows, shows, hides) => {
     const lines = plainFrame(
-      <ThemeProvider modelId={"orchestratorPair" in props ? "orchestrator" : "gemini-4-neon"}>
+      <ThemeProvider modelId={"orchestratorPair" in props ? "orchestrator" : "gemini-4-neon"} colorMode="truecolor">
         <Header {...(props as React.ComponentProps<typeof Header>)} />
       </ThemeProvider>,
     ).split("\n");
@@ -1650,9 +1650,12 @@ describe("<Header />", () => {
   });
 });
 
+// The theme enables the mascot, but the terminal determines which glyphs it renders.
+const neonBigLine = stripAnsi(
+  getModelBigArtLines("neon", supportsTruecolor() ? "truecolor" : "ansi256", 0)[1]!,
+).trim();
+
 describe("<Welcome />", () => {
-  const artMode = resolveColorMode() === "none" ? "none" : supportsTruecolor() ? "truecolor" : "ansi256";
-  const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
   const pair = {
     plannerModelId: "gemini-4-neon",
     plannerEffort: "medium",
@@ -1675,7 +1678,7 @@ describe("<Welcome />", () => {
     let inst!: ReturnType<typeof render>;
     await act(async () => {
       inst = render(
-        <ThemeProvider modelId={"orchestratorPair" in extra ? "orchestrator" : "gemini-4-neon"}>
+        <ThemeProvider modelId={"orchestratorPair" in extra ? "orchestrator" : "gemini-4-neon"} colorMode="truecolor">
           <Box width={width} height={height}>
             <Welcome modelId="gemini-4-neon" columns={width} mascotState="idle" showMascot {...extra} />
           </Box>
@@ -1987,7 +1990,8 @@ describe("Orchestrator footer status and live builders", () => {
       buildOrchestratorFooterStatus({ config, activeSession: store.getSession("s-plain")!, orchestrator: undefined });
     expect(status()).toBeUndefined();
     store.setSessionRole("s-plain", "planner");
-    const cold = { builderLabel: "Hydrogen(med)", activeBuilders: 0, maxParallel: 3, cacheStatus: "cold" };
+    // A labeled session without the shim is "not-attached" (the readiness rows are in tui-acp).
+    const cold = { builderLabel: "Hydrogen(med)", activeBuilders: 0, maxParallel: 3, cacheStatus: "cold", readiness: "not-attached" };
     expect(status()).toEqual({ plannerLabel: "Neon(med)", ...cold });
     // After /model and /effort the live session wins over the configured planner.
     store.applyConfig("s-plain", { modelId: "gemini-4-carbon", thoughtLevel: "low" });
@@ -2101,19 +2105,10 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
   });
 
   it("renders Big art from 70 cols and only the text wordmark at 50 cols", async () => {
-    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const artMode =
-      resolveColorMode() === "none"
-        ? "none"
-        : supportsTruecolor()
-          ? "truecolor"
-          : "ansi256";
-    const neonBigLine = stripAnsi(getModelBigArtLines("neon", artMode, 0)[1]!).trim();
-
     let big!: ReturnType<typeof render>;
     await act(async () => {
       big = render(
-        <ThemeProvider modelId="gemini-4-neon">
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
           <Box width={70} height={24}>
             <Welcome
               modelId="gemini-4-neon"
@@ -2132,7 +2127,7 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
     let normal!: ReturnType<typeof render>;
     await act(async () => {
       normal = render(
-        <ThemeProvider modelId="gemini-4-neon">
+        <ThemeProvider modelId="gemini-4-neon" colorMode="truecolor">
           <Box width={50} height={8}>
             <Welcome
               modelId="gemini-4-neon"
