@@ -76,6 +76,8 @@ export async function waitForFrame(
 export interface RenderedTty {
   stdin: PassThrough & NodeJS.ReadStream;
   getLastFrame: () => string;
+  /** The last frame as written, escape sequences and all. */
+  getLastRawFrame: () => string;
   rerender: (node: React.ReactElement) => void;
   resize: (columns: number, rows: number) => Promise<void>;
   unmount: () => Promise<void>;
@@ -91,10 +93,12 @@ export async function renderTty(
     rows,
   });
   let lastFrame = "";
+  let lastRawFrame = "";
   stdout.on("data", (chunk: Buffer) => {
     const text = stripVTControlCharacters(chunk.toString());
     if (text.trim().length > 0) {
       lastFrame = text;
+      lastRawFrame = chunk.toString();
     }
   });
   const stdin = Object.assign(new PassThrough(), {
@@ -119,6 +123,7 @@ export async function renderTty(
   return {
     stdin,
     getLastFrame: () => lastFrame,
+    getLastRawFrame: () => lastRawFrame,
     rerender: (node) => instance.rerender(node),
     resize: async (nextColumns, nextRows) => {
       await act(async () => {

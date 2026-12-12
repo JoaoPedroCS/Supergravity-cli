@@ -732,6 +732,7 @@ describe("PermissionModal", () => {
       "$ echo a\\rrm x",
     ]);
     expect(text({ command: "ls \u202egnp.exe" })).toContain("$ ls \\u202egnp.exe");
+    expect(text({ command: "ls \u009b2J\u007f\u061c" })).toContain("$ ls \\u009b2J\\u007f\\u061c");
     expect(text({ command: ["rm", "-rf", "a b"] })).toContain('$ rm -rf "a b"');
     expect(text({ command: ["rm", "-rf", "a", "b"] })).toContain("$ rm -rf a b");
   });
@@ -2973,6 +2974,31 @@ describe("/diff overlay", () => {
     );
     await waitForFrame(tty.getLastFrame, (f) => expected.test(f));
     await tty.unmount();
+  });
+
+  it("never prints Git's terminal controls: the root, branch, names and lines spell them out, an error drops them", async () => {
+    const status: WorkingTreeStatus = { ...REPO, root: "/work/re\u009bpo", branch: "ma\u202ein", files: [{ ...FILES[0]!, path: "a\u009b.txt" }] };
+    const reader: DiffReader = {
+      readStatus: async () => status,
+      readDiff: async () => ({ kind: "patch", hunks: [hunk(1, "x\u009b2J\u007fy")] }),
+    };
+    const shown = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={vi.fn()} reader={reader} />,
+      { columns: 120, rows: 24 },
+    );
+    await waitForFrame(shown.getLastFrame, (f) => f.includes("+ x"));
+    for (const text of ["re\\u009bpo", "ma\\u202ein", "a\\u009b.txt", "x\\u009b2J\\u007fy"]) expect(shown.getLastRawFrame()).toContain(text);
+    expect(shown.getLastRawFrame()).not.toMatch(/[\u007f-\u009f\u202e]/);
+    await shown.unmount();
+
+    const failed = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={vi.fn()} reader={readerFor({ kind: "error", message: "fatal: \u001b]0;pwned\u0007bad \u009b2Jrepo" })} />,
+      { columns: 120, rows: 24 },
+    );
+    await waitForFrame(failed.getLastFrame, (f) => f.includes("fatal:"));
+    expect(failed.getLastRawFrame()).toContain("fatal: bad repo");
+    expect(failed.getLastRawFrame()).not.toMatch(/[\u0007\u007f-\u009f]|pwned/);
+    await failed.unmount();
   });
 
   it("stacks the list above the diff under 100 columns", async () => {

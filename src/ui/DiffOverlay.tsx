@@ -157,7 +157,7 @@ export function DiffOverlay({
 
   const subtitle =
     status?.kind === "repo"
-      ? `${displayPath(status.root)}${status.branch ? ` · ${status.branch}` : ""} · ${NOT_ATTRIBUTED}`
+      ? `${displayPath(status.root)}${status.branch ? ` · ${displayPath(status.branch)}` : ""} · ${NOT_ATTRIBUTED}`
       : NOT_ATTRIBUTED;
   const frame = (body: React.ReactNode, position = "") => (
     <PickerFrame
@@ -178,7 +178,9 @@ export function DiffOverlay({
       </Text>,
     );
   }
-  if (status.kind === "error") return frame(<Text color={semantic.statusError} wrap="wrap">{status.message}</Text>);
+  if (status.kind === "error") {
+    return frame(<Text color={semantic.statusError} wrap="wrap">{stripTerminalControls(status.message)}</Text>);
+  }
   if (ordered.length === 0) return frame(<Text dimColor>No changes</Text>);
 
   const selectedRow = listRows.findIndex((row) => row.kind === "file" && row.index === index);
