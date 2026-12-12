@@ -46,6 +46,7 @@ import {
   HEADER_COMPACT_ROWS,
   MIN_CHAT_ROWS,
 } from "../../src/ui/Header.js";
+import { refLabel } from "../../src/ui/checkout-sharing.js";
 import {
   getModelBigArtLines,
   resolveModelArtKey,
@@ -64,6 +65,7 @@ import {
   MIN_PERMISSION_DETAIL_ROWS,
   permissionModalRows,
   PROMPT_ROWS,
+  promptRestRows,
   useLayoutBudget,
 } from "../../src/ui/app/use-layout-budget.js";
 import {
@@ -184,8 +186,9 @@ function useAppHarness() {
     rows: number;
     config?: LocalConfigPatch;
     session?: Partial<SessionState>;
+    store?: SessionStore;
   }): Promise<AppHarness> {
-    const { server, store, client } = createConnectedClient();
+    const { server, store, client } = createConnectedClient({}, { store: opts.store });
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
     store.setActiveSession(sessionId);
@@ -273,6 +276,17 @@ const blockedOnPermission = (extra: Record<string, unknown>) => (sessionId: stri
 });
 
 const LAYOUT_MATRIX: Array<[string, LayoutRow]> = [
+  ["80x24 compact approval", {
+    columns: 80, rows: 24, config: { chrome: "compact" },
+    session: (id) => ({ ...blockedOnPermission({})(id), title: "Review session" }),
+    waitFor: "Allow once",
+    check: (lines, frame) => {
+      expect(lines[0]).toContain("Review session");
+      expect(lines.at(-2)).toMatch(/^ *> /);
+      expect(lines.at(-1)).toContain("default");
+      expect(frame).toContain("Reject");
+    },
+  }],
   ["100x12 /model", overlay("/model", "Select Model")],
   ["100x12 /effort", overlay("/effort", "Effort — Gemini 4 Neon")],
   ["100x12 /color", overlay("/color", "Select session color")],
@@ -553,8 +567,29 @@ describe("layout matrix (real <App /> over the fake agy)", () => {
     }
     for (const keys of row.keys ?? []) await h.send(keys, 40);
     const frame = await waitForFrame(h.getLastFrame, (f) => f.includes(row.waitFor));
-    const lines = expectChrome(frame, row.columns, row.rows);
+    const lines = row.config?.chrome === "compact" ? expectFits(frame, row.columns, row.rows) : expectChrome(frame, row.columns, row.rows);
     await row.check?.(lines, frame, h);
+  });
+
+  it("only labels the active checkout when an earlier read finishes late", async () => {
+    const first = Promise.withResolvers<void>();
+    const readCheckout = vi.fn(async (cwd: string) => {
+      if (cwd === "/workspace/app") await first.promise;
+      return { kind: "git" as const, cwd, toplevel: cwd, commonDir: cwd, head: null,
+        branch: cwd === "/workspace/app" ? "late-branch" : "current-branch" };
+    });
+    const store = new SessionStore({ readCheckout, badgeThrottleMs: 0 });
+    const h = await mount({ columns: 80, rows: 24, store });
+    expect(readCheckout).toHaveBeenCalledWith("/workspace/app");
+    await act(async () => {
+      store.upsertSession(createSessionState("second", "/workspace/other"));
+      store.setActiveSession("second");
+    });
+    await waitForFrame(h.getLastFrame, (f) => f.includes("current-branch"));
+    await act(async () => first.resolve());
+    await vi.waitFor(() => expect(store.getCheckout("/workspace/app")).toBeDefined());
+    expect(h.getLastFrame()).not.toContain("late-branch");
+    expect(readCheckout).toHaveBeenCalledTimes(2);
   });
 
   it("renders in color even when the developer's shell disables it", () => {
@@ -750,6 +785,7 @@ describe("useLayoutBudget", () => {
     }) as unknown as NonNullable<SessionState["pendingPermission"]>;
 
   const grid = function* () {
+    for (const chrome of ["standard", "compact"] as const)
     for (let rows = 4; rows <= 60; rows += 1)
       for (const columns of [40, 80])
         for (const hasMessages of [false, true])
@@ -764,6 +800,7 @@ describe("useLayoutBudget", () => {
                   for (const dockWantedRows of [0, 30])
                     for (const bannerRows of [0, 3, 5])
                       yield {
+                        chrome,
                         rows,
                         columns,
                         hasMessages,
@@ -785,10 +822,11 @@ describe("useLayoutBudget", () => {
     for (const input of grid()) {
       cases += 1;
       const b = useLayoutBudget(input);
+      const restRows = promptRestRows(input.chrome);
       const modalShown =
         input.pendingPermission !== null && input.permissionDetailLineCount !== undefined;
-      if (input.rows < PROMPT_ROWS + FOOTER_ROWS + 1 || !modalShown) {
-        expect(b.tooSmall).toBe(input.rows < PROMPT_ROWS + FOOTER_ROWS + 1);
+      if (input.rows < restRows + FOOTER_ROWS + 1 || !modalShown) {
+        expect(b.tooSmall).toBe(input.rows < restRows + FOOTER_ROWS + 1);
       }
       if (b.tooSmall) continue;
       const bannerRows =
@@ -798,10 +836,12 @@ describe("useLayoutBudget", () => {
             ? input.bannerRows
             : 1;
       const free =
-        input.rows - b.headerRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS;
+        input.rows - b.headerRows - bannerRows - restRows - FOOTER_ROWS;
 
       expect(free).toBeGreaterThanOrEqual(0);
-      expect(b.promptMaxRows).toBeGreaterThanOrEqual(PROMPT_ROWS);
+      expect(b.promptMaxRows).toBeGreaterThanOrEqual(restRows);
+      // Compact chrome never boxes the header.
+      if (input.chrome === "compact") expect(["line", "hidden"]).toContain(b.headerMode);
       expect(b.headerRows + bannerRows + b.promptMaxRows + FOOTER_ROWS).toBeLessThanOrEqual(
         input.rows,
       );
@@ -889,7 +929,7 @@ describe("useLayoutBudget", () => {
     for (const input of grid()) {
       const resting = useLayoutBudget(input);
       if (resting.tooSmall) continue;
-      for (const promptRows of new Set([PROMPT_ROWS + 1, resting.promptMaxRows])) {
+      for (const promptRows of new Set([promptRestRows(input.chrome) + 1, resting.promptMaxRows])) {
         const open = useLayoutBudget({ ...input, promptRows });
         expect(open.headerMode).toBe(resting.headerMode);
         expect(open.bannerForm).toBe(resting.bannerForm);
@@ -900,6 +940,7 @@ describe("useLayoutBudget", () => {
 
   it("a taller terminal never gets a smaller header", () => {
     const rank = { hidden: 0, line: 1, compact: 2, full: 3 } as const;
+    for (const chrome of ["standard", "compact"] as const)
     for (const hasOverlay of [false, true])
       for (const hasMessages of [false, true])
         for (const pendingPermission of [null, permission(3)])
@@ -908,6 +949,7 @@ describe("useLayoutBudget", () => {
             for (let rows = 4; rows <= 80; rows += 1)
               for (const promptRows of [3, 6, 12]) {
                 const { headerMode } = useLayoutBudget({
+                  chrome,
                   rows,
                   hasMessages,
                   hasOverlay: hasOverlay || pendingPermission !== null,
@@ -953,6 +995,20 @@ describe("useLayoutBudget", () => {
     ],
   ])("%s", (_name, input, expected) => {
     expect(useLayoutBudget(input)).toMatchObject(expected);
+  });
+
+  it.each([
+      [24, 80, "standard", "full", 15],
+      [24, 80, "compact", "line", 20],
+      [20, 60, "standard", "full", 11],
+      [20, 60, "compact", "line", 16],
+      [16, 40, "standard", "compact", 8],
+      [16, 40, "compact", "line", 12],
+  ] as const)("%i rows at %i columns, %s chrome", (rows, columns, chrome, headerMode, chat) => {
+    expect(useLayoutBudget({
+      ...base, rows, columns, chrome, hasOverlay: false, mascotFitsWidth: false,
+      headerScrollsWithChat: false, dockWantedRows: 0, pendingPermission: null,
+    })).toMatchObject({ headerMode, overlayBudgetRows: chat });
   });
 });
 
@@ -1613,6 +1669,13 @@ describe("<Header />", () => {
     ["extra directories, finished turn", { session: neon({ additionalDirectories: ["/a", "/b"], status: "done" }) }, 5, ["Anti-friction  +2 dirs", "Done"], []],
     ["compact at 40 cols keeps the tile", { session: neon(), mode: "compact", columns: 40 }, HEADER_COMPACT_ROWS, ["10", "Ne"], []],
     ["compact at 39 cols hides the tile", { session: neon(), mode: "compact", columns: 39 }, HEADER_COMPACT_ROWS, ["Refactor header"], ["10"]],
+    ["full with a branch", { session: neon(), branch: "feat/x" }, 5, ["Anti-friction · feat/x"], []],
+    ["compact with a branch", { session: neon(), mode: "compact", branch: "feat/x" }, HEADER_COMPACT_ROWS, ["Anti-friction · feat/x"], []],
+    ["a narrow compact header drops the branch first", { session: neon(), mode: "compact", columns: 44, branch: "feat/long-branch-name" }, HEADER_COMPACT_ROWS, ["Gemini 4 Neon · high · Anti-friction"], ["feat/"]],
+    ["the standard line is the title alone", { session: neon(), mode: "line", branch: "feat/x" }, 1, ["Refactor header", "Idle"], ["feat/x", "Gemini"]],
+    ["the compact-chrome line adds branch, model and effort", { session: neon(), mode: "line", chrome: "compact", columns: 100, branch: "feat/x" }, 1, ["Refactor header · feat/x · Gemini 4 Neon · high", "Idle"], ["Anti-friction"]],
+    ["a narrow compact-chrome line drops the branch first", { session: neon(), mode: "line", chrome: "compact", columns: 50, branch: "feat/x" }, 1, ["Refactor header · Gemini 4 Neon · high", "Idle"], ["feat/x"]],
+    ["then the effort and the model, before the title", { session: neon(), mode: "line", chrome: "compact", columns: 36, branch: "feat/x" }, 1, ["Refactor header", "Idle"], ["feat/x", "Gemini", "high"]],
     [
       "orchestrator pair",
       { session: neon({ role: "planner", thoughtLevel: "medium" }), orchestratorPair: pair },
@@ -1644,6 +1707,18 @@ describe("<Header />", () => {
         lines[1]!.search(/Supergravity|Refactor header/),
       );
     }
+  });
+
+  it.each([
+    ["a branch", { kind: "git", cwd: "/r", toplevel: "/r", commonDir: "/r/.git", branch: "main", head: "abc1234" }, "main"],
+    ["a detached HEAD shows its short commit", { kind: "git", cwd: "/r", toplevel: "/r", commonDir: "/r/.git", branch: null, head: "abc1234" }, "abc1234"],
+    ["hidden marks are spelled out", { kind: "git", cwd: "/r", toplevel: "/r", commonDir: "/r/.git", branch: "ma\u202ein\u001b[2J", head: null }, "ma\\u202ein"],
+    ["neither branch nor commit", { kind: "git", cwd: "/r", toplevel: "/r", commonDir: "/r/.git", branch: null, head: null }, undefined],
+    ["a folder outside Git", { kind: "folder", cwd: "/r" }, undefined],
+    ["an unavailable checkout", { kind: "unavailable", cwd: "/r", reason: "failed" }, undefined],
+    ["no lookup yet", undefined, undefined],
+  ] as const)("refLabel: %s", (_name, checkout, label) => {
+    expect(refLabel(checkout)).toBe(label);
   });
 
   it("computeFullHeaderRows adds a row for an error", () => {

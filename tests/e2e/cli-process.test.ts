@@ -926,6 +926,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         quotaEnabled: true,
         stickyHeader: true,
         headerSize: "full",
+        chrome: "standard",
         defaultEffort: "high",
         autoCompactOverride: "600K",
       },
@@ -1014,6 +1015,25 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       for (const restore of [DISABLE_SGR_MOUSE, ENABLE_AUTOWRAP, "\u001b[?1049l", "\u001b[?25h"]) {
         expect(tail).toContain(restore);
       }
+    },
+  );
+
+  it(
+    "a --debug run prints its log path again on the primary screen after a double Ctrl+C",
+    { timeout: 15_000 },
+    async () => {
+      const { env } = makeEnv();
+      const proc = spawnCliTty(["--debug"], env);
+      const typeKeys = (bytes: string) =>
+        proc.child.stdin?.write(`send ${Buffer.from(bytes).toString("hex")}\n`);
+      await waitForPrompt(proc);
+      typeKeys("\u0003");
+      typeKeys("\u0003");
+      expect((await proc.exited).code).toBe(EXIT_CODE_SIGINT);
+      // Once at startup, once again after the terminal was restored.
+      const lines = proc.getStderr().match(/Supergravity debug log: \S+debug-\S+\.jsonl/g) ?? [];
+      expect(lines).toHaveLength(2);
+      expect(proc.getStdout()).toContain("\u001b[?1049l");
     },
   );
 
@@ -1355,6 +1375,7 @@ process.on("SIGUSR2", () => setImmediate(() => { void Promise.reject(new Error("
           quotaEnabled: true,
           stickyHeader: true,
           headerSize: "full",
+          chrome: "standard",
           fileIcons: "unicode",
           chatDetail: "detailed",
           defaultMode: "auto",

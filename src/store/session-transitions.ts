@@ -18,7 +18,7 @@ import {
 } from "./session-updates.js";
 import { freezeTaskSteps } from "./task-steps.js";
 import { isUnfinishedToolCall } from "./tool-call-model.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 
 /** Return true when a turn is actively running (thinking, working, or awaiting approval). */
 export function isSessionTurnRunning(status: SessionStatus): boolean {
@@ -91,7 +91,7 @@ function makeEntry(
   return {
     id,
     role,
-    text,
+    text: role === "system" ? cleanTranscriptText(text, { keepLayout: true, scope: "prose" }) : text,
     toolCalls: [],
     blocks: [],
     ...(timestamp !== undefined ? { timestamp } : {}),
@@ -325,7 +325,7 @@ export function applySessionError(
   nextEntryId: () => string,
   now = Date.now(),
 ): SessionState {
-  const safeMessage = stripTerminalControls(message);
+  const safeMessage = cleanTranscriptText(message, { scope: "prose" });
   const frozen = freezeTaskSteps(releaseHeldEscape(session));
   const turn = frozen.activeTurn;
   const entries = turn

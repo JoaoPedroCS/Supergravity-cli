@@ -65,7 +65,8 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `DiffOverlay.tsx` and `diff-view.ts`: `/diff`, the working-tree browser (reuses the pager).
   - `checkout-sharing.ts`: which Agents rows share a checkout.
   - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
-  - `HelpOverlay.tsx` and `shortcuts.ts`: the help overlay and the shortcut groups it lists.
+  - `HelpOverlay.tsx` and `shortcuts.ts`: searchable help and its shortcut catalog.
+  - `transcript-search.ts` indexes displayed text and tool documents. `app/use-transcript-search.ts` and `app/TranscriptSearchHost.tsx` handle search, jumps and per-entry expansion.
   - `ChatStream.tsx`, `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
   - `SessionSwitcher.tsx`: the Agents view.
   - Pickers and modals: `*Picker.tsx`, `PermissionModal.tsx`, `ContextPanel.tsx`, and `SettingsModal.tsx` with its tabs in `settings/`.
@@ -74,7 +75,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `git-command.ts`: `runGit`, the one bounded Git runner (argument arrays, timeout, output cap, bytes out, optional stdin; `--no-optional-locks` and fsmonitor off on every call).
   - `working-tree.ts`: the `/diff` reader (`readWorkingTreeStatus`, `readFileDiff`). Read-only: plumbing diffs that never rewrite the index, `--literal-pathspecs`, configured clean filters switched off.
 - **`src/domain/models.ts`:** model and effort rules.
-- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text, and `showControls`, which spells hidden characters out) and `workspace-path.ts` (`workspaceRelativePath`).
+- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text, `cleanTranscriptText` for transcript display, and `showControls`, which spells hidden characters out) and `workspace-path.ts` (`workspaceRelativePath`).
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 
@@ -93,7 +94,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - Run them with `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `BROWSER=false`, with timeouts and output caps, and one call in flight per subcommand.
   - Never read agy tokens, the keyring or `~/.gemini/antigravity*`.
   - `/quota off` turns quota polling off. The limits are in `PROJECT_SCOPE.md`.
-- **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`.
+- **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`. Keep at most two 10 MiB parts per run. Prune only during a debug run, keeping the newest five runs and protecting recent, live or indeterminate owners.
 - **Terminal restore:** every exit path restores the primary screen, the cursor, auto-wrap and mouse reporting.
 - **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143, SIGHUP → 129.
 - **Internal errors:** an unhandled rejection shows a banner and keeps sessions running; an uncaught exception is fatal (restore, exit 1).

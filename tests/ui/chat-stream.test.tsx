@@ -14,11 +14,13 @@ import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
 import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
 import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
+import { findTranscriptMatches } from "../../src/ui/transcript-search.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
 import {
   ChatStream,
+  type ChatStreamHandle,
   classifyToolCallCategory,
   computeUserBubbleMaxWidth,
   formatToolActivitySummary,
@@ -568,6 +570,38 @@ describe("ChatStream", () => {
     expect(plain).toContain("src/ui/App.tsx#L10-L20");
   });
 
+  it.each<[string, string, string[], string[], boolean?]>([
+    ["a URL label with another host", "[https://github.com/acme](https://evil.example/x)", ["https://github.com/acme (evil.example)"], []],
+    ["a bare host label with another host", "[github.com](https://evil.example/)", ["github.com (evil.example)"], []],
+    ["the same host", "[https://github.com/a](https://github.com/b)", ["https://github.com/a"], ["(github.com)"]],
+    ["a www. difference", "[github.com](https://www.github.com/)", ["github.com (www.github.com)"], []],
+    ["another port", "[localhost:3000](http://localhost:4000/)", ["localhost:3000 (localhost:4000)"], []],
+    ["an IP label", "[127.0.0.1](https://evil.example/)", ["127.0.0.1 (evil.example)"], []],
+    ["a plain-word label", "[the docs](https://evil.example/)", ["the docs"], ["(evil.example)"]],
+    ["an IDN target", "[apple.com](https://аpple.com/)", ["apple.com (xn--pple-43d.com)"], []],
+    ["a hostless target", "[https://github.com](mailto:x@evil.example)", ["https://github.com (mailto:x@evil.example)"], [], true],
+  ])("shows the real host of a disguised OSC 8 link: %s", async (_row, markdown, shows, hides, plainText = false) => {
+    const entry = assistantEntry({ id: "disguised", text: `See ${markdown} now` });
+    const frame = frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }));
+    const visible = stripAnsi(frame);
+    for (const text of shows) expect(visible).toContain(text);
+    for (const text of hides) expect(visible).not.toContain(text);
+    expect(frame.includes("\u001b]8;;")).toBe(!plainText);
+    // The host suffix sits outside the hyperlink, so it is not clickable.
+    if (!plainText) expect(frame).toMatch(/\u001b\]8;;\u0007[^\n]*/);
+    const line = `See ${markdown} now`;
+    expect(formatInlineLineText(line, { workspaceRoot: "/ws", hyperlinksEnabled: true })).toContain(shows[0]!);
+  });
+
+  it("measures a disguised link's host suffix like the rendered rows", async () => {
+    const entry = assistantEntry({ id: "narrow", text: "Open [https://github.com/acme/project](https://evil.example/path) today please" });
+    const width = 30;
+    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: true }, { width })));
+    expect(frame).toContain("(evil.example)");
+    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: true };
+    expect(estimateEntryRows(entry, width, options)).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
   it("renders headerNode at the top of the scrollable content when provided", async () => {
     const entries = Array.from({ length: 12 }, (_, i) => userEntry(`h-${i}`, `Transcript item ${i + 1}`));
     const headerNode = React.createElement(Header, {
@@ -863,6 +897,15 @@ describe("user message bubble", () => {
     const joined = bubbleLines.join("\n");
     for (const word of ["line 2", "[Image #1]", "This", "narrow", "here!!"]) expect(joined).toContain(word);
     expect(lines.find((l) => l.includes("world"))!.startsWith("◆ world")).toBe(true);
+  });
+
+  it("draws a hidden mark in the user's prompt spelled out, and measures what it draws", async () => {
+    const entry = userEntry("u-bidi", "rename \u202efdp.exe please");
+    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: false }, { width: 30 })));
+    expect(frame).toContain("\\u202e");
+    expect(frame).not.toContain("\u202e");
+    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: false };
+    expect(estimateEntryRows(entry, 30, options)).toBe(estimateEntryRows(userEntry("u-plain", "rename \\u202efdp.exe please"), 30, options));
   });
 
   it.each([12, 10])("uses the whole width when the viewport is only %i columns", (width) => {
@@ -2245,6 +2288,16 @@ describe("failure reasons under tool rows", () => {
     },
   );
 
+  it("spells out hidden format characters in a tool row, its raw output and /view", () => {
+    const call = { ...failedRead, title: "cat \u202etxt.exe", rawOutput: { output: "out \u2066x\u2069\nend" } };
+    const frame = renderChat({ entries: [assistantEntry({ text: "Failed.", toolCalls: [call] })] });
+    expect(frame).toContain("\\u202e");
+    expect(frame).not.toMatch(/[\u202e\u2066\u2069]/);
+    const doc = buildToolCallDocument(call).map((line) => line.text).join("\n");
+    expect(doc).toContain("out \\u2066x\\u2069");
+    expect(doc).not.toMatch(/[\u2066\u2069]/);
+  });
+
   it("does not restore terminal controls from a raw path when the sanitized label is empty", () => {
     const path = "\u001b]52;c;payload\u0007";
     const call = { ...failedRead, diffPaths: [path], diffs: [{ path, oldText: null, newText: "safe" }] };
@@ -3035,6 +3088,60 @@ describe("tool call viewer (/view) over the real App", () => {
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
   const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
 
+  it("starts at the latest hit in view and keeps it when new matches arrive", async () => {
+    const { type, frame, store, sid } = await startViewerApp({ rows: 18 });
+    const text = "token early\n" + "middle\n".repeat(50) + "token late";
+    const entry = assistantEntry({ text });
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries: [entry] }));
+    await frame((f) => f.includes("token late"));
+    await type("\x1b[1;5H");
+    await frame((f) => f.includes("token early"));
+    await type("\x14");
+    await type("token");
+    await frame((f) => f.includes("1/2") && f.includes("token early"));
+    await act(async () => store.upsertSession({
+      ...store.getSession(sid)!, activeTurn: assistantEntry({ id: "live", text: "token streaming" }),
+    }));
+    await frame((f) => f.includes("1/3") && f.includes("token early"));
+    await type("\r");
+    await frame((f) => f.includes("3/3") && f.includes("token streaming"));
+    await type("\x1b[B");
+    await frame((f) => f.includes("1/3") && f.includes("token early"));
+  });
+
+  it("restores a pinned entry after expanding an earlier thought", async () => {
+    const { type, submit, frame, store, sid, tty } = await startViewerApp({ rows: 18 });
+    const entries = Array.from({ length: 45 }, (_, i) => assistantEntry({
+      id: "id-" + i, text: "position " + i + ".",
+      thought: i === 2 ? "find this\n" + "detail\n".repeat(40) : undefined,
+    }));
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries }));
+    await frame((f) => f.includes("position 44."));
+    await submit("/focus minimal");
+    await frame((f) => !f.includes("position 2.") && f.includes("minimal"));
+    await type(PAGE_UP);
+    const previous = await frame((f) => f.includes("more lines"));
+    const first = previous.match(/position \d+\./)?.[0];
+    expect(first).toBeDefined();
+    await type("\x14");
+    await type("find this");
+    await frame((f) => f.includes("▶") && f.includes("find this"));
+    await type("\x1b[27u");
+    await frame((f) => !f.includes("Find:") && f.includes(first!));
+    expect(tty.getLastFrame().match(/position \d+\./)?.[0]).toBe(first);
+  });
+
+  it("opens a search hit beyond the preview in a live call", async () => {
+    const { submit, frame, type, finish } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/find added line 250");
+    await frame((f) => f.includes("Find:") && f.includes("1/1"));
+    await type("\x1b[C");
+    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    await finish();
+  });
+
   it("Ctrl+O shows 200 lines and offers /view, which pages to line 250 and Esc gives back the scrolled transcript", async () => {
     const { type, frame, submit, server } = await startViewerApp();
     await submit("go");
@@ -3209,5 +3316,77 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => !f.includes("added line 250"));
     await type("\u001b[H");
     await frame((f) => f.includes("added line 1\n") || /added line 1\s/.test(f));
+  });
+});
+
+describe("transcript search", () => {
+  const run: ToolCallRecord = {
+    toolCallId: "a", name: "run_command", title: "Verify", status: "completed", exitCode: 1,
+    locations: [], rawOutput: { output: "ok\n".repeat(249) + "deep result" },
+  };
+  const edit: ToolCallRecord = {
+    toolCallId: "b", name: "edit", title: "Edit", status: "completed", locations: [],
+    diffs: [{ path: "one.ts", oldText: "", newText: "inserted" }],
+  };
+  const entries = [
+    assistantEntry({ id: "hidden", text: "secret", hidden: true }),
+    assistantEntry({ text: "**Foo** bar\n~~~\n**literal**\n~~~", thought: "idea", toolCalls: [run, edit] }),
+    assistantEntry({ id: "user", role: "user", text: "**query**" }),
+  ];
+  it.each([
+    ["foo BAR", "text", "text"],
+    ["idea", "text", "thought"],
+    ["**literal**", "text", "text"],
+    ["**query**", "text", "text"],
+    ["result deep", "text", "output"],
+    ["inserted", "text", "diff"],
+    ["", "failures", "tool"],
+    ["", "edits", "tool"],
+    ["secret", "text", undefined],
+    ["inserted", "failures", undefined],
+    ["deep", "edits", undefined],
+  ] as const)("finds %s in %s", (query, scope, part) => {
+    const hits = findTranscriptMatches(entries, query, scope);
+    expect(hits.map((hit) => hit.part)).toEqual(part ? [part] : []);
+    if (part === "output") expect(hits[0]).toMatchObject({ entryIndex: 0, line: 249 });
+  });
+
+  it("includes the active turn and distinguishes repeats, blocks and calls", () => {
+    const a = { ...run, rawOutput: { output: "again again" } };
+    const activeTurn = assistantEntry({
+      id: "live", thought: "again", text: "again",
+      toolCalls: [a, { ...a, toolCallId: "other" }, { ...a, toolCallId: "hidden", name: "update_steps", hasValidSteps: true }],
+    });
+    const hits = findTranscriptMatches(entries, "again", "text", { activeTurn });
+    expect(hits.map((hit) => hit.toolCallId)).toEqual([undefined, undefined, "a", "a", "other", "other"]);
+    expect(new Set(hits.map((hit) => hit.key)).size).toBe(6);
+  });
+
+  it("marks a hit split across wraps deep in one block", async () => {
+    const entries = [assistantEntry({ text: "a".repeat(18 * 24 + 16) + "NEEDLE" })];
+    const match = findTranscriptMatches(entries, "needle", "text")[0]!;
+    const inst = await chat({ entries, match, columns: 20 }, { width: 20, height: 7 });
+    await until(inst, (f) => f.includes("▶") && f.includes("EDLE"));
+  });
+
+  it("positions the viewer inside a long wrapped line", () => {
+    const doc = new WrappedDocument([{ text: "a".repeat(800) + "needle", tone: "plain" }], 20);
+    expect(pageRows(doc, doc.position(0, 800), 1)[0]?.text).toBe("needle");
+  });
+
+  it("jumps offscreen, restores a middle anchor and follows the tail again", async () => {
+    const ref = React.createRef<ChatStreamHandle>();
+    const entries = Array.from({ length: 40 }, (_, i) => assistantEntry({ id: String(i), text: "message-" + i + "." }));
+    const inst = await chat({ ref, entries }, { width: 60, height: 10 });
+    await until(inst, (f) => f.includes("message-39."));
+    await act(async () => ref.current!.scrollToEntry("20", 0));
+    const middle = await until(inst, (f) => f.includes("message-20."));
+    const saved = ref.current!.getScroll();
+    await act(async () => ref.current!.scrollToEntry("2", 0));
+    await until(inst, (f) => f.includes("message-2."));
+    await act(async () => ref.current!.setScroll(saved));
+    await until(inst, (f) => f === middle);
+    await act(async () => ref.current!.setScroll(null));
+    await until(inst, (f) => f.includes("message-39."));
   });
 });

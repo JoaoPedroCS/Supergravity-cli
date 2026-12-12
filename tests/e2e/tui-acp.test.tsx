@@ -20,6 +20,7 @@ import { INIT_PROMPT } from "../../src/ui/slash-commands.js";
 import { App, type AppProps } from "../../src/ui/App.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 import { createConnectedClient, defaultSessionNewPayload, FakeAgyServer, type FakeAgyHandlers, type FakeChildProcess } from "../helpers/fake-agy.js";
+import { assistantEntry } from "../helpers/entries.js";
 import { flushMicrotasks, pressEsc, waitForFrame } from "../helpers/ui.js";
 import { gitEnvFor, isPosix } from "../helpers/env.js";
 import { execFileSync } from "node:child_process";
@@ -132,8 +133,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     };
 
     // Alt+Enter inserts a line break; ↑ moves to the first line, Ctrl+A to its start.
-    await writeKeys(instance, ["hello", "\u001b\r", "world", UP, "\u0001", "X", "\r"]);
-    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
+    await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
+    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
+    await waitForFrame(frame, (f) => f.includes("wo\\u202erld"));
 
     // ↑ on the empty prompt recalls the last prompt; Ctrl+C clears it without the exit notice.
     await writeKeys(instance, [UP]);
@@ -146,7 +148,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\u0012", "hel"]);
     await writeKeys(instance, ["\r"]);
     await writeKeys(instance, ["\r"]);
-    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
+    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
 
     // An image chip before a path-like prompt: the image block goes first, the text verbatim.
     await writeKeys(instance, ["\u0016"]);
@@ -177,9 +179,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
     // ? on the empty prompt opens the help overlay and sends nothing.
     await writeKeys(instance, ["?"]);
-    await waitForFrame(frame, (f) => f.includes("Esc close"));
+    await waitForFrame(frame, (f) => f.includes("Esc clear/close"));
     await pressEsc(instance.stdin);
-    await waitForFrame(frame, (f) => !f.includes("Esc close"));
+    await waitForFrame(frame, (f) => !f.includes("Esc clear/close"));
     expect(server.prompts).toHaveLength(4);
 
     // Shift+Left selects; kitty Ctrl+Shift+C copies the selection and keeps the draft.
@@ -491,7 +493,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         name: "/help, /usage and /context open and close without sending",
         run: async (c) => {
           // Wait for each lazy overlay to render before closing it.
-          for (const [overlay, marker] of [["/help", "Esc close"], ["/usage", "r Refresh quota"], ["/context", "Esc Close"]] as const) {
+          for (const [overlay, marker] of [["/help", "Esc clear/close"], ["/usage", "r Refresh quota"], ["/context", "Esc Close"]] as const) {
             await c.submit(overlay);
             await waitForFrame(c.frame, (f) => f.includes(marker));
             await pressEsc(c.instance.stdin);
@@ -652,9 +654,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
           await c.submit("/compact");
           await waitForFrame(c.frame, (f) => f.includes("No active session"));
           await c.submit("/help");
-          await waitForFrame(c.frame, (f) => f.includes("Supergravity:"));
+          await waitForFrame(c.frame, (f) => f.includes("Editing:"));
           await pressEsc(c.instance.stdin);
-          await waitForFrame(c.frame, (f) => !f.includes("Supergravity:"));
+          await waitForFrame(c.frame, (f) => !f.includes("Editing:"));
           await c.keys("\u001b[D");
           await waitForFrame(c.frame, (f) => f.includes("Supergravity · Agents"));
           expect(c.calls("session/prompt")).toHaveLength(0);
@@ -1067,6 +1069,50 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
   });
 
+  it("searches old failures, yields to the viewer and approvals, and keeps the draft local", async () => {
+    const localConfigStore = savedConfig((c) => c.setChatDetail("minimal"));
+    const { server, store, sessionId, instance } = await mountRealApp({}, { localConfigStore });
+    const frame = () => instance.lastFrame() ?? "";
+    const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+    const failed = assistantEntry({
+      id: "early", thought: "lost thought", toolCalls: [{
+        toolCallId: "bad", name: "run_command", title: "Verify early", status: "failed", locations: [],
+        rawOutput: { output: "unique failure" },
+      }],
+    });
+    const later = Array.from({ length: 30 }, (_, i) => assistantEntry({
+      id: "later-" + i, text: "response number " + i, thought: "unrelated hidden thought",
+    }));
+    await act(async () => store.upsertSession({
+      ...store.getActiveSession()!, entries: [failed, ...later],
+    }));
+    await waitForFrame(frame, (f) => f.includes("response number 29"));
+    await keys("private draft", "\x14", "\t");
+    await waitForFrame(frame, (f) => f.includes("failures") && f.includes("unique failure") && f.includes("▶"));
+    expect(frame()).not.toContain("unrelated hidden thought");
+    await keys("\x0f");
+    await waitForFrame(frame, (f) => !f.includes("lost thought"));
+    await keys("\x0f", "\x1b[C");
+    await waitForFrame(frame, (f) => f.includes("call 1/1") && f.includes("unique failure"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("Find:") && f.includes("unique failure"));
+    await pressEsc(instance.stdin);
+    await waitForFrame(frame, (f) => f.includes("private draft") && f.includes("response number 29"));
+    await keys("\x15");
+    await typeAndSubmit(instance, "/find lost thought");
+    await waitForFrame(frame, (f) => f.includes("Find: lost thought") && f.includes("▶"));
+    await keys("\x14");
+    await waitForFrame(frame, (f) => !f.includes("Find:") && f.includes("lost thought"));
+    await keys("kept draft", "\x14", "failure");
+    await act(async () => server.children[0]!.requestClient("approval", "session/request_permission", {
+      sessionId, toolCall: { toolCallId: "new", title: "Approval now" },
+      options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+    }));
+    await waitForFrame(frame, (f) => f.includes("Approval now") && f.includes("kept draft"));
+    expect(frame()).not.toContain("Find:");
+    expect(server.prompts).toEqual([]);
+  });
+
   it("handles inline approvals and ask_question over real JSON-RPC without orphaning permissions on model failure", async () => {
     const longCommand = Array.from({ length: 80 }, (_, i) => `echo step-${i}`).join("\n") + "\necho TAIL-MARKER";
     const permission = (child: FakeChildProcess, id: string, sid: unknown, rawInput?: unknown) =>
@@ -1113,7 +1159,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         activePromptId = msg.id!;
         if (text === "run check") return permission(child, "perm-1", sid, { command: longCommand });
         if (text === "esc check") return permission(child, "perm-2", sid);
-        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "Blue"] });
+        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "B\u202elue"] });
         if (text === "pick many") ask(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
         if (text === "pick other") ask(child, sid, { question: "Name?", options: ["Red", "Blue"] });
         if (text === "pick later") ask(child, sid, { question: "Size?", options: ["Small", "Large"] });
@@ -1212,12 +1258,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
 
-    // ask_question single-select hides the numbered choices and sends the raw "Blue".
+    // The displayed option reveals the mark. Only the original value goes back to agy.
     await typeAndSubmit(instance, "pick color");
     await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc Dismiss"));
     expect(frame()).not.toContain("[1] Red");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("Blue"));
+    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
 
     // Multi-select: Space, ↓, Space, Enter sends "A, B".
     await typeAndSubmit(instance, "pick many");
@@ -2095,19 +2142,19 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     );
 
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     await pressEsc(instance.stdin);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["?"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
-    await writeKeys(instance, ["q"]);
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
+    await writeKeys(instance, ["?"]);
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").not.toContain("Editing:"));
 
     await writeKeys(instance, ["\u001b[D"]);
     await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity · Agents"));
     await typeAndSubmit(instance, "/help");
-    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Supergravity:"));
+    await vi.waitFor(() => expect(instance.lastFrame() ?? "").toContain("Editing:"));
     expect(server.invariantErrors).toEqual([]);
   });
 
@@ -2196,6 +2243,52 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> /bogus keep this text"));
     });
 
+    it("keeps the main stash and uses launch-folder history, mentions and ordered images in Agents", async () => {
+      const root = mkTemp("sgy-agents-editor-");
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src", "only-here.ts"), "");
+      const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      for (const i of [1, 2]) fs.writeFileSync(path.join(root, i + ".png"), Buffer.concat([png, Buffer.from([i])]));
+      const { server, instance } = await mountRealApp({
+        onSessionPrompt: (msg, child) => {
+          if (server.prompts.length === 2) child.respondError(msg.id!, -32000, "retry attachments");
+          else child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      }, { launchFolder: root, localHistoryStore: createLocalHistoryStore(path.join(root, "history.json")) });
+      const frame = () => instance.lastFrame() ?? "";
+      const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+      await typeAndSubmit(instance, "recorded here");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await keys("stashed text", "\x03", "\x1b[D");
+      await waitForFrame(frame, (f) => f.includes("New chat with"));
+      await pressEsc(instance.stdin);
+      await keys("\x1b[A");
+      await waitForFrame(frame, (f) => f.includes("> stashed text"));
+      await keys("\x15", "\x1b[D");
+      await waitForFrame(frame, (f) => f.includes("New chat with"));
+      await keys("\x12", "record", "\r");
+      await waitForFrame(frame, (f) => f.includes("> recorded here"));
+      await keys("\x15", "@only");
+      await waitForFrame(frame, (f) => f.includes("only-here.ts"));
+      await keys("\t");
+      await waitForFrame(frame, (f) => f.includes("> @src/only-here.ts"));
+      expect(frame()).not.toContain("↑/↓ navigate");
+      for (const i of [1, 2]) {
+        await keys("\x1b[200~./" + i + ".png\x1b[201~");
+        await waitForFrame(frame, (f) => f.includes("[Image #" + i + "]"));
+      }
+      await keys("\r");
+      await waitForFrame(frame, (f) => f.includes("retry attachments") && f.includes("[Image #2]"));
+      await keys("\r");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(3));
+      expect(server.requests.filter((r) => r.method === "session/new").at(-1)?.params?.cwd).toBe(root);
+      expect(server.prompts[1]?.prompt).toEqual([
+        { type: "text", text: "@src/only-here.ts" },
+        ...[1, 2].map((i) => ({ type: "image", mimeType: "image/png", data: Buffer.concat([png, Buffer.from([i])]).toString("base64") })),
+      ]);
+      expect(server.prompts[2]?.prompt).toEqual(server.prompts[1]?.prompt);
+    });
+
     it("records an Agents draft in history with the main prompts, once, and recalls it after a restart", async () => {
       const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
       let failNew = false;
@@ -2272,7 +2365,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       };
       await openAgents();
       await typeAndSubmit(instance, "/help");
-      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc close") && f.includes("Help"));
+      await waitForFrame(() => instance.lastFrame() ?? "", (f) => f.includes("Esc clear/close") && f.includes("Help"));
       await pressEsc(instance.stdin);
       expect(loadPromptHistory(file)).toEqual([]);
       await openAgents();
@@ -2295,9 +2388,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it.each([
     // Roomy enough for the full modal, with its "Command:" label.
-    [80, 24, "Command:"],
-    [80, 15, "echo 0"],
-  ])("shows a permission request over a tall draft at %ix%i, and gives the draft its rows back", async (columns, rows, shown) => {
+    [80, 24, "Command:", "standard"],
+    [80, 24, "Command:", "compact"],
+    [80, 15, "echo 0", "standard"],
+  ] as const)("shows a permission request over a tall draft at %ix%i, and gives the draft its rows back (%s, %s)", async (columns, rows, shown, chrome) => {
     const { server, store, client } = createConnectedClient({});
     stopClients.push(async () => {
       await client.stop();
@@ -2305,13 +2399,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
     store.setActiveSession(sessionId);
+    const localConfigStore = savedConfig((c) => c.setChrome(chrome));
     const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore }),
       { columns, rows },
     );
     const promptBodyRows = () => {
       const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
-      return lines.length - 3 - lines.findLastIndex((line) => line.startsWith("╭"));
+      return lines.length - (chrome === "compact" ? 2 : 3) - lines.findLastIndex((line) => line.startsWith(chrome === "compact" ? "─" : "╭"));
     };
     try {
       const draft = Array.from({ length: 9 }, (_, i) => `draft ${i + 1}`).join("\n");

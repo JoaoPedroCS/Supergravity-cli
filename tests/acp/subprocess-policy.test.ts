@@ -761,6 +761,131 @@ describe("debug-log", () => {
     });
   });
 
+  describe("bounded parts", () => {
+    const readFrames = (file: string) =>
+      fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    it.each([
+      { rotations: 1, frames: 7 },
+      { rotations: 2, frames: 12 },
+    ])("rotates $rotations time(s), keeping the newest frames and at most two parts", ({ rotations, frames }) => {
+      const dir = tmpDir("sgy-debug-rotate-");
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 1024 });
+      const token = "cafe".repeat(16);
+      logger.redact(token);
+      for (let id = 0; id < frames; id += 1) logger.log("in", { id, pad: "x".repeat(120), secret: token });
+      logger.close();
+      const older = path.join(dir, "debug.1.jsonl");
+      expect(fs.readdirSync(dir).sort()).toEqual(["debug.1.jsonl", "debug.jsonl"]);
+      expect(logger.survivingPaths()).toEqual([target, older]);
+      const current = readFrames(target);
+      expect(current[0]).toMatchObject({ event: "debug_log_rotated", part: rotations + 1 });
+      expect(current.at(-1)).toMatchObject({ payload: { id: frames - 1 } });
+      for (const file of [target, older]) {
+        expect(fs.statSync(file).size).toBeLessThanOrEqual(1024);
+        expect(fs.readFileSync(file, "utf8")).not.toContain(token);
+        if (isPosix) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it("splits one multibyte flush across three parts by bytes, and omits a frame larger than a part", () => {
+      const dir = tmpDir("sgy-debug-bytes-");
+      const target = path.join(dir, "debug.jsonl");
+      const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 1024 });
+      // 300 two-byte characters: about 700 bytes a frame, so each part holds one.
+      for (let id = 0; id < 3; id += 1) logger.log("in", { id, text: "é".repeat(300) });
+      logger.log("in", { id: "huge", text: "é".repeat(2000) });
+      logger.log("in", { id: "after" });
+      logger.close();
+      const older = readFrames(path.join(dir, "debug.1.jsonl"));
+      const current = readFrames(target);
+      expect(older.map((f) => (f.payload as { id?: unknown } | undefined)?.id)).toEqual([undefined, 1]);
+      expect(current).toEqual([
+        expect.objectContaining({ event: "debug_log_rotated", part: 3 }),
+        expect.objectContaining({ payload: expect.objectContaining({ id: 2 }) }),
+        expect.objectContaining({ event: "debug_record_omitted", bytes: expect.any(Number) }),
+        expect.objectContaining({ payload: { id: "after" } }),
+      ]);
+      expect((current[2]!.bytes as number) > 4000).toBe(true);
+      for (const file of [target, path.join(dir, "debug.1.jsonl")]) {
+        expect(fs.statSync(file).size).toBeLessThanOrEqual(1024);
+      }
+    });
+
+    it.runIf(isPosix).each(["file", "symlink"])("leaves an unrelated older %s alone", (kind) => {
+      const dir = tmpDir("sgy-debug-planted-");
+      const target = path.join(dir, "debug.jsonl");
+      const outside = path.join(dir, "outside.txt");
+      fs.writeFileSync(outside, "keep");
+      const older = path.join(dir, "debug.1.jsonl");
+      if (kind === "symlink") fs.symlinkSync(outside, older);
+      else fs.writeFileSync(older, "keep");
+      const logger = createDebugLogger({ enabled: true, filePath: target, maxPartBytes: 512 });
+      for (let id = 0; id < 6; id += 1) logger.log("in", { id, pad: "x".repeat(120) });
+      logger.close();
+      expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+      expect(fs.readFileSync(older, "utf8")).toBe("keep");
+      expect(logger.survivingPaths()).toEqual([target]);
+      expect(readFrames(target)[0]).toMatchObject({ payload: { id: 0 } });
+    });
+  });
+
+  it.runIf(isPosix)("prunes old debug runs to the newest five, protecting recent, live and current runs", () => {
+    const dir = tmpDir("sgy-debug-prune-");
+    const now = Date.parse("2026-12-12T12:00:00.000Z");
+    const stampAt = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString().replace(/[:.]/g, "-");
+    const seed = (name: string, ageMinutes: number) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, "{}\n");
+      const when = (now - ageMinutes * 60_000) / 1000;
+      fs.utimesSync(file, when, when);
+      return name;
+    };
+    // Seven old runs (ages 2–8 days), the oldest three with an older part too.
+    const old = Array.from({ length: 7 }, (_, i) => `debug-${stampAt((i + 2) * 1440)}-${100 + i}`);
+    for (const [i, run] of old.entries()) {
+      seed(`${run}.jsonl`, (i + 2) * 1440);
+      if (i >= 4) seed(`${run}.1.jsonl`, (i + 2) * 1440);
+    }
+    // Older still, but one part was written ten minutes ago: another sgy may own it.
+    const recent = `debug-${stampAt(20_000)}-300`;
+    seed(`${recent}.1.jsonl`, 20_000);
+    seed(`${recent}.jsonl`, 10);
+    // Idle for days, but its PID is alive.
+    const live = `debug-${stampAt(30_000)}-400`;
+    seed(`${live}.jsonl`, 30_000);
+    const untouched = [seed("debug-notes.jsonl", 50_000), seed(`debug-${stampAt(40_000)}-1.json`, 40_000)];
+    fs.symlinkSync(path.join(dir, "debug-notes.jsonl"), path.join(dir, `debug-${stampAt(45_000)}-500.jsonl`));
+    fs.mkdirSync(path.join(dir, `debug-${stampAt(46_000)}-600.jsonl`));
+
+    const disabled = createDebugLogger({ enabled: false, filePath: path.join(dir, "unused.jsonl"), now: () => now });
+    disabled.close();
+    expect(fs.readdirSync(dir)).toHaveLength(7 + 3 + 2 + 1 + 2 + 2);
+
+    const current = path.join(dir, `debug-${stampAt(0)}-200.jsonl`);
+    const logger = createDebugLogger({
+      enabled: true,
+      filePath: current,
+      now: () => now,
+      isPidAlive: (pid) => pid === 400,
+    });
+    logger.close();
+    const left = new Set(fs.readdirSync(dir));
+    // Kept: the current run and the four newest old runs.
+    for (const run of old.slice(0, 4)) expect(left.has(`${run}.jsonl`)).toBe(true);
+    for (const run of old.slice(4)) {
+      expect(left.has(`${run}.jsonl`)).toBe(false);
+      expect(left.has(`${run}.1.jsonl`)).toBe(false);
+    }
+    expect(left.has(path.basename(current))).toBe(true);
+    expect(left.has(`${recent}.jsonl`) && left.has(`${recent}.1.jsonl`)).toBe(true);
+    expect(left.has(`${live}.jsonl`)).toBe(true);
+    for (const name of untouched) expect(left.has(name)).toBe(true);
+    expect(fs.lstatSync(path.join(dir, `debug-${stampAt(45_000)}-500.jsonl`)).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(path.join(dir, `debug-${stampAt(46_000)}-600.jsonl`)).isDirectory()).toBe(true);
+  });
+
   it.each<[string, DebugDirection, Record<string, unknown>]>([
     ["session/new", "out", { method: "session/new", params: { cwd: "/w", mcpServers: [] as unknown[] } }],
     ["session/load", "out", { method: "session/load", params: { sessionId: "s-1", cwd: "/w", mcpServers: [] as unknown[] } }],

@@ -5,7 +5,7 @@ Everything still to do on Supergravity, in one place: open bugs, decisions waiti
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
-- A concrete plan (for example `../2-Plan/v0.4.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
+- A concrete plan (for example `../2-Plan/v0.5.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
 - When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and for a bug fix add one line to its version's Difficulties in `PROJECT_SCOPE.md` if it could come back.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
@@ -18,13 +18,12 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
-| 2 | 0.4.0 | Reviewing changes; process lifecycle | TUI H5, Grade L1, Grade L2 | 13 |
 | 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
 | 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
 | 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
 | 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
-Batch 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) shipped in 0.3.0 and was removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
+Batches 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) and 2 (0.4.0: TUI H5, Grade L1, Grade L2) shipped and were removed; TUI H4's worktree creation is still open in 4.2. Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 
 ## 1. Bugs
 
@@ -47,20 +46,6 @@ Batch 1 (0.3.0: TUI H1–H4, Grade M1–M3, TUI M1, TUI M4) shipped in 0.3.0 and
 - **Ctrl+Backspace sent as `^H`:** VTE-style terminals send `\x08` for Ctrl+Backspace, and `PromptInput` deletes one character instead of a word, while `TEST_FEATURE_MAP.md` §6 promises word delete. No `\x08` handling was found in `src/ui/prompt-keys.ts` on 11 December 2026; reproduce first. Treat `\x08` as word delete, or document the limit.
 - **OSC 52 under tmux:** `src/input/clipboard.ts` (about line 394) wraps OSC 52 in a DCS `tmux;` passthrough under `$TMUX`. tmux 3.3+ defaults drop the wrapped form but accept the raw one (verified in tmux 3.4). Emit raw OSC 52, or both. Check by hand with `set-clipboard` and `allow-passthrough` on and off (see `docs/TEST_FEATURE_MAP.md` §19).
 - **`TERM=dumb` still gets the alternate screen and mouse reporting** (verified in tmux). Only color and hyperlink detection look at `TERM=dumb` (`theme.ts`, `terminal.ts`). Skip the alt screen and mouse for `TERM=dumb`, keeping the terminal-restore invariant.
-- **No SIGHUP handling and no Ctrl+Z suspend** (0.4.0 · Grade L1 · 3 points):
-
-  Confidence: traced in code. The consequence relies on Node's documented default for SIGHUP (terminate without `exit` handlers), which I did not re-fetch.
-
-  - **Where:** `src/cli.ts:552-556` installs only SIGINT and SIGTERM handlers.
-  - **Why it matters:** Closing the terminal window skips `statsStore.flushSync` and the graceful agy cancel and stop. agy and builders probably exit on stdin EOF, but that isn't guaranteed.
-  - **Fix:** Handle SIGHUP like SIGTERM. The `Ctrl+Z` suspend half is still an owner decision (section 3).
-- **The crash-loop guard only counts crashes less than 5 s apart** (0.4.0 · Grade L2 · 2 points):
-
-  Confidence: suspected.
-
-  - **Where:** `src/acp/client.ts:76-77, 658-661`.
-  - **Why it matters:** If agy dies deterministically during the `session/load` replay and each respawn plus load takes more than 5 s, the counter resets to 1 each time, so the client respawns and replays forever.
-  - **Fix:** Count crashes per recovery attempt, or use a longer decaying window, for example 3 crashes in 60 s.
 - **OSC 8 links hide their target** (0.5.0 · Grade L3 · 2 points):
 
   Confidence: traced.
@@ -103,7 +88,7 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 Left out of the TUI UX overhaul on purpose. Each needs an owner decision before anyone builds it. Items that also need real work are in section 4 and marked "decision first".
 - **Key remaps** (still open): make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E` / `Ctrl+X Ctrl+S` fallbacks. Today `Ctrl+C` keeps its meaning.
 - **Esc Esc on the prompt:** clear the draft, or offer a rewind-style menu.
-- **`Ctrl+D` on an empty prompt exits, `Ctrl+Z` suspends:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt; `Ctrl+Z` needs a SIGTSTP/SIGCONT handler that keeps the restore invariant. Claude Code and Gemini CLI both document `Ctrl+Z`. Planned with 0.4.0 (section 1, Grade L1).
+- **`Ctrl+D` on an empty prompt exits:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt. (`Ctrl+Z` suspend shipped in 0.4.0.)
 - **`←` on an empty prompt opens the Agents view,** and `←` means different things across overlays: keep it, or move it behind another key.
 - **`Ctrl+W`** deletes a word like `Alt+Backspace` instead of readline's whitespace rubout.
 - **`Ctrl+C` inside an overlay** arms exit instead of closing the overlay.
@@ -150,13 +135,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 
 ### 4.3 Reviewing changes and turns
 
-- **`/diff` view** (P1 · L; 0.4.0 · TUI H5 · 8 points): edits show inline previews of up to 8 lines, but there is no place to review everything. Native `agy` has `/diff` for changes, turns and commits; neither agy TUI has a full-screen review. First version: a full-screen list of changed files from `git diff`, with the selected file's diff beside it, reusing `src/util/diff.ts` and the rendering in `permission-details.ts`. Later: filter to the current session, and comment on a line to add it to the prompt. It runs locally, so it keeps the invariants.
-
-  No built-in way to review all working-tree changes. Inline tool previews make users reconstruct the result of a multi-file task from individual calls. They cannot reliably identify edits from other sessions or the user.
-
-  **Improve and verify.** Add a read-only `/diff` browser with file and hunk navigation. Distinguish staged, unstaged and untracked changes. Label the view as working-tree changes unless attribution is available. Check a file with both staged and unstaged hunks, a rename, a deletion and a non-Git folder.
-
-  See `src/ui/slash-commands.ts`, `src/ui/app/slash-dispatch.ts` and `src/ui/ToolCallRow.tsx`.
+- **`/diff` follow-ups** (left for later by 0.4.0): `/diff <path>`, filtering to the current session's edits, and commenting on a line to add it to the prompt. `/diff` itself shipped in 0.4.0.
 - **[60/100 | Medium] Clearer inline diffs in the unfocused transcript:** consistent file path and change counts on edit summaries; diff previews with aligned line numbers, explicit `+` and `−` markers, and distinct row backgrounds for additions and deletions. Keep wrapped lines aligned with the code column, and make omitted lines and the expand affordance easy to spot.
 - **Per-turn stats** (P2 · S): OpenTUI ends each reply with a line like `Turn 3.2s   first text 420ms   96 out   30 tok/s avg   62.5% cache hit`. Token counts already arrive and are stored in `stats.jsonl`. Show duration and cache hits in `detailed` mode only, and show "n/a" for anything `agy` did not report, never a guess.
 - **Inline images and diagrams** (P3 · L): the Rust TUI draws images, Mermaid, LaTeX and SVG, at the cost of heavy dependencies. Supergravity has five runtime dependencies (the ACP SDK, Ink, React, `string-width`, `wrap-ansi`), which is worth protecting. If you do one piece, make it image previews through the Kitty protocol, so people can check what they pasted.

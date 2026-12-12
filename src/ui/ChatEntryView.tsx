@@ -1,8 +1,9 @@
 import React, { memo } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, type DOMElement } from "ink";
 import { extractSteps } from "../store/task-steps.js";
 import { isUnfinishedToolCall, toolCallOutcome } from "../store/tool-call-model.js";
 import type { TaskStep, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
+import { revealHiddenFormat } from "../util/terminal-text.js";
 import type { AnimationClock } from "./animation-clock.js";
 import {
   formatCodeLangHeader,
@@ -35,6 +36,14 @@ export function systemGutter(entry: Pick<TranscriptEntry, "tone">): string {
  * Maximum column width for a right-aligned user message bubble: 80% of the
  * viewport, with a 12-column floor clamped to the viewport when narrower.
  */
+/**
+ * A user bubble's visible text. The store keeps what the user sent (for recall and resend);
+ * hidden format characters are spelled out only here, where it is drawn and measured.
+ */
+export function userBubbleText(text: string, stripChoices: boolean | undefined): string {
+  return revealHiddenFormat(stripChoices ? stripTrailingNumberedChoices(text) : text, "prose");
+}
+
 export function computeUserBubbleMaxWidth(viewportWidth: number): number {
   if (viewportWidth <= 0) {
     return 0;
@@ -333,7 +342,11 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   maxUserWidth,
   contentWidth = 80,
   transcriptExpanded = false,
+  matchBlock,
+  matchRef,
 }: {
+  matchBlock?: string;
+  matchRef?: React.Ref<DOMElement>;
   entry: TranscriptEntry;
   stripChoices: boolean;
   isStreaming?: boolean;
@@ -346,9 +359,7 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
   const { userBar, accent, dimAccent, semantic } = useTheme();
 
   if (entry.role === "user") {
-    const displayText = stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+    const displayText = userBubbleText(entry.text, stripChoices);
     const timeLabel = entry.timestamp !== undefined ? formatMessageTime(entry.timestamp) : "";
     return (
       <Box width="100%" flexDirection="column" alignItems="flex-end" marginBottom={1}>
@@ -650,7 +661,12 @@ export const TranscriptEntryView = memo(function TranscriptEntryView({
             prev !== undefined &&
             !(prev.kind === "tool_call" && item.kind === "tool_call");
           return (
-            <Box key={item.key} flexDirection="column" marginTop={needsGap ? 1 : 0}>
+            <Box
+              key={item.key}
+              ref={item.key.replace(/^bal-text-/, "blk-text-") === matchBlock ? matchRef : undefined}
+              flexDirection="column"
+              marginTop={needsGap ? 1 : 0}
+            >
               {item.kind === "thought" ? (
                 <ThoughtBlock
                   thought={item.thought}

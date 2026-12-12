@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { QuotaManager, QuotaViewState } from "../../acp/quota.js";
 import type { RemoteControl, RemoteControlStatus } from "../../acp/remote-control.js";
 import type { LocalStatsStore, TurnStatRecord } from "../../store/local-stats.js";
@@ -56,7 +56,12 @@ export function useRemoteStatus(
 export function useActiveSession(store: SessionStore): SessionState | null {
   const subscribe = useCallback((listener: () => void) => store.subscribeActive(listener), [store]);
   const getSnapshot = useCallback(() => store.getActiveSession(), [store]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const session = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const cwd = session?.cwd;
+  useEffect(() => {
+    if (cwd) store.refreshCheckout(cwd);
+  }, [store, cwd, session?.sessionId]);
+  return session;
 }
 
 export function useLocalMeta(store: SessionStore): SessionLocalMetaMap {

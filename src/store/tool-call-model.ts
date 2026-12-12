@@ -6,7 +6,7 @@ import type {
 } from "../types/acp.js";
 import { collapseDiffOps, computeDiffStats, diffLines } from "../util/diff.js";
 import { isRecord, nonEmptyString } from "../util/guards.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { revealHiddenFormat, stripTerminalControls } from "../util/terminal-text.js";
 import { extractQuestions } from "./ask-question.js";
 
 const TOOL_KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -183,15 +183,20 @@ function stripTail(raw: string, cap: number): string {
   }
 }
 
-/** Keep the whole text when it fits, else its first and last halves (never a lone surrogate). */
+/**
+ * Keep the whole text when it fits, else its first and last halves (never a lone surrogate).
+ * The cap counts source characters; hidden format characters are spelled out after the cut,
+ * in each half on its own, so `cut` stays at the real cut and never splits a `\uXXXX`.
+ */
 function boundResultText(raw: string): ResultText {
   const head = stripHead(raw, MAX_RESULT_TEXT_CHARS);
-  if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: head.text };
+  if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: revealHiddenFormat(head.text, "all") };
   let first = head.text.slice(0, RESULT_TEXT_HALF);
   if (first.length > 0 && isHighSurrogate(first.charCodeAt(first.length - 1))) first = first.slice(0, -1);
   let last = head.whole ? head.text.slice(-RESULT_TEXT_HALF) : stripTail(raw, RESULT_TEXT_HALF);
   if (last.length > 0 && isLowSurrogate(last.charCodeAt(0))) last = last.slice(1);
-  return { text: first + last, cut: first.length };
+  first = revealHiddenFormat(first, "all");
+  return { text: first + revealHiddenFormat(last, "all"), cut: first.length };
 }
 
 function parseToolDiffs(content: unknown): {

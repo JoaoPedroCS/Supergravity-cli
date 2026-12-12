@@ -669,9 +669,10 @@ describe("PromptInput turn and submit keys", () => {
     frame?: RegExp;
     notFrame?: RegExp;
     commands?: AvailableCommand[];
+    escapeIdles?: number;
   };
   const ROWS: Record<string, Row> = {
-    "Esc when idle never cancels": { keys: [ESC] },
+    "Esc when idle never cancels": { keys: [ESC], escapeIdles: 1 },
     "Esc while running cancels": { running: true, keys: [ESC], cancels: 1 },
     "kitty Esc while running cancels": { running: true, keys: ["\u001b[27u"], cancels: 1 },
     "Shift+Tab cycles the mode": { keys: ["\u001b[Z"], cycles: 1 },
@@ -723,10 +724,12 @@ describe("PromptInput turn and submit keys", () => {
 
   it.each(Object.entries(ROWS))("%s", async (_name, row) => {
     const onSubmitEmpty = vi.fn();
+    const onEscapeIdle = vi.fn();
     const h = await renderInput({
       isTurnRunning: row.running ?? false,
       availableCommands: row.commands ?? [],
       onSubmitEmpty,
+      onEscapeIdle,
     });
     await h.press(...row.keys);
     expect(h.props.onCancel).toHaveBeenCalledTimes(row.cancels ?? 0);
@@ -734,6 +737,7 @@ describe("PromptInput turn and submit keys", () => {
     expect(h.submits()).toEqual(row.submits ?? []);
     expect(h.props.onCycleMode).toHaveBeenCalledTimes(row.cycles ?? 0);
     expect(onSubmitEmpty).toHaveBeenCalledTimes(row.empties ?? 0);
+    expect(onEscapeIdle).toHaveBeenCalledTimes(row.escapeIdles ?? 0);
     if (row.frame) expect(h.frame()).toMatch(row.frame);
     if (row.notFrame) expect(h.frame()).not.toMatch(row.notFrame);
   });
@@ -879,6 +883,7 @@ describe("PromptInput mouse selection", () => {
   // [name, props, keys, auto-copied texts, submitted text]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], string[], string?]> = [
     ["a forward drag selects and auto-copies; the selection stays active", {}, ["hello world", ...drag([11, 2], [15, 2]), BS, "\r"], ["world"], "hello "],
+    ["compact starts one cell earlier", { chrome: "compact" }, ["hello world", ...drag([10, 2], [14, 2])], ["world"]],
     ["a backward drag", {}, ["hello world", ...drag([9, 2], [5, 2])], ["hello"]],
     ["a plain click moves the cursor without copying", {}, ["hello world", mouse("press", 11, 2), mouse("release", 11, 2), "X", "\r"], [], "hello Xworld"],
     ["a multi-line drag", {}, ["line one", KITTY_SHIFT_ENTER, "line two", ...drag([10, 2], [11, 3])], ["one\nline tw"]],
@@ -914,6 +919,9 @@ describe("PromptInput history", () => {
     ["then the next ↑ recalls history", {}, ["aa", "\n", "bb", UP, UP, UP, "\r"], ["second cmd"]],
     ["a queued prompt is recalled before history", { onRecallQueued: vi.fn(() => true) }, [UP, "\r"], undefined],
     ["an empty queue falls back to history", { onRecallQueued: vi.fn(() => false) }, [UP, "\r"], ["second cmd"]],
+    ["with historyArrows off ↑ never recalls", { historyArrows: false }, [UP, "\r"], undefined],
+    ["an empty prompt offers ↑ to onIdleNavigate first", { onIdleNavigate: vi.fn(() => true) }, [UP, "\r"], undefined],
+    ["a draft keeps ↑ for itself", { onIdleNavigate: vi.fn(() => true) }, [...draft, UP, UP, "\r"], ["second cmd"]],
   ];
 
   it.each(ROWS)("%s", async (_name, props, keys, args) => {
@@ -921,6 +929,7 @@ describe("PromptInput history", () => {
     await h.press(...keys);
     expect(h.submits()).toEqual(args ? [args] : []);
     if (props.onRecallQueued) expect(props.onRecallQueued).toHaveBeenCalledTimes(1);
+    if (props.onIdleNavigate) expect(spy(props.onIdleNavigate).mock.calls.filter(([d]) => d === "up").length).toBe(keys[0] === UP ? 1 : 0);
   });
 });
 

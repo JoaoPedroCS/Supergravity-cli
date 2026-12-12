@@ -1689,13 +1689,19 @@ describe("tool result text", () => {
   });
 
   const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number }]>([
+  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number; cutStartsWith?: string; maxLength?: number }]>([
     ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
     ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
     ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
     ["the tail scan starts inside a long OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`, { tail: "last line" }],
     ["the entire bounded tail window is inside an OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`, { tail: "last line" }],
     ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
+    ["a hidden mark well before the cut is spelled out", `x\u200by\u202e`, { text: "x\\u200by\\u202e" }],
+    [
+      "hidden marks on both sides of the cut keep the cut at the real boundary",
+      `\u202e${"a".repeat(2046)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2046)}\u2066`,
+      { head: "\\u202e", tail: "t\\u2066", cut: 2058, cutStartsWith: "\\u2066t", maxLength: 4096 + 20 },
+    ],
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-b"));
@@ -1713,7 +1719,12 @@ describe("tool result text", () => {
     if (expected.tail !== undefined) expect(tc.resultText!.endsWith(expected.tail)).toBe(true);
     if (expected.cut !== undefined) expect(tc.resultTextCut).toBe(expected.cut);
     if (expected.text !== undefined) expect(tc.resultTextCut).toBeUndefined();
-    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    if (expected.cutStartsWith !== undefined) {
+      expect(tc.resultText!.slice(tc.resultTextCut).startsWith(expected.cutStartsWith)).toBe(true);
+      expect(tc.resultText!.slice(0, tc.resultTextCut).endsWith("a\\u202e")).toBe(true);
+    }
+    expect(tc.resultText!.length).toBeLessThanOrEqual(expected.maxLength ?? 4096);
+    expect(tc.resultText).not.toMatch(/[\u202e\u2066]/);
     expect(tc.resultText).not.toMatch(LONE_SURROGATE);
     expect(tc.resultText).not.toMatch(/hidden\.example|[\u001b\u0007]/);
   });
@@ -1825,18 +1836,74 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     }
   });
 
-  it("joins an escape sequence split across chunks before stripping it", () => {
+  // Closed sequences in every introducer form, each wrapped as "a<seq>b".
+  const CLOSED_SEQUENCES = [
+    "\u009b31m",
+    "\u001b[31m",
+    "\u009d52;c;cHduZWQ=\u0007",
+    "\u001b]0;title\u001b\\",
+    "\u001b]52;c;cHduZWQ=\u009c",
+    "\u001bPq#0;2;0\u001b\\",
+    "\u0090q#0;2;0\u009c",
+    "\u001b_apc\u001b\\",
+    "\u009fapc\u009c",
+  ];
+  const everySplit = CLOSED_SEQUENCES.flatMap((seq) => {
+    const whole = `a${seq}b`;
+    const rows: string[][] = [];
+    for (let i = 1; i < whole.length; i++) rows.push([whole.slice(0, i), whole.slice(i)]);
+    const st = whole.lastIndexOf("\u001b\\");
+    if (st > 0) rows.push([whole.slice(0, st), "\u001b", whole.slice(st + 1)]);
+    return rows;
+  });
+
+  it.each<[string, string[], string]>([
+    ["7-bit OSC, SGR and CSI", ["one \u001b]52;c;cHdu", "ZWQ=\u0007two \u001b", "[8mthree\u001b[", "0m four"], "one two three four"],
+    ["8-bit CSI", ["a\u009b3", "1mb"], "ab"],
+    ["8-bit OSC 52", ["a\u009d52;c;cHdu", "ZWQ=\u0007b"], "ab"],
+    ["7-bit DCS", ["a\u001bPq#0;", "2;0\u001b\\b"], "ab"],
+    ["8-bit DCS", ["a\u0090q#0;", "2;0\u009cb"], "ab"],
+    ["7-bit OSC, 8-bit ST", ["a\u001b]52;c;cHdu", "ZWQ=\u009cb"], "ab"],
+    ["8-bit DCS split inside its 7-bit ST", ["a\u0090q\u001b", "\\b"], "ab"],
+    ...everySplit.map((chunks): [string, string[], string] => [`split ${JSON.stringify(chunks)}`, chunks, "ab"]),
+  ])("joins an escape sequence split across chunks before stripping it (%s)", (_name, chunks, expected) => {
     const store = storeWithSession();
-    const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text },
-      });
-    send("one \u001b]52;c;cHdu");
-    send("ZWQ=\u0007two \u001b");
-    send("[8mthree\u001b[");
-    send("0m four");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("one two three four");
+    for (const chunk of chunks) {
+      store.applySessionUpdate("s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } });
+    }
+    const turn = store.getSession("s-1")!.activeTurn!;
+    expect(turn.text).toBe(expected);
+    for (const block of turn.blocks) {
+      if (block.kind === "text") expect(block.text).not.toMatch(/[\u001b\u0007\u0090-\u009f]/);
+    }
+  });
+
+  it.each<[string, "agent_message_chunk" | "agent_thought_chunk", string[], string]>([
+    ["an 8-bit CSI", "agent_message_chunk", ["a\u009b31"], "a"],
+    ["a 7-bit CSI", "agent_message_chunk", ["a\u001b[31;"], "a"],
+    ["an ESC with intermediates", "agent_message_chunk", ["a\u001b("], "a"],
+    ["an 8-bit CSI in a thought", "agent_thought_chunk", ["t\u009b3"], "t"],
+    ["an unclosed DCS (its body shows)", "agent_message_chunk", ["a\u0090q#0"], "aq#0"],
+  ])("releases %s held at the end of the turn", (_name, sessionUpdate, chunks, expected) => {
+    const store = storeWithSession();
+    for (const chunk of chunks) {
+      store.applySessionUpdate("s-1", { sessionUpdate, content: { type: "text", text: chunk } });
+    }
+    store.completeTurn("s-1", "end_turn");
+    const done = store.getSession("s-1")!.entries.at(-1)!;
+    const shown =
+      sessionUpdate === "agent_thought_chunk"
+        ? done.blocks.filter((b) => b.kind === "thought").map((b) => b.text).join("")
+        : done.text;
+    expect(shown).toBe(expected);
+  });
+
+  it("joins an 8-bit CSI split across user message chunks", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.applySessionUpdate("s-1", userChunk(text("a\u009b3")));
+    store.applySessionUpdate("s-1", userChunk(text("1mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("ab");
   });
 
   it("strips escapes from titles, plan entries and diff previews", () => {
@@ -1881,9 +1948,11 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     const model = store.getSession("s-1")!.availableModels?.[0];
     expect(model).toMatchObject({ name: "Model HID", description: "d X" });
     store.beginTurn("s-1", "go");
-    store.setSessionError("s-1", `boom ${CONCEAL}`);
-    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom HID");
-    expect(store.getSession("s-1")!.errorMessage).toBe("boom HID");
+    store.setSessionError("s-1", `boom \u202e${CONCEAL}`);
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom \\u202eHID");
+    expect(store.getSession("s-1")!.errorMessage).toBe("boom \\u202eHID");
+    store.appendSystemMessage("s-1", "path\u200b");
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("path\\u200b");
   });
 
   it("keeps text after an unterminated OSC that arrives in its own chunk", () => {
@@ -1953,6 +2022,52 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     send("\u001b[");
     send("31mHello");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
+  });
+
+  it.each<[string, Record<string, unknown>, (session: SessionState) => string | undefined, string]>([
+    ["a message chunk", agentChunk("ls \u202etxt.exe"), (x) => x.activeTurn!.text, "ls \\u202etxt.exe"],
+    [
+      "a thought chunk",
+      { sessionUpdate: "agent_thought_chunk", content: text("hid\u200bden") },
+      (x) => x.activeTurn!.blocks.find((b) => b.kind === "thought")?.text,
+      "hid\\u200bden",
+    ],
+    [
+      "a plan step",
+      { sessionUpdate: "plan", entries: [{ content: "Step \u2066x\u2069", status: "pending", priority: "high" }] },
+      (x) => x.taskSteps?.[0]?.title,
+      "Step \\u2066x\\u2069",
+    ],
+    ["a session title", { sessionUpdate: "session_info_update", title: "T\u202eitle" }, (x) => x.title, "T\\u202eitle"],
+    [
+      "a diff",
+      { sessionUpdate: "tool_call", toolCallId: "d", title: "Edit", kind: "edit", status: "completed", content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\ufeff\n" }] },
+      (x) => x.activeTurn!.toolCalls[0]!.diffs![0]!.newText,
+      "b\\ufeff\n",
+    ],
+    ["Persian prose keeps its ZWNJ", agentChunk("می\u200cخواهم"), (x) => x.activeTurn!.text, "می\u200cخواهم"],
+    [
+      "the same ZWNJ in a tool result",
+      { sessionUpdate: "tool_call", toolCallId: "r", title: "run", status: "completed", content: [{ type: "content", content: text("می\u200cخواهم") }] },
+      (x) => x.activeTurn!.toolCalls[0]!.resultText,
+      "می\\u200cخواهم",
+    ],
+  ])("spells out hidden format characters in %s", (_row, update, read, expected) => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", update);
+    expect(read(store.getSession("s-1")!)).toBe(expected);
+  });
+
+  it("keeps the prompt the user sent as typed, with its hidden characters, for recall", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.beginTurn("s-1", "rename \u202efdp.exe");
+    store.applySessionUpdate("s-1", userChunk(text("replayed \u202ex")));
+    const session = store.getSession("s-1")!;
+    expect(session.entries.at(-1)?.text).toBe("rename \u202efdp.exe");
+    expect(session.activeTurn?.text).toBe("replayed \u202ex");
+    // Only the title, a display string, spells it out.
+    expect(session.title ?? "").not.toMatch(/\u202e/);
   });
 
   it("strips escapes from the prompt the user sent but keeps link text and layout", () => {
@@ -2121,6 +2236,18 @@ describe("checkout lookups", () => {
     store.beginTurn("a", "go");
     store.completeTurn("a", "end_turn");
     expect(reader.calls.slice(before).map((c) => c.cwd)).toEqual(["/workspace/a"]);
+  });
+
+  it("refreshCheckout reads one folder and keeps the other folders' results", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("a"));
+    store.refreshCheckouts(["/launch"]);
+    for (const call of reader.calls) call.resolve(onBranch(call.cwd, "x"));
+    await vi.waitFor(() => expect(store.getCheckout("/launch")).toBeDefined());
+    store.refreshCheckout("/workspace/a");
+    expect(reader.calls.slice(2).map((c) => c.cwd)).toEqual(["/workspace/a"]);
+    expect(store.getCheckout("/launch")).toBeDefined();
   });
 
   it("does no lookups without a reader", () => {

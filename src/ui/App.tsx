@@ -7,7 +7,7 @@ import React, {
 } from "react";
 import type { InternalErrorChannel } from "./app/internal-errors.js";
 import { useInternalErrors } from "./app/use-internal-errors.js";
-import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
+import { Box, Text, useBoxMetrics, type DOMElement } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
 import type { RemoteControl } from "../acp/remote-control.js";
@@ -67,7 +67,10 @@ import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
 import { useSuspendKey } from "./app/use-suspend-key.js";
 import type { TerminalModes } from "./terminal-suspend.js";
-import { PROMPT_ROWS, useLayoutBudget } from "./app/use-layout-budget.js";
+import { TranscriptSearchHost } from "./app/TranscriptSearchHost.js";
+import { useTranscriptSearch } from "./app/use-transcript-search.js";
+import { refLabel } from "./checkout-sharing.js";
+import { promptRestRows, useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { useOpenSessions } from "./app/use-open-sessions.js";
@@ -214,6 +217,7 @@ export function App({
   useQuotaAfterTurn(activeSession, quotaManager);
   useRedraw();
 
+  const promptStash = useRef<string | null>(null);
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
   const promptBoxRef = useRef<DOMElement>(null);
@@ -247,9 +251,6 @@ export function App({
     launchAutoCompact,
   );
   const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
-  const [expandedBySession, setExpandedBySession] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
-  );
   const [historyRevision, setHistoryRevision] = useState(0);
   const bumpHistoryRevision = useCallback(() => setHistoryRevision((n) => n + 1), []);
   const nextDraftIdRef = useRef(0);
@@ -302,8 +303,8 @@ export function App({
   }, []);
 
   const restorePrompt = useCallback(
-    (text: string) => {
-      restoreDraft({ text });
+    (text: string, images?: PromptImage[]) => {
+      restoreDraft(images ? { text, images } : { text });
     },
     [restoreDraft],
   );
@@ -338,11 +339,6 @@ export function App({
   const activeSessionId = activeSession?.sessionId ?? null;
   const activeSessionRef = useRef<SessionState | null>(activeSession);
   activeSessionRef.current = activeSession;
-  const activeTranscriptExpanded = activeSessionId
-    ? (expandedBySession.get(activeSessionId) ?? false)
-    : false;
-  const transcriptViewRef = useRef({ columns, expanded: activeTranscriptExpanded });
-  transcriptViewRef.current = { columns, expanded: activeTranscriptExpanded };
   // The tool viewer yields to a permission or a question (they stay pending) and to another session.
   const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
   const askingUser = pendingPermission !== null || pendingAskQuestions !== null;
@@ -351,21 +347,11 @@ export function App({
       setOverlay((current) => (current?.kind === "tool_view" ? null : current));
     }
   }, [viewedSessionId, askingUser, activeSessionId]);
-  const toggleTranscriptExpanded = useCallback(() => {
-    const sid = activeSessionRef.current?.sessionId;
-    if (!sid) return;
-    setExpandedBySession((prev) => {
-      const nextExpanded = !(prev.get(sid) ?? false);
-      const next = new Map(prev);
-      next.set(sid, nextExpanded);
-      showStatusNotice(
-        nextExpanded
-          ? "Expanded transcript details (Ctrl+O to collapse)"
-          : "Collapsed transcript details (Ctrl+O to expand)",
-      );
-      return next;
-    });
-  }, [showStatusNotice]);
+  const transcript = useTranscriptSearch(activeSession, sessionFolder, askingUser, setOverlay, showStatusNotice);
+  const searching = transcript.search !== null;
+  const view = { columns, expanded: transcript.expanded, find: transcript.find, overrides: transcript.overrides };
+  const transcriptViewRef = useRef(view);
+  transcriptViewRef.current = view;
 
   const isTurnRunning =
     activeSession !== null && isSessionTurnRunning(activeSession.status);
@@ -540,6 +526,8 @@ export function App({
     bannerRows: bannerHeight,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
+    chrome: localConfig.chrome,
+    searching,
     ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
     dockWantedRows: activeSession
       ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
@@ -553,21 +541,12 @@ export function App({
   // Queued prompts keep their rows first; the activity dock gives up rows before them.
   const queueRows = Math.min(queuedPromptRows(activeQueue.length), dockMaxRows);
 
-  useInput(
-    (input, key) => {
-      if (key.ctrl && !key.meta && !key.shift && input.toLowerCase() === "o") {
-        toggleTranscriptExpanded();
-      }
-    },
-    { isActive: !tooSmall && overlay === null && activeSessionId !== null },
-  );
-
   let queuedPromptCount = 0;
   for (const queue of submission.queues.values()) queuedPromptCount += queue.length;
   const { exitNotice } = useCtrlCExit({
     exitWindowMs: ctrlCExitWindowMs,
     // The too-small screen hides the prompt and picker, so Ctrl+C never clears them unseen.
-    overlayOpen: hasOverlay || tooSmall,
+    overlayOpen: hasOverlay || searching || tooSmall,
     askOpen: !tooSmall && pendingAskQuestions !== null,
     queuedPromptCount,
     promptRef: promptInputRef,
@@ -684,12 +663,15 @@ export function App({
   const activeTitle = activeSession
     ? localMeta[activeSession.sessionId]?.title
     : undefined;
+  const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
   const headerElement = useMemo(
     () =>
       activeSession && headerMode !== "hidden" ? (
         <Header
           session={activeSession}
           overrideTitle={activeTitle}
+          chrome={localConfig.chrome}
+          branch={branch}
           accentColor={activeAccentColor}
           showMascot={showHeaderMascot}
           mode={headerMode}
@@ -701,6 +683,8 @@ export function App({
     [
       activeSession,
       activeTitle,
+      branch,
+      localConfig.chrome,
       activeAccentColor,
       showHeaderMascot,
       headerMode,
@@ -715,6 +699,7 @@ export function App({
 
   const renderOverlay = (open: Overlay): React.JSX.Element => (
     <OverlayHost
+      imagesSupported={imagesSupported}
       overlay={open}
       session={activeSession}
       store={store}
@@ -765,7 +750,9 @@ export function App({
           <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
           <PromptInput
+            chrome={localConfig.chrome}
             ref={promptInputRef}
+            stash={promptStash}
             disabled={hasOverlay}
             mouseEnabled={mouseEnabled}
             isTurnRunning={false}
@@ -773,7 +760,7 @@ export function App({
             columns={columns}
             rows={rows}
             maxRows={Math.max(
-              PROMPT_ROWS,
+              promptRestRows(localConfig.chrome),
               rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
             )}
             pendingDraft={pendingDraft}
@@ -837,7 +824,10 @@ export function App({
               workspaceRoot={sessionFolder}
               fileIcons={localConfig.fileIcons}
               chatDetail={localConfig.chatDetail}
-              transcriptExpanded={activeTranscriptExpanded}
+              ref={transcript.stream}
+              match={transcript.match}
+              transcriptExpanded={transcript.expanded}
+              expansionOverrides={transcript.overrides}
               columns={columns}
               onCopySelection={handleCopySelection}
             />
@@ -902,10 +892,13 @@ export function App({
             maxRows={queueRows}
           />
 
-          <Box ref={promptBoxRef} flexDirection="column" flexShrink={0}>
+          <TranscriptSearchHost controller={transcript} active={!tooSmall && !hasOverlay} columns={columns} />
+          <Box ref={promptBoxRef} display={searching ? "none" : "flex"} flexDirection="column" flexShrink={0}>
             <PromptInput
+              chrome={localConfig.chrome}
               ref={promptInputRef}
-              disabled={hasOverlay || tooSmall}
+              stash={promptStash}
+              disabled={hasOverlay || searching || tooSmall}
               mouseEnabled={mouseEnabled}
               isTurnRunning={isTurnRunning}
               availableCommands={activeSession.availableCommands}

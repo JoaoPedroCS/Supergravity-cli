@@ -6,7 +6,7 @@ import wrapAnsi from "wrap-ansi";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { collapseDiffOps, diffLines, type CollapsedDiffOp } from "../util/diff.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { isHiddenToolCall } from "./ChatEntryView.js";
 import { countCompactDiffRows } from "./permission-details.js";
@@ -27,6 +27,8 @@ export interface ToolViewTarget {
   sessionId: string;
   entryId: string;
   toolCallId: string;
+  initialLine?: number;
+  initialOffset?: number;
 }
 
 /** How the transcript currently shows tool rows: decides which calls hide content. */
@@ -37,6 +39,7 @@ export interface TranscriptView {
   workspaceRoot: string;
   fileIcons: FileIconMode;
   expanded: boolean;
+  overrides?: ReadonlyMap<string, boolean>;
 }
 
 /** Tool rows sit beside the assistant gutter: two columns narrower than the transcript. */
@@ -108,12 +111,13 @@ export function hidesContent(
  * newest call. Stops at the first match.
  */
 export function pickViewTarget(session: SessionState, view: TranscriptView): ToolViewTarget | null {
-  const minimal = !view.expanded && view.chatDetail === "minimal";
-  const balanced = !view.expanded && view.chatDetail === "balanced";
   let newest: ToolViewTarget | null = null;
   for (let i = session.entries.length; i >= 0; i--) {
     const entry = i === session.entries.length ? session.activeTurn : session.entries[i];
     if (!entry || entry.hidden || entry.role !== "assistant") continue;
+    const expanded = view.overrides?.get(entry.id) ?? view.expanded;
+    const minimal = !expanded && view.chatDetail === "minimal";
+    const balanced = !expanded && view.chatDetail === "balanced";
     const pills = balanced ? pillIds(entry, entry === session.activeTurn) : null;
     for (let j = entry.toolCalls.length - 1; j >= 0; j--) {
       const toolCall = entry.toolCalls[j]!;
@@ -121,7 +125,7 @@ export function pickViewTarget(session: SessionState, view: TranscriptView): Too
       const target = { sessionId: session.sessionId, entryId: entry.id, toolCallId: toolCall.toolCallId };
       newest ??= target;
       const shownAsRow = !minimal && (!pills || pills.has(toolCall.toolCallId));
-      if (hidesContent(toolCall, shownAsRow, view)) return target;
+      if (hidesContent(toolCall, shownAsRow, { ...view, expanded })) return target;
     }
   }
   return newest;
@@ -151,7 +155,7 @@ export interface ViewLine {
 }
 
 function cleanLines(text: string): string[] {
-  return expandTabsInkCompat(stripTerminalControls(text, { keepLayout: true }).replace(/\r\n?/g, "\n"))
+  return expandTabsInkCompat(cleanTranscriptText(text, { keepLayout: true }).replace(/\r\n?/g, "\n"))
     .split("\n");
 }
 
@@ -225,6 +229,16 @@ export class WrappedDocument {
 
   get lineCount(): number {
     return this.lines.length;
+  }
+
+  /** Map the UTF-16 offset of a search hit to a wrapped row. */
+  position(line: number, char: number): PagerPosition {
+    const rows = this.rows(line);
+    let offset = 0;
+    while (offset + 1 < rows.length && char >= rows[offset]!.length) {
+      char -= rows[offset++]!.length;
+    }
+    return { line, offset };
   }
 
   rows(index: number): string[] {

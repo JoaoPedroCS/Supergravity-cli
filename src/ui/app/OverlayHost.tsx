@@ -15,7 +15,7 @@ import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { LocalStatsStore } from "../../store/local-stats.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { MascotState, SessionState } from "../../types/acp.js";
+import type { MascotState, PromptImage, SessionState } from "../../types/acp.js";
 import type { AcpClientLike } from "../App.js";
 import type { CopyTarget } from "../copy-targets.js";
 import type { CustomOrchestratorSelection } from "../CustomOrchestratorView.js";
@@ -108,7 +108,8 @@ export interface OverlayHandlers {
   onError: (message: string) => void;
   /** Close the logout confirm and show its outcome as the banner. */
   onLogoutResult: (message: string) => void;
-  onRestorePrompt: (text: string) => void;
+  /** Put a draft back into the main prompt; `text` holds `[Image #N]` chips for `images`. */
+  onRestorePrompt: (text: string, images?: PromptImage[]) => void;
   onCopyTarget: (target: CopyTarget) => void;
   onConfirmInit: () => void;
   onConfirmRestart: () => void;
@@ -151,6 +152,8 @@ export interface OverlayHostProps {
   appVersion?: string | undefined;
   agyVersion?: string | undefined;
   localHistoryStore?: LocalHistoryStore | undefined;
+  /** Whether a new session's first prompt may carry images (the Agents draft). */
+  imagesSupported?: boolean;
   handlers: OverlayHandlers;
 }
 
@@ -182,12 +185,14 @@ function OverlayHostContent({
   appVersion,
   agyVersion,
   localHistoryStore,
+  imagesSupported = false,
   handlers,
 }: OverlayHostProps): React.JSX.Element {
   switch (overlay.kind) {
     case "sessions":
       return (
         <LazySessionsOverlay
+          chrome={localConfig.chrome}
           store={store}
           client={client}
           workspaceRoot={workspaceRoot}
@@ -211,6 +216,7 @@ function OverlayHostContent({
           onClose={handlers.onClose}
           onError={handlers.onError}
           onRestorePrompt={handlers.onRestorePrompt}
+          imagesSupported={imagesSupported}
           {...(handlers.onSessionlessSlash
             ? { onSessionlessSlash: handlers.onSessionlessSlash }
             : {})}

@@ -4,7 +4,8 @@ import { cleanup, render } from "ink-testing-library";
 import { App } from "../../src/ui/App.js";
 import { QueuedPrompts, queuedPromptRows } from "../../src/ui/QueuedPrompts.js";
 import { createConnectedClient, type FakeChildProcess } from "../helpers/fake-agy.js";
-import { renderTty } from "../helpers/ui.js";
+import { SHORTCUTS } from "../../src/ui/shortcuts.js";
+import { renderTty, waitForFrame } from "../helpers/ui.js";
 
 const UP = "\u001b[A";
 const ESC = "\u001b";
@@ -294,6 +295,12 @@ describe("prompt queue (real App over JSON-RPC)", () => {
 });
 
 describe("prompt queue title", () => {
+  it("names the force-send keys from the shortcut catalog in the queue title", async () => {
+    const tty = await renderTty(React.createElement(QueuedPrompts, { prompts: [{ text: "first" }], paused: false, maxRows: 4 }), { columns: 120 });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes(`${SHORTCUTS.forceSend.keys} send now`));
+    await tty.unmount();
+  });
+
   it("shortens the queue title to whole hints on a narrow terminal", async () => {
     const prompts = [{ text: "first" }, { text: "second" }];
     for (const paused of [false, true]) {

@@ -183,6 +183,9 @@ export function useConfigTab({
           headerSize: localConfig.headerSize === "small" ? "full" : "small",
         });
         break;
+      case "chrome":
+        onUpdateConfig({ chrome: localConfig.chrome === "compact" ? "standard" : "compact" });
+        break;
       case "fileicons": {
         const i = FILE_ICON_CYCLE.indexOf(localConfig.fileIcons);
         onUpdateConfig({

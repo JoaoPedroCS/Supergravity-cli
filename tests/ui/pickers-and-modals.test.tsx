@@ -45,6 +45,7 @@ import { Text } from "ink";
 import { COLOR_SGR } from "../helpers/ui.js";
 import { FOOTER_ROWS, PROMPT_ROWS, useLayoutBudget } from "../../src/ui/app/use-layout-budget.js";
 import { HelpOverlay } from "../../src/ui/HelpOverlay.js";
+import { SHORTCUTS } from "../../src/ui/shortcuts.js";
 import { PERMISSION_ENTER_GUARD_MS } from "../../src/ui/PermissionModal.js";
 
 const UP = "\u001b[A";
@@ -417,6 +418,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
+    chrome: "standard",
   };
   return {
     initialTab: "status",
@@ -1527,6 +1529,7 @@ describe("<SettingsModal />", () => {
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
+    chrome: "standard",
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -1580,12 +1583,12 @@ describe("<SettingsModal />", () => {
 
     const onCloseEditing = vi.fn();
     const editing = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })));
-    // Auto-compact threshold is the 9th row.
-    await editing.run(...Array<string>(8).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
+    // Auto-compact threshold is the 10th row.
+    await editing.run(...Array<string>(9).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
     onCloseEditing.mockClear();
-    // "compact" also matches Header size: move to the Auto-compact row before editing.
-    await editing.run("compact", DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
+    // "compact" also matches Header size and Chrome: move to the Auto-compact row before editing.
+    await editing.run("compact", DOWN, DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
   });
 
@@ -1656,6 +1659,8 @@ describe("<SettingsModal />", () => {
     ["Session header back to pinned", { stickyHeader: false }, [{ sees: ["scroll with chat"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: true }]],
     ["Header size full -> small", {}, [{ sees: ["Header size"] }, "header size", ENTER], [{ headerSize: "small" }]],
     ["Header size small -> full", { headerSize: "small" }, [{ sees: ["small"] }, "header size", ENTER], [{ headerSize: "full" }]],
+    ["Chrome standard -> compact", {}, [{ sees: ["Chrome"] }, "chrome", ENTER], [{ chrome: "compact" }]],
+    ["Chrome compact -> standard", { chrome: "compact" }, [{ sees: ["compact"] }, "chrome", ENTER], [{ chrome: "standard" }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
     ["Notifications toggle", {}, ["notifications", ENTER], [{ notifications: false }]],
@@ -2005,7 +2010,10 @@ describe("SettingsModal tabs, colors and motion", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("compact");
     expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
-    // "Header size" also matches "compact"; move to the Auto-compact row and edit it.
+    // "Header size" and "Chrome" also match "compact"; move to the Auto-compact row and edit it.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -2450,7 +2458,7 @@ describe("ask_question layout and layered Esc", () => {
 });
 
 describe("help overlay", () => {
-    const renderHelp = (onClose = vi.fn()) =>
+  const renderHelp = (onClose = vi.fn()) =>
     renderTty(
       React.createElement(HelpOverlay, {
         availableCommands: [{ name: "compact", description: "Compact context" }],
@@ -2461,9 +2469,17 @@ describe("help overlay", () => {
       { columns: 80, rows: 24 },
     );
 
+  it("keeps a long query on the reserved row", async () => {
+    const tty = await renderHelp();
+    await act(async () => tty.stdin.write("z".repeat(500)));
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches"));
+    expect(frame.split("\n").filter((row) => row.includes("zzz"))).toHaveLength(1);
+    await tty.unmount();
+  });
+
   it("scrolls to the end within its height", async () => {
     const tty = await renderHelp();
-    let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    let frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
     expect(frame.trimEnd().split("\n").length).toBeLessThanOrEqual(12);
     expect(frame).toMatch(/↓ \d+ more/);
     await act(async () => {
@@ -2474,10 +2490,58 @@ describe("help overlay", () => {
     await tty.unmount();
   });
 
-  it.each(["\u001b", "?", "q"])("closes on %j", async (closeKey) => {
+  it("filters as you type from the bottom of the list, starting with q; Esc clears, then closes", async () => {
+    const onClose = vi.fn();
+    const tty = await renderTty(
+      React.createElement(HelpOverlay, {
+        availableCommands: [{ name: "compact", description: "Compact context" }],
+        columns: 80,
+        maxHeightRows: 24,
+        onClose,
+      }),
+      { columns: 80, rows: 24 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    await act(async () => {
+      tty.stdin.write("\u001b[F");
+    });
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Tips:"));
+    for (const ch of "queue") {
+      await act(async () => {
+        tty.stdin.write(ch);
+      });
+    }
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.recallQueued.action));
+    for (const id of ["forceSend", "resumeQueue", "submitOrQueue"] as const) expect(frame).toContain(SHORTCUTS[id].action);
+    expect(frame).not.toContain("/compact");
+    expect(frame).not.toContain(SHORTCUTS.yank.action);
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEsc(tty.stdin);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes(SHORTCUTS.yank.action));
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEsc(tty.stdin);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await tty.unmount();
+  });
+
+  it("says No matches for a query nothing matches, and ? types into a query", async () => {
     const onClose = vi.fn();
     const tty = await renderHelp(onClose);
-    await waitForFrame(tty.getLastFrame, (f) => f.includes("Supergravity:"));
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
+    for (const ch of "zz?") {
+      await act(async () => {
+        tty.stdin.write(ch);
+      });
+    }
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches") && f.includes("zz?"));
+    expect(onClose).not.toHaveBeenCalled();
+    await tty.unmount();
+  });
+
+  it.each(["\u001b", "?"])("closes on %j with an empty query", async (closeKey) => {
+    const onClose = vi.fn();
+    const tty = await renderHelp(onClose);
+    await waitForFrame(tty.getLastFrame, (f) => f.includes("Editing:"));
     if (closeKey === "\u001b") {
       await pressEsc(tty.stdin);
     } else {
@@ -2754,6 +2818,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           quotaEnabled: true,
           stickyHeader: true,
           headerSize: "full",
+          chrome: "standard",
         },
       });
       let instance!: ReturnType<typeof render>;
