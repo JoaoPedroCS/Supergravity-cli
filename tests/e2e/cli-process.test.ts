@@ -164,6 +164,7 @@ describe("CLI real subprocess & terminal contract", () => {
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 
 master, slave = pty.openpty()
+slave_name = os.ttyname(slave)
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 proc = subprocess.Popen(
     sys.argv[1:],
@@ -174,6 +175,34 @@ proc = subprocess.Popen(
     start_new_session=True,
 )
 os.close(slave)
+# Control replies go to fd 3: "pong" for "ping", "raw" once a pending "waitraw" sees the
+# slave with ECHO and ICANON off. Opening the slave by name works on Linux and macOS.
+ctl = os.fdopen(3, "wb", buffering=0)
+waiting_raw = False
+
+def reply(text):
+    try:
+        ctl.write((text + "\\n").encode())
+    except OSError:
+        pass
+
+def check_raw():
+    global waiting_raw
+    if not waiting_raw:
+        return
+    try:
+        fd = os.open(slave_name, os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return
+    try:
+        lflag = termios.tcgetattr(fd)[3]
+    except termios.error:
+        return
+    finally:
+        os.close(fd)
+    if not (lflag & termios.ECHO) and not (lflag & termios.ICANON):
+        waiting_raw = False
+        reply("raw")
 
 def forward_sig(signum, _frame):
     if proc.poll() is None:
@@ -208,6 +237,11 @@ while fds:
                 parts = line.decode("utf-8", "ignore").strip().split()
                 if len(parts) == 2 and parts[0] == "send":
                     os.write(master, bytes.fromhex(parts[1]))
+                elif parts == ["waitraw"]:
+                    waiting_raw = True
+                    check_raw()
+                elif parts == ["ping"]:
+                    reply("pong")
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -216,6 +250,7 @@ while fds:
         else:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
+    check_raw()
     if proc.poll() is not None and not [f for f in r if f != stdin_fd]:
         break
 
@@ -243,7 +278,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         entry,
         ...argv,
       ],
-      { env, stdio: ["pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
+      { env, stdio: ["pipe", "pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) },
     );
     children.push(child);
     let stdout = "";
@@ -254,23 +289,70 @@ sys.exit(rc if rc >= 0 else 128 - rc)
     child.stderr?.on("data", (d) => {
       stderr += String(d);
     });
+    // The wrapper's replies on fd 3, one per line, in the order it sent them.
+    const control: string[] = [];
+    let controlBuf = "";
+    const controlWaiters = new Set<() => void>();
+    (child.stdio[3] as NodeJS.ReadableStream | null)?.on("data", (d) => {
+      controlBuf += String(d);
+      let idx = controlBuf.indexOf("\n");
+      while (idx !== -1) {
+        control.push(controlBuf.slice(0, idx));
+        controlBuf = controlBuf.slice(idx + 1);
+        idx = controlBuf.indexOf("\n");
+      }
+      for (const wake of controlWaiters) wake();
+    });
+    const controlLineAt = (index: number, what: string) =>
+      new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          controlWaiters.delete(check);
+          reject(new Error(`PTY wrapper never answered ${what}`));
+        }, 10_000);
+        const check = () => {
+          const line = control.slice(index).find((l) => what !== "waitraw" || l === "raw");
+          if (line === undefined) return;
+          clearTimeout(timer);
+          controlWaiters.delete(check);
+          resolve(what === "waitraw" ? line : control[index]!);
+        };
+        controlWaiters.add(check);
+        check();
+      });
+    const command = (what: "waitraw" | "ping") => {
+      const index = control.length;
+      child.stdin?.write(`${what}\n`);
+      return controlLineAt(index, what);
+    };
     const exited = new Promise<{
       code: number | null;
       signal: NodeJS.Signals | null;
     }>((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
-    return { child, getStdout: () => stdout, getStderr: () => stderr, exited };
+    return {
+      child,
+      getStdout: () => stdout,
+      getStderr: () => stderr,
+      exited,
+      /** Resolves once the PTY has ECHO and ICANON off (the app is in raw mode). */
+      waitForRawMode: async () => {
+        await command("waitraw");
+      },
+      ping: () => command("ping"),
+    };
   }
 
-  // The PTY can echo input before Ink enables raw mode. Wait for the prompt itself
-  // before typing. Ink can then repaint just the draft without repeating the marker.
+  // The PTY echoes input until Ink turns raw mode on, which happens after the prompt's first
+  // frame. Wait for the prompt, then for raw mode, before typing. With a draft, wait for Ink
+  // to repaint it (it can repaint just the draft without repeating the marker).
   async function waitForPrompt(proc: ReturnType<typeof spawnCliTty>, draft?: string) {
     await vi.waitFor(() => {
       const frame = stripVTControlCharacters(proc.getStdout());
       if (draft) expect(frame).toContain(draft);
       else expect(frame).toMatch(/> +(?:\/ *commands|\? for help)/);
     }, { timeout: 10_000 });
+    if (!draft) await proc.waitForRawMode();
   }
 
   function spawnCli(
@@ -493,6 +575,25 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   });
 
   describe.runIf(isPosix && hasCommand("python3"))("POSIX PTY terminal contract", () => {
+    it("the raw-mode gate opens only once the terminal leaves canonical mode", { timeout: 15_000 }, async () => {
+      const { tmp, env } = makeEnv();
+      const child = path.join(tmp, "raw-child.mjs");
+      fs.writeFileSync(
+        child,
+        [
+          'process.stdout.write("cooked\\n");',
+          'process.stdin.once("data", () => { process.stdin.setRawMode(true); });',
+        ].join("\n"),
+      );
+      const proc = spawnCliTty([], env, [], child);
+      await vi.waitFor(() => expect(proc.getStdout()).toContain("cooked"), { timeout: 10_000 });
+      // The child now blocks in a canonical read: ask for the gate while the terminal is cooked.
+      const opened = proc.waitForRawMode();
+      expect(await proc.ping()).toBe("pong");
+      proc.child.stdin?.write(`send ${Buffer.from("x\n").toString("hex")}\n`);
+      await opened;
+    });
+
     it.each([
       {
         row: "launched in a git subfolder",
