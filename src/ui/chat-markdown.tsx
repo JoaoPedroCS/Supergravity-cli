@@ -135,17 +135,6 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
   }
 }
 
-function formatMarkdownLink(
-  label: string,
-  url: string,
-  options: LinkRenderOptions,
-): string {
-  const parts = formatLinkParts(label, url, options);
-  return options.hyperlinksEnabled && !parts.plain
-    ? `\u001b]8;;${stripTerminalControls(url)}\u0007${parts.text}\u001b]8;;\u0007`
-    : parts.text;
-}
-
 function formatInlineSegmentsText(
   text: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
@@ -478,6 +467,8 @@ function renderSegments(
     }
     const color =
       seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
+    const parts = seg.url === undefined ? undefined : formatLinkParts(seg.text, seg.url, linkOptions);
+    const link = parts && linkOptions.hyperlinksEnabled && !parts.plain;
     const styled = (
       <Text
         key={i}
@@ -487,10 +478,12 @@ function renderSegments(
         underline={seg.url !== undefined}
         color={color}
       >
-        {seg.url === undefined ? seg.text : formatMarkdownLink(seg.text, seg.url, linkOptions)}
+        {link
+          ? `\u001b]8;;${stripTerminalControls(seg.url!)}\u0007${parts.text}\u001b]8;;\u0007`
+          : parts?.text ?? seg.text}
       </Text>
     );
-    const host = seg.url === undefined ? undefined : formatLinkParts(seg.text, seg.url, linkOptions).host;
+    const host = parts?.host;
     if (host === undefined) return styled;
     // Outside the hyperlink, so the revealed host is not itself clickable.
     return (

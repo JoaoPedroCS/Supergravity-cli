@@ -297,12 +297,11 @@ function appendChunk(
 }
 
 function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): TranscriptEntry {
-  const chunk = UNFINISHED_CSI_OR_ESC_RE.test(tail)
-    ? ""
-    : // User text is revealed when it is drawn, so recall and resend keep the original.
-      kind === "user"
-      ? stripTerminalControls(tail, { keepLayout: true })
-      : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
+  if (UNFINISHED_CSI_OR_ESC_RE.test(tail)) return turn;
+  // User text is revealed when drawn so recall keeps the original.
+  const chunk = kind === "user"
+    ? stripTerminalControls(tail, { keepLayout: true })
+    : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
   if (chunk.length === 0) return turn;
   if (kind !== "user") return appendChunk(turn, kind, chunk);
   // User text has no blocks; keep the replayed image count on the replacement turn.

@@ -87,12 +87,12 @@ export function resolveSessionDisplayTitle({
   firstPrompt,
   overrideTitle,
 }: ResolveSessionDisplayTitleInput): SessionDisplayTitle {
-  const trimmedOverride = overrideTitle?.trim();
+  const trimmedOverride = overrideTitle && cleanTranscriptText(overrideTitle, { scope: "prose" }).trim();
   if (trimmedOverride) {
     return { text: trimmedOverride, isPlaceholder: false };
   }
 
-  const trimmedTitle = title?.trim();
+  const trimmedTitle = title && cleanTranscriptText(title, { scope: "prose" }).trim();
   if (
     trimmedTitle &&
     trimmedTitle !== sessionId &&

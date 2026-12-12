@@ -1948,9 +1948,11 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     const model = store.getSession("s-1")!.availableModels?.[0];
     expect(model).toMatchObject({ name: "Model HID", description: "d X" });
     store.beginTurn("s-1", "go");
-    store.setSessionError("s-1", `boom ${CONCEAL}`);
-    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom HID");
-    expect(store.getSession("s-1")!.errorMessage).toBe("boom HID");
+    store.setSessionError("s-1", `boom \u202e${CONCEAL}`);
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("Turn failed: boom \\u202eHID");
+    expect(store.getSession("s-1")!.errorMessage).toBe("boom \\u202eHID");
+    store.appendSystemMessage("s-1", "path\u200b");
+    expect(store.getSession("s-1")!.entries.at(-1)?.text).toBe("path\\u200b");
   });
 
   it("keeps text after an unterminated OSC that arrives in its own chunk", () => {
