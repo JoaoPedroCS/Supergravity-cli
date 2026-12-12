@@ -1,8 +1,8 @@
 # Test feature map
 
-Every shipped feature once, by category, with the test(s) that cover it; the checklist of behavior to preserve. Scope and decisions: `PROJECT_SCOPE.md`. Hand checks: `TEST_WATCHLIST.md`. Invariants: `AGENTS.md`.
+Every shipped feature once, by category, with the test(s) that cover it; the checklist of behavior to preserve. Scope and decisions: `PROJECT_SCOPE.md`. Hand checks: §19. Invariants: `AGENTS.md`.
 
-**Format:** `- Feature → KEY "test"`. `"test"` is a substring of a `describe`/`it` title in that file. `manual` = only by hand (WATCHLIST). `no test` = gap.
+**Format:** `- Feature → KEY "test"`. `"test"` is a substring of a `describe`/`it` title in that file. `manual` = only by hand (§19). `no test` = gap.
 **Adding a feature:** put it under its category, extend that category's owner file (an `it.each` row where one fits), add its line here.
 
 **Keys** (`tests/…`): P `acp/protocol` · Q `acp/quota` · SP `acp/subprocess-policy` · W `acp/wire-parsers` · C `e2e/cli-process` · A `e2e/tui-acp` · CB `input/clipboard-images` · WU `input/workspace-and-util` · FX `store/acp-fixtures` · LS `store/local-stats` · PS `store/persistence` · SS `store/session-store` · CS `ui/chat-stream` · CL `ui/chrome-and-layout` · PM `ui/pickers-and-modals` · PI `ui/prompt-input` · PQ `ui/prompt-queue` · SW `ui/session-switcher` · SR `ui/slash-routing` · TE `ui/terminal-and-exit` · FA `helpers/fake-agy.ts` (`invariantErrors`, asserted by every fake-agy test).
@@ -242,3 +242,33 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Files <1000 lines, layering, never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; runtime never reads them: manual
 - Wire invariants (no capabilities, no prompt wrapper) → FA
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
+
+## 19. Tests can't cover these: check by hand when you touch them
+Format: what → why untestable → how to check. Also do the per-release list in `PDCA/1-Pre-Plan/MANUAL-TESTS.md`.
+- Real agy contract (`agy acp --help` text, ACP messages, `agy usage --json` shape, `remote-control`) → no agy or sign-in in CI; suite uses `tests/fixtures/` and the fake agy → after each agy release run `sgy` once and re-record fixtures.
+- Windows processes (`.cmd`/`.bat` via `ComSpec`, `taskkill /T /F` tree kill, `.exe` first) → needs real Windows trees; branches run with injected platform → start `sgy` with a `.cmd` agy shim, Ctrl+C twice, no `agy`/`node` left.
+- Windows rename retry vs real AV/indexer locks → can't force a lock → if users report `EBUSY` on save, add a backoff.
+- Windows file modes → Node maps 0600 to read-only only → nothing to check.
+- OS clipboard really receiving/serving text and images → no display or clipboard tools in CI (fake binaries prove argv/stdin) → `/copy` and image `Ctrl+V` on Wayland, X11, macOS, Windows.
+- OSC 52 reaching the system clipboard → terminal and tmux settings (tmux 3.3+ drops the wrapped form) → copy over SSH and inside default tmux.
+- Bell / OSC 9 actually shown → terminal and OS decide → background permission in iTerm2, kitty, WezTerm, Windows Terminal.
+- How colors look (truecolor/256/16; pill labels black or white on their color, not gray) → appearance and ANSI not tested by policy → light and dark themes; pills `peach`/`sand`/`lime`/`rose` in Header, Agents, `/resume` on GNOME Console and Konsole, truecolor and `COLORTERM= TERM=xterm`.
+- Emoji/CJK/ZWJ widths outside tmux → terminals disagree → `漢字 👨‍👩‍👧 🇧🇷 é` in macOS Terminal and Windows conhost.
+- DEC 2026 sync preventing tearing → visible effect not capturable (wrapping is asserted) → resize fast in a 2026-capable terminal.
+- Real SGR mouse events; Shift+drag native selection → terminal-side → wheel, click, drag, Shift+drag per terminal.
+- Shift+Enter / Ctrl+Enter in legacy terminals → same bytes as Enter; terminal limit → none (fallbacks `\`+Enter, Alt+Enter, Ctrl+G).
+- Bytes sent for Ctrl+Backspace, Ctrl+Shift+C, Ctrl+V → terminal and config dependent (VTE sends `^H`: one char deleted) → try them per terminal after key-handling changes.
+- Kitty keyboard support per terminal → terminal-side (negotiation is tested) → Ctrl+Shift+C in kitty, WezTerm, foot, Ghostty.
+- Never reading `~/.gemini`, agy tokens or the keyring at runtime → a test proves only paths it runs (static check exists) → review any new `$HOME` access.
+- `NODE_ENV` unset in children on Windows with the React preload → Windows CI can't start the full app → on Windows run `sgy` with `NODE_ENV` unset; a tool agy runs must not see it.
+- Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts (`MANUAL-TESTS.md` §1); `npm run probe:mcp` checks the shim.
+- `--cwd` on a Windows folder whose ACL denies listing → real ACL/user differs from CI admin → deny listing, `sgy --cwd <folder>` exits 2 with `can't open folder`.
+- Which `AGENTS.md` real agy writes on `/init` (session folder vs git root) → needs real agy → in a subfolder with `AGENTS.md` only at the root, run `/init`, see which file is written.
+- agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → different `probe.txt` in X and Y: agy must read Y's and write `Y/out.txt`.
+- Path keys on case-insensitive volumes (macOS case, drive-letter case, UNC, junctions, `subst`) → no macOS/Windows machine → `~/Code/Repo` vs `~/code/repo`, `C:` vs `c:`: history and open sessions not split.
+- Real agy advertising `/view` → needs real `available_commands_update` → type `/`: `/view` listed once.
+- Last line of a long failing run in chat → real output shapes come from agy → a 500-line command exiting 1: row ends with the real last line; `/view` shows head, marker, tail.
+- `@` past 10,000 files and typing speed → needs a big repo and a person → type `@` + the exact name of a file sorting last: offered first; exact deep path in a big non-git folder appears after `Indexing files…`.
+- Shared checkouts on real folders → real Git layouts, Windows paths, narrow terminals → sessions in main checkout, subfolder, linked worktree: first two `⚠ shared` with branch, worktree not; repeat on Windows and at 40 columns.
+- Platform-gated tests skip elsewhere (`runIf`/`skipIf`): PTY (`python3`, POSIX), file modes (POSIX), fake clipboard binaries (POSIX), git tests (`git`) → a green Windows run doesn't prove these → run the suite on Linux too.
+- Known test gaps: the "escalates SIGTERM to SIGKILL" e2e test passes without sending SIGKILL (the fake agy exits by itself); the fake agy's `usage --json` reply (`{ "buckets": [] }`) is not agy's real shape (`tests/fixtures/agy-usage-sample.json`).
