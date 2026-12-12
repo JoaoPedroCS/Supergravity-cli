@@ -1,6 +1,6 @@
 # Supergravity — Scope, Decisions and History
 
-What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist is in [FEATURES.md](./FEATURES.md); per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md); open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 0aaf104:docs/PROJECT_SCOPE.md`.
+What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md); open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 0aaf104:docs/PROJECT_SCOPE.md`.
 
 ## Scope
 
