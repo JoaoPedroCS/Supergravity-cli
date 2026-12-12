@@ -3020,7 +3020,7 @@ describe("tool call viewer (/view) over the real App", () => {
     };
     const update = (update: Record<string, unknown>) =>
       act(async () => { server.children[0]!.notify("session/update", { sessionId: sid, update }); });
-    return { tty, type, frame, submit, server, store, sid, update, finish: () => act(async () => finish()) };
+    return { tty, type, frame, submit, server, store, client, sid, update, finish: () => act(async () => finish()) };
   }
 
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
@@ -3153,6 +3153,36 @@ describe("tool call viewer (/view) over the real App", () => {
     await frame((f) => !viewerOpen(f));
     await type("back in prompt");
     await frame((f) => f.includes("> back in prompt"));
+  });
+
+  it("yields to a question without answering it", async () => {
+    const { submit, frame, update, finish, server } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/view");
+    await frame(viewerOpen);
+    await update({
+      sessionUpdate: "tool_call", toolCallId: "ask", name: "ask_question", status: "pending",
+      args: { questions: [{ question: "Which color?", options: ["Red", "Blue"] }] },
+    });
+    await finish();
+    await frame((f) => !viewerOpen(f) && f.includes("Which color?") && f.includes("Blue"));
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it("releases input on a session switch even when the new turn reuses call IDs", async () => {
+    const { client, store, sid, submit, frame, type } = await startViewerApp();
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    const other = await client.createSession("/workspace/app");
+    await client.sendPrompt(other, "another turn");
+    await act(async () => { store.setActiveSession(sid); });
+    await submit("/view");
+    await frame(viewerOpen);
+    await act(async () => { store.setActiveSession(other); });
+    await frame((f) => !viewerOpen(f) && f.includes("another turn"));
+    await type("typing again");
+    await frame((f) => f.includes("> typing again"));
   });
 
   it("wraps long rows at a narrow width and follows the tail after End", async () => {

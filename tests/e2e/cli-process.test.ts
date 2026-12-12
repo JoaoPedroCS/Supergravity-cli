@@ -1841,7 +1841,14 @@ describe("CLI signals and crash teardown (in-process main)", () => {
   });
 
   it("an unhandled rejection is reported to the UI and the CLI keeps running", async () => {
-    const t = startMain();
+    const secret = "synthetic-token-0123456789abcdef";
+    let logPath: string | null | undefined;
+    const t = startMain(undefined, {
+      onClient: ({ debugLogger }) => {
+        logPath = debugLogger?.filePath;
+        debugLogger?.redact(secret);
+      },
+    });
     await t.rendered();
     handlerFor("unhandledRejection")("plain-reason");
     expect(t.exits).toEqual([]);
@@ -1850,6 +1857,9 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     const seen: string[][] = [];
     const unsubscribe = t.internalErrors().subscribe((messages) => seen.push([...messages]));
     expect(seen).toEqual([["plain-reason"]]);
+    handlerFor("unhandledRejection")(`failed ${secret}`);
+    expect(seen.at(-1)).toEqual(["failed [redacted]"]);
+    expect(logPath).toBeNull();
     unsubscribe();
     t.releaseInk();
     await t.done;
@@ -1908,6 +1918,7 @@ describe("CLI signals and crash teardown (in-process main)", () => {
       checkAgyAvailability: async () => ({ ok: false, error: "agy missing" }),
     });
     await t.done;
+    expect(t.server.invariantErrors).toEqual([]);
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
   });
 });

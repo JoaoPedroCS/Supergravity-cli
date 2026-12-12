@@ -2216,6 +2216,21 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from main"));
       await writeKeys(again.instance, ["\u001b[A"]);
       await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from agents"));
+      await writeKeys(again.instance, ["\u0015", "\u0012", "agents"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("reverse-i-search") && f.includes("from agents"));
+      await writeKeys(again.instance, ["\r"]);
+      await waitForFrame(() => again.instance.lastFrame() ?? "", (f) => f.includes("> from agents"));
+      expect(again.server.prompts).toHaveLength(0);
+      again.instance.unmount();
+
+      const history = createLocalHistoryStore(file);
+      history.record("sibling draft", "/workspace/app/other");
+      const sibling = await mountRealApp({}, {
+        ...folders, launchFolder: "/workspace/app/other", localHistoryStore: history,
+      });
+      await writeKeys(sibling.instance, ["\u001b[A", "\u001b[A"]);
+      await waitForFrame(() => sibling.instance.lastFrame() ?? "", (f) => f.includes("> sibling draft"));
+      expect(sibling.instance.lastFrame()).not.toContain("from agents");
     });
 
     it("keeps an Agents draft in history when its send fails, and records nothing for a sessionless command", async () => {
