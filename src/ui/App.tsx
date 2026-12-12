@@ -217,6 +217,7 @@ export function App({
   useQuotaAfterTurn(activeSession, quotaManager);
   useRedraw();
 
+  const promptStash = useRef<string | null>(null);
   const promptInputRef = useRef<PromptInputHandle>(null);
   const askQuestionRef = useRef<AskQuestionPickerHandle>(null);
   const promptBoxRef = useRef<DOMElement>(null);
@@ -751,6 +752,7 @@ export function App({
           <PromptInput
             chrome={localConfig.chrome}
             ref={promptInputRef}
+            stash={promptStash}
             disabled={hasOverlay}
             mouseEnabled={mouseEnabled}
             isTurnRunning={false}
@@ -895,6 +897,7 @@ export function App({
             <PromptInput
               chrome={localConfig.chrome}
               ref={promptInputRef}
+              stash={promptStash}
               disabled={hasOverlay || searching || tooSmall}
               mouseEnabled={mouseEnabled}
               isTurnRunning={isTurnRunning}

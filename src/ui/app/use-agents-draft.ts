@@ -63,6 +63,10 @@ export function useAgentsDraft(deps: AgentsDraftDeps): {
 
   const submit = useCallback(async (text: string, attachments?: PromptAttachments): Promise<boolean> => {
     const slash = parseSlashCommand(text);
+    if (slash && attachments?.images?.length) {
+      depsRef.current.onError("Images can't be attached to slash commands.");
+      return false;
+    }
     if (slash) {
       if (depsRef.current.onSessionlessSlash?.(slash) === "handled") {
         if (mountedRef.current) {

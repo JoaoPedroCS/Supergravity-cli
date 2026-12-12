@@ -84,6 +84,9 @@ export interface PendingDraft {
 
 export interface PromptInputProps {
   chrome?: Chrome;
+  /** The Agents draft waits for session creation before clearing. */
+  clearOnSubmit?: boolean;
+  stash?: React.RefObject<string | null>;
   ref?: React.Ref<PromptInputHandle>;
   disabled?: boolean;
   isTurnRunning: boolean;
@@ -194,6 +197,8 @@ interface VisualRowsCache {
  */
 export const PromptInput = React.memo(function PromptInput({
   chrome = "standard",
+  clearOnSubmit = true,
+  stash,
   disabled = false,
   mouseEnabled = true,
   isTurnRunning,
@@ -251,12 +256,12 @@ export const PromptInput = React.memo(function PromptInput({
   const desiredColRef = useRef<number | null>(null);
   const historyNavRef = useRef<HistoryNav>(IDLE_HISTORY_NAV);
   // The draft Ctrl+C last cleared: the newest entry ↑ recalls until the next submit.
-  const stashRef = useRef<string | null>(null);
+  const localStash = useRef<string | null>(null);
+  const stashRef = stash ?? localStash;
   const killRef = useRef("");
   const consumedDraftIdRef = useRef<number | null>(null);
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
-  // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text.
   const compact = chrome === "compact";
   const innerWidth = Math.max(1, terminalColumns - promptInsets(compact).total);
   const visualRowsOf = ({
@@ -339,7 +344,10 @@ export const PromptInput = React.memo(function PromptInput({
     fileIcons,
     commitState,
     resetInput,
-    onSubmit,
+    onSubmit: (text) => {
+      if (clearOnSubmit) resetInput(EMPTY_STATE);
+      onSubmit(text);
+    },
     slashFilter,
   });
 
@@ -396,7 +404,7 @@ export const PromptInput = React.memo(function PromptInput({
   ): void => {
     const { text, images, displayText, imagesFirst } = collectAttachments(current);
     stashRef.current = null;
-    resetInput(EMPTY_STATE);
+    if (clearOnSubmit) resetInput(EMPTY_STATE);
     if (images.length > 0) {
       handler(text, { images, displayText, ...(imagesFirst ? { imagesFirst } : {}) });
     } else {

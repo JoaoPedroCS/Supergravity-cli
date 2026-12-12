@@ -1460,7 +1460,7 @@ describe("Agents view input, scrolling and loading", () => {
       expect(bar.onSubmitPrompt).toHaveBeenCalledWith("fix the bug");
     });
 
-    it("ignores a second Enter while the first send runs, and puts a rejected draft back", async () => {
+    it.each(["", " edited"])("keeps the draft through duplicate Enter and rejection with edits %s", async (edit) => {
       let release!: (value: boolean) => void;
       const onSubmitPrompt = vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)));
       const instance = render(
@@ -1480,15 +1480,17 @@ describe("Agents view input, scrolling and loading", () => {
       await act(async () => {
         instance.stdin.write("\r");
       });
+      expect(instance.lastFrame()).toContain("> keep this");
       // A second Enter while the first is still creating its session sends nothing more.
       await act(async () => {
         instance.stdin.write("\r");
       });
       expect(onSubmitPrompt).toHaveBeenCalledTimes(1);
       await act(async () => {
+        if (edit) instance.stdin.write(edit);
         release(false);
       });
-      expect(instance.lastFrame() ?? "").toContain("> keep this");
+      expect(instance.lastFrame()).toContain("> keep this" + edit);
     });
 
     it("clears the draft only on a second Esc", async () => {

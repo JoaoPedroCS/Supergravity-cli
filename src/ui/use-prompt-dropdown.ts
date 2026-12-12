@@ -279,7 +279,6 @@ export function usePromptDropdown({
         return true;
       }
       if (!current.suggestionNavigated && selected.aliases?.includes(typed.slice(1).toLowerCase())) {
-        resetInput(EMPTY_STATE);
         onSubmit(typed);
         return true;
       }
@@ -287,7 +286,6 @@ export function usePromptDropdown({
         const name = `/${selected.name}`;
         resetInput({ ...EMPTY_STATE, value: name, cursor: name.length });
       } else if (selected.pickerKind || !selected.hint) {
-        resetInput(EMPTY_STATE);
         onSubmit(`/${selected.name}`);
       } else {
         const completed = completionFor(selected);

@@ -75,6 +75,7 @@ export interface SessionSwitcherProps {
   historyEntries?: readonly string[];
   /** Whether the draft may attach images (`promptCapabilities.image`). */
   imagesSupported?: boolean;
+  onAttachError?: (message: string) => void;
   /** The slash commands the draft offers (the ones that work without a session). */
   slashFilter?: (name: string) => boolean;
   /** Yellow hint shown below the prompt row. */
@@ -144,6 +145,7 @@ export function SessionSwitcher({
   onSubmitPrompt,
   historyEntries,
   imagesSupported,
+  onAttachError,
   slashFilter,
   draftHint,
   draftNotice,
@@ -200,6 +202,7 @@ export function SessionSwitcher({
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
   const compact = chrome === "compact";
   const innerColumns = Math.max(1, effectiveColumns - (compact ? 2 : 4));
+  const [editingDraft, setEditingDraft] = useState(Boolean(draft));
   const [draftBoxRows, setDraftBoxRows] = useState(promptRestRows(chrome));
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
@@ -408,7 +411,11 @@ export function SessionSwitcher({
           onDismissedHintChange={setDismissedHint}
           showDefaults={showDefaults}
           draft={draft}
-          onDraftChange={onDraftChange}
+          onAttachError={onAttachError}
+          onDraftChange={(value) => {
+            setEditingDraft(value.length > 0);
+            onDraftChange?.(value);
+          }}
           onSubmitPrompt={onSubmitPrompt}
           onMoveSelection={moveSelection}
           maxRows={draftMaxRows}
@@ -436,7 +443,9 @@ export function SessionSwitcher({
 
       <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
         <Text dimColor wrap="truncate">
-          {keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
+          {editingDraft
+            ? keyHints("historySearch", "agentsCancel", "agentsBack")
+            : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
         </Text>
       </Box>
       </Box>

@@ -5,7 +5,7 @@ import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatModeDisplay } from "./Footer.js";
 import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
-import type { PromptAttachments, PromptImage } from "../types/acp.js";
+import type { PromptAttachments } from "../types/acp.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
 import { promptInsets, promptPlaceholder } from "./prompt-window.js";
 import { cellWidth } from "./text-layout.js";
@@ -38,7 +38,7 @@ export interface AgentsDraftBarProps {
   /** Draft text set from outside (a parent that keeps the draft); typing reports through `onDraftChange`. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  /** Sends the draft; `false` puts it back (unless the user typed something new since). */
+  /** Returning false leaves the draft editable. */
   onSubmitPrompt: AgentsDraftSubmit;
   onActivateSelectedRow: () => void;
   /** ↑/↓ on an empty draft. */
@@ -50,6 +50,7 @@ export interface AgentsDraftBarProps {
   workspaceRoot?: string;
   historyEntries?: readonly string[];
   imagesSupported?: boolean;
+  onAttachError?: (message: string) => void;
   mouseEnabled?: boolean;
   /** The slash commands that work without a session. */
   slashFilter?: (name: string) => boolean;
@@ -88,6 +89,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   mouseEnabled = true,
   slashFilter,
   onBoxRowsChange,
+  onAttachError,
 }: AgentsDraftBarProps): React.JSX.Element {
   const boxRef = useRef<DOMElement>(null);
   const box = useBoxMetrics(boxRef);
@@ -101,7 +103,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const [escArmed, readEscArmed, setEscArmed] = useChunkSafeState(false);
   const inputRef = useRef<PromptInputHandle>(null);
   const valueRef = useRef("");
-  // Set while a draft is written in from outside or put back, so it isn't taken for typing.
+  // External resets do not dismiss the hint.
   const syncingRef = useRef(false);
   const submittingRef = useRef(false);
   const theme = useTheme();
@@ -141,90 +143,80 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     if (!key.escape) setEscArmed(false);
   });
 
-  const putBack = (snapshot: { text: string; images?: PromptImage[] }): void => {
-    syncingRef.current = true;
-    inputRef.current?.restore(snapshot);
-    syncingRef.current = false;
-  };
-
   const submit = async (text: string, attachments?: PromptAttachments): Promise<void> => {
-    const snapshot = { text: attachments?.displayText ?? text, ...(attachments ? { images: attachments.images } : {}) };
-    // A second Enter while the first send is still creating its session.
-    if (submittingRef.current) {
-      putBack(snapshot);
-      return;
-    }
+    if (submittingRef.current) return;
     onActivity();
     setDismissedHint(null);
     submittingRef.current = true;
-    let accepted: boolean | void;
+    const submitted = valueRef.current;
     try {
-      accepted = await (attachments ? onSubmitPrompt(text, attachments) : onSubmitPrompt(text));
+      const accepted = await (attachments ? onSubmitPrompt(text, attachments) : onSubmitPrompt(text));
+      if (accepted !== false && valueRef.current === submitted) inputRef.current?.clear();
     } finally {
       submittingRef.current = false;
     }
-    // Rejected: put the draft back, unless the user already typed a new one.
-    if (accepted === false) putBack(snapshot);
   };
 
   return (
     <>
       <Box ref={boxRef} flexDirection="column" flexShrink={0}>
-      <PromptInput
-        chrome={chrome}
-        ref={inputRef}
-        isTurnRunning={false}
-        availableCommands={NO_COMMANDS}
-        accentColor={defaultTheme.accent}
-        mouseEnabled={mouseEnabled}
-        columns={columns}
-        {...(terminalRows !== undefined ? { rows: terminalRows } : {})}
-        {...(maxRows !== undefined ? { maxRows } : {})}
-        placeholder={placeholder}
-        imagesSupported={imagesSupported}
-        {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
-        {...(historyEntries !== undefined ? { historyEntries } : {})}
-        historyArrows={false}
-        {...(slashFilter ? { slashFilter } : {})}
-        {...(escArmed ? { borderLabel: { text: ESC_ARMED_NOTICE, color: theme.semantic.statusWarning } } : {})}
-        onSubmit={(text, attachments) => void submit(text, attachments)}
-        // A new session has no running turn: force-send is a plain send.
-        onForceSend={(text, attachments) => {
-          if (text.trim().length > 0 || attachments) void submit(text, attachments);
-        }}
-        onSubmitEmpty={() => {
-          if (submittingRef.current) return;
-          onActivity();
-          onActivateSelectedRow();
-        }}
-        onCancel={() => {}}
-        onOpenSwitcher={() => {}}
-        onIdleNavigate={(direction) => {
-          onActivity();
-          if (direction === "right") onActivateSelectedRow();
-          else onMoveSelection(direction === "up" ? -1 : 1);
-          return true;
-        }}
-        onEscapeIdle={() => {
-          if (onEscape()) return;
-          if (valueRef.current.length === 0) {
-            onClose();
-          } else if (readEscArmed()) {
+        <PromptInput
+          chrome={chrome}
+          ref={inputRef}
+          clearOnSubmit={false}
+          onAttachError={onAttachError}
+          isTurnRunning={false}
+          availableCommands={NO_COMMANDS}
+          accentColor={defaultTheme.accent}
+          mouseEnabled={mouseEnabled}
+          columns={columns}
+          {...(terminalRows !== undefined ? { rows: terminalRows } : {})}
+          {...(maxRows !== undefined ? { maxRows } : {})}
+          placeholder={placeholder}
+          imagesSupported={imagesSupported}
+          {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
+          {...(historyEntries !== undefined ? { historyEntries } : {})}
+          historyArrows={false}
+          {...(slashFilter ? { slashFilter } : {})}
+          {...(escArmed ? { borderLabel: { text: ESC_ARMED_NOTICE, color: theme.semantic.statusWarning } } : {})}
+          onSubmit={(text, attachments) => void submit(text, attachments)}
+          // A new session has no running turn: force-send is a plain send.
+          onForceSend={(text, attachments) => {
+            if (text.trim().length > 0 || attachments) void submit(text, attachments);
+          }}
+          onSubmitEmpty={() => {
+            if (submittingRef.current) return;
+            onActivity();
+            onActivateSelectedRow();
+          }}
+          onCancel={() => {}}
+          onOpenSwitcher={() => {}}
+          onIdleNavigate={(direction) => {
+            onActivity();
+            if (direction === "right") onActivateSelectedRow();
+            else onMoveSelection(direction === "up" ? -1 : 1);
+            return true;
+          }}
+          onEscapeIdle={() => {
+            if (onEscape()) return;
+            if (valueRef.current.length === 0) {
+              onClose();
+            } else if (readEscArmed()) {
+              setEscArmed(false);
+              inputRef.current?.clear();
+            } else {
+              setEscArmed(true);
+            }
+          }}
+          onValueChange={(value) => {
+            valueRef.current = value;
+            onDraftChange?.(value);
+            if (syncingRef.current) return;
+            onActivity();
             setEscArmed(false);
-            inputRef.current?.clear();
-          } else {
-            setEscArmed(true);
-          }
-        }}
-        onValueChange={(value) => {
-          valueRef.current = value;
-          onDraftChange?.(value);
-          if (syncingRef.current) return;
-          onActivity();
-          setEscArmed(false);
-          if (value.length > 0) setDismissedHint(hint ?? null);
-        }}
-      />
+            if (value.length > 0) setDismissedHint(hint ?? null);
+          }}
+        />
       </Box>
       {notice || (hint && hint !== dismissedHint) ? (
         <Text color={theme.semantic.statusWarning} wrap="truncate">

@@ -2241,6 +2241,52 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
       await waitForFrame(() => instance.lastFrame() ?? "", (frame) => frame.includes("> /bogus keep this text"));
     });
 
+    it("keeps the main stash and uses launch-folder history, mentions and ordered images in Agents", async () => {
+      const root = mkTemp("sgy-agents-editor-");
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src", "only-here.ts"), "");
+      const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      for (const i of [1, 2]) fs.writeFileSync(path.join(root, i + ".png"), Buffer.concat([png, Buffer.from([i])]));
+      const { server, instance } = await mountRealApp({
+        onSessionPrompt: (msg, child) => {
+          if (server.prompts.length === 2) child.respondError(msg.id!, -32000, "retry attachments");
+          else child.respond(msg.id!, { stopReason: "end_turn" });
+        },
+      }, { launchFolder: root, localHistoryStore: createLocalHistoryStore(path.join(root, "history.json")) });
+      const frame = () => instance.lastFrame() ?? "";
+      const keys = (...chunks: string[]) => writeKeys(instance, chunks);
+      await typeAndSubmit(instance, "recorded here");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(1));
+      await keys("stashed text", "\x03", "\x1b[D");
+      await waitForFrame(frame, (f) => f.includes("New chat with"));
+      await pressEsc(instance.stdin);
+      await keys("\x1b[A");
+      await waitForFrame(frame, (f) => f.includes("> stashed text"));
+      await keys("\x15", "\x1b[D");
+      await waitForFrame(frame, (f) => f.includes("New chat with"));
+      await keys("\x12", "record", "\r");
+      await waitForFrame(frame, (f) => f.includes("> recorded here"));
+      await keys("\x15", "@only");
+      await waitForFrame(frame, (f) => f.includes("only-here.ts"));
+      await keys("\t");
+      await waitForFrame(frame, (f) => f.includes("> @src/only-here.ts"));
+      expect(frame()).not.toContain("↑/↓ navigate");
+      for (const i of [1, 2]) {
+        await keys("\x1b[200~./" + i + ".png\x1b[201~");
+        await waitForFrame(frame, (f) => f.includes("[Image #" + i + "]"));
+      }
+      await keys("\r");
+      await waitForFrame(frame, (f) => f.includes("retry attachments") && f.includes("[Image #2]"));
+      await keys("\r");
+      await vi.waitFor(() => expect(server.prompts).toHaveLength(3));
+      expect(server.requests.filter((r) => r.method === "session/new").at(-1)?.params?.cwd).toBe(root);
+      expect(server.prompts[1]?.prompt).toEqual([
+        { type: "text", text: "@src/only-here.ts" },
+        ...[1, 2].map((i) => ({ type: "image", mimeType: "image/png", data: Buffer.concat([png, Buffer.from([i])]).toString("base64") })),
+      ]);
+      expect(server.prompts[2]?.prompt).toEqual(server.prompts[1]?.prompt);
+    });
+
     it("records an Agents draft in history with the main prompts, once, and recalls it after a restart", async () => {
       const file = path.join(mkTemp("sgy-e2e-history-"), "history.json");
       let failNew = false;

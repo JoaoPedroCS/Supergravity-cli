@@ -1,4 +1,3 @@
-import type { Chrome } from "../../store/local-config.js";
 import React, {
   useCallback,
   useEffect,
@@ -11,7 +10,7 @@ import type { AccountTier } from "../../acp/agent-info.js";
 import type { QuotaViewState } from "../../acp/quota.js";
 import { filterSessionsByRoot } from "../../acp/workspace.js";
 import type { SessionStore } from "../../store/session-store.js";
-import type { OrchestratorConfig } from "../../store/local-config.js";
+import type { Chrome, OrchestratorConfig } from "../../store/local-config.js";
 import type { SessionLocalMetaMap } from "../../store/local-session-meta.js";
 import type { PersistedOpenSession } from "../../store/local-open-sessions.js";
 import type { BadgeSummary, SessionState, MascotState, PromptImage } from "../../types/acp.js";
@@ -634,6 +633,7 @@ export function SessionsOverlay({
       draftHint={agentsDraft.hint}
       draftNotice={loadingTitle !== null ? `Loading "${loadingTitle}"…` : null}
       onSubmitPrompt={agentsDraft.submit}
+      onAttachError={onError}
       historyEntries={draftHistory}
       imagesSupported={imagesSupported}
       slashFilter={isSessionlessSlashCommand}
