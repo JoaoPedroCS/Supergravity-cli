@@ -6,7 +6,15 @@ import React, { act } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ClipboardContent } from "../../src/input/clipboard.js";
 import { ClipboardImageError, IMAGES_UNSUPPORTED_MESSAGE } from "../../src/input/clipboard.js";
-import type { WorkspaceEntry } from "../../src/input/workspace-files.js";
+import type { WorkspaceEntry, WorkspaceListing } from "../../src/input/workspace-files.js";
+
+/** A complete listing of `entries` (what every lister fixture returned as a bare array). */
+const listingOf = (entries: WorkspaceEntry[], extra: Partial<WorkspaceListing> = {}): WorkspaceListing => ({
+  entries,
+  complete: true,
+  source: "git",
+  ...extra,
+});
 import type { AvailableCommand, PromptImage } from "../../src/types/acp.js";
 import type { AskQuestionPickerHandle } from "../../src/ui/AskQuestionPicker.js";
 import { PromptDropdown, type DropdownItem } from "../../src/ui/PromptDropdown.js";
@@ -947,16 +955,16 @@ describe("PromptInput @ mentions across a root change", () => {
   /** One lister per root, each held until the test releases it. */
   function heldListers() {
     const calls: string[] = [];
-    const pending = new Map<string, { resolve: (e: WorkspaceEntry[]) => void; reject: (e: Error) => void }>();
+    const pending = new Map<string, { resolve: (e: WorkspaceListing) => void; reject: (e: Error) => void }>();
     const listWorkspaceEntries = vi.fn(
       (root: string) =>
-        new Promise<WorkspaceEntry[]>((resolve, reject) => {
+        new Promise<WorkspaceListing>((resolve, reject) => {
           calls.push(root);
           pending.set(root, { resolve, reject });
         }),
     );
     const release = async (root: string, paths: string[]) =>
-      act(async () => pending.get(root)!.resolve(paths.map((p) => ({ path: p, isDir: false }))));
+      act(async () => pending.get(root)!.resolve(listingOf(paths.map((p) => ({ path: p, isDir: false })))));
     return { calls, listWorkspaceEntries, release, reject: (root: string) => act(async () => pending.get(root)!.reject(new Error("boom"))) };
   }
   const sinceSwitch = (h: Rendered, from: number) => h.instance.frames.slice(from).map(plain).join("\n");
@@ -1005,7 +1013,7 @@ describe("PromptInput @ mentions across a root change", () => {
     const h = await renderInput({ workspaceRoot: "/a", fileIcons: "off", listWorkspaceEntries: lister.listWorkspaceEntries });
     await h.press("@");
     await lister.reject("/a");
-    await h.press({ wait: /No files match/ });
+    await h.press({ wait: /No indexed file matches "" \(the index is incomplete\)/ });
     await withRoot(h, "/a");
     await withRoot(h, "/a");
     expect(lister.calls).toEqual(["/a"]);
@@ -1024,7 +1032,7 @@ describe("PromptInput @ mentions", () => {
   ];
 
   it("completes files with Tab/Enter, drills into folders, dismisses on Esc and ignores emails", async () => {
-    const listWorkspaceEntries = vi.fn(async () => ENTRIES);
+    const listWorkspaceEntries = vi.fn(async () => listingOf(ENTRIES));
     const mount = () =>
       renderInput({ workspaceRoot: "/workspace", fileIcons: "off", listWorkspaceEntries });
 
@@ -1068,12 +1076,12 @@ describe("PromptInput @ mentions", () => {
   });
 
   it("says when @ files are still indexing and when nothing matches", async () => {
-    let resolveEntries!: (entries: WorkspaceEntry[]) => void;
+    let resolveEntries!: (listing: WorkspaceListing) => void;
     const { instance, type } = await renderInput({
       workspaceRoot: "/workspace",
       fileIcons: "off",
       listWorkspaceEntries: () =>
-        new Promise<WorkspaceEntry[]>((resolve) => {
+        new Promise<WorkspaceListing>((resolve) => {
           resolveEntries = resolve;
         }),
     });
@@ -1085,12 +1093,105 @@ describe("PromptInput @ mentions", () => {
     expect(lines().length).toBeGreaterThan(promptOnly);
 
     await act(async () => {
-      resolveEntries([{ path: "src/cli.ts", isDir: false }]);
+      resolveEntries(listingOf([{ path: "src/cli.ts", isDir: false }]));
     });
     expect(instance.lastFrame() ?? "").toContain("src/cli.ts");
 
     await type("zzzz");
     expect(lines().filter((line) => line.includes("zzzz"))).toHaveLength(2);
+  });
+});
+
+describe("PromptInput @ mentions over a partial index", () => {
+  const early = Array.from({ length: 60 }, (_, i) => ({ path: `zz-last-${i}.ts`, isDir: false }));
+
+  it("finds a git file past the cap before 50 fuzzy matches, and Tab inserts it", async () => {
+    const h = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => listingOf(early, { complete: false, rest: ["late/z-last.ts"] }),
+    });
+    await h.press('@"z-last.ts', { wait: /late\/z-last\.ts/ });
+    await h.press("\t");
+    expect(h.frame()).toContain("> @late/z-last.ts ");
+  });
+
+  it("says the index is incomplete on a partial miss, and plainly on a complete one", async () => {
+    const partial = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => listingOf(early, { complete: false, rest: [] }),
+    });
+    await partial.press("@qqq", { wait: /index is incomplete/ });
+    const complete = await renderInput({ workspaceRoot: "/w", fileIcons: "off", listWorkspaceEntries: async () => listingOf(early) });
+    await complete.press("@qqq", { wait: /No files match "qqq"/ });
+  });
+
+  it.each(["dismiss", "edit", "folder", "refresh"])("invalidates an earlier lookup on %s", async (action) => {
+    const requests: Array<{ root: string; query: string; resolve: (hit: WorkspaceEntry) => void }> = [];
+    const list = vi.fn(async () => listingOf([], { complete: false, source: "readdir" }));
+    const h = await renderInput({
+      workspaceRoot: "/a",
+      fileIcons: "off",
+      isTurnRunning: true,
+      listWorkspaceEntries: list,
+      probeWorkspacePath: (root, query) => new Promise((resolve) => requests.push({ root, query, resolve })),
+    });
+    await h.press("@file", { wait: /Indexing files/ });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    if (action === "folder") {
+      await act(async () => h.instance.rerender(<PromptInput {...h.props} workspaceRoot="/b" />));
+    } else {
+      if (action === "dismiss") {
+        await h.press(ESC);
+        expect(h.props.onCancel).not.toHaveBeenCalled();
+        expect(h.frame()).not.toContain("Indexing files");
+      }
+      if (action === "refresh") vi.setSystemTime(Date.now() + 6_000);
+      try {
+        await h.press(BS, "e");
+      } finally {
+        if (action === "refresh") vi.useRealTimers();
+      }
+    }
+    expect(requests).toHaveLength(1);
+    await act(async () => requests[0]!.resolve({ path: "stale", isDir: false }));
+    expect(h.frame()).not.toContain("stale");
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ root: action === "folder" ? "/b" : "/a", query: "file" });
+    await act(async () => requests[1]!.resolve({ path: "file", isDir: false }));
+    await h.press({ wait: /▎ file/ }, "\r");
+    expect(h.frame()).toContain("> @file ");
+    expect(h.submits()).toEqual([]);
+  });
+
+  it("looks up exact paths one at a time and shows the newest without another key", async () => {
+    const calls: string[] = [];
+    const held = new Map<string, { resolve: (e: WorkspaceEntry | null) => void; reject: (e: Error) => void }>();
+    const probeWorkspacePath = vi.fn(
+      (_root: string, query: string) =>
+        new Promise<WorkspaceEntry | null>((resolve, reject) => {
+          calls.push(query);
+          held.set(query, { resolve, reject });
+        }),
+    );
+    const h = await renderInput({
+      workspaceRoot: "/w",
+      fileIcons: "off",
+      listWorkspaceEntries: async () => ({ entries: [{ path: "a.txt", isDir: false }], complete: false, source: "readdir" }),
+      probeWorkspacePath,
+    });
+    await h.press("@d", { wait: /Indexing files/ });
+    await h.press("e");
+    await h.press("p/Makefile");
+    // One lookup in flight: the later queries wait.
+    expect(calls).toEqual(["d"]);
+    await act(async () => held.get("d")!.reject(new Error("io")));
+    await vi.waitFor(() => expect(calls).toEqual(["d", "dep/Makefile"]));
+    await act(async () => held.get("dep/Makefile")!.resolve({ path: "dep/Makefile", isDir: false }));
+    await h.press({ wait: /▎ dep\/Makefile/ }, "\t");
+    expect(h.frame()).toContain("> @dep/Makefile ");
+    expect(calls).toEqual(["d", "dep/Makefile"]);
   });
 });
 
@@ -1278,7 +1379,7 @@ const SAMPLE_ENTRIES: WorkspaceEntry[] = [
 async function renderPrompt(overrides?: Partial<React.ComponentProps<typeof PromptInput>>) {
   const onSubmit = vi.fn();
   const onCancel = vi.fn();
-  const listWorkspaceEntries = vi.fn(async () => SAMPLE_ENTRIES);
+  const listWorkspaceEntries = vi.fn(async () => listingOf(SAMPLE_ENTRIES));
 
   let instance!: ReturnType<typeof render>;
   await act(async () => {

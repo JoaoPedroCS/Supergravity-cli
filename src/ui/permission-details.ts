@@ -44,7 +44,28 @@ export interface CompactDiffPreview {
   added: number;
   removed: number;
   lines: DetailLine[];
+  /** Retained rows past the cap: a larger view (Ctrl+O, `/view`) shows them. */
   omittedLines: number;
+  /** Rows dropped on arrival (a diff over the memory cap): nothing can show them. */
+  discardedLines: number;
+}
+
+/** Rows `buildCompactDiffPreview` would produce, and the rows dropped on arrival, without highlighting. */
+export function countCompactDiffRows(
+  diffs: readonly ToolCallDiff[],
+  contextLines = 2,
+): { rows: number; discarded: number } {
+  let rows = diffs.length > 1 ? diffs.length : 0;
+  let discarded = 0;
+  for (const diff of diffs) {
+    if (diff.precomputed) {
+      rows += diff.precomputed.ops.length;
+      discarded += diff.precomputed.omittedOps ?? 0;
+    } else {
+      rows += collapseDiffOps(diffLines(diff.oldText, diff.newText), contextLines).length;
+    }
+  }
+  return { rows, discarded };
 }
 
 const COMMAND_LABEL = "Command:";
@@ -293,11 +314,13 @@ export function buildCompactDiffPreview(
   const contextLines = options.contextLines ?? 2;
   let added = 0;
   let removed = 0;
+  let discardedLines = 0;
   const allLines: DetailLine[] = [];
 
   for (const diff of diffs) {
     let collapsed: readonly CollapsedDiffOp[];
     if (diff.precomputed) {
+      discardedLines += diff.precomputed.omittedOps ?? 0;
       added += diff.precomputed.added;
       removed += diff.precomputed.removed;
       collapsed = diff.precomputed.ops;
@@ -321,13 +344,14 @@ export function buildCompactDiffPreview(
 
   const cap = Math.max(0, options.maxLines);
   if (allLines.length <= cap) {
-    return { added, removed, lines: allLines, omittedLines: 0 };
+    return { added, removed, lines: allLines, omittedLines: 0, discardedLines };
   }
   return {
     added,
     removed,
     lines: allLines.slice(0, cap),
     omittedLines: allLines.length - cap,
+    discardedLines,
   };
 }
 

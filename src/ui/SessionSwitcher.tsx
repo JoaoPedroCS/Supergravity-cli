@@ -22,6 +22,7 @@ import {
   type SessionPreviewInfo,
 } from "./AgentsHeader.js";
 import { useAgentsSelection } from "./app/use-agents-selection.js";
+import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
@@ -223,6 +224,8 @@ export function SessionSwitcher({
     return list;
   }, [badges, groups, localMeta, pendingRemoveSessionId, pendingRemoveWasBusy]);
 
+  const sharing = useMemo(() => computeCheckoutSharing(badges, localMeta), [badges, localMeta]);
+  const sharedLine = sharing.describe(resolvedKey);
   const quotaLine = formatAgentsGeminiQuotaLine(quotaState);
   // Rows that always stay: the selected list row (and its Ctrl+X confirmation
   // while one is pending), + New session, the draft box, its hint and the key
@@ -253,6 +256,8 @@ export function SessionSwitcher({
     return true;
   };
   const showHeader = fits(true, AGENTS_HEADER_ROWS);
+  // The selected row's shared-checkout line sits inside the header, one row taller.
+  const showSharedLine = fits(showHeader && sharedLine !== null, 1);
   const showQuota = fits(quotaLine !== null, 1);
   const showDefaults = fits(true, DEFAULTS_STRIP_ROWS);
   const extraListRows = Math.max(0, Math.min(sessionLines, MIN_COMFORT_LIST_ROWS) - minListRows);
@@ -315,6 +320,7 @@ export function SessionSwitcher({
           columns={effectiveColumns}
           agyVersion={agyVersion}
           accountTier={accountTier}
+          sharedLine={showSharedLine ? sharedLine : null}
         />
       ) : null}
 
@@ -334,6 +340,7 @@ export function SessionSwitcher({
           stepProgress={stepProgress}
           sessionPreviews={sessionPreviews}
           builderTtl={builderTtl}
+          checkoutMarks={sharing.marks}
           effectiveColumns={effectiveColumns}
           accent={accent}
         />

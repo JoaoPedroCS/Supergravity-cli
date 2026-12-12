@@ -72,6 +72,20 @@ export function toolInputRecords(
   return out;
 }
 
+/** Input keys that hold a shell command; agy 1.5 sends `CommandLine`. */
+const COMMAND_INPUT_KEYS = ["CommandLine", "command", "cmd"] as const;
+
+/** The command this update carries, in `toolInputRecords` priority order (not the record's own). */
+function parseCommand(u: Record<string, unknown>): string | undefined {
+  for (const src of toolInputRecords(undefined, u)) {
+    for (const key of COMMAND_INPUT_KEYS) {
+      const cmd = nonEmptyString(src[key]);
+      if (cmd) return cmd;
+    }
+  }
+  return undefined;
+}
+
 function parseSummary(u: Record<string, unknown>): string | undefined {
   for (const src of toolInputRecords(undefined, u)) {
     const s = nonEmptyString(src.toolSummary);
@@ -102,8 +116,18 @@ const MAX_RAW_DIFF_CHARS = 64_000;
 const MAX_PRECOMPUTED_DIFF_OPS = 250;
 
 const MAX_RESULT_TEXT_CHARS = 4096;
+const RESULT_TEXT_HALF = MAX_RESULT_TEXT_CHARS / 2;
+/** Room past the cap for a sequence cut at the scan window's edge. */
+const STRIP_MARGIN = 64;
+/** Bound the work on output that is almost all escapes (spinners, progress bars). */
+const MAX_STRIP_WINDOW = MAX_RESULT_TEXT_CHARS * 64;
 
-function parseResultText(content: unknown): string | undefined {
+interface ResultText {
+  text: string;
+  cut?: number;
+}
+
+function parseResultText(content: unknown): ResultText | undefined {
   if (!Array.isArray(content)) return undefined;
   const texts = content.flatMap((item) =>
     isRecord(item) &&
@@ -115,27 +139,59 @@ function parseResultText(content: unknown): string | undefined {
       : [],
   );
   if (texts.length === 0) return undefined;
-  return stripCapped(texts.join("\n"));
+  return boundResultText(texts.join("\n"));
 }
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
 /**
- * Strip escapes from the start of `raw` until the cap is filled. Escapes can be
- * most of a coloured output, so the window doubles until the stripped text runs
- * past the cap (with room for a sequence cut at the window's edge), covers it all,
- * or reaches 64 times the cap.
+ * Strip escapes from the start of `raw`. Escapes can be most of a coloured output, so the
+ * window doubles until the stripped text runs past `cap` (with room for a sequence cut at
+ * the window's edge), covers it all, or reaches the bound.
  */
-function stripCapped(raw: string): string {
-  const margin = 64;
-  // Bound the work on output that is almost all escapes (spinners, progress bars).
-  const maxEnd = MAX_RESULT_TEXT_CHARS * 64;
-  let end = MAX_RESULT_TEXT_CHARS * 2;
+function stripHead(raw: string, cap: number): { text: string; whole: boolean } {
+  let end = cap * 2;
   for (;;) {
     const stripped = stripTerminalControls(raw.slice(0, end), { keepLayout: true });
-    if (end >= maxEnd || end >= raw.length || stripped.length >= MAX_RESULT_TEXT_CHARS + margin) {
-      return stripped.slice(0, MAX_RESULT_TEXT_CHARS);
+    if (end >= raw.length) return { text: stripped, whole: true };
+    if (end >= MAX_STRIP_WINDOW || stripped.length >= cap + STRIP_MARGIN) {
+      return { text: stripped, whole: false };
     }
-    end = Math.min(end * 2, maxEnd);
+    end = Math.min(end * 2, MAX_STRIP_WINDOW);
   }
+}
+
+/** If the window starts inside an OSC, its terminator precedes any opening OSC.
+ * Drop that fragment before measuring the tail, even on a very long single line. */
+function stripTail(raw: string, cap: number): string {
+  let length = cap * 2;
+  for (;;) {
+    const start = Math.max(0, raw.length - length);
+    let window = raw.slice(start);
+    if (start > 0) {
+      const boundary = /\u001b\]|\u009d|\u0007|\u001b\\|\u009c/.exec(window);
+      if (boundary && boundary[0] !== "\u001b]" && boundary[0] !== "\u009d") {
+        window = window.slice(boundary.index + boundary[0].length);
+      }
+    }
+    const stripped = stripTerminalControls(window, { keepLayout: true });
+    if (start === 0 || length >= MAX_STRIP_WINDOW || stripped.length >= cap + STRIP_MARGIN) {
+      return stripped.length > cap ? stripped.slice(-cap) : stripped;
+    }
+    length = Math.min(length * 2, MAX_STRIP_WINDOW);
+  }
+}
+
+/** Keep the whole text when it fits, else its first and last halves (never a lone surrogate). */
+function boundResultText(raw: string): ResultText {
+  const head = stripHead(raw, MAX_RESULT_TEXT_CHARS);
+  if (head.whole && head.text.length <= MAX_RESULT_TEXT_CHARS) return { text: head.text };
+  let first = head.text.slice(0, RESULT_TEXT_HALF);
+  if (first.length > 0 && isHighSurrogate(first.charCodeAt(first.length - 1))) first = first.slice(0, -1);
+  let last = head.whole ? head.text.slice(-RESULT_TEXT_HALF) : stripTail(raw, RESULT_TEXT_HALF);
+  if (last.length > 0 && isLowSurrogate(last.charCodeAt(0))) last = last.slice(1);
+  return { text: first + last, cut: first.length };
 }
 
 function parseToolDiffs(content: unknown): {
@@ -157,16 +213,7 @@ function parseToolDiffs(content: unknown): {
           const ops = diffLines(oldText, newText);
           const stats = computeDiffStats(ops);
           const collapsed = collapseDiffOps(ops, 3);
-          const boundedOps =
-            collapsed.length > MAX_PRECOMPUTED_DIFF_OPS
-              ? [
-                  ...collapsed.slice(0, MAX_PRECOMPUTED_DIFF_OPS),
-                  {
-                    op: "…" as const,
-                    line: `… +${collapsed.length - MAX_PRECOMPUTED_DIFF_OPS} more diff lines`,
-                  },
-                ]
-              : collapsed;
+          const omittedOps = Math.max(0, collapsed.length - MAX_PRECOMPUTED_DIFF_OPS);
           diffs.push({
             path: p,
             oldText: null,
@@ -174,7 +221,8 @@ function parseToolDiffs(content: unknown): {
             precomputed: {
               added: stats.added,
               removed: stats.removed,
-              ops: boundedOps,
+              ops: omittedOps > 0 ? collapsed.slice(0, MAX_PRECOMPUTED_DIFF_OPS) : collapsed,
+              ...(omittedOps > 0 ? { omittedOps } : {}),
             },
           });
         } else {
@@ -248,12 +296,15 @@ export function parseToolCall(
       ? (update.kind as ToolCallKind)
       : existing?.kind;
   const summary = parseSummary(update) ?? existing?.summary;
+  const command = parseCommand(update) ?? existing?.command;
   const locations = parseLocations(update.locations) ?? existing?.locations ?? [];
   const exitCode = parseExitCode(update.rawOutput) ?? existing?.exitCode;
   const parsedDiffs = parseToolDiffs(update.content);
   const diffPaths = parsedDiffs.diffPaths ?? existing?.diffPaths;
   const diffs = parsedDiffs.diffs ?? existing?.diffs;
-  const resultText = parseResultText(update.content) ?? existing?.resultText;
+  const parsedResult = parseResultText(update.content);
+  const resultText = parsedResult?.text ?? existing?.resultText;
+  const resultTextCut = parsedResult ? parsedResult.cut : existing?.resultTextCut;
   const rawInput = update.rawInput !== undefined ? update.rawInput : existing?.rawInput;
   const rawOutput = update.rawOutput !== undefined ? update.rawOutput : existing?.rawOutput;
   const hasValidSteps =
@@ -278,11 +329,13 @@ export function parseToolCall(
     ...(questions !== undefined ? { questions } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(summary !== undefined ? { summary } : {}),
+    ...(command !== undefined ? { command } : {}),
     locations,
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(diffPaths !== undefined ? { diffPaths } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
     ...(resultText !== undefined ? { resultText } : {}),
+    ...(resultTextCut !== undefined ? { resultTextCut } : {}),
     ...(hasValidSteps !== undefined ? { hasValidSteps } : {}),
     ...(subagent !== undefined ? { subagent } : {}),
     ...(existing?.interrupted ? { interrupted: true } : {}),

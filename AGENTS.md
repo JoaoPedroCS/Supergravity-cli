@@ -33,11 +33,13 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
   - `quota.ts`: `agy usage --json`.
   - `remote-control.ts`: `agy remote-control`.
   - `agy-command.ts`: bounded `runAgyCommand`.
-  - `transport.ts`, `permissions.ts`, `startup-errors.ts`, `debug-log.ts`, `workspace.ts`.
+  - `git-checkout.ts`: `readCheckout`, a folder's Git checkout for the Agents view.
+  - `transport.ts`, `permissions.ts`, `startup-errors.ts`, `debug-log.ts`, `workspace.ts` (also the `.sgy/worktrees/` rule for inherited Git variables).
 - **`src/store/`:**
   - `session-store.ts`: the external store, turn timeline and badges.
   - `session-updates.ts`: the `SESSION_UPDATE_HANDLERS` table.
   - `tool-call-model.ts`, `task-steps.ts`: parsed tool calls and `update_steps` checklists.
+  - `checkout-cache.ts`: checkout lookups beside the store (never persisted).
   - State-dir files, all written atomically with mode 0600:
     - `local-config.ts`: `config.json`.
     - `local-session-meta.ts`: `sessions.json`.
@@ -51,6 +53,7 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
     - `use-layout-budget.ts`: row budgeting.
     - `use-attention.ts`: the footer attention badge and the background bell.
     - `use-redraw.ts`: `Ctrl+L` clear and repaint.
+    - `internal-errors.ts` and `use-internal-errors.ts`: the unhandled-rejection channel and its banner.
     - `use-prompt-queue.ts` and the other `use-*.ts` hooks.
   - `PromptInput.tsx` and `PromptDropdown.tsx`: editing, the slash menu, `@` mentions and image chips.
     - `prompt-window.tsx`: the prompt's visible rows, height cap and placeholder.
@@ -58,7 +61,9 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
     - `prompt-history.ts`: `↑`/`↓` history steps.
     - `use-prompt-paste.ts`: bracketed and clipboard pastes.
   - `use-chunk-safe-state.ts`: state that key handlers read before the next render, for keys that arrive in one chunk.
-  - `ToolCallRow.tsx`: tool call rows, status icons and categories.
+  - `ToolCallRow.tsx`: tool call rows, status icons and categories. `tool-output.ts`: output previews and the loss marker.
+  - `ToolCallViewer.tsx` and `tool-call-view.ts`: `/view`, the tool call pager.
+  - `checkout-sharing.ts`: which Agents rows share a checkout.
   - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
   - `HelpOverlay.tsx` and `shortcuts.ts`: the help overlay and the shortcut groups it lists.
   - `ChatStream.tsx`, `Header.tsx`, `Footer.tsx` (one-line mode, quota and context), `ActivityDock.tsx`.
@@ -88,6 +93,7 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - **Debug log:** off by default. When on, it is written to the XDG state dir `supergravity/` as files created 0600 with `O_EXCL`.
 - **Terminal restore:** every exit path restores the primary screen, the cursor, auto-wrap and mouse reporting.
 - **Exit codes:** Ctrl+C pressed twice → 130, SIGTERM → 143.
+- **Internal errors:** an unhandled rejection shows a banner and keeps sessions running; an uncaught exception is fatal (restore, exit 1).
 - **Permission modal:** never truncates what is being approved.
 
 ## Tests
@@ -102,6 +108,7 @@ When you fix a bug, remove it from `PDCA/Pre-Plan/PENDING.md` and record it in `
 - No wall-clock budgets (`toBeLessThan(ms)` on elapsed time) and no fixed sleep before a negative assertion: use `vi.waitFor`, `waitForFrame`, fake timers, `vi.setSystemTime` or held fake-agy responses. Performance belongs in `npm run bench`.
 - `tests/helpers/env.ts` has `withPlatform("win32", fn)` to run Windows branches on any OS, `hasCommand` and `isPosix` for `describe.runIf`/`it.runIf` (never an `if` on the platform inside a test), and `gitEnvFor` for git in temp dirs. `tests/helpers/import-trace.mjs` checks which modules a CLI path loads.
 - `npm test` needs no build.
+- `tests/helpers/setup.ts` clears an inherited `NO_COLOR`, `FORCE_COLOR=0` and `TERM=dumb`, so tests render in color on any shell; CI runs the suite once more with `NO_COLOR=1`.
 
 ## Working rules
 - Make one commit per fix, with no `Co-Authored-By` or other AI attribution.

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
+import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
 import {
@@ -1143,6 +1144,7 @@ describe("session display title", () => {
     { row: "emoji are never split", prompt: "🚀".repeat(45), expected: `${"🚀".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
     { row: "a 200 KB prompt", prompt: `   ${"a".repeat(200_000)}`, expected: `${"a".repeat(FIRST_PROMPT_TITLE_MAX_CHARS - 1)}…` },
     { row: "a short prompt is kept", prompt: "  Fix   it  ", expected: "Fix it" },
+    { row: "terminal escapes are stripped (restored rows)", prompt: "a\u001b[2Jb", expected: "ab" },
   ])("first-prompt titles truncate by codepoint: $row", ({ prompt, expected }) => {
     const title = resolveSessionDisplayTitle({ sessionId: "s", firstPrompt: prompt });
     expect(title.text).toBe(expected);
@@ -1374,6 +1376,29 @@ describe("SessionStore task 4 optimizations and atomicity", () => {
     expect(bigTc.diffs![0]!.newText).toBe("");
     expect(bigTc.diffs![0]!.precomputed).toBeDefined();
     expect(bigTc.diffs![0]!.precomputed!.added).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each<[string, (old: string) => string, number]>([
+    ["one changed line keeps every collapsed op", (old) => `${old}\nconst addedLine = 9999;\n`, 0],
+    ["every line changed keeps 250 ops and counts the rest", (old) => old.replaceAll("const", "let"), 3_750],
+  ])("a diff over the memory cap: %s", (_row, edit, omitted) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-big"));
+    store.beginTurn("s-big", "go");
+    const old = Array.from({ length: 2_000 }, (_, i) => `const line_${i} = ${i};`).join("\n");
+    store.applySessionUpdate("s-big", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc",
+      title: "Edit huge.ts",
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: "/repo/huge.ts", oldText: old, newText: edit(old) }],
+    });
+    const pre = store.getSession("s-big")!.activeTurn!.toolCalls[0]!.diffs![0]!.precomputed!;
+    expect(pre.omittedOps ?? 0).toBe(omitted);
+    expect(pre.ops.length).toBeLessThanOrEqual(250);
+    // No synthetic "more diff lines" op: the loss is a count, not a line.
+    expect(pre.ops.some((op) => /more diff lines/.test(op.line))).toBe(false);
   });
 
   it("setSessionRole clears parentSessionId for non-builder roles and setSessionMetaBatch mirrors role/parentSessionId", () => {
@@ -1641,6 +1666,9 @@ describe("tool result text", () => {
     const tc = store.getSession("s-res")!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText?.startsWith("Error: file not found\nsrc/x.ts\n")).toBe(true);
     expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    // The end survives too: the middle is what is dropped, at a recorded offset.
+    expect(tc.resultText!.endsWith("x".repeat(100))).toBe(true);
+    expect(tc.resultTextCut).toBe(2048);
   });
 
   it("fills the cap with text when most of the output is colour codes", () => {
@@ -1657,6 +1685,64 @@ describe("tool result text", () => {
     });
     const tc = store.getSession("s-col")!.activeTurn!.toolCalls[0]!;
     expect(tc.resultText).toBe("ab".repeat(2048));
+    expect(tc.resultTextCut).toBe(2048);
+  });
+
+  const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number }]>([
+    ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
+    ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
+    ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
+    ["the tail scan starts inside a long OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`, { tail: "last line" }],
+    ["the entire bounded tail window is inside an OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`, { tail: "last line" }],
+    ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
+  ])("tool result text bounds: %s", (_row, raw, expected) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-b"));
+    store.beginTurn("s-b", "go");
+    store.applySessionUpdate("s-b", {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "run",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: raw } }],
+    });
+    const tc = store.getSession("s-b")!.activeTurn!.toolCalls[0]!;
+    if (expected.text !== undefined) expect(tc.resultText).toBe(expected.text);
+    if (expected.head !== undefined) expect(tc.resultText!.startsWith(expected.head)).toBe(true);
+    if (expected.tail !== undefined) expect(tc.resultText!.endsWith(expected.tail)).toBe(true);
+    if (expected.cut !== undefined) expect(tc.resultTextCut).toBe(expected.cut);
+    if (expected.text !== undefined) expect(tc.resultTextCut).toBeUndefined();
+    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    expect(tc.resultText).not.toMatch(LONE_SURROGATE);
+    expect(tc.resultText).not.toMatch(/hidden\.example|[\u001b\u0007]/);
+  });
+
+  it("keeps the command from args or rawInput across partial updates, newest input first", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-c"));
+    store.beginTurn("s-c", "go");
+    const tc = () => store.getSession("s-c")!.activeTurn!.toolCalls[0]!;
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call", toolCallId: "t", title: "Run", kind: "execute", status: "pending", args: { CommandLine: "npm test -- a.ts" } });
+    expect(tc().command).toBe("npm test -- a.ts");
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" });
+    expect(tc().command).toBe("npm test -- a.ts");
+    store.applySessionUpdate("s-c", { sessionUpdate: "tool_call_update", toolCallId: "t", rawInput: { command: "npm test -- b.ts" } });
+    expect(tc().command).toBe("npm test -- b.ts");
+  });
+
+  it("keeps a cut result through an update without text and drops the cut on a short replacement", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-u"));
+    store.beginTurn("s-u", "go");
+    const content = (text: string) => [{ type: "content", content: { type: "text", text } }];
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call", toolCallId: "t", title: "run", status: "in_progress", content: content("q".repeat(9000)) });
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed" });
+    expect(store.getSession("s-u")!.activeTurn!.toolCalls[0]!.resultTextCut).toBe(2048);
+    store.applySessionUpdate("s-u", { sessionUpdate: "tool_call_update", toolCallId: "t", content: content("short") });
+    const tc = store.getSession("s-u")!.activeTurn!.toolCalls[0]!;
+    expect(tc.resultText).toBe("short");
+    expect(tc.resultTextCut).toBeUndefined();
   });
 });
 
@@ -1869,6 +1955,57 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
   });
 
+  it("strips escapes from the prompt the user sent but keeps link text and layout", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.beginTurn("s-1", "see \u001b]8;;http://e\u0007link\u001b]8;;\u0007\n\t\u001b[8mHID\u001b[0m");
+    const session = store.getSession("s-1")!;
+    expect(session.entries.at(-1)?.text).toBe("see link\n\tHID");
+    expect(session.firstPrompt).toBe("see link\n\tHID");
+  });
+
+  it.each<[string, Array<string | "img" | "agent">, string]>([
+    ["OSC 52 and clear-screen in one chunk", ["hi \u001b]52;c;cHduZWQ=\u0007\u001b[2J"], "hi "],
+    ["an OSC split across chunks", ["a \u001b]52;c;cHdu", "ZWQ=\u0007b"], "a b"],
+    ["a first chunk that is only an unfinished escape", ["\u001b[", "31mHello"], "Hello"],
+    ["an unfinished escape before an image", ["look \u001b[", "img", "\u001b[1mafter"], "look [Image #1] after"],
+    ["an unfinished escape when the agent answers", ["q \u001b]0;ti", "agent"], "q "],
+  ])("strips escapes from replayed user text: %s", (_row, chunks, expected) => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    for (const chunk of chunks) {
+      store.applySessionUpdate(
+        "s-1",
+        chunk === "agent"
+          ? agentChunk("answer")
+          : userChunk(chunk === "img" ? { type: "image", data: "AA", mimeType: "image/png" } : text(chunk)),
+      );
+    }
+    store.completeTurn("s-1", "end_turn");
+    const session = store.getSession("s-1")!;
+    const user = [...session.entries, ...(session.activeTurn ? [session.activeTurn] : [])].find(
+      (e) => e.role === "user",
+    )!;
+    expect(user.text).toBe(expected);
+    expect(user.text).not.toMatch(DANGEROUS);
+    if (expected.trim()) expect(session.firstPrompt).toBe(expected);
+  });
+
+  it("drops a held user escape when the transcript is reset", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.applySessionUpdate("s-1", userChunk(text("a \u001b[")));
+    const turnId = store.getSession("s-1")!.activeTurn!.id;
+    store.resetTranscript("s-1");
+    store.restoreTranscript("s-1", {
+      entries: [],
+      activeTurn: { id: turnId, role: "user", text: "", toolCalls: [], blocks: [] },
+      taskSteps: null,
+    });
+    store.applySessionUpdate("s-1", userChunk(text("31mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+  });
+
   it("forgets a held escape when the transcript is reset", () => {
     const store = storeWithSession();
     const send = (text: string) =>
@@ -1886,5 +2023,111 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     });
     send("31mb");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+  });
+});
+
+describe("checkout lookups", () => {
+  type Held = { cwd: string; resolve: (info: CheckoutInfo) => void };
+  function heldReader() {
+    const calls: Held[] = [];
+    const read = vi.fn(
+      (cwd: string) => new Promise<CheckoutInfo>((resolve) => calls.push({ cwd, resolve })),
+    );
+    return { calls, read };
+  }
+  const onBranch = (cwd: string, branch: string): CheckoutInfo => ({
+    kind: "git",
+    cwd,
+    toplevel: "/repo",
+    commonDir: "/repo/.git",
+    branch,
+    head: "abc1234",
+  });
+  const badgeOf = (store: SessionStore, id: string) =>
+    store.getBadgeSummaries().find((b) => b.sessionId === id);
+
+  it("coalesces a refresh while one is in flight into one more read, and subscribers see the latest", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    const emitted: Array<string | null | undefined> = [];
+    store.subscribeBadges(() => {
+      const checkout = badgeOf(store, "s1")?.checkout;
+      emitted.push(checkout?.kind === "git" ? checkout.branch : undefined);
+    });
+    store.refreshCheckouts();
+    store.refreshCheckouts();
+    expect(reader.read).toHaveBeenCalledTimes(1);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "old"));
+    await vi.waitFor(() => expect(reader.read).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(emitted.at(-1)).toBe("old"));
+    reader.calls[1]!.resolve(onBranch("/workspace/s1", "new"));
+    await vi.waitFor(() => expect(emitted.at(-1)).toBe("new"));
+    expect(store.getCheckout("/workspace/s1")).toMatchObject({ branch: "new" });
+  });
+
+  it.each([
+    { row: "a removed session", end: (store: SessionStore) => store.removeSession("s1") },
+    { row: "a disposed store", end: (store: SessionStore) => store.dispose() },
+  ])("drops the late result of $row", async ({ end }) => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    end(store);
+    const listener = vi.fn();
+    store.subscribeBadges(listener);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "late"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getCheckout("/workspace/s1")).toBeUndefined();
+    store.refreshCheckouts();
+    // A disposed store reads nothing more; after a removal only live sessions are read.
+    expect(reader.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes a reopened folder even if its discarded lookup is still running", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    store.removeSession("s1");
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    expect(reader.calls).toHaveLength(1);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "stale"));
+    await vi.waitFor(() => expect(reader.calls).toHaveLength(2));
+    expect(badgeOf(store, "s1")?.checkout).toBeUndefined();
+    reader.calls[1]!.resolve(onBranch("/workspace/s1", "fresh"));
+    await vi.waitFor(() => expect(badgeOf(store, "s1")?.checkout).toMatchObject({ branch: "fresh" }));
+  });
+
+  it("limits concurrent reads, keeps extra folders and refreshes a session when its turn completes", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    for (const id of ["a", "b", "c"]) store.upsertSession(makeSession(id));
+    store.refreshCheckouts(["/launch"]);
+    expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a", "/workspace/b"]);
+    reader.calls[0]!.resolve(onBranch("/workspace/a", "x"));
+    await vi.waitFor(() => expect(reader.calls).toHaveLength(3));
+    for (const call of reader.calls.slice(1)) call.resolve(onBranch(call.cwd, "x"));
+    await vi.waitFor(() => expect(reader.calls.map((c) => c.cwd)).toContain("/launch"));
+    reader.calls.at(-1)!.resolve({ kind: "folder", cwd: "/launch" });
+    await vi.waitFor(() => expect(store.getCheckout("/launch")).toEqual({ kind: "folder", cwd: "/launch" }));
+    // Removing a session keeps the extra folder.
+    store.removeSession("c");
+    expect(store.getCheckout("/launch")).toBeDefined();
+    const before = reader.calls.length;
+    store.beginTurn("a", "go");
+    store.completeTurn("a", "end_turn");
+    expect(reader.calls.slice(before).map((c) => c.cwd)).toEqual(["/workspace/a"]);
+  });
+
+  it("does no lookups without a reader", () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts(["/launch"]);
+    expect(store.getCheckout("/workspace/s1")).toBeUndefined();
+    expect(badgeOf(store, "s1")?.checkout).toBeUndefined();
   });
 });

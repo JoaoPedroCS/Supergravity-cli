@@ -12,13 +12,18 @@ import {
   filterWorkspaceEntries,
   findActiveMention,
   formatMentionInsertion,
+  buildEntriesFromFiles,
   listWorkspaceEntries,
+  matchWorkspaceListing,
+  probeWorkspacePath,
   type ActiveMention,
   type WorkspaceEntry,
+  type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
+import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
-import { gitEnvFor, hasCommand } from "../helpers/env.js";
+import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
@@ -161,6 +166,10 @@ describe("filterWorkspaceEntries", () => {
   });
 });
 
+/** The entries of a listing (completeness is checked by its own rows). */
+const listEntries = async (...args: Parameters<typeof listWorkspaceEntries>): Promise<WorkspaceEntry[]> =>
+  (await listWorkspaceEntries(...args)).entries;
+
 describe("listWorkspaceEntries", () => {
   beforeEach(() => {
     // Temp dirs must never be read as part of an enclosing repo when TMPDIR is inside one.
@@ -174,8 +183,8 @@ describe("listWorkspaceEntries", () => {
       async () => {
         const dir = makeTempDir("sgy-ws-cache-limit-");
         for (let i = 0; i < 5; i += 1) writeFile(dir, `file-${i}.txt`);
-        await expect(listWorkspaceEntries(dir, { maxEntries: 2 })).resolves.toHaveLength(2);
-        await expect(listWorkspaceEntries(dir, { maxEntries: 10 })).resolves.toHaveLength(5);
+        await expect(listEntries(dir, { maxEntries: 2 })).resolves.toHaveLength(2);
+        await expect(listEntries(dir, { maxEntries: 10 })).resolves.toHaveLength(5);
       },
     ],
     [
@@ -185,8 +194,8 @@ describe("listWorkspaceEntries", () => {
         const second = makeTempDir("sgy-ws-root-cache-b-");
         writeFile(first, "first.txt");
         writeFile(second, "second.txt");
-        await listWorkspaceEntries(first, { maxEntries: 10 });
-        await expect(listWorkspaceEntries(second, { maxEntries: 10 })).resolves.toEqual([
+        await listEntries(first, { maxEntries: 10 });
+        await expect(listEntries(second, { maxEntries: 10 })).resolves.toEqual([
           expect.objectContaining({ path: "second.txt", isDir: false }),
         ]);
       },
@@ -196,12 +205,12 @@ describe("listWorkspaceEntries", () => {
       async () => {
         const dir = makeTempDir(`sgy-ws-cache-copy-${call}-`);
         writeFile(dir, "a.txt");
-        const miss = await listWorkspaceEntries(dir);
-        const returned = call === "miss" ? miss : await listWorkspaceEntries(dir);
+        const miss = await listEntries(dir);
+        const returned = call === "miss" ? miss : await listEntries(dir);
         returned.push({ path: "injected", isDir: false });
         writeFile(dir, "b.txt");
         // Within the TTL the cached listing is served (no b.txt), untouched by the caller's push.
-        await expect(listWorkspaceEntries(dir)).resolves.toEqual([
+        await expect(listEntries(dir)).resolves.toEqual([
           expect.objectContaining({ path: "a.txt", isDir: false }),
         ]);
       },
@@ -209,19 +218,55 @@ describe("listWorkspaceEntries", () => {
     [
       "an empty root lists nothing",
       async () => {
-        await expect(listWorkspaceEntries("")).resolves.toEqual([]);
+        await expect(listEntries("")).resolves.toEqual([]);
       },
     ],
   ])("cache: %s", async (_name, scenario) => {
     await scenario();
   });
 
+  it.each<[string, () => { files: string[]; cap: number }, { entries: number; complete: boolean; rest: string[] }]>([
+    ["10,001 paths: the last one waits in the remainder", () => ({ files: [...Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), "z-last.ts"], cap: 10_000 }), { entries: 10_000, complete: false, rest: ["z-last.ts"] }],
+    ["exactly full is complete", () => ({ files: Array.from({ length: 10_000 }, (_, i) => `${String(i).padStart(4, "0")}.ts`), cap: 10_000 }), { entries: 10_000, complete: true, rest: [] }],
+    ["a file that fits without its parent folder is incomplete", () => ({ files: ["a/b/c.ts"], cap: 2 }), { entries: 2, complete: false, rest: [] }],
+    ["skipped segments never reach the remainder", () => ({ files: ["a.ts", "node_modules/x.js", ".git/HEAD", "b.ts"], cap: 1 }), { entries: 1, complete: false, rest: ["b.ts"] }],
+  ])("buildEntriesFromFiles: %s", (_row, input, expected) => {
+    const { files, cap } = input();
+    const built = buildEntriesFromFiles(files, cap);
+    expect(built.entries).toHaveLength(expected.entries);
+    expect(built.complete).toBe(expected.complete);
+    expect([...(built.rest ?? [])]).toEqual(expected.rest);
+  });
+
+  it.runIf(hasCommand("git"))("marks a capped git listing incomplete and keeps the files past the cap", async () => {
+    const repo = makeTempDir("sgy-ws-git-rest-");
+    execFileSync("git", ["init", "-q"], { cwd: repo, env: gitEnvFor(repo) });
+    for (const name of ["a.ts", "b.ts", "c.ts", "z-last.ts"]) writeFile(repo, name, "");
+    const listing = await listWorkspaceEntries(repo, { maxEntries: 3 });
+    expect(listing.source).toBe("git");
+    expect(listing.complete).toBe(false);
+    expect(listing.rest).toContain("z-last.ts");
+    expect((await listWorkspaceEntries(repo, { maxEntries: 10 })).complete).toBe(true);
+  });
+
+  it("marks a readdir listing incomplete only when it skipped work", async () => {
+    const dir = makeTempDir("sgy-ws-readdir-full-");
+    for (let i = 0; i < 5; i += 1) writeFile(dir, `f${i}.txt`);
+    const exact = await listWorkspaceEntries(dir, { maxEntries: 5 });
+    expect(exact).toMatchObject({ source: "readdir", complete: true });
+    clearWorkspaceFileCache();
+    writeFile(dir, "f5.txt");
+    expect((await listWorkspaceEntries(dir, { maxEntries: 5 })).complete).toBe(false);
+    clearWorkspaceFileCache();
+    expect((await listWorkspaceEntries(dir, { timeoutMs: 0 })).complete).toBe(false);
+  });
+
   it("does not cache a timed-out partial listing", async () => {
     const dir = makeTempDir("sgy-ws-timeout-");
     writeFile(dir, "present.txt");
 
-    await expect(listWorkspaceEntries(dir, { timeoutMs: 0 })).resolves.toEqual([]);
-    await expect(listWorkspaceEntries(dir, { timeoutMs: 5_000 })).resolves.toContainEqual(
+    await expect(listEntries(dir, { timeoutMs: 0 })).resolves.toEqual([]);
+    await expect(listEntries(dir, { timeoutMs: 5_000 })).resolves.toContainEqual(
       expect.objectContaining({ path: "present.txt", isDir: false }),
     );
   });
@@ -231,7 +276,7 @@ describe("listWorkspaceEntries", () => {
     "applies inherited Git variables only when their work tree contains the folder: $row",
     async ({ setup }) => {
       const { sessionFolder, listing } = setup(gitOverrideArea(() => makeTempDir("sgy-ws-override-")));
-      const entries = await listWorkspaceEntries(sessionFolder);
+      const entries = await listEntries(sessionFolder);
       expect(entries.map((entry) => entry.path).sort()).toEqual([...listing].sort());
     },
   );
@@ -248,7 +293,7 @@ describe("listWorkspaceEntries", () => {
       writeFile(repo, "debug.log", "");
       writeFile(repo, "node_modules/pkg/index.js", "");
 
-      const entries = await listWorkspaceEntries(repo);
+      const entries = await listEntries(repo);
       expect(entries).toContainEqual(expect.objectContaining({ path: "src", isDir: true }));
       expect(entries).toContainEqual(expect.objectContaining({ path: "src/ui", isDir: true }));
       expect(entries).toContainEqual(
@@ -268,7 +313,7 @@ describe("listWorkspaceEntries", () => {
       expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
       expect(paths.some((p) => p.includes(".git/"))).toBe(false);
 
-      await expect(listWorkspaceEntries(repo, { maxEntries: 2 })).resolves.toHaveLength(2);
+      await expect(listEntries(repo, { maxEntries: 2 })).resolves.toHaveLength(2);
     },
   );
 
@@ -282,7 +327,7 @@ describe("listWorkspaceEntries", () => {
     // "junction" lets this run unprivileged on Windows; POSIX ignores the type.
     fs.symlinkSync(path.join(dir, "docs"), path.join(dir, "docs-link"), "junction");
 
-    const entries = await listWorkspaceEntries(dir);
+    const entries = await listEntries(dir);
     expect(entries).toContainEqual(expect.objectContaining({ path: "docs", isDir: true }));
     expect(entries).toContainEqual(
       expect.objectContaining({ path: "docs/guide.md", isDir: false }),
@@ -311,7 +356,7 @@ describe("listWorkspaceEntries", () => {
       unrefSpies.push(vi.spyOn(timer, "unref"));
       return timer;
     }) as typeof setTimeout);
-    await listWorkspaceEntries(dir, { timeoutMs: 5_000 });
+    await listEntries(dir, { timeoutMs: 5_000 });
     expect(unrefSpies.length).toBeGreaterThan(0);
     expect(unrefSpies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
     vi.mocked(globalThis.setTimeout).mockRestore();
@@ -325,12 +370,207 @@ describe("listWorkspaceEntries", () => {
       vi.setSystemTime(Date.now() + 60_000);
       return dirents;
     }) as typeof readdir);
-    await expect(listWorkspaceEntries(dir, { timeoutMs: 1_000 })).resolves.toEqual([]);
+    await expect(listEntries(dir, { timeoutMs: 1_000 })).resolves.toEqual([]);
 
     vi.useRealTimers();
-    await expect(listWorkspaceEntries(dir, { timeoutMs: 1_000 })).resolves.toContainEqual(
+    await expect(listEntries(dir, { timeoutMs: 1_000 })).resolves.toContainEqual(
       expect.objectContaining({ path: "a.txt", isDir: false }),
     );
+  });
+});
+
+describe("matching a partial listing", () => {
+  const entry = (p: string, isDir = false): WorkspaceEntry => ({ path: p, isDir, lowerPath: p.toLowerCase() });
+  const fuzzyFodder = Array.from({ length: 60 }, (_, i) => entry(`zz-last-${i}.ts`));
+  const partial = (rest: string[]): WorkspaceListing => ({ entries: fuzzyFodder, complete: false, source: "git", rest });
+
+  it.each<[string, WorkspaceListing, string, string]>([
+    ["an exact basename beats 50 fuzzy matches", partial(["deep/z-last.ts"]), "z-last.ts", "deep/z-last.ts"],
+    ["an exact path beats them too", partial(["deep/z-last.ts"]), "deep/z-last.ts", "deep/z-last.ts"],
+    ["a quoted query matches the same way", partial(["deep/z last.ts"]), '"z last.ts', "deep/z last.ts"],
+    ["a directory query drills into its children", { entries: [entry("src", true), entry("src/ui.ts")], complete: false, source: "git", rest: ["src-other.ts"] }, "src/", "src/ui.ts"],
+    ["a directory with only late children", { entries: [entry("src", true)], complete: false, source: "git", rest: ["src/z.ts", "src/a/b", "src.ts"] }, "src/", "src/z.ts"],
+    ["exact spelling wins on case-sensitive disks", partial(["Test.ts", "test.ts"]), "test.ts", "test.ts"],
+    ["a substring of the remainder fills the list", { entries: [entry("a.ts")], complete: false, source: "git", rest: ["lib/needle-long-name.ts", "needle.ts"] }, "needle", "needle.ts"],
+  ])("%s", (_row, listing, query, first) => {
+    const matches = matchWorkspaceListing(listing, query, 50);
+    expect(matches[0]?.path).toBe(first);
+    expect(matches.length).toBeLessThanOrEqual(50);
+    expect(new Set(matches.map((m) => m.path)).size).toBe(matches.length);
+  });
+
+  it("keeps the shortest distinct remainder matches even when they arrive last", () => {
+    const rest = [...Array.from({ length: 100 }, (_, i) => `needle/long-file-${i}`), "needle/b", "needle/b", "needle/a"];
+    expect(matchWorkspaceListing(partial(rest), "needle", 2).map((e) => e.path)).toEqual(["needle/a", "needle/b"]);
+  });
+
+  it("matches a complete listing exactly as before", () => {
+    const listing: WorkspaceListing = { entries: fuzzyFodder, complete: true, source: "git" };
+    expect(matchWorkspaceListing(listing, "zz", 5)).toEqual(filterWorkspaceEntries(fuzzyFodder, "zz", 5));
+  });
+});
+
+describe("probeWorkspacePath", () => {
+  it("finds a file or a folder by its exact relative path", async () => {
+    const dir = makeTempDir("sgy-ws-probe-");
+    writeFile(dir, "deep/inside/Makefile", "");
+    writeFile(dir, "..notes", "");
+    await expect(probeWorkspacePath(dir, "..notes")).resolves.toMatchObject({ path: "..notes" });
+    await expect(probeWorkspacePath(dir, "./deep/inside/Makefile")).resolves.toBeNull();
+    await expect(probeWorkspacePath(dir, "deep/inside/Makefile")).resolves.toEqual(
+      expect.objectContaining({ path: "deep/inside/Makefile", isDir: false }),
+    );
+    await expect(probeWorkspacePath(dir, "deep/inside/")).resolves.toEqual(
+      expect.objectContaining({ path: "deep/inside", isDir: true }),
+    );
+    await expect(probeWorkspacePath(dir, "deep/missing.ts")).resolves.toBeNull();
+  });
+
+  it.each(["../outside.txt", "/etc/hosts", "C:/Windows/win.ini", "node_modules/x.js", ".git/HEAD", "a/../../outside.txt", ".sgy/worktrees/w/a.ts", ""])(
+    "rejects %j",
+    async (query) => {
+      const dir = makeTempDir("sgy-ws-probe-reject-");
+      writeFile(dir, "node_modules/x.js", "");
+      writeFile(dir, ".git/HEAD", "");
+      writeFile(dir, ".sgy/worktrees/w/a.ts", "");
+      await expect(probeWorkspacePath(dir, query)).resolves.toBeNull();
+    },
+  );
+
+  it.each([".git", "node_modules", ".sgy/worktrees"])("rejects aliases into %s", async (skipped) => {
+    const dir = makeTempDir("sgy-ws-probe-alias-");
+    writeFile(dir, `${skipped}/file`, "");
+    fs.symlinkSync(path.join(dir, skipped), path.join(dir, "alias"), "junction");
+    await expect(probeWorkspacePath(dir, "alias/file")).resolves.toBeNull();
+  });
+
+  it("rejects a symlink that leads outside the workspace", async () => {
+    const outside = makeTempDir("sgy-ws-probe-out-");
+    writeFile(outside, "secret.txt", "");
+    const dir = makeTempDir("sgy-ws-probe-link-");
+    fs.symlinkSync(outside, path.join(dir, "escape"), "junction");
+    await expect(probeWorkspacePath(dir, "escape/secret.txt")).resolves.toBeNull();
+  });
+});
+
+// ---- git checkouts ----
+describe.runIf(hasCommand("git"))("readCheckout", () => {
+  // Match fs.promises.realpath in readCheckout. On Windows the temp directory
+  // can contain an 8.3 alias (RUNNER~1) that non-native realpathSync preserves.
+  const real = (p: string) => fs.realpathSync.native(p);
+
+  beforeEach(() => {
+    const tmp = os.tmpdir();
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, real(tmp)].join(path.delimiter));
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) vi.stubEnv(name, undefined);
+  });
+
+  const identity = {
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", args, { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" }).trim();
+  /** A repo on branch `main` with one commit. */
+  const committedRepo = (prefix: string): string => {
+    const repo = real(makeTempDir(prefix));
+    git(repo, "init", "-q");
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/main");
+    writeFile(repo, "a.txt", "a");
+    git(repo, "add", "a.txt");
+    git(repo, "commit", "-q", "-m", "first");
+    return repo;
+  };
+
+  it.each<[string, () => { cwd: string; expected: Partial<CheckoutInfo> & Record<string, unknown> }]>([
+    ["a main checkout", () => {
+      const repo = committedRepo("sgy-co-main-");
+      return { cwd: repo, expected: { kind: "git", toplevel: repo, commonDir: real(path.join(repo, ".git")), branch: "main" } };
+    }],
+    ["a subfolder", () => {
+      const repo = committedRepo("sgy-co-sub-");
+      fs.mkdirSync(path.join(repo, "pkg"));
+      return { cwd: path.join(repo, "pkg"), expected: { kind: "git", toplevel: repo, branch: "main" } };
+    }],
+    ["a linked worktree", () => {
+      const repo = committedRepo("sgy-co-linked-");
+      const wt = path.join(path.dirname(repo), `${path.basename(repo)}-wt`);
+      tempDirs.push(wt);
+      git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+      return { cwd: wt, expected: { kind: "git", toplevel: real(wt), commonDir: real(path.join(repo, ".git")), branch: "feat" } };
+    }],
+    ["a detached HEAD", () => {
+      const repo = committedRepo("sgy-co-detached-");
+      git(repo, "checkout", "-q", "--detach");
+      return { cwd: repo, expected: { kind: "git", branch: null, head: git(repo, "rev-parse", "--short", "HEAD") } };
+    }],
+    ["a separate Git directory", () => {
+      const parent = real(makeTempDir("sgy-co-separate-"));
+      const work = path.join(parent, "work");
+      git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
+      return { cwd: work, expected: { kind: "git", toplevel: work, commonDir: path.join(parent, "store.git"), head: null } };
+    }],
+    ["an unborn branch", () => {
+      const repo = real(makeTempDir("sgy-co-unborn-"));
+      git(repo, "init", "-q");
+      git(repo, "symbolic-ref", "HEAD", "refs/heads/first");
+      return { cwd: repo, expected: { kind: "git", branch: "first", head: null } };
+    }],
+    ["a bare repository", () => {
+      const bare = real(makeTempDir("sgy-co-bare-"));
+      git(bare, "init", "-q", "--bare");
+      return { cwd: bare, expected: { kind: "unavailable", reason: "bare" } };
+    }],
+    ["a missing folder", () => ({ cwd: path.join(makeTempDir("sgy-co-gone-"), "missing"), expected: { kind: "unavailable", reason: "missing" } })],
+    ["a folder outside Git", () => {
+      const dir = real(makeTempDir("sgy-co-plain-"));
+      return { cwd: dir, expected: { kind: "folder", cwd: dir } };
+    }],
+  ])("%s", async (_row, setup) => {
+    const { cwd, expected } = setup();
+    const info = await readCheckout(cwd);
+    expect(info).toMatchObject(expected);
+    if (info.kind === "git" && expected.head === undefined) expect(info.head).toMatch(/^[0-9a-f]{4,}$/);
+  });
+
+  it.runIf(isPosix)("distinguishes checkouts whose paths differ by trailing whitespace", async () => {
+    const parent = real(makeTempDir("sgy-co-spaces-"));
+    for (const name of ["repo", "repo "]) {
+      const cwd = path.join(parent, name);
+      fs.mkdirSync(cwd);
+      git(cwd, "init", "-q");
+      await expect(readCheckout(cwd)).resolves.toMatchObject({ kind: "git", toplevel: cwd });
+    }
+  });
+
+  it("reads a worktree under .sgy/worktrees from its own metadata, not the parent's inherited Git variables", async () => {
+    const repo = committedRepo("sgy-co-managed-");
+    const wt = path.join(repo, ".sgy", "worktrees", "w1");
+    git(repo, "worktree", "add", "-q", "-b", "sgy/w1", wt);
+    writeFile(wt, "only-in-wt.txt", "");
+    vi.stubEnv("GIT_DIR", path.join(repo, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", repo);
+
+    await expect(readCheckout(wt)).resolves.toMatchObject({ kind: "git", toplevel: real(wt), branch: "sgy/w1" });
+    // The parent keeps the inherited variables (the 0.2.1 rule) and never lists the worktree.
+    await expect(readCheckout(repo)).resolves.toMatchObject({ kind: "git", toplevel: repo, branch: "main" });
+    await expect(resolveWorkspaceRoot(wt)).resolves.toBe(real(wt));
+    const fromParent = (await listWorkspaceEntries(repo)).entries.map((e) => e.path);
+    expect(fromParent.some((p) => p.startsWith(".sgy"))).toBe(false);
+    const fromWorktree = (await listWorkspaceEntries(wt)).entries.map((e) => e.path);
+    expect(fromWorktree).toContain("only-in-wt.txt");
+    expect(fromWorktree).toContain("a.txt");
+  });
+
+  it("never lists a managed worktree from its parent when it falls back to readdir", async () => {
+    const dir = real(makeTempDir("sgy-co-readdir-"));
+    writeFile(dir, ".sgy/worktrees/w/inner.ts", "");
+    writeFile(dir, ".sgy/notes.md", "");
+    const paths = (await listWorkspaceEntries(dir)).entries.map((e) => e.path);
+    expect(paths).toContain(".sgy/notes.md");
+    expect(paths.some((p) => p.startsWith(".sgy/worktrees"))).toBe(false);
   });
 });
 

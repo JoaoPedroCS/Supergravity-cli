@@ -29,6 +29,8 @@ export interface AgentsHeaderProps {
   columns: number;
   agyVersion?: string;
   accountTier?: AccountTier | null;
+  /** The selected row's shared-checkout line; adds one row to the header. */
+  sharedLine?: string | null;
 }
 
 export function formatAgentsSessionCounts(
@@ -62,6 +64,7 @@ export const AgentsHeader = React.memo(function AgentsHeader({
   columns,
   agyVersion,
   accountTier,
+  sharedLine,
 }: AgentsHeaderProps): React.JSX.Element {
   const currentTheme = useTheme();
   const isOrchestratorPreview = Boolean(
@@ -100,7 +103,7 @@ export const AgentsHeader = React.memo(function AgentsHeader({
     <Box
       flexDirection="row"
       flexShrink={0}
-      height={5}
+      height={sharedLine ? 6 : 5}
       borderStyle="round"
       borderColor={headerTint ?? semantic.borderSubtle}
       paddingX={1}
@@ -156,6 +159,11 @@ export const AgentsHeader = React.memo(function AgentsHeader({
         <Text color={semantic.textMuted} wrap="truncate">
           {formatAgentsSessionCounts(badges)}
         </Text>
+        {sharedLine ? (
+          <Text color={semantic.statusWarning} wrap="truncate">
+            {`⚠ ${sharedLine}`}
+          </Text>
+        ) : null}
       </Box>
     </Box>
   );

@@ -10,6 +10,10 @@ import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
 import { cellWidth, truncateCells, truncateMiddleCells } from "./text-layout.js";
 import { wrapTextInkCompat } from "./chat-selection.js";
+import wrapAnsi from "wrap-ansi";
+import { commandLines, EXPANDED_MAX_LINES, toolCallCommand, toolOutputPreview } from "./tool-output.js";
+
+export { EXPANDED_MAX_LINES, toolCallCommand } from "./tool-output.js";
 import { resolveSemanticPalette, useTheme, type ColorMode, type SemanticPalette } from "./theme.js";
 
 export const TOOL_STATUS_ICONS: Record<ToolCallOutcome, string> = {
@@ -164,7 +168,7 @@ export function resolveToolCallPillStyle(
 }
 
 /** The words that follow a tool header; the status icon alone covers running and success. */
-function toolCallStatusWord(
+export function toolCallStatusWord(
   toolCall: Pick<ToolCallRecord, "status" | "interrupted" | "exitCode">,
 ): string | undefined {
   switch (toolCallOutcome(toolCall)) {
@@ -211,7 +215,7 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   const baseLabel = oneLine(toolCall.title || toolCall.name);
   const label = oneLine(toolCall.subagent?.role ?? toolCall.summary ?? baseLabel);
   const rawPaths = toolCall.diffPaths ?? toolCall.locations ?? [];
-  const paths = rawPaths.map((p) => workspaceRelativePath(p, workspaceRoot));
+  const paths = rawPaths.map((p) => oneLine(workspaceRelativePath(p, workspaceRoot)));
   const fullPath =
     paths.length > 0 ? `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ""}` : undefined;
   const pathLabel =
@@ -230,55 +234,30 @@ export function toolCallHeader(toolCall: ToolCallRecord, workspaceRoot?: string)
   return { label, pathLabel, commandLine, iconPath: pathLabel ? rawPaths[0] : undefined };
 }
 
-const OUTPUT_PREVIEW_LINES = 3;
-const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
-
-/** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
-const EXPANDED_MAX_LINES = 200;
-
-function previewLines(text: string, maxLines: number): string[] {
-  return stripTerminalControls(text, { keepLayout: true })
-    .replace(/\t/g, "  ")
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .slice(0, maxLines);
-}
-
-/** First lines of `rawOutput.output`, defensively: anything but a string yields nothing. */
-export function outputPreviewLines(rawOutput: unknown, maxLines = OUTPUT_PREVIEW_LINES): string[] {
-  if (typeof rawOutput !== "object" || rawOutput === null) return [];
-  const output = (rawOutput as { output?: unknown }).output;
-  if (typeof output !== "string") return [];
-  return previewLines(output.replace(OUTPUT_PREAMBLE_RE, ""), maxLines);
-}
-
 /**
  * Lines shown under a tool row: command output in detailed views, and at every detail level
- * the first lines saying why a failed call failed.
+ * why a failed call failed (see `toolOutputPreview`).
  */
 export function toolResultLines(
   toolCall: ToolCallRecord,
   detailed: boolean,
   expanded: boolean,
 ): string[] {
-  const failed = toolCallOutcome(toolCall) === "failed";
-  if (!detailed && !failed) return [];
-  const output = outputPreviewLines(
-    toolCall.rawOutput,
-    expanded ? EXPANDED_MAX_LINES : OUTPUT_PREVIEW_LINES,
-  );
-  return output.length > 0 || !failed
-    ? output
-    : previewLines(toolCall.resultText ?? "", OUTPUT_PREVIEW_LINES);
+  return toolOutputPreview(toolCall, detailed, expanded).rows;
 }
 
 function rawCommand(toolCall: ToolCallRecord): string {
-  const input = toolCall.rawInput;
-  if (typeof input === "object" && input !== null) {
-    const cmd = (input as { CommandLine?: unknown }).CommandLine;
-    if (typeof cmd === "string" && cmd.trim().length > 0) return cmd;
-  }
-  return toolCall.title || toolCall.name;
+  return toolCallCommand(toolCall) ?? (toolCall.title || toolCall.name);
+}
+
+/** Hard-wrap rows to `width` cells, keeping their indentation. */
+function wrapRows(lines: readonly string[], width: number): string[] {
+  const w = Math.max(1, width);
+  return lines.flatMap((line) =>
+    line.length === 0 || cellWidth(line) <= w
+      ? [line]
+      : wrapAnsi(line, w, { trim: false, hard: true, wordWrap: false }).split("\n"),
+  );
 }
 
 export const CODE_RAIL_BORDER = {
@@ -363,21 +342,16 @@ interface ToolRowOptions {
   colorMode: ColorMode;
 }
 
-/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
-function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
-  const expanded = options.transcriptExpanded ?? false;
-  const detailed = options.chatDetail === "detailed" || expanded;
+/** Fit the header without building or highlighting a diff when choosing a viewer target. */
+export function fittedToolHeader(
+  toolCall: ToolCallRecord,
+  width: number,
+  options: Pick<ToolRowOptions, "workspaceRoot" | "fileIcons" | "colorMode">,
+  diffPreview?: { added: number; removed: number } | null,
+) {
   const style = resolveToolCallPillStyle(toolCall, options.colorMode);
   const header = toolCallHeader(toolCall, options.workspaceRoot);
   const pathIcon = header.iconPath ? iconForPath(header.iconPath, options.fileIcons) : "";
-  const diffPreview =
-    toolCall.diffs && toolCall.diffs.length > 0
-      ? buildCompactDiffPreview(toolCall.diffs, {
-          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
-          colorMode: options.colorMode,
-          workspaceRoot: options.workspaceRoot,
-        })
-      : null;
   const added = diffPreview?.added ? `+${diffPreview.added}` : "";
   const removed = diffPreview?.removed ? `−${diffPreview.removed}` : "";
   const exitText = toolCall.exitCode ? `exit ${toolCall.exitCode}` : "";
@@ -398,14 +372,62 @@ function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowO
     removed,
     exitText,
     statusWord,
-    commandLine: detailed ? header.commandLine : undefined,
+    commandLine: header.commandLine,
+  };
+}
+
+/** Everything a tool row shows, fitted to `width` columns; shared by the row and its plain text. */
+function toolRowModel(toolCall: ToolCallRecord, width: number, options: ToolRowOptions) {
+  const expanded = options.transcriptExpanded ?? false;
+  const detailed = options.chatDetail === "detailed" || expanded;
+  const diffPreview =
+    toolCall.diffs && toolCall.diffs.length > 0
+      ? buildCompactDiffPreview(toolCall.diffs, {
+          maxLines: resolveInlineDiffMaxLines(options.chatDetail, expanded),
+          colorMode: options.colorMode,
+          workspaceRoot: options.workspaceRoot,
+        })
+      : null;
+  const header = fittedToolHeader(toolCall, width, options, diffPreview);
+  const command = expanded && header.style.category === "execute" ? toolCallCommand(toolCall) : null;
+  return {
+    ...header,
+    commandRows:
+      command !== null
+        ? wrapRows(commandLines(command), width - 2)
+        : detailed && header.commandLine
+          ? [header.commandLine]
+          : [],
     diffPreview: diffPreview && diffPreview.lines.length > 0 ? diffPreview : null,
+    diffHint: diffPreview ? diffHintText(diffPreview, expanded) : null,
     outputLines: toolResultLines(toolCall, detailed, expanded),
   };
 }
 
-const diffOmittedText = (omitted: number): string =>
-  `… +${omitted} more diff lines (ctrl+o to expand)`;
+/**
+ * What the row says about diff rows it does not show. It offers Ctrl+O only when expanding
+ * shows more, `/view` when even the expanded row is capped, and never offers rows that were
+ * not kept (a diff over the memory cap).
+ */
+export function diffHintText(
+  preview: { lines: readonly unknown[]; omittedLines: number; discardedLines: number },
+  expanded: boolean,
+): string | null {
+  if (preview.omittedLines > 0) {
+    const total = preview.lines.length + preview.omittedLines;
+    const how = expanded
+      ? "/view to see them"
+      : total <= EXPANDED_MAX_LINES
+        ? "ctrl+o to expand"
+        : "ctrl+o to expand · /view for all";
+    const loss = preview.discardedLines > 0 ? ` · ${preview.discardedLines} lines not kept` : "";
+    return `… +${preview.omittedLines} more diff lines (${how})${loss}`;
+  }
+  if (preview.discardedLines > 0) {
+    return `… ${preview.discardedLines} more diff lines were not kept (too large)`;
+  }
+  return null;
+}
 
 /** The rows a tool call renders as, in plain text: used for its height and for copying it. */
 export function toolCallPlainLines(
@@ -426,12 +448,10 @@ export function toolCallPlainLines(
   ].filter((part) => part !== undefined && part.length > 0);
   const indentWidth = Math.max(1, width - 2);
   const lines = [truncateCells(header.join(" "), width)];
-  if (row.commandLine) lines.push(`  ${truncateCells(row.commandLine, indentWidth)}`);
+  for (const command of row.commandRows) lines.push(`  ${truncateCells(command, indentWidth)}`);
   if (row.diffPreview) {
     const diffText = row.diffPreview.lines.map((line) => line.text);
-    if (row.diffPreview.omittedLines > 0) {
-      diffText.push(diffOmittedText(row.diffPreview.omittedLines));
-    }
+    if (row.diffHint) diffText.push(row.diffHint);
     for (const text of diffText) {
       const wrapped = wrapTextInkCompat(text.length > 0 ? text : " ", indentWidth);
       lines.push(...wrapped.map((line) => `▎ ${line}`));
@@ -465,8 +485,8 @@ export const ToolCallPill = memo(function ToolCallPill({
     transcriptExpanded,
     colorMode,
   });
-  const { style, label, pathText, added, removed, exitText, statusWord, commandLine } = row;
-  const { diffPreview, outputLines } = row;
+  const { style, label, pathText, added, removed, exitText, statusWord, commandRows } = row;
+  const { diffPreview, diffHint, outputLines } = row;
 
   return (
     <Box flexDirection="column">
@@ -500,17 +520,17 @@ export const ToolCallPill = memo(function ToolCallPill({
           </Text>
         ) : null}
       </Text>
-      {commandLine ? (
-        <Box paddingLeft={2}>
+      {commandRows.map((command, i) => (
+        <Box key={`c-${i}`} paddingLeft={2}>
           <Text
             color={style.category === "execute" ? semantic.command : undefined}
             dimColor
             wrap="truncate-end"
           >
-            {commandLine}
+            {command.length > 0 ? command : " "}
           </Text>
         </Box>
-      ) : null}
+      ))}
       {diffPreview ? (
         <Box
           flexDirection="column"
@@ -523,9 +543,9 @@ export const ToolCallPill = memo(function ToolCallPill({
           paddingLeft={1}
         >
           {diffPreview.lines.map((line, i) => renderDiffDetailLine(line, `d-${i}`))}
-          {diffPreview.omittedLines > 0 ? (
+          {diffHint ? (
             <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-              {diffOmittedText(diffPreview.omittedLines)}
+              {diffHint}
             </Text>
           ) : null}
         </Box>

@@ -151,6 +151,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalCommandDef[] = [
   { name: "effort", description: "Switch reasoning effort level", pickerKind: "thought_level" },
   { name: "usage", description: "Show session token totals and context usage" },
   { name: "context", description: "Open context window occupancy panel" },
+  { name: "view", description: "Show a tool call in full (command, whole diff, all output)" },
   { name: "help", description: "Show available commands and shortcuts" },
   { name: "commands", aliasOf: "help" },
   { name: "rename", description: "Rename the current session locally", hint: "name" },

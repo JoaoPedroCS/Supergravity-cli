@@ -179,6 +179,40 @@ const DISPATCH: DispatchRow[] = [
   { input: "/config", opened: [{ kind: "settings", tab: "config" }] },
   { input: "/usage", opened: [usage] },
   { input: "/context", opened: [{ kind: "context" }] },
+  // /view: local even when agy advertises "view"; arguments show usage; nothing to view → notice
+  { input: "/view", system: /No tool calls to view/ },
+  { input: "/view", commands: ["view"], system: /No tool calls to view/ },
+  { input: "/view last", commands: ["view"], banner: /Usage: \/view/ },
+  { input: "/view", mode: "none", result: "needs_session" },
+  {
+    input: "/view",
+    setup: (h) => {
+      h.session!.entries = [
+        {
+          ...reply("e1", "done"),
+          toolCalls: [
+            { toolCallId: "t1", name: "read", title: "Read a.ts", status: "completed", kind: "read" },
+            { toolCallId: "t2", name: "read", title: "Read b.ts", status: "completed", kind: "read" },
+          ],
+        } as TranscriptEntry,
+      ];
+    },
+    opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: "e1", toolCallId: "t2" } }],
+  },
+  ...[false, true].map((expanded): DispatchRow => ({
+    input: "/view",
+    setup: (h) => {
+      Object.assign(h.ctx, { transcriptView: { columns: 60, expanded } });
+      const run = { toolCallId: "same", kind: "execute", name: "run", status: "completed", locations: [] as string[] } as const;
+      h.session!.entries = [
+        { ...reply("e1", ""), toolCalls: [{ ...run, title: "Run", rawOutput: { output: "x".repeat(100) } }] },
+        { ...reply("e2", ""), toolCalls: [{ ...run, title: "Run", command: expanded ? "a".repeat(100) : "npm test" }] },
+        { ...reply("e3", ""), toolCalls: [{ ...run, title: "ok", command: "ok" }] },
+        { ...reply("e4", ""), hidden: true, toolCalls: [{ ...run, title: "hidden", command: "b".repeat(100) }] },
+      ];
+    },
+    opened: [{ kind: "tool_view", target: { sessionId: "s-1", entryId: expanded ? "e1" : "e2", toolCallId: "same" } }],
+  })),
   { input: "/resume", opened: [{ kind: "sessions", focus: "resume" }] },
   {
     input: "/resume auth bug",

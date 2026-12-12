@@ -5,6 +5,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import type { InternalErrorChannel } from "./app/internal-errors.js";
+import { useInternalErrors } from "./app/use-internal-errors.js";
 import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { AcpClient } from "../acp/client.js";
 import type { QuotaManager } from "../acp/quota.js";
@@ -146,6 +148,8 @@ export interface AppProps {
   agyVersion?: string;
   /** Shown as the error banner at launch (e.g. a saved default that agy no longer offers). */
   startupWarning?: string;
+  /** Internal errors the CLI survived (unhandled rejections), shown as the banner. */
+  internalErrors?: InternalErrorChannel;
 }
 
 const DEFAULT_CTRL_C_EXIT_WINDOW_MS = 2000;
@@ -187,6 +191,7 @@ export function App({
   appVersion,
   agyVersion,
   startupWarning,
+  internalErrors,
 }: AppProps): React.JSX.Element {
   const activeSession = useActiveSession(store);
   const launchFolder = launchFolderProp ?? workspaceRoot;
@@ -221,6 +226,7 @@ export function App({
       ),
     [],
   );
+  useInternalErrors(internalErrors, setBannerError);
   useEffect(
     () =>
       onStateWriteError((message) =>
@@ -246,8 +252,10 @@ export function App({
   const mountedRef = useRef(true);
   useEffect(() => {
     const timer = setTimeout(() => {
-      void loadPermissionModal();
-      void loadAskQuestionPicker();
+      // Warm-up only: a failed import (dist/ replaced by an upgrade) surfaces when the
+      // modal actually renders, through React's error path.
+      loadPermissionModal().catch(() => {});
+      loadAskQuestionPicker().catch(() => {});
     }, 200);
     timer.unref?.();
     return () => clearTimeout(timer);
@@ -322,6 +330,16 @@ export function App({
   const activeTranscriptExpanded = activeSessionId
     ? (expandedBySession.get(activeSessionId) ?? false)
     : false;
+  const transcriptViewRef = useRef({ columns, expanded: activeTranscriptExpanded });
+  transcriptViewRef.current = { columns, expanded: activeTranscriptExpanded };
+  // The tool viewer yields to a permission or a question (they stay pending) and to another session.
+  const viewedSessionId = overlay?.kind === "tool_view" ? overlay.target.sessionId : null;
+  const askingUser = pendingPermission !== null || pendingAskQuestions !== null;
+  useEffect(() => {
+    if (viewedSessionId !== null && (askingUser || viewedSessionId !== activeSessionId)) {
+      setOverlay((current) => (current?.kind === "tool_view" ? null : current));
+    }
+  }, [viewedSessionId, askingUser, activeSessionId]);
   const toggleTranscriptExpanded = useCallback(() => {
     const sid = activeSessionRef.current?.sessionId;
     if (!sid) return;
@@ -418,6 +436,7 @@ export function App({
     newSessionDefaultsRef,
     workspaceRoot,
     launchFolder,
+    transcriptViewRef,
     quotaManager,
     remoteControl,
     launchAutoCompact: activeAutoCompact,
@@ -625,6 +644,8 @@ export function App({
       onConfirmInit: submission.sendInitPrompt,
       onConfirmRestart: submission.restartBackend,
       onSessionlessSlash: submission.runSessionlessSlash,
+      onHistoryRecorded: bumpHistoryRevision,
+      onNavigateToolView: (target) => setOverlay({ kind: "tool_view", target }),
     }),
     [
       closeOverlay,
@@ -645,6 +666,7 @@ export function App({
       submission.sendInitPrompt,
       submission.restartBackend,
       submission.runSessionlessSlash,
+      bumpHistoryRevision,
     ],
   );
 
@@ -707,6 +729,7 @@ export function App({
       statsStore={statsStore}
       appVersion={appVersion}
       agyVersion={agyVersion}
+      localHistoryStore={localHistoryStore}
       handlers={overlayHandlers}
     />
   );

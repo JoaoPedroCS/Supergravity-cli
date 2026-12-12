@@ -8,9 +8,12 @@ import type { SessionState, ToolCallRecord, TranscriptEntry } from "../../src/ty
 import { assistantEntry } from "../helpers/entries.js";
 import { createConnectedClient } from "../helpers/fake-agy.js";
 import { renderTty, waitForFrame } from "../helpers/ui.js";
+import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
+import { toolCallHeader } from "../../src/ui/ToolCallRow.js";
+import { buildToolCallDocument, clampTop, pageRows, WrappedDocument } from "../../src/ui/tool-call-view.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
@@ -2155,7 +2158,7 @@ describe("failure reasons under tool rows", () => {
   };
 
   it.each(["minimal", "balanced", "detailed"] as const)(
-    "shows the first lines of a failed call's result in %s mode",
+    "shows the first line and the end of a failed call's result in %s mode",
     (chatDetail) => {
       const frame = renderChat({
         entries: [assistantEntry({ text: "Could not read it.", toolCalls: [failedRead] })],
@@ -2163,9 +2166,115 @@ describe("failure reasons under tool rows", () => {
       });
       expect(frame).toContain("Error: file not found");
       expect(frame).toContain("third line");
-      expect(frame).not.toContain("fourth line");
+      expect(frame).toContain("fourth line");
+      expect(frame).not.toContain("second line");
+      expect(frame).toContain("… +1 line (ctrl+o to expand)");
     },
   );
+
+  const failedRun260 = {
+    toolCallId: "r260",
+    name: "run_command",
+    title: "npm test",
+    kind: "execute" as const,
+    status: "completed" as const,
+    exitCode: 1,
+    rawInput: { CommandLine: "npm test" },
+    rawOutput: { output: Array.from({ length: 260 }, (_, i) => `row ${i + 1}`).join("\n"), exit_code: 1 },
+    locations: [],
+  };
+  const successRun = {
+    ...failedRun260,
+    toolCallId: "ok",
+    exitCode: 0,
+    rawOutput: { output: "first\nsecond\nthird\nfourth\nfifth", exit_code: 0 },
+  };
+
+  it.each([
+    { chatDetail: "minimal" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines (ctrl+o to expand · /view for all)" },
+    { chatDetail: "balanced" as const, expanded: false, shows: ["row 1", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
+    { chatDetail: "detailed" as const, expanded: false, shows: ["row 1", "row 259", "row 260"], hides: ["row 2", "row 258"], gap: "… +257 lines" },
+    { chatDetail: "detailed" as const, expanded: true, shows: ["row 1", "row 62", "row 251", "row 260"], hides: ["row 2", "row 61"], gap: "… +60 lines (/view to see them)" },
+  ])("a failed run of 260 lines in $chatDetail (expanded=$expanded) keeps the first line and the tail", async ({ chatDetail, expanded, shows, hides, gap }) => {
+    const entry = assistantEntry({ text: "Tests failed.", toolCalls: [failedRun260] });
+    const inst = await chat({ entries: [entry], chatDetail, transcriptExpanded: expanded, columns: 80 }, { width: 80, height: 260 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    for (const text of shows) expect(frame).toMatch(new RegExp(`${text}$`, "m"));
+    for (const text of hides) expect(frame).not.toMatch(new RegExp(`${text}$`, "m"));
+    expect(frame).toContain(gap);
+    const estimated = estimateEntryRows(entry, 80, { chatDetail, fileIcons: "unicode", stripChoices: false, transcriptExpanded: expanded });
+    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
+  it("keeps the head of a successful run's output and counts the rest", async () => {
+    const entry = assistantEntry({ text: "Ran.", toolCalls: [successRun] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", columns: 80 }, { width: 80, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toMatch(/first\n[^\n]*second\n[^\n]*third\n[^\n]*… \+2 lines \(ctrl\+o to expand\)/);
+    expect(frame).not.toContain("fifth");
+  });
+
+  it("wraps a long expanded command instead of cutting its last argument", async () => {
+    const command = `npx vitest run ${"tests/some/long/path/".repeat(4)}unique-final-arg.test.ts`;
+    const run = { ...successRun, toolCallId: "long", summary: "Run the tests", rawInput: { CommandLine: `${command}\n  --reporter dot` } };
+    const entry = assistantEntry({ text: "Ran.", toolCalls: [run] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 60 }, { width: 60, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame.replace(/\n\s*/g, "")).toContain("unique-final-arg.test.ts");
+    expect(frame).toContain("--reporter dot");
+    const estimated = estimateEntryRows(entry, 60, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false, transcriptExpanded: true });
+    expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
+  it.each(["", "\u001b[31m\u001b[0m", "Command exited with code 1.\nCommand output:\n\u001b[0m"])(
+    "uses the failure reason when raw output %j has no visible text",
+    (output) => {
+      const call = { ...failedRead, rawOutput: { output } };
+      const frame = renderChat({ entries: [assistantEntry({ text: "Failed.", toolCalls: [call] })] });
+      expect(frame).toContain("fourth line");
+      expect(buildToolCallDocument(call).map((line) => line.text)).toContain("fourth line");
+    },
+  );
+
+  it("does not restore terminal controls from a raw path when the sanitized label is empty", () => {
+    const path = "\u001b]52;c;payload\u0007";
+    const call = { ...failedRead, diffPaths: [path], diffs: [{ path, oldText: null, newText: "safe" }] };
+    expect(buildToolCallDocument(call).map((line) => line.text).join(" ")).not.toContain("payload");
+    expect(toolCallHeader(call).pathLabel ?? "").not.toContain("payload");
+  });
+
+  it("preserves output indentation and blank lines after the command preamble", () => {
+    const output = "Command exited with code 0.\n\nCommand output:\n    start\n\nend\n\n";
+    const lines = buildToolCallDocument({ ...failedRead, rawOutput: { output } });
+    expect(lines.map((line) => line.text)).toEqual(["    start", "", "end", ""]);
+  });
+
+  it("reports retained and discarded diff lines separately in the row and once in the viewer", () => {
+    const call: ToolCallRecord = {
+      ...failedRead, kind: "edit", status: "completed", resultText: "",
+      diffs: [{
+        path: "large.ts", oldText: null, newText: "",
+        precomputed: {
+          ops: Array.from({ length: 250 }, (_, i) => ({ op: "+", line: `line ${i}` })),
+          added: 323, removed: 0, omittedOps: 73,
+        },
+      }],
+    };
+    const frame = renderChat({ entries: [assistantEntry({ text: "Edited.", toolCalls: [call] })], transcriptExpanded: true });
+    expect(frame).toMatch(/\+50 more diff lines/);
+    expect(frame).toMatch(/73 .*not kept/);
+    expect(buildToolCallDocument(call).filter((line) => /73 .*not kept/.test(line.text))).toHaveLength(1);
+  });
+
+  it("marks the dropped middle of a long result text without inventing a line count", async () => {
+    const cutRead = { ...failedRead, toolCallId: "cut", resultText: "Error head\nmore head\ntail one\ntail end", resultTextCut: 10 };
+    const entry = assistantEntry({ text: "Failed.", toolCalls: [cutRead] });
+    const inst = await chat({ entries: [entry], chatDetail: "detailed", transcriptExpanded: true, columns: 80 }, { width: 80, height: 40 }, "none");
+    const frame = stripAnsi(frameOf(inst));
+    expect(frame).toContain("Error head");
+    expect(frame).toContain("tail end");
+    expect(frame).toContain("… (output too long: middle not kept)");
+  });
 
   it("strips terminal controls from failed command output", () => {
     const failedRun = {
@@ -2835,5 +2944,261 @@ describe("code block language header width", () => {
     expect(formatCodeLangHeader("ts", 7).endsWith("…")).toBe(true);
     expect(formatCodeLangHeader("日本", 10)).toBe("── 日本 ──");
     expect(formatCodeLangHeader("日本", 9).endsWith("…")).toBe(true);
+  });
+});
+
+describe("tool call viewer (/view) over the real App", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!();
+  });
+  const added = Array.from({ length: 250 }, (_, i) => `added line ${i + 1}`).join("\n");
+
+  async function startViewerApp(opts: { columns?: number; rows?: number; stream?: boolean } = {}) {
+    let finish = () => {};
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sgy-viewer-"));
+    const localConfigStore = createLocalConfigStore(path.join(dir, "config.json"));
+    const { server, store, client } = createConnectedClient({
+      onSessionPrompt: (msg, child) => {
+        const sessionId = (msg.params as { sessionId: string }).sessionId;
+        const u = (update: Record<string, unknown>) => child.notify("session/update", { sessionId, update });
+        if (opts.stream) {
+          u({
+            sessionUpdate: "tool_call", toolCallId: "run", kind: "execute",
+            title: "Stream", status: "in_progress", args: { CommandLine: "watch tests" },
+            rawOutput: { output: added },
+          });
+          finish = () => child.respond(msg.id!, { stopReason: "end_turn" });
+          return;
+        }
+        u({
+          sessionUpdate: "tool_call",
+          toolCallId: "e-big",
+          title: "Edit big.ts",
+          kind: "edit",
+          status: "completed",
+          locations: [{ path: "/workspace/app/big.ts" }],
+          content: [{ type: "diff", path: "/workspace/app/big.ts", newText: added }],
+        });
+        u({
+          sessionUpdate: "tool_call",
+          toolCallId: "x-run",
+          title: "npm run lint",
+          kind: "execute",
+          status: "completed",
+          rawInput: { CommandLine: "npm run lint" },
+          rawOutput: { output: "out 1\nout 2\n\tout 3 \u001b[31mred\u001b[0m\nout 4\nout 5\n", exit_code: 0 },
+        });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } });
+        child.respond(msg.id!, { stopReason: "end_turn" });
+      },
+    });
+    await client.start();
+    const sid = await client.createSession("/workspace/app");
+    store.setActiveSession(sid);
+    const tty = await renderTty(
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore } as never),
+      { columns: opts.columns ?? 100, rows: opts.rows ?? 40 },
+    );
+    cleanups.push(async () => {
+      await tty.unmount();
+      await client.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+      expect(server.invariantErrors).toEqual([]);
+    });
+    const type = async (s: string) => {
+      await act(async () => {
+        tty.stdin.write(s);
+      });
+    };
+    const frame = (predicate: (f: string) => boolean, timeoutMs?: number) =>
+      waitForFrame(tty.getLastFrame, predicate, timeoutMs);
+    const submit = async (text: string) => {
+      await type(text);
+      await frame((f) => f.includes(text));
+      await type("\r");
+    };
+    const update = (update: Record<string, unknown>) =>
+      act(async () => { server.children[0]!.notify("session/update", { sessionId: sid, update }); });
+    return { tty, type, frame, submit, server, store, client, sid, update, finish: () => act(async () => finish()) };
+  }
+
+  const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
+  const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
+
+  it("Ctrl+O shows 200 lines and offers /view, which pages to line 250 and Esc gives back the scrolled transcript", async () => {
+    const { type, frame, submit, server } = await startViewerApp();
+    await submit("go");
+    const collapsed = await frame((f) => f.includes("All done."));
+    expect(collapsed).toContain("(ctrl+o to expand · /view for all)");
+
+    await type("\x0f");
+    const expanded = await frame((f) => f.includes("added line 200") && f.includes("more diff lines"));
+    const hint = expanded.split("\n").find((l) => l.includes("more diff lines"))!;
+    expect(hint).toContain("+50 more diff lines (/view to see them)");
+    expect(hint).not.toMatch(/ctrl\+o/i);
+    expect(expanded).not.toContain("added line 201");
+
+    await type(PAGE_UP);
+    const scrolled = await frame((f) => !f.includes("added line 200"));
+    const pinned = firstAdded(scrolled);
+    expect(pinned).toBeDefined();
+
+    await submit("/view");
+    const opened = await frame((f) => viewerOpen(f) && f.includes("Edit big.ts"));
+    expect(opened).toContain("call 1/2");
+    const measured = vi.spyOn(WrappedDocument.prototype, "rows");
+    try {
+      await type("\u001b[F");
+      await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+      expect(measured.mock.calls.map(([index]) => index)).not.toContain(125);
+    } finally {
+      measured.mockRestore();
+    }
+    await type("\u001b");
+    const back = await frame((f) => !viewerOpen(f));
+    expect(firstAdded(back)).toBe(pinned);
+    expect(server.prompts.map((p) => JSON.stringify(p.prompt))).not.toContain(expect.stringContaining("/view"));
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it("picks the newest call that hides content, moves with [ and ], keeps blank-free output clean, and reports usage and an empty session", async () => {
+    const { type, frame, submit, store, sid, server } = await startViewerApp();
+    await submit("/view");
+    await frame((f) => f.includes("No tool calls to view yet"));
+    await submit("/view now");
+    await frame((f) => f.includes("Usage: /view"));
+
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    const run = await frame((f) => viewerOpen(f) && f.includes("out 5"));
+    expect(run).toContain("call 2/2");
+    expect(run).toContain("$ npm run lint");
+    expect(run).toMatch(/ {2,}out 3 red/);
+    await type("[");
+    await frame((f) => viewerOpen(f) && f.includes("call 1/2") && f.includes("added line 1"));
+    await type("]");
+    await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
+    // Several keys in one chunk all apply.
+    await type("[]]");
+    await frame((f) => viewerOpen(f) && f.includes("call 2/2"));
+
+    // A permission request takes over: the viewer closes and the request stays pending.
+    server.children[0]!.requestClient("perm-view", "session/request_permission", {
+      sessionId: sid,
+      toolCall: { toolCallId: "p1", title: "Run rm", name: "run_command", rawInput: { CommandLine: "rm x" } },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const taken = await frame((f) => !viewerOpen(f) && f.includes("Run rm"));
+    expect(taken).not.toContain("out 5\n");
+    expect(store.getSession(sid)?.pendingPermission).not.toBeNull();
+  });
+
+  it("keeps a wrapped line visible when resizing removes its previous top row", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => ({ text: `line ${i}`, tone: "plain" as const }));
+    lines[2]!.text = "wrap ".repeat(18);
+    const position = { line: 2, offset: 2 };
+    for (const width of [30, 100]) {
+      const doc = new WrappedDocument(lines, width);
+      const page = pageRows(doc, clampTop(doc, position, 5), 5);
+      expect(page[0]?.line).toBe(2);
+    }
+  });
+
+  it("composes navigation and End in one input chunk, resetting to the top on the next call", async () => {
+    const { type, frame, submit } = await startViewerApp();
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    await frame((f) => f.includes("call 2/2"));
+    await type("[\u001b[F");
+    const edit = await frame((f) => f.includes("call 1/2"));
+    expect(edit).toContain("added line 250");
+    await type("]");
+    await frame((f) => f.includes("call 2/2"));
+    await type("[");
+    const first = await frame((f) => f.includes("call 1/2"));
+    expect(first).toContain("added line 1");
+    expect(first).not.toContain("added line 250");
+  });
+
+  it("pins streaming output, follows End through failure and completion, then closes on reset", async () => {
+    const { tty, type, frame, submit, store, sid, update, finish } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/view");
+    await frame((f) => viewerOpen(f) && f.includes("$ watch tests"));
+    await type("\u001b[F");
+    await frame((f) => viewerOpen(f) && f.includes("added line 250"));
+    await type(PAGE_UP);
+    const pinned = firstAdded(await frame((f) => viewerOpen(f) && !f.includes("added line 250")));
+    expect(pinned).toBeDefined();
+    const output = `${added}\nfinal failure`;
+    await update({ sessionUpdate: "tool_call_update", toolCallId: "run", rawOutput: { output } });
+    await update({ sessionUpdate: "tool_call", toolCallId: "later", title: "Other", kind: "read", status: "completed" });
+    expect(firstAdded(await frame((f) => f.includes("call 1/2")))).toBe(pinned);
+    await tty.resize(70, 32);
+    await type("\u001b[F");
+    await frame((f) => f.includes("call 1/2") && f.includes("final failure"));
+    await update({ sessionUpdate: "tool_call_update", toolCallId: "run", status: "completed",
+      rawOutput: { output: `${output}\nsummary`, exit_code: 1 } });
+    await finish();
+    await vi.waitFor(() => expect(store.getSession(sid)?.status).toBe("done"));
+    await frame((f) => f.includes("call 1/2") && f.includes("summary") && f.includes("exit 1"));
+    await act(async () => { store.resetTranscript(sid); });
+    await frame((f) => !viewerOpen(f));
+    await type("back in prompt");
+    await frame((f) => f.includes("> back in prompt"));
+  });
+
+  it("yields to a question without answering it", async () => {
+    const { submit, frame, update, finish, server } = await startViewerApp({ stream: true });
+    await submit("go");
+    await frame((f) => f.includes("Stream"));
+    await submit("/view");
+    await frame(viewerOpen);
+    await update({
+      sessionUpdate: "tool_call", toolCallId: "ask", name: "ask_question", status: "pending",
+      args: { questions: [{ question: "Which color?", options: ["Red", "Blue"] }] },
+    });
+    await finish();
+    await frame((f) => !viewerOpen(f) && f.includes("Which color?") && f.includes("Blue"));
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it("releases input on a session switch even when the new turn reuses call IDs", async () => {
+    const { client, store, sid, submit, frame, type } = await startViewerApp();
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    const other = await client.createSession("/workspace/app");
+    await client.sendPrompt(other, "another turn");
+    await act(async () => { store.setActiveSession(sid); });
+    await submit("/view");
+    await frame(viewerOpen);
+    await act(async () => { store.setActiveSession(other); });
+    await frame((f) => !viewerOpen(f) && f.includes("another turn"));
+    await type("typing again");
+    await frame((f) => f.includes("> typing again"));
+  });
+
+  it("wraps long rows at a narrow width and follows the tail after End", async () => {
+    const { type, frame, submit } = await startViewerApp({ columns: 40, rows: 30 });
+    await submit("go");
+    await frame((f) => f.includes("All done."));
+    await submit("/view");
+    await frame((f) => viewerOpen(f) && f.includes("out 1"));
+    await type("[");
+    await frame((f) => viewerOpen(f) && f.includes("added line 1"));
+    await type("\u001b[F");
+    const end = await frame((f) => f.includes("added line 250"));
+    for (const line of end.split("\n")) expect(cellWidthOf(line)).toBeLessThanOrEqual(40);
+    await type("\u001b[A");
+    await frame((f) => !f.includes("added line 250"));
+    await type("\u001b[H");
+    await frame((f) => f.includes("added line 1\n") || /added line 1\s/.test(f));
   });
 });

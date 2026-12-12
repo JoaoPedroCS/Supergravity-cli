@@ -164,7 +164,10 @@ export function applyBeginTurn(
   return {
     ...session,
     status: "thinking",
-    entries: [...baseEntries, makeEntry(nextEntryId(), "user", userText, now, hidden)],
+    entries: [
+      ...baseEntries,
+      makeEntry(nextEntryId(), "user", stripTerminalControls(userText, { keepLayout: true }), now, hidden),
+    ],
     activeTurn: makeEntry(nextEntryId(), "assistant", "", undefined, hidden),
     errorMessage: undefined,
     lastActivityAt: now,
