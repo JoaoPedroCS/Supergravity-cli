@@ -45,16 +45,53 @@ export interface McpToolDefinition {
   };
 }
 
+export type McpToolCallOutcome =
+  | "ok"
+  | "error"
+  | "invalid-arguments"
+  | "unknown-tool"
+  | "handler-threw";
+
+/**
+ * What the bridge saw, for the `--debug` log and the attachment facts. `connection` numbers
+ * each socket; `id` is the slot or session id the shim authenticated with. Never the token.
+ */
+export type McpBridgeEvent =
+  | { event: "connect"; connection: number; status: "ok"; id: string }
+  | { event: "connect"; connection: number; status: "rejected" }
+  | {
+      event: "initialize";
+      connection: number;
+      id: string;
+      protocolVersion?: unknown;
+      clientInfo?: unknown;
+      capabilities?: unknown;
+    }
+  | { event: "tools/list"; connection: number; id: string }
+  | {
+      event: "tools/call";
+      connection: number;
+      id: string;
+      tool: string;
+      argumentKeys: string[];
+      outcome: McpToolCallOutcome;
+    }
+  | { event: "list_changed"; clients: number }
+  | { event: "disconnect"; connection: number; id?: string };
+
 export interface OrchestratorMcpServerOptions {
   toolOptions: DelegateTaskToolOptions;
   onDelegateTask: (
     parentSessionId: string,
     args: DelegateTaskArgs,
   ) => Promise<DelegateTaskResult> | DelegateTaskResult;
+  /** Optional sink for bridge events; a throwing sink never affects the bridge. */
+  onEvent?: (event: McpBridgeEvent) => void;
 }
 
 interface ClientConnectionState {
   socket: net.Socket;
+  connection: number;
   authenticated: boolean;
   sessionId: string;
   buffer: string;
@@ -195,6 +232,8 @@ function resolveShimCommandArgs(): string[] {
 export class OrchestratorMcpServer {
   private readonly token = crypto.randomBytes(32).toString("hex");
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
+  private readonly onEvent: OrchestratorMcpServerOptions["onEvent"];
+  private connectionSeq = 0;
   private readonly clients = new Set<ClientConnectionState>();
   private readonly sessionAliases = new Map<string, string>();
   private toolOptions: DelegateTaskToolOptions;
@@ -211,6 +250,16 @@ export class OrchestratorMcpServer {
     };
     this.serializedTool = JSON.stringify(buildDelegateTaskTool(this.toolOptions));
     this.onDelegateTask = options.onDelegateTask;
+    this.onEvent = options.onEvent;
+  }
+
+  private emit(event: McpBridgeEvent): void {
+    if (!this.onEvent) return;
+    try {
+      this.onEvent(event);
+    } catch {
+      // Diagnostics never interrupt the bridge.
+    }
   }
 
   async start(): Promise<number> {
@@ -321,11 +370,14 @@ export class OrchestratorMcpServer {
 
   notifyToolsChanged(): void {
     const payload = `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`;
+    let clients = 0;
     for (const client of this.clients) {
       if (client.authenticated && !client.socket.destroyed && !client.socket.writableEnded) {
         client.socket.write(payload);
+        clients += 1;
       }
     }
+    this.emit({ event: "list_changed", clients });
   }
 
   bindSession(aliasId: string, realSessionId: string): void {
@@ -379,8 +431,10 @@ export class OrchestratorMcpServer {
     socket.setNoDelay(true);
     socket.setEncoding("utf8");
 
+    this.connectionSeq += 1;
     const state: ClientConnectionState = {
       socket,
+      connection: this.connectionSeq,
       authenticated: false,
       sessionId: "",
       buffer: "",
@@ -389,6 +443,11 @@ export class OrchestratorMcpServer {
 
     const cleanup = () => {
       this.clients.delete(state);
+      this.emit({
+        event: "disconnect",
+        connection: state.connection,
+        ...(state.authenticated ? { id: state.sessionId } : {}),
+      });
     };
     socket.once("close", cleanup);
     socket.once("error", () => {
@@ -426,9 +485,11 @@ export class OrchestratorMcpServer {
 
         if (!state.authenticated) {
           if (!this.authenticate(state, line)) {
+            this.emit({ event: "connect", connection: state.connection, status: "rejected" });
             socket.destroy();
             return;
           }
+          this.emit({ event: "connect", connection: state.connection, status: "ok", id: state.sessionId });
           continue;
         }
 
@@ -506,6 +567,15 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "initialize") {
+      const params = isRecord(message.params) ? message.params : {};
+      this.emit({
+        event: "initialize",
+        connection: state.connection,
+        id: state.sessionId,
+        ...("protocolVersion" in params ? { protocolVersion: params.protocolVersion } : {}),
+        ...("clientInfo" in params ? { clientInfo: params.clientInfo } : {}),
+        ...("capabilities" in params ? { capabilities: params.capabilities } : {}),
+      });
       if (hasId) {
         this.sendResult(state.socket, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
@@ -524,6 +594,7 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "tools/list") {
+      this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
       if (hasId) {
         this.sendResult(state.socket, id, {
           tools: [buildDelegateTaskTool(this.toolOptions)],
@@ -535,7 +606,17 @@ export class OrchestratorMcpServer {
     if (message.method === "tools/call") {
       const params = isRecord(message.params) ? message.params : null;
       const toolName = params ? nonEmptyString(params.name) : undefined;
+      const callEvent = (outcome: McpToolCallOutcome) =>
+        this.emit({
+          event: "tools/call",
+          connection: state.connection,
+          id: state.sessionId,
+          tool: toolName ?? "",
+          argumentKeys: isRecord(params?.arguments) ? Object.keys(params.arguments) : [],
+          outcome,
+        });
       if (toolName !== "delegate_task") {
+        callEvent("unknown-tool");
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Unknown tool: ${toolName ?? ""}`);
         }
@@ -544,6 +625,7 @@ export class OrchestratorMcpServer {
 
       const validated = parseDelegateTaskArgs(params?.arguments);
       if (!validated.ok) {
+        callEvent("invalid-arguments");
         if (hasId) {
           this.sendError(state.socket, id, -32602, `Invalid arguments: ${validated.error}`);
         }
@@ -553,6 +635,7 @@ export class OrchestratorMcpServer {
       try {
         const parentSessionId = this.sessionAliases.get(state.sessionId) ?? state.sessionId;
         const result = await this.onDelegateTask(parentSessionId, validated.value);
+        callEvent(result.status === "error" ? "error" : "ok");
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [{ type: "text", text: JSON.stringify(result) }],
@@ -560,6 +643,7 @@ export class OrchestratorMcpServer {
           });
         }
       } catch (err) {
+        callEvent("handler-threw");
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [

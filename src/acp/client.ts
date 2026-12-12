@@ -142,6 +142,7 @@ export class AcpClient {
       },
       ...(options.orchestratorConfig ? { config: options.orchestratorConfig } : {}),
       ...(options.now ? { now: options.now } : {}),
+      onBridgeEvent: (event) => this.debugLogger.log("mcp", event),
     });
   }
 
@@ -602,6 +603,7 @@ export class AcpClient {
       },
     });
     if (!options.mcpServers && mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
+      this.orchestrator.markAttached(sessionId);
       this.orchestrator.registerParentSession(sessionId);
     }
   }
@@ -647,6 +649,7 @@ export class AcpClient {
 
   private handleUnexpectedExit(deadChild: ChildProcess, deadConn: ClientConnection): void {
     this.orchestrator.cancelAllDelegations();
+    this.orchestrator.resetLinks();
     this.clearInFlightState();
     this.store.markAllInFlightInterrupted(
       "agy acp exited unexpectedly; restarting and reloading sessions...",

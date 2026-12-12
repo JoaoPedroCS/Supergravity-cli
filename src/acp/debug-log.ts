@@ -3,7 +3,8 @@ import path from "node:path";
 import { resolveStateDir } from "../store/state-dir.js";
 import { isRecord } from "../util/guards.js";
 
-export type DebugDirection = "in" | "out";
+/** `in`/`out`: ACP frames; `mcp`: orchestrator bridge events. */
+export type DebugDirection = "in" | "out" | "mcp";
 
 export interface DebugLogger {
   readonly filePath: string | null;
