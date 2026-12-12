@@ -455,9 +455,13 @@ describe("probeWorkspacePath", () => {
 
 // ---- git checkouts ----
 describe.runIf(hasCommand("git"))("readCheckout", () => {
+  // Match fs.promises.realpath in readCheckout. On Windows the temp directory
+  // can contain an 8.3 alias (RUNNER~1) that non-native realpathSync preserves.
+  const real = (p: string) => fs.realpathSync.native(p);
+
   beforeEach(() => {
     const tmp = os.tmpdir();
-    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, fs.realpathSync(tmp)].join(path.delimiter));
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, real(tmp)].join(path.delimiter));
     for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) vi.stubEnv(name, undefined);
   });
 
@@ -471,7 +475,7 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
     execFileSync("git", args, { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" }).trim();
   /** A repo on branch `main` with one commit. */
   const committedRepo = (prefix: string): string => {
-    const repo = fs.realpathSync(makeTempDir(prefix));
+    const repo = real(makeTempDir(prefix));
     git(repo, "init", "-q");
     git(repo, "symbolic-ref", "HEAD", "refs/heads/main");
     writeFile(repo, "a.txt", "a");
@@ -479,7 +483,6 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
     git(repo, "commit", "-q", "-m", "first");
     return repo;
   };
-  const real = (p: string) => fs.realpathSync(p);
 
   it.each<[string, () => { cwd: string; expected: Partial<CheckoutInfo> & Record<string, unknown> }]>([
     ["a main checkout", () => {
