@@ -707,7 +707,8 @@ async function runMain(
     if (signalCode === null) fail(formatCliStartupError(error), 1);
   } finally {
     restoreTerminal();
-    if (resumeHint) {
+    // Ink's exit can resolve while a hangup's teardown still runs; nobody can read the hint then.
+    if (resumeHint && signalCode !== EXIT_CODE_SIGHUP) {
       outStream.write(resumeHint);
     }
     // While a signal's teardown runs, a second signal must still force the exit.

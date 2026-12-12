@@ -1990,16 +1990,29 @@ describe("CLI signals and crash teardown (in-process main)", () => {
     expect(t.server.invariantErrors).toEqual([]);
   });
 
-  it("SIGHUP tears down like SIGTERM and exits 129; a write error on the lost terminal does not change the exit code", async () => {
-    const t = startMain();
+  it("SIGHUP tears down like SIGTERM and exits 129, with no resume hint; a write error on the lost terminal does not change the exit code", async () => {
+    let releaseStop!: () => void;
+    const stopHeld = new Promise<void>((r) => (releaseStop = r));
+    let store!: SessionStore;
+    const t = startMain(async (stop) => {
+      await stopHeld;
+      await stop();
+    }, { onClient: (options) => (store = options.store) });
     await t.rendered();
+    store.beginTurn("s-1", "hi");
+    store.completeTurn("s-1", "end_turn", {});
     handlerFor("SIGHUP")("SIGHUP");
     expect(t.terminalRestored()).toBe(true);
     // Without a listener, an EIO from the closed terminal would throw (uncaughtException, exit 1).
     expect(() => t.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    // Ink's exit resolves while the teardown is still held: main() restores the terminal a
+    // second time, where it would print the hint.
+    t.releaseInk();
+    await vi.waitFor(() => expect(t.events.filter((e) => e === "unmount")).toHaveLength(2));
+    expect(t.written()).not.toMatch(/resume/);
+    releaseStop();
     await vi.waitFor(() => expect(t.exits).toEqual([EXIT_CODE_SIGHUP]));
     expect(t.events.slice(0, 3)).toEqual(["unmount", "quota.dispose", "client.stop"]);
-    t.releaseInk();
     await t.done;
     for (const e of EVENTS) expect(listenersOf(e)).toEqual(before.get(e));
     expect(t.server.invariantErrors).toEqual([]);
