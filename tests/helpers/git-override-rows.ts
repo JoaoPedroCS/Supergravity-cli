@@ -120,6 +120,17 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
     },
   },
   {
+    row: "GIT_WORK_TREE without GIT_DIR cannot redirect a linked checkout",
+    setup: (tmp) => {
+      const { repo, other } = twoRepos(tmp);
+      const gitDir = path.join(tmp, "store.git");
+      fs.renameSync(path.join(repo, ".git"), gitDir);
+      write(repo, ".git", `gitdir: ${gitDir}\n`);
+      vi.stubEnv("GIT_WORK_TREE", other);
+      return { sessionFolder: path.join(repo, "pkg"), listing: ["local.txt"], projectRoot: repo };
+    },
+  },
+  {
     row: "no Git variables",
     setup: (tmp) => {
       const { repo } = twoRepos(tmp);

@@ -10,14 +10,17 @@ type GitRootRunner = (cwd: string, timeoutMs: number) => Promise<string>;
 
 async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
   const started = Date.now();
-  // A `GIT_DIR` with no work tree of its own says nothing about this folder: discover instead.
-  const env = (await inheritedGitAssociation(cwd, process.env, timeoutMs)) === "unassociated"
-    ? withoutGitLocation(process.env)
-    : process.env;
+  const association = await inheritedGitAssociation(cwd, process.env, timeoutMs);
+  if (association === "elsewhere") return cwd;
+  if (typeof association === "object") return association.root;
+  // A linked checkout needs Git for discovery even without GIT_DIR.
+  const env = withoutGitLocation(process.env);
+  const remaining = timeoutMs - (Date.now() - started);
+  if (remaining <= 0) return cwd;
   const { stdout } = await execFileAsync(
     "git",
     ["rev-parse", "--show-toplevel"],
-    { cwd, env, timeout: Math.max(1, timeoutMs - (Date.now() - started)) },
+    { cwd, env, timeout: remaining },
   );
   return stdout.trim();
 }
@@ -93,24 +96,25 @@ function withoutGitLocation(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * - `none`: no `GIT_DIR`.
  * - `unassociated`: `GIT_DIR` names no work tree (no `GIT_WORK_TREE`, no `core.worktree`), so
  *   Git would take the current folder as the work tree of whatever repository it names.
- * - `contains`: the work tree they name contains the folder.
+ * - `{ root }`: the work tree they name contains the folder.
  * - `elsewhere`: it does not, or Git could not tell in time.
  */
 async function inheritedGitAssociation(
   folder: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
-): Promise<"none" | "unassociated" | "contains" | "elsewhere"> {
+): Promise<"none" | "unassociated" | { root: string } | "elsewhere"> {
   if (!envHas(env, "GIT_DIR")) return "none";
   const deadline = Date.now() + timeoutMs;
   const left = () => deadline - Date.now();
   try {
     if (!envHas(env, "GIT_WORK_TREE")) {
-      if (left() <= 0) return "elsewhere";
+      const timeout = left();
+      if (timeout <= 0) return "elsewhere";
       const { stdout } = await execFileAsync("git", ["config", "--get", "core.worktree"], {
         cwd: folder,
         env,
-        timeout: left(),
+        timeout,
       });
       if (stdout.trim().length === 0) return "unassociated";
     }
@@ -119,16 +123,17 @@ async function inheritedGitAssociation(
     return "unassociated";
   }
   try {
-    if (left() <= 0) return "elsewhere";
+    const timeout = left();
+    if (timeout <= 0) return "elsewhere";
     const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
       cwd: folder,
       env,
-      timeout: left(),
+      timeout,
     });
     const toplevel = stdout.trim();
-    return toplevel.length > 0 && isResolvedPathUnderRoot(fs.realpathSync(folder), fs.realpathSync(toplevel))
-      ? "contains"
-      : "elsewhere";
+    if (!toplevel) return "elsewhere";
+    const root = fs.realpathSync(toplevel);
+    return isResolvedPathUnderRoot(fs.realpathSync(folder), root) ? { root } : "elsewhere";
   } catch {
     return "elsewhere";
   }
@@ -149,7 +154,7 @@ export async function gitEnvForFolder(
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs: number = GIT_TIMEOUT_MS,
 ): Promise<{ env: NodeJS.ProcessEnv; honored: boolean }> {
-  if (timeoutMs > 0 && (await inheritedGitAssociation(folder, env, timeoutMs)) === "contains") {
+  if (timeoutMs > 0 && typeof await inheritedGitAssociation(folder, env, timeoutMs) === "object") {
     return { env, honored: true };
   }
   return { env: withoutGitLocation(env), honored: false };
