@@ -8,6 +8,10 @@
 // the shim: if this probe passes and the `--debug` log shows no `connect`, the shim was
 // never started by agy.
 //
+// Everything it prints goes through `clean`: the token becomes `[redacted]` and terminal
+// controls are dropped. It refuses to run under NODE_DEBUG, whose child_process tracing
+// prints the shim's env (token included) before any of this code could intervene.
+//
 //   npm run build && node scripts/mcp-probe.mjs        # the shim `sgy` gives agy (dist/)
 //   node --import tsx scripts/mcp-probe.mjs --src      # the shim `npm run dev` gives agy
 import { spawn } from "node:child_process";
@@ -17,18 +21,35 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const STAGE_TIMEOUT_MS = 10_000;
 const useSrc = process.argv.includes("--src");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const modulePath = useSrc
-  ? path.join(root, "src", "acp", "mcp-server.ts")
-  : path.join(root, "dist", "acp", "mcp-server.js");
+const sourceRoot = path.join(root, useSrc ? "src" : "dist");
+const ext = useSrc ? "ts" : "js";
+const modulePath = path.join(sourceRoot, "acp", `mcp-server.${ext}`);
+
+if (process.env.NODE_DEBUG) {
+  // Node reads NODE_DEBUG at startup, so it cannot be turned off from here.
+  console.log("FAIL env: unset NODE_DEBUG first (its tracing would print the bridge token)");
+  process.exit(2);
+}
+
+let token = null;
+let strip = (text) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+/** Diagnostic text made safe to print: no token, no terminal controls. */
+function clean(value) {
+  let text = String(value);
+  if (token) text = text.split(token).join("[redacted]");
+  return strip(text);
+}
 
 function fail(stage, detail) {
-  console.log(`FAIL ${stage}: ${detail}`);
+  console.log(`FAIL ${stage}: ${clean(detail)}`);
   process.exitCode = 1;
 }
 
 let mod;
 try {
   mod = await import(pathToFileURL(modulePath).href);
+  const terminalText = await import(pathToFileURL(path.join(sourceRoot, "util", `terminal-text.${ext}`)).href);
+  strip = (text) => terminalText.stripTerminalControls(text, { keepLayout: true });
 } catch (error) {
   fail("load", `${modulePath}: ${error instanceof Error ? error.message : String(error)}${useSrc ? "" : " (run `npm run build` first)"}`);
   process.exit();
@@ -41,8 +62,9 @@ const server = new mod.OrchestratorMcpServer({
   onEvent: (event) => events.push(event),
 });
 await server.start();
+token = server.getToken();
 const entry = server.buildMcpServerEntry("probe");
-console.log(`shim: ${entry.command} ${entry.args.join(" ")}`);
+console.log(clean(`shim: ${entry.command} ${entry.args.join(" ")}`));
 console.log(`env:  ${entry.env.map((item) => item.name).join(", ")} (values not shown)`);
 
 const env = { ...process.env };
@@ -75,7 +97,7 @@ shim.stdout.on("data", (chunk) => {
         const message = JSON.parse(line);
         if (message.id !== undefined) responses.set(message.id, message);
       } catch {
-        console.log(`shim wrote a non-JSON line: ${line.slice(0, 200)}`);
+        console.log(`shim wrote a non-JSON line: ${clean(line).slice(0, 200)}`);
       }
     }
     newline = buffer.indexOf("\n");
@@ -111,7 +133,7 @@ async function run() {
   const init = await until(() => responses.get(1));
   if (!init) return fail("initialize", "no answer");
   if (init.error) return fail("initialize", JSON.stringify(init.error));
-  console.log(`ok   initialize (asked 2025-06-18, server answered ${init.result?.protocolVersion})`);
+  console.log(clean(`ok   initialize (asked 2025-06-18, server answered ${init.result?.protocolVersion})`));
 
   send({ method: "notifications/initialized" });
   send({ id: 2, method: "tools/list" });
@@ -120,7 +142,7 @@ async function run() {
   if (list.error) return fail("tools/list", JSON.stringify(list.error));
   const names = (list.result?.tools ?? []).map((tool) => tool.name);
   if (!names.includes("delegate_task")) return fail("tools/list", `tools: ${names.join(", ") || "none"}`);
-  console.log(`ok   tools/list (${names.join(", ")})`);
+  console.log(clean(`ok   tools/list (${names.join(", ")})`));
   console.log("PASS the shim reaches the bridge and lists delegate_task");
 }
 
@@ -128,8 +150,8 @@ try {
   await run();
 } finally {
   if (process.exitCode === 1) {
-    if (exitInfo) console.log(`shim ${exitInfo}`);
-    if (stderr.trim()) console.log(`shim stderr:\n${stderr.trim()}`);
+    if (exitInfo) console.log(clean(`shim ${exitInfo}`));
+    if (stderr.trim()) console.log(`shim stderr:\n${clean(stderr.trim())}`);
   }
   shim.stdin.end();
   if (shim.exitCode === null) shim.kill();

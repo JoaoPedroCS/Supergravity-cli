@@ -1,9 +1,10 @@
-import { type ChildProcess, type spawn, execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, type spawn, execFile, execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   checkAgyAvailability,
@@ -829,6 +830,46 @@ describe("debug-log", () => {
     expect(written).toContain("[4000 chars base64 omitted]");
     expect(written).not.toContain(data);
     expect(payload.params.prompt[0]!.data).toBe(data);
+  });
+});
+
+// ---- mcp probe (scripts/mcp-probe.mjs) ----
+describe("mcp probe", () => {
+  const TSX_LOADER = pathToFileURL(path.join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs")).href;
+  const HEX_TOKEN = /[0-9a-f]{64}/;
+
+  /** A preload that, only inside the shim (it alone has the token), writes the token and fails. */
+  const leakyShimPreload = (): string => {
+    const file = path.join(tmpDir("sgy-probe-leak-"), "leak.mjs");
+    fs.writeFileSync(file, [
+      "const token = process.env.SUPERGRAVITY_MCP_TOKEN;",
+      "if (token) {",
+      "  process.stdout.write(`not json ${token} \\u001b]0;title\\u0007\\n`);",
+      "  process.stderr.write(`env token=${token} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
+      "}",
+    ].join("\n"));
+    return pathToFileURL(file).href;
+  };
+
+  const runProbe = (env: NodeJS.ProcessEnv) =>
+    spawnSync(process.execPath, ["--import", TSX_LOADER, path.join(REPO_ROOT, "scripts/mcp-probe.mjs"), "--src"], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, NODE_DEBUG: undefined, NODE_OPTIONS: undefined, ...env },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+
+  it.each([
+    { row: "NODE_DEBUG=child_process", env: () => ({ NODE_DEBUG: "child_process" }), status: 2, says: "NODE_DEBUG" },
+    { row: "a shim that writes its token and fails", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload()}` }), status: 1, says: "[redacted]" },
+  ])("never prints the token or raw control characters: $row", ({ env, status, says }) => {
+    const result = runProbe(env());
+    const output = `${result.stdout}${result.stderr}`;
+    expect(result.status).toBe(status);
+    expect(output).toContain(says);
+    expect(output).not.toMatch(HEX_TOKEN);
+    expect(output).not.toContain("\u001b");
+    expect(output).not.toContain("\u0007");
   });
 });
 
