@@ -2159,6 +2159,20 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         ],
       },
     ],
+    [
+      "a tools/list without a usable id is not readiness",
+      {
+        frames: [
+          { method: "tools/list" },
+          { id: null, method: "tools/list" },
+          { id: 9, method: "ping" },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
     ["a bad token", "bad-token"],
   ])("reports bridge events to the sink, never the token: %s", async (_row, row) => {
     const events: Array<Record<string, unknown>> = [];

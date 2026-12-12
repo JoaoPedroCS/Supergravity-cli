@@ -606,7 +606,10 @@ export class OrchestratorMcpServer {
     }
 
     if (message.method === "tools/list") {
-      this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
+      // Readiness only for a request agy can get the tools back from (MCP ids are never null).
+      if (typeof message.id === "string" || typeof message.id === "number") {
+        this.emit({ event: "tools/list", connection: state.connection, id: state.sessionId });
+      }
       if (hasId) {
         this.sendResult(state.socket, id, {
           tools: [buildDelegateTaskTool(this.toolOptions)],
