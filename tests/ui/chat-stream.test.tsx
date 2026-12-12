@@ -3088,6 +3088,28 @@ describe("tool call viewer (/view) over the real App", () => {
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
   const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
 
+  it("restores a pinned entry after expanding an earlier thought", async () => {
+    const { type, submit, frame, store, sid, tty } = await startViewerApp({ rows: 18 });
+    const entries = Array.from({ length: 45 }, (_, i) => assistantEntry({
+      id: "id-" + i, text: "position " + i + ".",
+      thought: i === 2 ? "find this\n" + "detail\n".repeat(40) : undefined,
+    }));
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries }));
+    await frame((f) => f.includes("position 44."));
+    await submit("/focus minimal");
+    await frame((f) => !f.includes("position 2.") && f.includes("minimal"));
+    await type(PAGE_UP);
+    const previous = await frame((f) => f.includes("more lines"));
+    const first = previous.match(/position \d+\./)?.[0];
+    expect(first).toBeDefined();
+    await type("\x14");
+    await type("find this");
+    await frame((f) => f.includes("▶") && f.includes("find this"));
+    await type("\x1b[27u");
+    await frame((f) => !f.includes("Find:") && f.includes(first!));
+    expect(tty.getLastFrame().match(/position \d+\./)?.[0]).toBe(first);
+  });
+
   it("opens a search hit beyond the preview in a live call", async () => {
     const { submit, frame, type, finish } = await startViewerApp({ stream: true });
     await submit("go");

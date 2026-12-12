@@ -143,12 +143,12 @@ export function useLayoutBudget({
   headerSize = "full",
   chrome = "standard",
   searching = false,
-  promptRows = promptRestRows(chrome),
+  promptRows: measuredPromptRows,
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
   const restRows = searching ? 1 : promptRestRows(chrome);
-  if (searching) promptRows = restRows;
+  const promptRows = searching ? 1 : measuredPromptRows ?? restRows;
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   // The modal with its details hidden: title, tool row, options and hint inside the border.

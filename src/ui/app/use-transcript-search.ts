@@ -77,6 +77,7 @@ export function useTranscriptSearch(
 
   function handleKey(input: string, key: Key) {
     const current = read();
+    if (key.eventType === "release") return;
     if (key.ctrl && input === "t") {
       if (current) set(null);
       else find("");
@@ -103,7 +104,8 @@ export function useTranscriptSearch(
     } else if (key.return || key.upArrow || key.downArrow) {
       if (!match) return;
       const from = matches.findIndex((m) => m.key === current.selected);
-      const next = (Math.max(0, from < 0 ? index : from) + (key.downArrow ? 1 : -1) + matches.length) % matches.length;
+      const start = from < 0 ? index : from;
+      const next = (start + (key.downArrow ? 1 : -1) + matches.length) % matches.length;
       set({ ...current, selected: matches[next]!.key });
     } else if (key.rightArrow && match?.toolCallId) {
       setOverlay({ kind: "tool_view", target: {
