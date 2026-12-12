@@ -11,7 +11,7 @@ import type { Overlay } from "./overlay.js";
 interface Search {
   sessionId: string;
   saved: ScrollAnchor | null;
-  end: number;
+  end: ReturnType<ChatStreamHandle["viewEnd"]>;
   query: string;
   scope: SearchScope;
   selected?: string;
@@ -47,7 +47,22 @@ export function useTranscriptSearch(
     { activeTurn: session.activeTurn, workspaceRoot, hyperlinksEnabled: supportsHyperlinks(), cache },
   ), [session?.entries, session?.activeTurn, search?.query, search?.scope, workspaceRoot, cache]);
 
-  const last = search ? matches.findLastIndex((m) => m.entryIndex <= search.end) : -1;
+  const last = useMemo(() => {
+    if (!search) return -1;
+    const { index, prefix } = search.end;
+    const last = matches.findLastIndex((m) => m.entryIndex <= index);
+    const hit = matches[last];
+    if (!prefix || !hit?.needle || hit.entryIndex !== index) return last;
+    const first = matches.findIndex((m) => m.entryIndex === index);
+    let cursor = 0;
+    for (let i = first; i <= last; i++) {
+      const needle = matches[i]!.needle;
+      const start = prefix.indexOf(needle, cursor);
+      if (start < 0) return i - 1;
+      cursor = start + needle.length;
+    }
+    return last;
+  }, [matches, search?.end]);
   const selected = search?.selected ? matches.findIndex((m) => m.key === search.selected) : -1;
   const index = selected >= 0 ? selected : last >= 0 ? last : matches.length - 1;
   const match = matches[index];
@@ -71,7 +86,7 @@ export function useTranscriptSearch(
     set({
       sessionId: sid, query, scope: "text",
       saved: stream.current?.getScroll() ?? null,
-      end: stream.current?.viewEnd() ?? 0,
+      end: stream.current?.viewEnd() ?? { index: 0 },
     });
   }
 

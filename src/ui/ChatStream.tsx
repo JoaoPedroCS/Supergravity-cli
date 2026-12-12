@@ -7,6 +7,7 @@ import {
   extractContentRowsFromViewport,
   extractVisibleRowsFromViewport,
   type SelectionOverlaySlice,
+  type ViewportLine,
   getSelectionOverlaySlices,
   useChatMouseSelection,
 } from "./chat-selection.js";
@@ -50,7 +51,7 @@ export interface ChatStreamHandle {
   getScroll(): ScrollAnchor | null;
   setScroll(anchor: ScrollAnchor | null): void;
   scrollToEntry(entryId: string, line: number): void;
-  viewEnd(): number;
+  viewEnd(): { index: number; prefix?: string };
 }
 
 export interface ScrollAnchor {
@@ -122,6 +123,18 @@ function countOrphanBubbleRows(
   return 0;
 }
 
+/** Retain the mapping from joined text to rendered cells, including soft wraps. */
+function joinedRows(rows: Map<number, ViewportLine>) {
+  const starts: Array<{ row: number; start: number; col: number; text: string }> = [];
+  let joined = "";
+  for (const [row, line] of rows) {
+    const text = line.text.trimStart();
+    starts.push({ row, start: joined.length, col: cellWidth(line.text.slice(0, line.text.length - text.length)), text });
+    joined += text + (line.joinNext ?? "\n");
+  }
+  return { joined, starts };
+}
+
 /** Search the laid-out block only, so another call with the same output cannot claim a hit. */
 function locateMatch(
   viewport: DOMElement | null, content: DOMElement, block: DOMElement, match: Match,
@@ -131,16 +144,20 @@ function locateMatch(
   const fallback = { row: top, col: 0, text: "" };
   if (!match.needle || rect.height < 1) return fallback;
   const rows = extractContentRowsFromViewport(viewport, top, top + rect.height - 1);
-  let remaining = match.occurrence;
-  for (const [row, { text }] of rows) {
-    const lower = text.toLowerCase();
-    for (let i = lower.indexOf(match.needle); i >= 0; i = lower.indexOf(match.needle, i + match.needle.length)) {
-      if (remaining-- > 0) continue;
-      return { row, col: cellWidth(text.slice(0, i)), text: text.slice(i, i + match.needle.length) };
-    }
+  const { joined, starts } = joinedRows(rows);
+  const lower = joined.toLowerCase();
+  let found = lower.indexOf(match.needle);
+  for (let n = 0; n < match.occurrence && found >= 0; n++) {
+    found = lower.indexOf(match.needle, found + match.needle.length);
   }
-  // A split across wraps or omitted output has no single range to paint.
-  return fallback;
+  if (found < 0) return fallback;
+  const line = starts.findLast((item) => item.start <= found)!;
+  const offset = found - line.start;
+  const col = line.col + cellWidth(line.text.slice(0, offset));
+  // A hit split across rows gets only the marker.
+  const text = offset + match.needle.length <= line.text.length
+    ? line.text.slice(offset, offset + match.needle.length) : "";
+  return { row: line.row, col, text };
 }
 
 export interface ChatStreamProps {
@@ -408,9 +425,13 @@ export const ChatStream = memo(function ChatStream({
       setJump({ entryId, rowOffset: line });
     },
     viewEnd() {
-      if (pinnedTop === null) return visibleTranscriptEntries.length;
-      const last = anchorAt(offsetTop + viewportHeight - 1);
-      return virtualWindow.startIndex + mounted.findIndex((entry) => entry.id === last?.entryId);
+      if (pinnedTop === null) return { index: visibleTranscriptEntries.length };
+      const end = offsetTop + viewportHeight - 2; // the last row holds the scroll hint
+      const last = anchorAt(end);
+      if (!last) return { index: -1 };
+      const index = virtualWindow.startIndex + mounted.findIndex((entry) => entry.id === last.entryId);
+      const rows = extractContentRowsFromViewport(viewportRef.current, end - last.rowOffset, end);
+      return { index, prefix: joinedRows(rows).joined.toLowerCase() };
     },
   }));
 
@@ -564,11 +585,9 @@ export const ChatStream = memo(function ChatStream({
 
   const markRow = mark ? mark.row - offsetTop : -1;
   const showMark = match && mark && markRow >= maskedRows && markRow < maxOverlayRows;
-  const highlight = showMark && mark.text && !selection
-    ? getSelectionOverlaySlices(extractVisibleRowsFromViewport(viewportRef.current), {
-        startRow: markRow, endRow: markRow, startCol: mark.col, endCol: mark.col + cellWidth(mark.text) - 1,
-      })
-    : [];
+  // During a jump the viewport ref still describes the preceding frame. Use
+  // the text measured at the destination, not a slice of that stale viewport.
+  const highlight = showMark && mark.text && !selection ? [{ ...mark, row: markRow }] : [];
 
   useInput(
     (_input, key) => {

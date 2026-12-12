@@ -3088,6 +3088,27 @@ describe("tool call viewer (/view) over the real App", () => {
   const viewerOpen = (f: string) => /call \d+\/\d+ · /.test(f);
   const firstAdded = (f: string) => f.split("\n").find((l) => /added line \d+/.test(l))?.match(/added line \d+/)?.[0];
 
+  it("starts at the latest hit in view and keeps it when new matches arrive", async () => {
+    const { type, frame, store, sid } = await startViewerApp({ rows: 18 });
+    const text = "token early\n" + "middle\n".repeat(50) + "token late";
+    const entry = assistantEntry({ text });
+    await act(async () => store.upsertSession({ ...store.getSession(sid)!, entries: [entry] }));
+    await frame((f) => f.includes("token late"));
+    await type("\x1b[1;5H");
+    await frame((f) => f.includes("token early"));
+    await type("\x14");
+    await type("token");
+    await frame((f) => f.includes("1/2") && f.includes("token early"));
+    await act(async () => store.upsertSession({
+      ...store.getSession(sid)!, activeTurn: assistantEntry({ id: "live", text: "token streaming" }),
+    }));
+    await frame((f) => f.includes("1/3") && f.includes("token early"));
+    await type("\r");
+    await frame((f) => f.includes("3/3") && f.includes("token streaming"));
+    await type("\x1b[B");
+    await frame((f) => f.includes("1/3") && f.includes("token early"));
+  });
+
   it("restores a pinned entry after expanding an earlier thought", async () => {
     const { type, submit, frame, store, sid, tty } = await startViewerApp({ rows: 18 });
     const entries = Array.from({ length: 45 }, (_, i) => assistantEntry({
@@ -3339,6 +3360,13 @@ describe("transcript search", () => {
     const hits = findTranscriptMatches(entries, "again", "text", { activeTurn });
     expect(hits.map((hit) => hit.toolCallId)).toEqual([undefined, undefined, "a", "a", "other", "other"]);
     expect(new Set(hits.map((hit) => hit.key)).size).toBe(6);
+  });
+
+  it("marks a hit split across wraps deep in one block", async () => {
+    const entries = [assistantEntry({ text: "a".repeat(18 * 24 + 16) + "NEEDLE" })];
+    const match = findTranscriptMatches(entries, "needle", "text")[0]!;
+    const inst = await chat({ entries, match, columns: 20 }, { width: 20, height: 7 });
+    await until(inst, (f) => f.includes("▶") && f.includes("EDLE"));
   });
 
   it("positions the viewer inside a long wrapped line", () => {
