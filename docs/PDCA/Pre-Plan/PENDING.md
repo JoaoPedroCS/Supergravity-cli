@@ -171,7 +171,6 @@ Features Joao liked in T3 Code and wants in Supergravity (recorded 12 December 2
 
 - **MCP server for `sgy`:** outside agents (Claude Duet, Claude Code, Codex, any MCP client) connect over MCP to list, start, read, message and settle `sgy` agent sessions, so an outside agent can coordinate the work. `src/acp/mcp-server.ts` serves only the Orchestrator's Planner (`delegate_task`) today. Needs decisions on how a client authenticates and what it may do without a person, such as answering approvals.
 - **Multiple agent providers** (very low priority: P3 · L): run agents on Claude, Antigravity (`agy`) and Codex from the same TUI, choosing provider, model and approval mode per agent. This changes the product's scope: Supergravity is an ACP client for `agy` only, and section 9 lists "Support for every ACP agent" under "What not to copy". The owner has to revisit both, and the `agy`-specific invariants in `AGENTS.md` need a per-provider reading.
-- **T3-style thread management:** one list of all agent threads with status, a worktree per thread, and marking a thread settled or archived when done. Overlaps the 0.3.0 plan (`../Plan/v0.3.0.md`): its §4 marks shared checkouts in the Agents view and §4b creates a worktree on request. Also overlaps "Worktree per session" in section 4.2. Not covered there: a worktree for every thread by default, settle and archive, and the worktree close flow (left for later in the plan's §12).
 
 ## 9. Reference: the other agy TUIs
 
