@@ -6,7 +6,7 @@ How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
 - A concrete plan (for example `../2-Plan/v0.4.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
-- When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `FEATURES.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
+- When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `TEST_FEATURE_MAP.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
 
