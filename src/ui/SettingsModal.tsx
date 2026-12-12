@@ -31,7 +31,8 @@ export interface SettingsModalProps {
   initialTab: SettingsTab;
   session: SessionState | null;
   overrideTitle?: string;
-  workspaceRoot: string;
+  /** Shown as the folder when no session is active. */
+  launchFolder: string;
   appVersion?: string;
   agyVersion?: string;
   agentInfo?: AgentInfo | null;
@@ -130,7 +131,7 @@ export function SettingsModal({
   initialTab,
   session,
   overrideTitle,
-  workspaceRoot,
+  launchFolder,
   appVersion,
   agyVersion,
   agentInfo,
@@ -318,7 +319,7 @@ export function SettingsModal({
             <StatusTabView
               session={session}
               overrideTitle={overrideTitle}
-              workspaceRoot={workspaceRoot}
+              launchFolder={launchFolder}
               appVersion={appVersion}
               agyVersion={agyVersion}
               agentInfo={agentInfo}

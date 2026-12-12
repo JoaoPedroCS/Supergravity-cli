@@ -1761,6 +1761,13 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     expect(tool.description).toContain(`${hydrogen} (low)`);
     expect(tool.description).toContain(`${neon} (xhigh)`);
     expect(tool.description).not.toContain("orchestrator");
+    // The Planner is told to hand work to a Builder instead of the native tool, with the user's
+    // explicit request as the only exception. Guidance in the tool schema, never prompt text.
+    expect(tool.description).toContain("Use delegate_task instead of invoke_subagent to hand work to a Builder.");
+    expect(tool.description).toContain("Call invoke_subagent only when the user explicitly asks for a native subagent.");
+    expect(tool.description).toContain("Builder routing");
+    expect(tool.description).not.toContain("Subagent routing");
+    expect(tool.description).not.toMatch(/prefer invoke_subagent/i);
   });
 
   async function connectRaw(authLine: string | null) {
@@ -2200,6 +2207,93 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
     cleanups.push(() => mcp.close());
     return { ...ctx, parentId, mcp };
   };
+
+  /** Every tool call of a session, settled turns first. */
+  const toolCallsOf = (store: SessionStore, sid: string) => {
+    const session = store.getSession(sid)!;
+    return [...session.entries.flatMap((e) => e.toolCalls ?? []), ...(session.activeTurn?.toolCalls ?? [])];
+  };
+  const NATIVE_SUBAGENT_UPDATES = (
+    JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "../fixtures/acp/subagent-tool-calls.json"), "utf8"),
+    ) as { updates: Array<Record<string, unknown>> }
+  ).updates;
+
+  it.each([
+    {
+      row: "native invoke_subagent updates next to a delegate_task call",
+      run: async () => {
+        const ids = { parent: "" };
+        const holder: { mcp?: McpTestClient } = {};
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            const sid = String(msg.params?.sessionId);
+            if (sid !== ids.parent) {
+              child.respond(msg.id!, { stopReason: "end_turn" }); // the Builder's turn
+              return;
+            }
+            for (const update of NATIVE_SUBAGENT_UPDATES) {
+              child.notify("session/update", { sessionId: sid, update });
+            }
+            void holder.mcp!.callDelegateTask({ task: "Implement foo" }).then(() => {
+              child.respond(msg.id!, { stopReason: "end_turn" });
+            });
+          },
+        });
+        ids.parent = ctx.parentId;
+        holder.mcp = ctx.mcp;
+        await ctx.client.sendPrompt(ctx.parentId, "use a subagent to list the files");
+
+        // The Planner's prompt is exactly the user's text.
+        expect(ctx.server.prompts.find((p) => p.sessionId === ctx.parentId)?.prompt).toEqual([
+          { type: "text", text: "use a subagent to list the files" },
+        ]);
+        expect(ctx.server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+        expect(ctx.server.clientResponses).toEqual([]);
+        expect(toolCallsOf(ctx.store, ctx.parentId).find((tc) => tc.name === "invoke_subagent")).toMatchObject({
+          status: "completed",
+          subagent: { role: "Directory Lister" },
+        });
+        expect(ctx.client.orchestrator.getBuildersForParent(ctx.parentId)).toHaveLength(1);
+        expect(ctx.server.invariantErrors).toEqual([]);
+      },
+    },
+    {
+      row: "a permission request for invoke_subagent reaches the user unanswered",
+      run: async () => {
+        const promptId: { current?: number | string } = {};
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            const sid = String(msg.params?.sessionId);
+            promptId.current = msg.id ?? undefined;
+            child.requestClient("perm-sub", "session/request_permission", {
+              sessionId: sid,
+              toolCall: { toolCallId: "tc-sub", title: "Run invoke_subagent", name: "invoke_subagent" },
+              options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            });
+          },
+        });
+        const turn = ctx.client.sendPrompt(ctx.parentId, "use a subagent");
+        await vi.waitFor(() =>
+          expect(ctx.store.getSession(ctx.parentId)?.pendingPermission).toMatchObject({ toolCallId: "tc-sub" }),
+        );
+        // The client never answers or cancels on its own; only the user's choice answers.
+        expect(ctx.server.clientResponses).toEqual([]);
+        expect(ctx.server.notifications.filter((n) => n.method === "session/cancel")).toEqual([]);
+        ctx.client.resolvePermission(ctx.parentId, { outcome: "selected", optionId: "allow" });
+        await vi.waitFor(() =>
+          expect(ctx.server.clientResponses.find((r) => r.id === "perm-sub")?.result).toEqual({
+            outcome: { outcome: "selected", optionId: "allow" },
+          }),
+        );
+        ctx.server.children[0]!.respond(promptId.current!, { stopReason: "end_turn" });
+        await turn;
+        expect(ctx.server.invariantErrors).toEqual([]);
+      },
+    },
+  ])("X-020: $row", async ({ run }) => {
+    await run();
+  });
 
   it("attaches MCP only to parent sessions (Depth Cap = 1), applies model/effort/mode via ACP, and returns compact payload", async () => {
     const { server, store, client } = createConnectedClient(

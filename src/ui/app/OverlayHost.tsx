@@ -109,7 +109,10 @@ export interface OverlayHostProps {
   session: SessionState | null;
   store: SessionStore;
   client: AcpClientLike;
+  /** The project root. */
   workspaceRoot: string;
+  /** Where new sessions open; also shown when no session is active. */
+  launchFolder: string;
   columns: number;
   /** Rows given to the full-screen sessions overlay. */
   sessionsRows: number;
@@ -141,6 +144,7 @@ function OverlayHostContent({
   store,
   client,
   workspaceRoot,
+  launchFolder,
   columns,
   sessionsRows,
   mascotState,
@@ -169,6 +173,7 @@ function OverlayHostContent({
           store={store}
           client={client}
           workspaceRoot={workspaceRoot}
+          launchFolder={launchFolder}
           activeSessionId={session?.sessionId ?? null}
           mascotState={mascotState}
           mouseEnabled={mouseEnabled}
@@ -352,7 +357,7 @@ function OverlayHostContent({
           initialTab={overlay.tab}
           session={session}
           overrideTitle={session ? localMeta[session.sessionId]?.title : undefined}
-          workspaceRoot={workspaceRoot}
+          launchFolder={launchFolder}
           appVersion={appVersion}
           agyVersion={agyVersion}
           agentInfo={store.getAgentInfo()}

@@ -45,6 +45,8 @@ export interface PromptSubmissionDeps {
   localConfigRef: React.RefObject<LocalConfig>;
   newSessionDefaultsRef: React.RefObject<NewSessionDefaults>;
   workspaceRoot: string;
+  /** The folder new sessions open in; also the fallback cwd of a session without one. */
+  launchFolder: string;
   quotaManager?: QuotaManager | undefined;
   remoteControl?: RemoteControl | undefined;
   launchAutoCompact: ParsedAutoCompactOverride | null;
@@ -91,6 +93,7 @@ export function usePromptSubmission({
   localConfigRef,
   newSessionDefaultsRef,
   workspaceRoot,
+  launchFolder,
   quotaManager,
   remoteControl,
   launchAutoCompact,
@@ -267,6 +270,7 @@ export function usePromptSubmission({
       ...(quotaManager ? { quotaManager } : {}),
       ...(remoteControl ? { remoteControl } : {}),
       workspaceRoot,
+      launchFolder,
       openOverlay: setOverlay,
       setBannerError,
       setQuotaEnabled: toggleQuota,
@@ -295,6 +299,7 @@ export function usePromptSubmission({
       quotaManager,
       remoteControl,
       workspaceRoot,
+      launchFolder,
       setOverlay,
       setBannerError,
       toggleQuota,
@@ -358,7 +363,7 @@ export function usePromptSubmission({
           // Keep the text reachable with ↑ so a typo does not lose the prompt.
           const typed = text.trim();
           if (typed.length > 1 && localHistoryStore) {
-            localHistoryStore.record(typed, session.cwd || workspaceRoot);
+            localHistoryStore.record(typed, session.cwd || launchFolder);
             onHistoryRecorded?.();
           }
           return;
@@ -371,7 +376,7 @@ export function usePromptSubmission({
       };
       const historyText = text.trim();
       if (historyText.length > 0 && localHistoryStore) {
-        localHistoryStore.record(historyText, session.cwd || workspaceRoot);
+        localHistoryStore.record(historyText, session.cwd || launchFolder);
         onHistoryRecorded?.();
       }
       if (force) {
@@ -395,7 +400,7 @@ export function usePromptSubmission({
       promptQueue.forceSend,
       localHistoryStore,
       onHistoryRecorded,
-      workspaceRoot,
+      launchFolder,
     ],
   );
 

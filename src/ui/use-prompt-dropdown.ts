@@ -21,6 +21,15 @@ import {
 
 const MAX_MENTION_RESULTS = 50;
 const WORKSPACE_REFRESH_MS = 5_000;
+const NO_ENTRIES: WorkspaceEntry[] = [];
+
+/** The listing of one folder. `failed` holds the `@` query it failed on, retried only on a new one. */
+interface WorkspaceIndex {
+  root: string;
+  entries: WorkspaceEntry[];
+  loadedAt: number;
+  failed?: string;
+}
 
 interface ActiveMentionMatches {
   mention: ActiveMention;
@@ -57,12 +66,17 @@ export function usePromptDropdown({
   handleTab: (current: InputState) => void;
   handleArrow: (current: InputState, direction: -1 | 1, shift: boolean) => boolean;
 } {
-  const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceEntry[]>([]);
-  const [indexedRoot, setIndexedRoot] = useState<string | null>(null);
-  const workspaceEntriesRef = useRef<WorkspaceEntry[]>([]);
-  const loadedRootRef = useRef<string | null>(null);
-  const loadedAtRef = useRef(0);
-  const fetchGenRef = useRef(0);
+  // One index, tagged with the folder it lists: matching only ever uses the entries of the
+  // current folder, so a folder switch can never show the previous folder's files. The ref
+  // is for key handlers, which read it before the next render.
+  const [index, setIndex] = useState<WorkspaceIndex | null>(null);
+  const indexRef = useRef<WorkspaceIndex | null>(null);
+  const rootRef = useRef(workspaceRoot);
+  rootRef.current = workspaceRoot;
+  // At most one listing in flight per folder. A listing is published only if it is still the
+  // newest request for its folder and that folder is still the current one.
+  const inFlightRef = useRef(new Map<string, number>());
+  const requestCountRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -72,14 +86,8 @@ export function usePromptDropdown({
     };
   }, []);
 
-  useEffect(() => {
-    fetchGenRef.current += 1;
-    loadedRootRef.current = null;
-    loadedAtRef.current = 0;
-    workspaceEntriesRef.current = [];
-    setWorkspaceEntries([]);
-    setIndexedRoot(null);
-  }, [workspaceRoot]);
+  const entriesOf = (idx: WorkspaceIndex | null): WorkspaceEntry[] =>
+    idx !== null && idx.root === workspaceRoot ? idx.entries : NO_ENTRIES;
 
   const suggestions = useMemo(
     () => getSlashSuggestions(state.value, availableCommands),
@@ -89,45 +97,43 @@ export function usePromptDropdown({
     () =>
       suggestions.length > 0
         ? null
-        : getActiveMentionMatches(state.value, state.cursor, workspaceRoot, workspaceEntries),
-    [suggestions.length, state.value, state.cursor, workspaceRoot, workspaceEntries],
+        : getActiveMentionMatches(state.value, state.cursor, workspaceRoot, entriesOf(index)),
+    [suggestions.length, state.value, state.cursor, workspaceRoot, index],
   );
 
   useEffect(() => {
-    if (
-      !mentionState ||
-      state.dropdownDismissed ||
-      workspaceRoot === undefined ||
-      (loadedRootRef.current === workspaceRoot &&
-        Date.now() - loadedAtRef.current < WORKSPACE_REFRESH_MS)
-    ) {
+    if (!mentionState || state.dropdownDismissed || workspaceRoot === undefined) {
       return;
     }
-    loadedRootRef.current = workspaceRoot;
-    const gen = ++fetchGenRef.current;
-    void listWorkspaceEntries(workspaceRoot).then(
-      (entries) => {
-        if (!mountedRef.current || gen !== fetchGenRef.current) {
-          return;
-        }
-        loadedAtRef.current = Date.now();
-        workspaceEntriesRef.current = entries;
-        setWorkspaceEntries(entries);
-        setIndexedRoot(workspaceRoot);
-      },
-      () => {
-        if (gen === fetchGenRef.current) {
-          loadedRootRef.current = null;
-          setIndexedRoot(workspaceRoot);
-        }
-      },
+    const current = indexRef.current;
+    const query = mentionState.mention.query;
+    if (current !== null && current.root === workspaceRoot) {
+      if (current.failed !== undefined ? current.failed === query : Date.now() - current.loadedAt < WORKSPACE_REFRESH_MS) {
+        return;
+      }
+    }
+    if (inFlightRef.current.has(workspaceRoot)) {
+      return;
+    }
+    const root = workspaceRoot;
+    const token = ++requestCountRef.current;
+    inFlightRef.current.set(root, token);
+    const settle = (next: WorkspaceIndex): void => {
+      if (!mountedRef.current || inFlightRef.current.get(root) !== token) {
+        return;
+      }
+      inFlightRef.current.delete(root);
+      if (rootRef.current !== root) {
+        return; // a later visit to this folder lists it again
+      }
+      indexRef.current = next;
+      setIndex(next);
+    };
+    void listWorkspaceEntries(root).then(
+      (entries) => settle({ root, entries, loadedAt: Date.now() }),
+      () => settle({ root, entries: [], loadedAt: 0, failed: query }),
     );
-  }, [
-    mentionState,
-    state.dropdownDismissed,
-    workspaceRoot,
-    listWorkspaceEntries,
-  ]);
+  }, [mentionState, state.dropdownDismissed, workspaceRoot, listWorkspaceEntries]);
 
   const getCurrentSuggestions = (current: InputState): SlashSuggestion[] =>
     current.dropdownDismissed
@@ -143,7 +149,7 @@ export function usePromptDropdown({
           current.value,
           current.cursor,
           workspaceRoot,
-          workspaceEntriesRef.current,
+          entriesOf(indexRef.current),
         );
 
   const applyMentionCompletion = (
@@ -299,7 +305,7 @@ export function usePromptDropdown({
   const emptyLabel =
     emptyMention === null
       ? undefined
-      : indexedRoot === workspaceRoot
+      : index?.root === workspaceRoot
         ? `No files match "${emptyMention.query}"`
         : "Indexing files…";
   const selectedIndex =
