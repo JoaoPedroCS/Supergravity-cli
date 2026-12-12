@@ -7,6 +7,7 @@ import {
   type FileDiff,
   type WorkingTreeStatus,
 } from "../git/working-tree.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { adjacentHunk, buildDiffDocument, buildFileList, displayPath, fileRowText } from "./diff-view.js";
 import { truncateCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -220,7 +221,8 @@ export function DiffOverlay({
   );
   const hunk = hunkStarts.filter((start) => start <= (hunkLine ?? pageTop.line)).length;
   const omitted = status.omitted > 0 ? ` · ${status.omitted} more files not shown` : "";
-  const position = `file ${index + 1}/${ordered.length}${hunkStarts.length > 0 ? ` · hunk ${Math.max(1, hunk)}/${hunkStarts.length}` : ""}${omitted}`;
+  const noCounts = status.countsError ? ` · no line counts: ${stripTerminalControls(status.countsError)}` : "";
+  const position = `file ${index + 1}/${ordered.length}${hunkStarts.length > 0 ? ` · hunk ${Math.max(1, hunk)}/${hunkStarts.length}` : ""}${omitted}${noCounts}`;
   return frame(
     sideBySide ? (
       <Box flexDirection="row" gap={1} height={bodyRows}>

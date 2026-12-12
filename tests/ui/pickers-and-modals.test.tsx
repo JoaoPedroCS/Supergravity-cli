@@ -2963,6 +2963,7 @@ describe("/diff overlay", () => {
   it.each<[string, WorkingTreeStatus, number, RegExp]>([
     ["a folder outside Git", { kind: "not-a-repo", folder: "/plain" }, 120, /Not a Git repository: \/diff shows Git working-tree changes \(\/plain\)/],
     ["a status read that timed out", { kind: "error", message: "git status timed out after 5 s" }, 120, /timed out after 5 s/],
+    ["line counts that failed", { ...REPO, countsError: "git diff-files timed out after 5 s" } as WorkingTreeStatus, 120, /no line counts.*timed out/],
     ["a clean tree", { ...REPO, files: [] } as WorkingTreeStatus, 120, /No changes/],
     ["a list cut at the cap", { ...REPO, omitted: 7 } as WorkingTreeStatus, 120, /7 more files not shown/],
   ])("%s", async (_row, status, columns, expected) => {

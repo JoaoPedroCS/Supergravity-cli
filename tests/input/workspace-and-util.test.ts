@@ -780,6 +780,24 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
   ] as const)("%s", async (_row, setup, expected) => {
     await expect(readWorkingTreeStatus(setup().folder)).resolves.toMatchObject(expected);
   });
+
+  // A `git` first on PATH that sleeps before running the real one for the commands it names.
+  it.runIf(isPosix).each([
+    ["one time limit covers every Git command of a read", "*--show-toplevel*|*status*", 0.6, { kind: "error", message: expect.stringMatching(/git status timed out/) }],
+    ["line counts that time out are reported, not left blank", "*--numstat*", 2, { kind: "repo", countsError: expect.stringMatching(/timed out/) }],
+  ] as const)("%s", async (_row, slowCommands, seconds, expected) => {
+    const repo = repoWith();
+    append(repo, "a.txt", "4\n");
+    const bin = real(makeTempDir("sgy-diff-slowgit-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in ${slowCommands}) sleep ${seconds} </dev/null >/dev/null 2>&1;; esac\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
+    await expect(readWorkingTreeStatus(repo, 1_000)).resolves.toMatchObject(expected);
+  });
 });
 
 // ---- fuzzy ----

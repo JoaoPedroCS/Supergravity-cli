@@ -30,6 +30,8 @@ export type WorkingTreeStatus =
       files: ChangedFile[];
       /** Changed files past the list cap, not listed. */
       omitted: number;
+      /** Why the line counts are missing, when Git couldn't give them. */
+      countsError?: string;
     }
   | { kind: "not-a-repo"; folder: string }
   | { kind: "error"; message: string };
@@ -50,6 +52,7 @@ export type FileDiff =
   | { kind: "patch"; hunks: DiffHunk[] }
   | { kind: "notice"; message: string };
 
+/** Each read (the list, or one file's diff) gets this long for all of its Git commands together. */
 const STATUS_TIMEOUT_MS = 5_000;
 const STATUS_MAX_BYTES = 8 * 1024 * 1024;
 const DIFF_TIMEOUT_MS = 5_000;
@@ -67,18 +70,22 @@ const DIFF_ARGS = ["--no-ext-diff", "--no-textconv", "--no-color", "-M"];
 const PATCH_ARGS = [...DIFF_ARGS, "-p", "--src-prefix=a/", "--dst-prefix=b/"];
 const GIT_PATH_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
 
+/** A failed run, with why in words. */
+type GitFailure = Extract<GitResult, { ok: false }> & { message: string };
+type GitRun = { ok: true; stdout: Buffer } | GitFailure;
+
 interface Repository {
   root: string;
-  env: NodeJS.ProcessEnv;
-  /** Configured filter drivers, and the `-c` options that switch them all off. */
+  /** Configured filter drivers, all switched off for these reads. */
   filters: readonly string[];
-  filterArgs: readonly string[];
+  /** git from the root, with every filter switched off, in what is left of this read's time. */
+  git(args: readonly string[], maxBytes: number, input?: string): Promise<GitRun>;
 }
 
-function describeFailure(result: Extract<GitResult, { ok: false }>, what: string, timeoutMs: number): string {
+function describeFailure(result: Extract<GitResult, { ok: false }>, what: string, budgetMs: number): string {
   switch (result.reason) {
     case "missing-git": return "git was not found";
-    case "timeout": return `${what} timed out after ${timeoutMs / 1000} s`;
+    case "timeout": return `${what} timed out after ${budgetMs / 1000} s`;
     case "too-large": return `${what} printed too much to show`;
     default: return `${what} failed: ${result.stderr.trim().split("\n")[0] ?? ""}`.trim();
   }
@@ -118,31 +125,44 @@ function filterOverrides(configOutput: string): { names: string[]; args: string[
   return { names: [...names], args };
 }
 
-async function openRepository(folder: string): Promise<Repository | Exclude<WorkingTreeStatus, { kind: "repo" }>> {
-  const { env: gitEnv } = await gitEnvForFolder(folder, process.env, STATUS_TIMEOUT_MS);
+async function openRepository(folder: string, budgetMs: number): Promise<Repository | Exclude<WorkingTreeStatus, { kind: "repo" }>> {
+  const end = performance.now() + budgetMs;
+  const timeLeft = () => Math.max(0, Math.floor(end - performance.now()));
+  const { env: gitEnv } = await gitEnvForFolder(folder, process.env, timeLeft());
   const env = anchoredEnv(gitEnv, folder);
-  const top = await runGit(["rev-parse", "--show-toplevel"], { cwd: folder, env, timeoutMs: STATUS_TIMEOUT_MS, maxBytes: 64 * 1024 });
+  const run = async (cwd: string, args: readonly string[], maxBytes: number, input?: string, prefix: readonly string[] = []): Promise<GitRun> => {
+    const result = await runGit([...prefix, ...args], { cwd, env, timeoutMs: timeLeft(), maxBytes, ...(input !== undefined ? { input } : {}) });
+    if (result.ok) return result;
+    return { ...result, message: describeFailure(result, `git ${args.find((arg) => !arg.startsWith("-"))}`, budgetMs) };
+  };
+  const top = await run(folder, ["rev-parse", "--show-toplevel"], 64 * 1024);
   if (!top.ok) {
     if (top.reason === "failed" && /not a git repository/i.test(top.stderr)) return { kind: "not-a-repo", folder };
-    return { kind: "error", message: describeFailure(top, "git rev-parse", STATUS_TIMEOUT_MS) };
+    return { kind: "error", message: top.message };
   }
   const root = top.stdout.toString("utf8").replace(/\r?\n$/, "");
   if (!root) return { kind: "not-a-repo", folder };
-  const config = await runGit(["config", "-z", "--get-regexp", "^filter\\."], { cwd: root, env, timeoutMs: STATUS_TIMEOUT_MS, maxBytes: 1024 * 1024 });
+  const config = await run(root, ["config", "-z", "--get-regexp", "^filter\\."], 1024 * 1024);
   // Exit 1 means no filter is configured. Any other failure leaves the filters unknown, and a
   // comparison could then run one.
   if (!config.ok && config.exitCode !== 1) {
-    return { kind: "error", message: `${describeFailure(config, "git config", STATUS_TIMEOUT_MS)}, so /diff can't switch Git filters off` };
+    return { kind: "error", message: `${config.message}, so /diff can't switch Git filters off` };
   }
   const overrides = filterOverrides(config.ok ? config.stdout.toString("utf8") : "");
   if (!overrides) return { kind: "error", message: "a configured Git filter can't be switched off, so /diff won't read the work tree" };
-  return { root, env, filters: overrides.names, filterArgs: overrides.args };
+  return {
+    root,
+    filters: overrides.names,
+    git: (args, maxBytes, input) => run(root, args, maxBytes, input, overrides.args),
+  };
 }
 
 /** What staged changes compare against: `HEAD`, or the empty tree on an unborn branch. */
-async function stagedBase(repo: Repository): Promise<string> {
-  const head = await runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: repo.root, env: repo.env, timeoutMs: DIFF_TIMEOUT_MS, maxBytes: 1024 });
-  return head.ok ? "HEAD" : EMPTY_TREE;
+async function stagedBase(repo: Repository): Promise<string | GitFailure> {
+  const head = await repo.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 1024);
+  if (head.ok) return "HEAD";
+  // Exit 1: no commit yet.
+  return head.exitCode === 1 ? EMPTY_TREE : head;
 }
 
 function parseNumstat(output: string): Map<string, { added: number | null; removed: number | null }> {
@@ -201,10 +221,7 @@ function parseStatus(output: string): { branch: string | null; files: ChangedFil
 async function filteredPaths(repo: Repository, paths: readonly string[]): Promise<Set<string>> {
   const filtered = new Set<string>();
   if (paths.length === 0 || repo.filters.length === 0) return filtered;
-  const result = await runGit(["check-attr", "-z", "--stdin", "filter"], {
-    cwd: repo.root, env: repo.env, timeoutMs: STATUS_TIMEOUT_MS, maxBytes: STATUS_MAX_BYTES,
-    input: paths.map((p) => `${p}\0`).join(""),
-  });
+  const result = await repo.git(["check-attr", "-z", "--stdin", "filter"], STATUS_MAX_BYTES, paths.map((p) => `${p}\0`).join(""));
   // Unknown: treat every path as filtered rather than read one through a filter.
   if (!result.ok) return new Set(paths);
   const fields = result.stdout.toString("utf8").split("\0");
@@ -218,22 +235,21 @@ async function filteredPaths(repo: Repository, paths: readonly string[]): Promis
  * The changes of the repository that contains `folder`: staged, unstaged and untracked, with
  * line counts. Read-only: no index refresh, no lock, no configured program. Never throws.
  */
-export async function readWorkingTreeStatus(folder: string): Promise<WorkingTreeStatus> {
+export async function readWorkingTreeStatus(folder: string, budgetMs = STATUS_TIMEOUT_MS): Promise<WorkingTreeStatus> {
   try {
-    const repo = await openRepository(folder);
+    const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return repo;
-    const read = (args: string[]) =>
-      runGit([...repo.filterArgs, ...args], { cwd: repo.root, env: repo.env, timeoutMs: STATUS_TIMEOUT_MS, maxBytes: STATUS_MAX_BYTES });
-    const status = await read(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"]);
-    if (!status.ok) return { kind: "error", message: describeFailure(status, "git status", STATUS_TIMEOUT_MS) };
+    const status = await repo.git(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"], STATUS_MAX_BYTES);
+    if (!status.ok) return { kind: "error", message: status.message };
     const { branch, files } = parseStatus(status.stdout.toString("utf8"));
     const base = await stagedBase(repo);
     const [staged, unstaged] = await Promise.all([
-      read(["diff-index", "--cached", "--numstat", "-z", ...DIFF_ARGS, base]),
-      read(["diff-files", "--numstat", "-z", ...DIFF_ARGS]),
+      typeof base === "string" ? repo.git(["diff-index", "--cached", "--numstat", "-z", ...DIFF_ARGS, base], STATUS_MAX_BYTES) : base,
+      repo.git(["diff-files", "--numstat", "-z", ...DIFF_ARGS], STATUS_MAX_BYTES),
     ]);
     const stagedCounts = staged.ok ? parseNumstat(staged.stdout.toString("utf8")) : new Map();
     const unstagedCounts = unstaged.ok ? parseNumstat(unstaged.stdout.toString("utf8")) : new Map();
+    const countsFailure = !staged.ok ? staged : !unstaged.ok ? unstaged : null;
     const filtered = await filteredPaths(repo, files.filter((f) => f.side === "unstaged").map((f) => f.path));
     for (const file of files) {
       if (file.side === "untracked") continue;
@@ -250,6 +266,7 @@ export async function readWorkingTreeStatus(folder: string): Promise<WorkingTree
       branch,
       files: files.slice(0, MAX_LISTED_FILES),
       omitted: Math.max(0, files.length - MAX_LISTED_FILES),
+      ...(countsFailure ? { countsError: countsFailure.message } : {}),
     };
   } catch (error) {
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
@@ -313,7 +330,7 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
 }
 
 /** One file's diff, read only when it is opened. Never throws. */
-export async function readFileDiff(folder: string, file: ChangedFile): Promise<FileDiff> {
+export async function readFileDiff(folder: string, file: ChangedFile, budgetMs = DIFF_TIMEOUT_MS): Promise<FileDiff> {
   try {
     if (file.conflict) {
       return { kind: "notice", message: `Unmerged (${file.conflict}): resolve the conflict, then /diff shows its changes` };
@@ -321,16 +338,15 @@ export async function readFileDiff(folder: string, file: ChangedFile): Promise<F
     if (file.filtered) {
       return { kind: "notice", message: "Not shown: this file goes through a configured Git filter, which /diff doesn't run" };
     }
-    const repo = await openRepository(folder);
+    const repo = await openRepository(folder, budgetMs);
     if ("kind" in repo) return { kind: "notice", message: repo.kind === "error" ? repo.message : "Not a Git repository any more" };
     if (file.side === "untracked") return await readUntracked(repo.root, file.path);
     const paths = file.origPath !== undefined ? [file.path, file.origPath] : [file.path];
-    const command = file.side === "staged" ? ["diff-index", "--cached", ...PATCH_ARGS, await stagedBase(repo)] : ["diff-files", ...PATCH_ARGS];
-    const result = await runGit(
-      [...repo.filterArgs, "--literal-pathspecs", ...command, "--", ...paths],
-      { cwd: repo.root, env: repo.env, timeoutMs: DIFF_TIMEOUT_MS, maxBytes: DIFF_MAX_BYTES },
-    );
-    if (!result.ok) return { kind: "notice", message: describeFailure(result, "git diff", DIFF_TIMEOUT_MS) };
+    const base = file.side === "staged" ? await stagedBase(repo) : null;
+    if (base !== null && typeof base !== "string") return { kind: "notice", message: base.message };
+    const command = base !== null ? ["diff-index", "--cached", ...PATCH_ARGS, base] : ["diff-files", ...PATCH_ARGS];
+    const result = await repo.git(["--literal-pathspecs", ...command, "--", ...paths], DIFF_MAX_BYTES);
+    if (!result.ok) return { kind: "notice", message: result.message };
     const hunks = parsePatch(result.stdout.toString("utf8"));
     return hunks.length > 0 ? { kind: "patch", hunks } : { kind: "notice", message: "No changes left in this file" };
   } catch (error) {
