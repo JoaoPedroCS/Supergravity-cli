@@ -18,7 +18,8 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 
 | Batch | Version | Theme | Findings | Points |
 | --- | --- | --- | --- | --- |
-| 2 | 0.4.0 | Reviewing and recovering changes; process lifecycle | TUI H5, TUI H6, Grade L1, Grade L2 | 23 |
+| 2 | 0.4.0 | Reviewing changes; process lifecycle | TUI H5, Grade L1, Grade L2 | 13 |
+| 2b | 0.4.1 | Recovering changes (split from 0.4.0, plan decision 9) | TUI H6 | 10 |
 | 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
 | 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
 | 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
@@ -159,7 +160,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **[60/100 | Medium] Clearer inline diffs in the unfocused transcript:** consistent file path and change counts on edit summaries; diff previews with aligned line numbers, explicit `+` and `−` markers, and distinct row backgrounds for additions and deletions. Keep wrapped lines aligned with the code column, and make omitted lines and the expand affordance easy to spot.
 - **Per-turn stats** (P2 · S): OpenTUI ends each reply with a line like `Turn 3.2s   first text 420ms   96 out   30 tok/s avg   62.5% cache hit`. Token counts already arrive and are stored in `stats.jsonl`. Show duration and cache hits in `detailed` mode only, and show "n/a" for anything `agy` did not report, never a guess.
 - **Inline images and diagrams** (P3 · L): the Rust TUI draws images, Mermaid, LaTeX and SVG, at the cost of heavy dependencies. Supergravity has five runtime dependencies (the ACP SDK, Ink, React, `string-width`, `wrap-ansi`), which is worth protecting. If you do one piece, make it image previews through the Kitty protocol, so people can check what they pasted.
-- **No turn-based recovery for file edits** (0.4.0 · TUI H6 · 10 points):
+- **No turn-based recovery for file edits** (0.4.1 · TUI H6 · 10 points; plan in `../2-Plan/v0.4.1.md`):
 
   Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
 
