@@ -6,7 +6,7 @@ import wrapAnsi from "wrap-ansi";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import type { SessionState, ToolCallRecord, TranscriptEntry } from "../types/acp.js";
 import { collapseDiffOps, diffLines, type CollapsedDiffOp } from "../util/diff.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { isHiddenToolCall } from "./ChatEntryView.js";
 import { countCompactDiffRows } from "./permission-details.js";
@@ -151,7 +151,7 @@ export interface ViewLine {
 }
 
 function cleanLines(text: string): string[] {
-  return expandTabsInkCompat(stripTerminalControls(text, { keepLayout: true }).replace(/\r\n?/g, "\n"))
+  return expandTabsInkCompat(cleanTranscriptText(text, { keepLayout: true }).replace(/\r\n?/g, "\n"))
     .split("\n");
 }
 

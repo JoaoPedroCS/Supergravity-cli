@@ -8,6 +8,7 @@ import {
   summarizeToolActivity,
   systemGutter,
   type ToolActivitySummary,
+  userBubbleText,
 } from "./ChatEntryView.js";
 import {
   formatCodeLangHeader,
@@ -142,9 +143,7 @@ export function estimateEntryRows(
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
   if (entry.role === "user") {
-    const displayText = options.stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+    const displayText = userBubbleText(entry.text, options.stripChoices);
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
     const textRows =
@@ -543,9 +542,7 @@ function renderEntryPlainLines(
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 80;
 
   if (entry.role === "user") {
-    const displayText = options.stripChoices
-      ? stripTrailingNumberedChoices(entry.text)
-      : entry.text;
+    const displayText = userBubbleText(entry.text, options.stripChoices);
     const maxUserWidth = computeUserBubbleMaxWidth(safeWidth);
     const innerWidth = Math.max(1, maxUserWidth - 4);
     const body = displayText.length === 0 ? [] : wrapTextInkCompat(displayText, innerWidth);

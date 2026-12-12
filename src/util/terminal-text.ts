@@ -33,3 +33,26 @@ export function showControls(text: string): string {
     .slice(1, -1)
     .replace(LEFT_BY_JSON_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
+
+// Prose in Arabic, Hebrew, Persian and Indic scripts needs these: ALM, ZWNJ, LRM, RLM. On their
+// own they can't reorder a run the way overrides and isolates can.
+const PROSE_SAFE_FORMAT = "\\u061c\\u200c\\u200e\\u200f";
+const HIDDEN_ALL_RE = new RegExp(`[${HIDDEN_FORMAT}]`, "gu");
+const HIDDEN_PROSE_RE = new RegExp(`(?![${PROSE_SAFE_FORMAT}])[${HIDDEN_FORMAT}]`, "gu");
+
+export type HiddenFormatScope = "prose" | "all";
+
+/** Spell hidden format characters as `\uXXXX`, the spelling `showControls` uses. Idempotent. */
+export function revealHiddenFormat(text: string, scope: HiddenFormatScope): string {
+  return text.replace(scope === "prose" ? HIDDEN_PROSE_RE : HIDDEN_ALL_RE, (ch) =>
+    `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/** `stripTerminalControls`, then `revealHiddenFormat`: the one cleaner for transcript-bound text. */
+export function cleanTranscriptText(
+  text: string,
+  { keepLayout = false, scope = "all" }: { keepLayout?: boolean; scope?: HiddenFormatScope } = {},
+): string {
+  return revealHiddenFormat(stripTerminalControls(text, { keepLayout }), scope);
+}

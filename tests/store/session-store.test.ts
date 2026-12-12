@@ -1689,13 +1689,19 @@ describe("tool result text", () => {
   });
 
   const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number }]>([
+  it.each<[string, string, { text?: string; head?: string; tail?: string; cut?: number; cutStartsWith?: string; maxLength?: number }]>([
     ["exactly the cap is kept whole", "y".repeat(4096), { text: "y".repeat(4096) }],
     ["a failing run keeps its summary line", `${"noise\n".repeat(2000)}FAILED: 3 tests`, { head: "noise\n", tail: "FAILED: 3 tests", cut: 2048 }],
     ["emoji are never split at either cut", `a${"😀".repeat(3000)}b`, { head: "a😀", tail: "😀b" }],
     ["the tail scan starts inside a long OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(5000)}hidden.example\u0007last line`, { tail: "last line" }],
     ["the entire bounded tail window is inside an OSC", `${"z".repeat(5000)}\u001b]8;;${"x".repeat(300_000)}hidden.example\u001b\\last line`, { tail: "last line" }],
     ["a partial escape at the tail cut leaks nothing", `${"z".repeat(4000)}\u001b]8;;http://hidden.example\u0007${"w".repeat(2040)}\nlast line`, { tail: "last line" }],
+    ["a hidden mark well before the cut is spelled out", `x\u200by\u202e`, { text: "x\\u200by\\u202e" }],
+    [
+      "hidden marks on both sides of the cut keep the cut at the real boundary",
+      `\u202e${"a".repeat(2046)}\u202e${"m".repeat(3000)}\u2066${"t".repeat(2046)}\u2066`,
+      { head: "\\u202e", tail: "t\\u2066", cut: 2058, cutStartsWith: "\\u2066t", maxLength: 4096 + 20 },
+    ],
   ])("tool result text bounds: %s", (_row, raw, expected) => {
     const store = new SessionStore();
     store.upsertSession(makeSession("s-b"));
@@ -1713,7 +1719,12 @@ describe("tool result text", () => {
     if (expected.tail !== undefined) expect(tc.resultText!.endsWith(expected.tail)).toBe(true);
     if (expected.cut !== undefined) expect(tc.resultTextCut).toBe(expected.cut);
     if (expected.text !== undefined) expect(tc.resultTextCut).toBeUndefined();
-    expect(tc.resultText!.length).toBeLessThanOrEqual(4096);
+    if (expected.cutStartsWith !== undefined) {
+      expect(tc.resultText!.slice(tc.resultTextCut).startsWith(expected.cutStartsWith)).toBe(true);
+      expect(tc.resultText!.slice(0, tc.resultTextCut).endsWith("a\\u202e")).toBe(true);
+    }
+    expect(tc.resultText!.length).toBeLessThanOrEqual(expected.maxLength ?? 4096);
+    expect(tc.resultText).not.toMatch(/[\u202e\u2066]/);
     expect(tc.resultText).not.toMatch(LONE_SURROGATE);
     expect(tc.resultText).not.toMatch(/hidden\.example|[\u001b\u0007]/);
   });
@@ -2009,6 +2020,52 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     send("\u001b[");
     send("31mHello");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("Hello");
+  });
+
+  it.each<[string, Record<string, unknown>, (session: SessionState) => string | undefined, string]>([
+    ["a message chunk", agentChunk("ls \u202etxt.exe"), (x) => x.activeTurn!.text, "ls \\u202etxt.exe"],
+    [
+      "a thought chunk",
+      { sessionUpdate: "agent_thought_chunk", content: text("hid\u200bden") },
+      (x) => x.activeTurn!.blocks.find((b) => b.kind === "thought")?.text,
+      "hid\\u200bden",
+    ],
+    [
+      "a plan step",
+      { sessionUpdate: "plan", entries: [{ content: "Step \u2066x\u2069", status: "pending", priority: "high" }] },
+      (x) => x.taskSteps?.[0]?.title,
+      "Step \\u2066x\\u2069",
+    ],
+    ["a session title", { sessionUpdate: "session_info_update", title: "T\u202eitle" }, (x) => x.title, "T\\u202eitle"],
+    [
+      "a diff",
+      { sessionUpdate: "tool_call", toolCallId: "d", title: "Edit", kind: "edit", status: "completed", content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\ufeff\n" }] },
+      (x) => x.activeTurn!.toolCalls[0]!.diffs![0]!.newText,
+      "b\\ufeff\n",
+    ],
+    ["Persian prose keeps its ZWNJ", agentChunk("می\u200cخواهم"), (x) => x.activeTurn!.text, "می\u200cخواهم"],
+    [
+      "the same ZWNJ in a tool result",
+      { sessionUpdate: "tool_call", toolCallId: "r", title: "run", status: "completed", content: [{ type: "content", content: text("می\u200cخواهم") }] },
+      (x) => x.activeTurn!.toolCalls[0]!.resultText,
+      "می\\u200cخواهم",
+    ],
+  ])("spells out hidden format characters in %s", (_row, update, read, expected) => {
+    const store = storeWithSession();
+    store.applySessionUpdate("s-1", update);
+    expect(read(store.getSession("s-1")!)).toBe(expected);
+  });
+
+  it("keeps the prompt the user sent as typed, with its hidden characters, for recall", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.beginTurn("s-1", "rename \u202efdp.exe");
+    store.applySessionUpdate("s-1", userChunk(text("replayed \u202ex")));
+    const session = store.getSession("s-1")!;
+    expect(session.entries.at(-1)?.text).toBe("rename \u202efdp.exe");
+    expect(session.activeTurn?.text).toBe("replayed \u202ex");
+    // Only the title, a display string, spells it out.
+    expect(session.title ?? "").not.toMatch(/\u202e/);
   });
 
   it("strips escapes from the prompt the user sent but keeps link text and layout", () => {

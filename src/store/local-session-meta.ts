@@ -1,7 +1,7 @@
 import path from "node:path";
 import { resolveStateDir } from "./state-dir.js";
 import { isRecord } from "../util/guards.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { readJsonRecord, writeJsonAtomic } from "./atomic-file.js";
 import { createStateFile } from "./state-file.js";
 
@@ -74,7 +74,7 @@ function sanitizeMetaEntry(entry: unknown): SessionLocalMeta | null {
     return null;
   }
   const meta: SessionLocalMeta = {};
-  const title = typeof entry.title === "string" ? stripTerminalControls(entry.title).trim() : "";
+  const title = typeof entry.title === "string" ? cleanTranscriptText(entry.title, { scope: "prose" }).trim() : "";
   if (title.length > 0) {
     meta.title = title;
   }

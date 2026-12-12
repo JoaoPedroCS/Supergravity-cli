@@ -865,6 +865,15 @@ describe("user message bubble", () => {
     expect(lines.find((l) => l.includes("world"))!.startsWith("◆ world")).toBe(true);
   });
 
+  it("draws a hidden mark in the user's prompt spelled out, and measures what it draws", async () => {
+    const entry = userEntry("u-bidi", "rename \u202efdp.exe please");
+    const frame = stripAnsi(frameOf(await chat({ entries: [entry], workspaceRoot: "/ws", hyperlinksEnabled: false }, { width: 30 })));
+    expect(frame).toContain("\\u202e");
+    expect(frame).not.toContain("\u202e");
+    const options = { chatDetail: "balanced" as const, stripChoices: false, fileIcons: "unicode" as const, workspaceRoot: "/ws", hyperlinksEnabled: false };
+    expect(estimateEntryRows(entry, 30, options)).toBe(estimateEntryRows(userEntry("u-plain", "rename \\u202efdp.exe please"), 30, options));
+  });
+
   it.each([12, 10])("uses the whole width when the viewport is only %i columns", (width) => {
     expect(computeUserBubbleMaxWidth(width)).toBe(width);
   });
@@ -2244,6 +2253,16 @@ describe("failure reasons under tool rows", () => {
       expect(buildToolCallDocument(call).map((line) => line.text)).toContain("fourth line");
     },
   );
+
+  it("spells out hidden format characters in a tool row, its raw output and /view", () => {
+    const call = { ...failedRead, title: "cat \u202etxt.exe", rawOutput: { output: "out \u2066x\u2069\nend" } };
+    const frame = renderChat({ entries: [assistantEntry({ text: "Failed.", toolCalls: [call] })] });
+    expect(frame).toContain("\\u202e");
+    expect(frame).not.toMatch(/[\u202e\u2066\u2069]/);
+    const doc = buildToolCallDocument(call).map((line) => line.text).join("\n");
+    expect(doc).toContain("out \\u2066x\\u2069");
+    expect(doc).not.toMatch(/[\u2066\u2069]/);
+  });
 
   it("does not restore terminal controls from a raw path when the sanitized label is empty", () => {
     const path = "\u001b]52;c;payload\u0007";

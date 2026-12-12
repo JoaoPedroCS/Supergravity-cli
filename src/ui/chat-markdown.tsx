@@ -11,7 +11,7 @@ import {
 } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 
 export { supportsHyperlinks };
@@ -128,7 +128,8 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
     const fsPath = fileURLToPath(parsed);
     const fragment = parsed.hash || "";
     const rel = workspaceRelativePath(fsPath, workspaceRoot);
-    return rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`;
+    // Decoding can turn `%E2%80%AE` or `%1B` into a real character, so clean what is shown.
+    return cleanTranscriptText(rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`);
   } catch {
     return null;
   }

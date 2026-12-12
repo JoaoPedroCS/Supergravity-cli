@@ -13,7 +13,7 @@ import type {
 import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
@@ -297,7 +297,12 @@ function appendChunk(
 }
 
 function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): TranscriptEntry {
-  const chunk = UNFINISHED_CSI_OR_ESC_RE.test(tail) ? "" : stripTerminalControls(tail, { keepLayout: true });
+  const chunk = UNFINISHED_CSI_OR_ESC_RE.test(tail)
+    ? ""
+    : // User text is revealed when it is drawn, so recall and resend keep the original.
+      kind === "user"
+      ? stripTerminalControls(tail, { keepLayout: true })
+      : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
   if (chunk.length === 0) return turn;
   if (kind !== "user") return appendChunk(turn, kind, chunk);
   // User text has no blocks; keep the replayed image count on the replacement turn.
@@ -323,9 +328,9 @@ function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
   return (
     steps?.map((step) => ({
       ...step,
-      title: stripTerminalControls(step.title),
+      title: cleanTranscriptText(step.title, { scope: "prose" }),
       ...(step.description !== undefined
-        ? { description: stripTerminalControls(step.description, { keepLayout: true }) }
+        ? { description: cleanTranscriptText(step.description, { keepLayout: true, scope: "prose" }) }
         : {}),
     })) ?? null
   );
@@ -334,7 +339,7 @@ function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
 function safeToolCall(record: ToolCallRecord, existing?: ToolCallRecord): ToolCallRecord {
   // Diffs carried over from the previous record were cleaned when they arrived.
   if (!record.diffs || record.diffs === existing?.diffs) return record;
-  const clean = (text: string) => stripTerminalControls(text, { keepLayout: true });
+  const clean = (text: string) => cleanTranscriptText(text, { keepLayout: true });
   return {
     ...record,
     diffs: record.diffs.map((diff) => ({
@@ -376,7 +381,7 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
       held?.kind === kind ? held.tail + u.content.text : u.content.text,
     );
     if (tail.length > 0) heldEscapes.set(key, { kind, tail });
-    const chunk = stripTerminalControls(complete, { keepLayout: true });
+    const chunk = cleanTranscriptText(complete, { keepLayout: true, scope: "prose" });
     // Keep a new turn whose only content so far is a held tail, so the next
     // chunk finds the tail under the same turn id.
     if (chunk.length === 0 && turn === prepared.turn && tail.length === 0) {
@@ -552,7 +557,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   },
   session_info_update: (session, u) => {
     if (typeof u.title === "string") {
-      const title = stripTerminalControls(u.title);
+      const title = cleanTranscriptText(u.title, { scope: "prose" });
       return title === session.title ? null : { ...session, title };
     }
     return u.title === null && session.title !== undefined
