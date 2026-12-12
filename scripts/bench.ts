@@ -16,6 +16,7 @@ import {
 } from "../src/store/local-stats.js";
 import { filterWorkspaceEntries, type WorkspaceEntry } from "../src/input/workspace-files.js";
 import { App, type AcpClientLike } from "../src/ui/App.js";
+import { SearchCache, findTranscriptMatches } from "../src/ui/transcript-search.js";
 import { ChatStream } from "../src/ui/ChatStream.js";
 import { buildPermissionDetailLines } from "../src/ui/permission-details.js";
 import { ThemeProvider } from "../src/ui/theme.js";
@@ -63,6 +64,7 @@ interface BenchmarkReport {
     samplesBytes: number[];
   };
   longChatScrollAndDragMs: BenchStats;
+  transcriptSearchMs: Record<string, BenchStats>;
   atMention10kMs: BenchStats;
   permissionDiffMs: BenchStats;
   stats10kMs: BenchStats;
@@ -391,6 +393,29 @@ async function benchStreaming500Chunks(): Promise<{
   };
 }
 
+function benchTranscriptSearch(): Record<string, BenchStats> {
+  const entries = buildTurns(60, 38);
+  const live: TranscriptEntry = {
+    id: "live", role: "assistant", text: "", blocks: [],
+    toolCalls: [{
+      toolCallId: "bench", name: "run_command", title: "Build", status: "in_progress", locations: [],
+      rawOutput: { output: "x".repeat(100).concat("\n").repeat(10_000) + "needle" },
+    }],
+  };
+  const search = (cache: SearchCache, activeTurn: TranscriptEntry, query: string) => {
+    if (findTranscriptMatches(entries, query, "text", { cache, activeTurn }).length !== 1) {
+      throw new Error("Missing search hit in benchmark output");
+    }
+  };
+  const cache = new SearchCache();
+  search(cache, live, "need");
+  return {
+    cold: measureSync(() => search(new SearchCache(), live, "need")),
+    edit: measureSync(() => search(cache, live, "needle")),
+    stream: measureSync(() => search(cache, { ...live, blocks: [{ kind: "text", text: "update" }] }, "needle")),
+  };
+}
+
 async function benchLongChatScrollAndDrag(): Promise<BenchStats> {
   // 60 turns with 38 assistant lines + 1 user line + gaps ≈ 2,400+ lines.
   const entries = buildTurns(60, 38);
@@ -699,6 +724,7 @@ async function main(): Promise<void> {
     streaming500ChunksMs: streaming.stats,
     streamingStdoutBytes: streaming.bytes,
     longChatScrollAndDragMs,
+    transcriptSearchMs: benchTranscriptSearch(),
     atMention10kMs,
     permissionDiffMs,
     stats10kMs,

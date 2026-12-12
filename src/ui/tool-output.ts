@@ -4,7 +4,7 @@
  */
 import { toolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 
 const OUTPUT_PREVIEW_LINES = 3;
 /** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
@@ -29,7 +29,7 @@ function rawOutputText(toolCall: ToolCallRecord): string | null {
   if (typeof raw !== "object" || raw === null) return null;
   const output = (raw as { output?: unknown }).output;
   if (typeof output !== "string") return null;
-  const text = stripTerminalControls(output, { keepLayout: true }).replace(OUTPUT_PREAMBLE_RE, "");
+  const text = cleanTranscriptText(output, { keepLayout: true }).replace(OUTPUT_PREAMBLE_RE, "");
   return text.trim().length > 0 ? text : null;
 }
 
@@ -44,7 +44,7 @@ export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = t
 }
 
 function cleanLines(text: string): string[] {
-  return stripTerminalControls(text, { keepLayout: true }).replace(/\t/g, "  ").split("\n");
+  return cleanTranscriptText(text, { keepLayout: true }).replace(/\t/g, "  ").split("\n");
 }
 
 /** The source as rows; `keepBlank` keeps empty lines (the viewer), the preview drops them. */

@@ -625,16 +625,33 @@ async function runMain(
     });
   };
 
+  // The debug log's path again, on the primary screen after the final flush. Not after a
+  // hangup: no one can read it. Synchronous, so it also works inside the `exit` handler.
+  let debugPathPrinted = false;
+  const printDebugPath = (): void => {
+    if (debugPathPrinted || signalCode === EXIT_CODE_SIGHUP) return;
+    debugPathPrinted = true;
+    const [newest, older] = debugLogger.survivingPaths();
+    if (!newest) return;
+    try {
+      fs.writeSync(2, `Supergravity debug log: ${newest}${older ? ` (older part: ${older})` : ""}\n`);
+    } catch {
+      // A closed stderr must not change the exit code.
+    }
+  };
+
   const handleFatal = (error: unknown): void => {
     restoreTerminal();
     logError(`sgy: crashed: ${formatCliStartupError(error)}`);
     cleanupSync();
+    printDebugPath();
     process.exit(1);
   };
 
   const handleExit = (): void => {
     restoreTerminal();
     cleanupSync();
+    printDebugPath();
   };
 
   startup.abort = undefined;
@@ -718,6 +735,7 @@ async function runMain(
     removeRejectionHandler();
     process.off("exit", handleExit);
     await cleanupAsync();
+    printDebugPath();
   }
 }
 

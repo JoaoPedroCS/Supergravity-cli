@@ -13,7 +13,7 @@ import type {
 import { parseConfigUpdate, parseModeUpdate } from "../acp/session-config.js";
 import { resolveTurnTokens } from "../acp/usage.js";
 import { isFiniteNonNegative, isRecord } from "../util/guards.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { parseToolCall } from "./tool-call-model.js";
 import { extractSteps, freezeTaskSteps, stepsFromPlanEntries } from "./task-steps.js";
 
@@ -252,9 +252,16 @@ const userMessageChunk: SessionUpdateHandler = (rawSession, u, ctx) => {
  */
 type HeldKind = "text" | "thought" | "user";
 const heldEscapes = new Map<string, { kind: HeldKind; tail: string }>();
+// A held string body can wait across many chunks, up to this many characters.
 const MAX_HELD_ESCAPE_CHARS = 512;
+// An unfinished CSI, OSC or DCS/SOS/PM/APC (7- or 8-bit introducer, the same body rules as
+// `stripTerminalControls`), or a bare ESC with intermediates. A string keeps a trailing ESC,
+// which may be the first byte of its 7-bit ST.
 const UNFINISHED_ESCAPE_RE =
-  /\u001b(?:\[[0-?]*[ -/]*|\][0-9]*(?:;[^\u0007\u001b\n]*)?|[\x20-\x2f]*)$/;
+  /(?:\u001b\[|\u009b)[0-?]*[ -/]*$|(?:\u001b\]|\u009d)[0-9]*(?:;[^\u0007\u001b\u009c\n]*)?\u001b?$|(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\u001b\u0090\u0098\u009c\u009e\u009f\n]*\u001b?$|\u001b[\x20-\x2f]*$/;
+// Released at the turn's end, an unfinished CSI or ESC sequence is dropped whole; the
+// stripper consumes a CSI only with its final byte, so it would leave the parameters.
+const UNFINISHED_CSI_OR_ESC_RE = /^(?:(?:\u001b\[|\u009b)[0-?]*[ -/]*|\u001b[\x20-\x2f]*)$/;
 
 function heldEscapeKey(sessionId: string, turnId: string): string {
   return `${sessionId}\u0000${turnId}`;
@@ -290,7 +297,11 @@ function appendChunk(
 }
 
 function takeHeldTail(turn: TranscriptEntry, kind: HeldKind, tail: string): TranscriptEntry {
-  const chunk = stripTerminalControls(tail, { keepLayout: true });
+  if (UNFINISHED_CSI_OR_ESC_RE.test(tail)) return turn;
+  // User text is revealed when drawn so recall keeps the original.
+  const chunk = kind === "user"
+    ? stripTerminalControls(tail, { keepLayout: true })
+    : cleanTranscriptText(tail, { keepLayout: true, scope: "prose" });
   if (chunk.length === 0) return turn;
   if (kind !== "user") return appendChunk(turn, kind, chunk);
   // User text has no blocks; keep the replayed image count on the replacement turn.
@@ -316,9 +327,9 @@ function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
   return (
     steps?.map((step) => ({
       ...step,
-      title: stripTerminalControls(step.title),
+      title: cleanTranscriptText(step.title, { scope: "prose" }),
       ...(step.description !== undefined
-        ? { description: stripTerminalControls(step.description, { keepLayout: true }) }
+        ? { description: cleanTranscriptText(step.description, { keepLayout: true, scope: "prose" }) }
         : {}),
     })) ?? null
   );
@@ -327,7 +338,7 @@ function safeSteps(steps: TaskStep[] | null): TaskStep[] | null {
 function safeToolCall(record: ToolCallRecord, existing?: ToolCallRecord): ToolCallRecord {
   // Diffs carried over from the previous record were cleaned when they arrived.
   if (!record.diffs || record.diffs === existing?.diffs) return record;
-  const clean = (text: string) => stripTerminalControls(text, { keepLayout: true });
+  const clean = (text: string) => cleanTranscriptText(text, { keepLayout: true });
   return {
     ...record,
     diffs: record.diffs.map((diff) => ({
@@ -369,7 +380,7 @@ function agentChunk(kind: "text" | "thought"): SessionUpdateHandler {
       held?.kind === kind ? held.tail + u.content.text : u.content.text,
     );
     if (tail.length > 0) heldEscapes.set(key, { kind, tail });
-    const chunk = stripTerminalControls(complete, { keepLayout: true });
+    const chunk = cleanTranscriptText(complete, { keepLayout: true, scope: "prose" });
     // Keep a new turn whose only content so far is a held tail, so the next
     // chunk finds the tail under the same turn id.
     if (chunk.length === 0 && turn === prepared.turn && tail.length === 0) {
@@ -545,7 +556,7 @@ export const SESSION_UPDATE_HANDLERS: Readonly<Record<string, SessionUpdateHandl
   },
   session_info_update: (session, u) => {
     if (typeof u.title === "string") {
-      const title = stripTerminalControls(u.title);
+      const title = cleanTranscriptText(u.title, { scope: "prose" });
       return title === session.title ? null : { ...session, title };
     }
     return u.title === null && session.title !== undefined

@@ -70,6 +70,7 @@ export async function waitForFrame(
     });
   }
   const last = readFrame();
+  if (predicate(last)) return last;
   throw new Error(`Timed out waiting for frame condition. Last frame:\n${last}`);
 }
 

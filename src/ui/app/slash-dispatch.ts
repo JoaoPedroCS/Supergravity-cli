@@ -83,7 +83,7 @@ export interface SlashContext {
   /** Persists a partial local config update for `/config set`. */
   updateConfig?: (patch: LocalConfigPatch) => void;
   /** The transcript's width and Ctrl+O state, for `/view`. */
-  transcriptView?: { columns: number; expanded: boolean };
+  transcriptView?: { columns: number; expanded: boolean; find?: (query: string) => void; overrides?: ReadonlyMap<string, boolean> };
 }
 
 export type SlashHandler = (ctx: SlashContext, args: string) => void;
@@ -634,6 +634,7 @@ const viewHandler: SlashHandler = (ctx, args) => {
     fileIcons: ctx.localConfig?.fileIcons ?? "unicode",
     chatDetail: ctx.localConfig?.chatDetail ?? "detailed",
     expanded: view.expanded,
+    overrides: view.overrides,
   });
   if (!target) {
     ctx.store.appendSystemMessage(ctx.session.sessionId, "No tool calls to view yet");
@@ -669,6 +670,7 @@ export const LOCAL_SLASH_HANDLERS: Readonly<Record<string, SlashHandler>> = {
   ...pickerHandlers,
   ...SESSIONLESS_HANDLERS,
   context: (ctx) => ctx.openOverlay({ kind: "context" }),
+  find: (ctx, args) => ctx.transcriptView?.find?.(args.trim()),
   view: viewHandler,
   diff: (ctx, args) => {
     if (args.trim().length > 0) ctx.setBannerError(DIFF_USAGE);

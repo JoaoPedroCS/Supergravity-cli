@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { DOMElement } from "ink";
 import { getAbsoluteBoxRect } from "./layout-rect.js";
 import { subscribeSgrMouse } from "./mouse-events.js";
+import { promptInsets } from "./prompt-window.js";
 import { promptCharWidth, type InputState } from "./prompt-editing.js";
 import {
   computeMouseSelection,
@@ -14,6 +15,7 @@ export interface UsePromptMouseSelectionOptions {
   enabled: boolean;
   stdin: NodeJS.EventEmitter | undefined;
   boxRef: RefObject<DOMElement | null>;
+  compact: boolean;
   hasTopBorder: boolean;
   stateRef: RefObject<InputState>;
   viewportOffsetRef?: RefObject<{ startRow: number; topIndicatorRows: number }>;
@@ -49,6 +51,7 @@ export function usePromptMouseSelection({
   enabled,
   stdin,
   boxRef,
+  compact,
   hasTopBorder,
   stateRef,
   viewportOffsetRef,
@@ -90,9 +93,10 @@ export function usePromptMouseSelection({
 
       const topBorderRows = latestRef.current.hasTopBorder ? 1 : 0;
       const textTop = rect.top + topBorderRows;
-      const textHeight = Math.max(1, rect.height - (topBorderRows + 1));
-      const textLeft = rect.left + 4;
-      const innerWidth = Math.max(1, rect.width - 6);
+      const textHeight = Math.max(1, rect.height - topBorderRows - (compact ? 0 : 1));
+      const inset = promptInsets(compact);
+      const textLeft = rect.left + inset.left;
+      const innerWidth = Math.max(1, rect.width - inset.total);
 
       const clampCell = (evX: number, evY: number) => ({
         row:
@@ -195,5 +199,5 @@ export function usePromptMouseSelection({
     };
 
     return subscribeSgrMouse(stdin, onData);
-  }, [enabled, stdin, boxRef, stateRef]);
+  }, [enabled, stdin, boxRef, stateRef, compact]);
 }

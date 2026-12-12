@@ -73,6 +73,7 @@ const CONFIG_DEFAULTS: LocalConfig = {
   quotaEnabled: true,
   stickyHeader: true,
   headerSize: "full",
+  chrome: "standard",
   fileIcons: "unicode",
   chatDetail: "detailed",
   // Decided by the owner (ST-020): with nothing saved, new sessions start in auto.
@@ -229,6 +230,7 @@ describe("local-config", () => {
     { field: "notifications", setter: "setNotifications", def: undefined, valid: false, stored: false, invalid: ["yes"] },
     { field: "stickyHeader", setter: "setStickyHeader", def: true, valid: false, stored: false, invalid: ["nope"] },
     { field: "headerSize", setter: "setHeaderSize", def: "full", valid: "small", stored: "small", invalid: ["tiny", "giant"] },
+    { field: "chrome", setter: "setChrome", def: "standard", valid: "compact", stored: "compact", invalid: ["slim", 1] },
     { field: "fileIcons", setter: "setFileIcons", def: "unicode", valid: "nerd", stored: "nerd", invalid: ["emoji"] },
     { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "minimal", stored: "minimal", invalid: ["loud"] },
     { field: "chatDetail", setter: "setChatDetail", def: "detailed", valid: "balanced", stored: "balanced", invalid: ["loud"] },

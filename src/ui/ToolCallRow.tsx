@@ -4,7 +4,7 @@ import { Box, Text } from "ink";
 import type { ChatDetail, FileIconMode } from "../store/local-config.js";
 import { toolCallOutcome, type ToolCallOutcome } from "../store/tool-call-model.js";
 import type { ToolCallRecord } from "../types/acp.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 import { iconForPath } from "./file-icons.js";
 import { buildCompactDiffPreview, type DetailLine } from "./permission-details.js";
@@ -204,7 +204,7 @@ interface ToolCallHeader {
 
 /** Untrusted text as one printable row: its first non-empty line, with ` …` if more follow. */
 export function oneLine(text: string): string {
-  const lines = stripTerminalControls(text, { keepLayout: true })
+  const lines = cleanTranscriptText(text, { keepLayout: true })
     .replace(/\t/g, " ")
     .split("\n")
     .filter((line) => line.trim().length > 0);

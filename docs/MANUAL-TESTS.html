@@ -156,10 +156,8 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b>Path case (macOS, Windows):</b> <code>~/Code/Repo</code> vs <code>~/code/repo</code> (or <code>C:</code> vs <code>c:</code>) → history and open sessions not split.</label></li>
 </ul>
 
-<h2>9. 0.4.0 checks (build branch <code>0.4.0</code>; see <code>PDCA/2-Plan/v0.4.0.md</code>)</h2>
+<h2>9. 0.4.0 checks (merged; build <code>master</code>)</h2>
 <ul>
-<li><label><input type="checkbox"> Build and link branch 0.4.0 instead of master for this section.</label>
-<pre>git fetch &amp;&amp; git checkout 0.4.0 &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; (command -v sgy || npm link); sgy --version</pre></li>
 <li><label><input type="checkbox"> <b>Close the window mid-turn (SIGHUP):</b> in Konsole or GNOME Console start <code>sgy</code>, send this, close the window while it runs → no <code>agy</code> left, and <code>stats.jsonl</code> has the turn.</label>
 <pre>Run this shell command: sleep 30; echo done</pre>
 <pre>pgrep -a agy; tail -n 2 ~/.local/state/supergravity/stats.jsonl</pre></li>
@@ -178,6 +176,36 @@ ul { list-style: none; padding-left: 0; } label:has(input:checked) { color: #070
 <li><label><input type="checkbox"> <b><code>/diff</code> with Git LFS installed:</b> in a repository with an LFS-tracked file you changed, <code>/diff</code> lists it with <code>filter</code> and says it isn't shown; nothing hangs and <code>git status</code> afterwards is unchanged.</label></li>
 <li><label><input type="checkbox"> <b><code>/diff</code> on a large repository</b> (for example a Linux kernel checkout): note how long the list takes in the Do log; over 5 s it must say it timed out, not hang.</label></li>
 <li><label><input type="checkbox"> <b><code>/diff</code> on macOS and Windows:</b> the same <code>/tmp/sgy-diff</code> steps (on Windows in Git Bash) → same groups; paths with spaces shown correctly.</label></li>
+</ul>
+
+<h2>10. Supergravity 0.5.0</h2>
+<p>Stay on the 0.5.0 checkout for this section. Run in Konsole and GNOME Console. Use a terminal with OSC 8 support for the link check.</p>
+<ul>
+<li><label><input type="checkbox"> Start the build at 80×24. In Config choose compact Chrome and a pinned header. After a reply, check the branch and 20 resting chat rows.</label>
+<pre>npm run build &amp;&amp; npm start</pre>
+<pre>/config</pre>
+<pre>Reply with the numbers 1 to 30, one number per line.</pre></li>
+<li><label><input type="checkbox"> Check that both the reply and the command show <code>\u202e</code> in logical order, including in <code>/view</code>.</label>
+<pre>Put an actual U+202E character between A and B in your reply. Then run printf with that same three-character string as its only argument.</pre>
+<pre>/view</pre></li>
+<li><label><input type="checkbox"> Look for the real host <code>example.org</code> beside the label. Leave the link unopened.</label>
+<pre>Reply with just this Markdown link, outside a code fence: [example.com](https://example.org/)</pre></li>
+<li><label><input type="checkbox"> Open help, type the filter and check that queue shortcuts appear. Esc clears, then closes.</label>
+<pre>?</pre>
+<pre>queue</pre></li>
+<li><label><input type="checkbox"> Open Agents with ←. Fix the typo mid-line and use Tab to complete the path to README.md. Check that ↑ leaves the session selected while editing.</label>
+<pre>Read teh @README</pre></li>
+<li><label><input type="checkbox"> In chat send both prompts. Press Ctrl+T then Tab to find the old failure, → to inspect it and Esc twice to return to the tail.</label>
+<pre>Run exactly this shell command once and report its exit code: printf 'search-marker\n' &amp;&amp; exit 1</pre>
+<pre>Reply with the numbers 1 to 40, one per line.</pre></li>
+<li><label><input type="checkbox"> In tmux with compact Chrome, drag over the second word of this unsent draft. Check that the copied text is exactly “world”.</label>
+<pre>hello world</pre></li>
+<li><label><input type="checkbox"> Quit the debug build with Ctrl+C twice. Check that the log path remains visible on the restored screen.</label>
+<pre>npm start -- --debug</pre></li>
+<li><label><input type="checkbox"> On Windows and Linux, check small-cap rotation in the test directory on a filesystem with hard links. The bounded-parts tests should keep two readable files and the newest frames.</label>
+<pre>npm test -- tests/acp/subprocess-policy.test.ts -t "bounded parts"</pre></li>
+<li><label><input type="checkbox"> On Linux, check pruning in a temporary directory. Five runs and protected exceptions should survive in the test directory.</label>
+<pre>TMPDIR=/var/tmp npm test -- tests/acp/subprocess-policy.test.ts -t "prunes old debug runs"</pre></li>
 </ul>
 
 <h2>Finish</h2>

@@ -1,3 +1,5 @@
+import { promptRestRows } from "./app/use-layout-budget.js";
+import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../acp/agent-info.js";
@@ -9,7 +11,7 @@ import { usageColor } from "./usage-color.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { useTerminalSize } from "./text-layout.js";
 import { resolveModelTheme, ThemeProvider, useTheme } from "./theme.js";
-import { AgentsDraftBar } from "./AgentsDraftBar.js";
+import { AgentsDraftBar, type AgentsDraftSubmit } from "./AgentsDraftBar.js";
 import {
   AgentsSessionList,
   type AgentListLine,
@@ -24,6 +26,7 @@ import {
 import { useAgentsSelection } from "./app/use-agents-selection.js";
 import { computeCheckoutSharing } from "./checkout-sharing.js";
 import { formatScrollIndicators } from "./use-windowed-list.js";
+import { keyHints } from "./shortcuts.js";
 
 export { formatAgentsSessionCounts } from "./AgentsHeader.js";
 export type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -34,6 +37,7 @@ export {
 } from "./AgentsSessionList.js";
 
 export interface SessionSwitcherProps {
+  chrome?: Chrome;
   badges: BadgeSummary[];
   activeSessionId: string | null;
   /** Optional local per-session metadata overrides (`sessions.json`). */
@@ -65,8 +69,15 @@ export interface SessionSwitcherProps {
   /** Optional controlled draft, used by focused component tests. */
   draft?: string;
   onDraftChange?: (draft: string) => void;
-  /** Enter with a non-blank draft. */
-  onSubmitPrompt: (text: string) => boolean | void | Promise<boolean | void>;
+  /** Enter with a non-blank draft; `false` puts the draft back. */
+  onSubmitPrompt: AgentsDraftSubmit;
+  /** Prompt history for the draft's Ctrl+R (the launch folder's). */
+  historyEntries?: readonly string[];
+  /** Whether the draft may attach images (`promptCapabilities.image`). */
+  imagesSupported?: boolean;
+  onAttachError?: (message: string) => void;
+  /** The slash commands the draft offers (the ones that work without a session). */
+  slashFilter?: (name: string) => boolean;
   /** Yellow hint shown below the prompt row. */
   draftHint?: string | null;
   /** Non-dismissible notice shown in the hint row, e.g. while a session loads. */
@@ -98,7 +109,6 @@ const NEW_KEY = "new";
 
 const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
-const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
 /**
  * List rows given before the divider and footer spacer take any: a group
@@ -114,6 +124,7 @@ const MIN_COMFORT_LIST_ROWS = 4;
  * closes and removes the session).
  */
 export function SessionSwitcher({
+  chrome = "standard",
   badges,
   activeSessionId,
   localMeta,
@@ -132,6 +143,10 @@ export function SessionSwitcher({
   draft,
   onDraftChange,
   onSubmitPrompt,
+  historyEntries,
+  imagesSupported,
+  onAttachError,
+  slashFilter,
   draftHint,
   draftNotice,
   onSelectSession,
@@ -171,6 +186,7 @@ export function SessionSwitcher({
     getSelectedKey,
     clearConfirm,
     handleDraftEscape,
+    moveSelection,
   } = useAgentsSelection({
     badges,
     localMeta,
@@ -184,6 +200,10 @@ export function SessionSwitcher({
   });
   const [windowStart, setWindowStart] = useState(0);
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
+  const compact = chrome === "compact";
+  const innerColumns = Math.max(1, effectiveColumns - (compact ? 2 : 4));
+  const [editingDraft, setEditingDraft] = useState(Boolean(draft));
+  const [draftBoxRows, setDraftBoxRows] = useState(promptRestRows(chrome));
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
   const isOrchestratorPreview = Boolean(
@@ -236,12 +256,10 @@ export function SessionSwitcher({
   const pendingLine = lines.findIndex((line) => line.kind === "pending");
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
-  const coreRows =
-    HOME_BORDER_ROWS +
-    PINNED_NEW_SESSION_ROWS +
-    DRAFT_BOX_ROWS +
-    (hintShown ? 1 : 0) +
-    FOOTER_MIN_ROWS;
+  const rowsBesideDraft = (compact ? 0 : HOME_BORDER_ROWS) + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
+  // The draft (and its completion list) may grow into everything but the selected row.
+  const draftMaxRows = Math.max(promptRestRows(chrome), effectiveRows - rowsBesideDraft - minListRows);
+  const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
   let spareRows = effectiveRows - coreRows - minListRows;
   const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
   spareRows -= pendingRows;
@@ -255,7 +273,7 @@ export function SessionSwitcher({
     spareRows -= rowCount;
     return true;
   };
-  const showHeader = fits(true, AGENTS_HEADER_ROWS);
+  const showHeader = fits(true, compact ? 1 : AGENTS_HEADER_ROWS);
   // The selected row's shared-checkout line sits inside the header, one row taller.
   const showSharedLine = fits(showHeader && sharedLine !== null, 1);
   const showQuota = fits(quotaLine !== null, 1);
@@ -307,12 +325,13 @@ export function SessionSwitcher({
         flexGrow={1}
         flexShrink={1}
         minHeight={0}
-        borderStyle="round"
+        borderStyle={compact ? undefined : "round"}
         borderColor={accent}
         paddingX={1}
       >
       {showHeader ? (
         <AgentsHeader
+          compact={compact}
           badges={badges}
           preview={hoveredPreview}
           mascotState={mascotState}
@@ -354,7 +373,7 @@ export function SessionSwitcher({
       <Box flexDirection="column" flexShrink={0}>
         {showPinnedDivider ? (
           <Text dimColor wrap="truncate">
-            {"─".repeat(Math.max(1, effectiveColumns - 4))}
+            {"─".repeat(innerColumns)}
           </Text>
         ) : null}
         <Box flexDirection="row" gap={1}>
@@ -384,15 +403,29 @@ export function SessionSwitcher({
         ) : null}
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
-          columns={effectiveColumns}
+          columns={innerColumns}
+          chrome={chrome}
           hint={draftHint}
           notice={draftNotice}
           dismissedHint={dismissedHint}
           onDismissedHintChange={setDismissedHint}
           showDefaults={showDefaults}
           draft={draft}
-          onDraftChange={onDraftChange}
+          onAttachError={onAttachError}
+          onDraftChange={(value) => {
+            setEditingDraft(value.length > 0);
+            onDraftChange?.(value);
+          }}
           onSubmitPrompt={onSubmitPrompt}
+          onMoveSelection={moveSelection}
+          maxRows={draftMaxRows}
+          terminalRows={effectiveRows}
+          onBoxRowsChange={setDraftBoxRows}
+          {...(workspaceRoot !== undefined ? { workspaceRoot } : {})}
+          {...(historyEntries !== undefined ? { historyEntries } : {})}
+          {...(imagesSupported !== undefined ? { imagesSupported } : {})}
+          {...(mouseEnabled !== undefined ? { mouseEnabled } : {})}
+          {...(slashFilter ? { slashFilter } : {})}
           onActivateSelectedRow={() => {
             clearConfirm();
             const key = getSelectedKey();
@@ -410,7 +443,9 @@ export function SessionSwitcher({
 
       <Box flexShrink={0} marginTop={showFooterSpacer ? 1 : 0}>
         <Text dimColor wrap="truncate">
-          ↑/↓ navigate · →/Enter open · Ctrl+X cancel/close · Esc back
+          {editingDraft
+            ? keyHints("historySearch", "agentsCancel", "agentsBack")
+            : keyHints("agentsNavigate", "agentsOpen", "agentsCancel", "agentsBack")}
         </Text>
       </Box>
       </Box>

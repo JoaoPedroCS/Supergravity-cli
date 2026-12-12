@@ -11,7 +11,7 @@ import {
 } from "./markdown-table.js";
 import { supportsHyperlinks } from "./terminal.js";
 import { cellWidth, truncateCells } from "./text-layout.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { workspaceRelativePath } from "../util/workspace-path.js";
 
 export { supportsHyperlinks };
@@ -128,21 +128,11 @@ function formatFileLinkDisplay(url: string, workspaceRoot?: string): string | nu
     const fsPath = fileURLToPath(parsed);
     const fragment = parsed.hash || "";
     const rel = workspaceRelativePath(fsPath, workspaceRoot);
-    return rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`;
+    // Decoding can turn `%E2%80%AE` or `%1B` into a real character, so clean what is shown.
+    return cleanTranscriptText(rel === fsPath ? `${fsPath}${fragment}` : `${rel.split(path.sep).join("/")}${fragment}`);
   } catch {
     return null;
   }
-}
-
-function formatMarkdownLink(
-  label: string,
-  url: string,
-  options: LinkRenderOptions,
-): string {
-  const text = formatLinkText(label, url, options);
-  return options.hyperlinksEnabled
-    ? `\u001b]8;;${stripTerminalControls(url)}\u0007${text}\u001b]8;;\u0007`
-    : text;
 }
 
 function formatInlineSegmentsText(
@@ -156,14 +146,61 @@ function formatInlineSegmentsText(
   return out;
 }
 
+// A label that names a host: `host.tld`, an IPv4 or bracketed IPv6 address, or localhost,
+// with an optional port and path. Plain words ("the docs") never match.
+const HOSTISH_LABEL_RE =
+  /^(?:(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]*|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)(?::\d+)?(?:[/?#]\S*)?$/iu;
+
+function parseUrl(text: string): URL | null {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The host a URL-looking label names, `""` when it looks like a URL but doesn't parse, else null. */
+function labelHost(label: string): string | null {
+  const trimmed = label.trim();
+  if (trimmed.includes("://")) return parseUrl(trimmed)?.host ?? "";
+  if (!HOSTISH_LABEL_RE.test(trimmed)) return null;
+  return parseUrl(`http://${trimmed}`)?.host ?? "";
+}
+
+interface LinkParts {
+  /** The text inside the hyperlink. */
+  text: string;
+  /** The target's real host, shown after the link when the label names another host. */
+  host?: string;
+  /** Show the link as text only: the label looks like a URL but the target has no host. */
+  plain?: boolean;
+}
+
+function formatLinkParts(
+  label: string,
+  url: string,
+  options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
+): LinkParts {
+  const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
+  if (fileDisplay !== null) return { text: fileDisplay };
+  if (!options.hyperlinksEnabled) return { text: label === url ? label : `${label} (${url})` };
+  const named = labelHost(label);
+  if (named === null) return { text: label };
+  const target = parseUrl(url);
+  if (!target || target.host.length === 0) {
+    return { text: `${label} (${cleanTranscriptText(url)})`, plain: true };
+  }
+  // `URL.host` is lowercased, punycoded and keeps a non-default port.
+  return named === target.host ? { text: label } : { text: label, host: cleanTranscriptText(target.host) };
+}
+
 function formatLinkText(
   label: string,
   url: string,
   options: Pick<LinkRenderOptions, "workspaceRoot" | "hyperlinksEnabled">,
 ): string {
-  const fileDisplay = formatFileLinkDisplay(url, options.workspaceRoot);
-  if (fileDisplay !== null) return fileDisplay;
-  return options.hyperlinksEnabled || label === url ? label : `${label} (${url})`;
+  const parts = formatLinkParts(label, url, options);
+  return parts.host === undefined ? parts.text : `${parts.text} (${parts.host})`;
 }
 
 /**
@@ -430,7 +467,9 @@ function renderSegments(
     }
     const color =
       seg.code ? semantic.codeInline : seg.url !== undefined ? semantic.link : undefined;
-    return (
+    const parts = seg.url === undefined ? undefined : formatLinkParts(seg.text, seg.url, linkOptions);
+    const link = parts && linkOptions.hyperlinksEnabled && !parts.plain;
+    const styled = (
       <Text
         key={i}
         bold={seg.bold}
@@ -439,8 +478,19 @@ function renderSegments(
         underline={seg.url !== undefined}
         color={color}
       >
-        {seg.url === undefined ? seg.text : formatMarkdownLink(seg.text, seg.url, linkOptions)}
+        {link
+          ? `\u001b]8;;${stripTerminalControls(seg.url!)}\u0007${parts.text}\u001b]8;;\u0007`
+          : parts?.text ?? seg.text}
       </Text>
+    );
+    const host = parts?.host;
+    if (host === undefined) return styled;
+    // Outside the hyperlink, so the revealed host is not itself clickable.
+    return (
+      <React.Fragment key={i}>
+        {styled}
+        <Text dimColor>{` (${host})`}</Text>
+      </React.Fragment>
     );
   });
 }

@@ -6,13 +6,20 @@ import {
   type HeaderMode,
 } from "../Header.js";
 import { permissionTitle, wrapText } from "../permission-details.js";
-import type { HeaderSize } from "../../store/local-config.js";
+import type { Chrome, HeaderSize } from "../../store/local-config.js";
 import type { SessionState } from "../../types/acp.js";
 
 type LayoutHeaderMode = HeaderMode | "hidden";
 
 /** An empty PromptInput box. */
 export const PROMPT_ROWS = 3;
+/** An empty compact prompt: its top rule and one text row. */
+const COMPACT_PROMPT_ROWS = 2;
+
+/** Rows an empty prompt takes in this chrome. */
+export function promptRestRows(chrome: Chrome = "standard"): number {
+  return chrome === "compact" ? COMPACT_PROMPT_ROWS : PROMPT_ROWS;
+}
 export const FOOTER_ROWS = 1;
 /** Content rows every layout keeps, however small. */
 const MIN_CONTENT_ROWS = 1;
@@ -81,8 +88,11 @@ export interface LayoutBudgetInput {
   headerScrollsWithChat: boolean;
   /** User preference for full vs compact text-only header. */
   headerSize?: HeaderSize;
-  /** Measured PromptInput height, its dropdown included (an empty box is 3). */
+  /** `compact` keeps the header to one line and the empty prompt to `promptRestRows`. */
+  chrome?: Chrome;
+  /** Measured PromptInput height, its dropdown included (an empty box is `promptRestRows`). */
   promptRows?: number;
+  searching?: boolean;
   /** Rows the activity dock would like (0 when it has nothing to show). */
   dockWantedRows?: number;
   /**
@@ -131,10 +141,14 @@ export function useLayoutBudget({
   bannerRows,
   headerScrollsWithChat,
   headerSize = "full",
-  promptRows = PROMPT_ROWS,
+  chrome = "standard",
+  searching = false,
+  promptRows: measuredPromptRows,
   dockWantedRows = 0,
   permissionDetailLineCount,
 }: LayoutBudgetInput): LayoutBudget {
+  const restRows = searching ? 1 : promptRestRows(chrome);
+  const promptRows = searching ? 1 : measuredPromptRows ?? restRows;
   const wantsHeaderMascot = hasMessages && mascotFitsWidth && pendingPermission === null;
   const fullHeaderRows = computeFullHeaderRows(wantsHeaderMascot, hasError);
   // The modal with its details hidden: title, tool row, options and hint inside the border.
@@ -166,7 +180,7 @@ export function useLayoutBudget({
   // Room targets assume an empty prompt; a taller draft only has to fit.
   const pickHeaderMode = (reservedRows: number, extraPromptRows: number): LayoutHeaderMode => {
     const contentRows = (headerRows: number) =>
-      rows - headerRows - PROMPT_ROWS - FOOTER_ROWS - reservedRows;
+      rows - headerRows - restRows - FOOTER_ROWS - reservedRows;
     const promptFits = (headerRows: number) => contentRows(headerRows) >= extraPromptRows;
     const fitsModal = (headerRows: number) =>
       pendingPermission === null ||
@@ -178,9 +192,13 @@ export function useLayoutBudget({
       ? contentRows(fullHeaderRows) >= 0
       : leaves(fullHeaderRows, hasMessages ? MIN_CHAT_ROWS : MIN_WELCOME_ROWS) &&
         (!hasOverlay || leaves(fullHeaderRows, MIN_OVERLAY_ROWS));
-    if (headerSize !== "small" && fullFits) return "full";
-    if (headerScrollsWithChat) return "compact";
-    if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS)) return "compact";
+    if (chrome === "compact") {
+      if (headerScrollsWithChat) return "line";
+    } else {
+      if (headerSize !== "small" && fullFits) return "full";
+      if (headerScrollsWithChat) return "compact";
+      if (leaves(HEADER_COMPACT_ROWS, MIN_COMPACT_CONTENT_ROWS)) return "compact";
+    }
     return contentRows(HEADER_LINE_ROWS) >= Math.max(MIN_CONTENT_ROWS, modalShown ? modalTightRows : 0) &&
       promptFits(HEADER_LINE_ROWS)
       ? "line"
@@ -195,10 +213,10 @@ export function useLayoutBudget({
   // The prompt is disabled under the permission modal, so there a tall draft gives up rows instead.
   const headerMode = modalShown
     ? restingMode
-    : pickHeaderMode(bannerLineRows, Math.max(0, promptRows - PROMPT_ROWS));
+    : pickHeaderMode(bannerLineRows, Math.max(0, promptRows - restRows));
   const headerRows = rowsForHeaderMode(headerMode);
   const boxedBannerFits =
-    rows - restingHeaderRows - bannerRows - PROMPT_ROWS - FOOTER_ROWS >= MIN_CONTENT_ROWS;
+    rows - restingHeaderRows - bannerRows - restRows - FOOTER_ROWS >= MIN_CONTENT_ROWS;
   const bannerForm =
     bannerRows > BANNER_LINE_ROWS &&
     boxedBannerFits &&
@@ -210,7 +228,7 @@ export function useLayoutBudget({
 
   const promptMaxRows = modalShown
     ? Math.max(
-        PROMPT_ROWS,
+        restRows,
         rows -
           headerRows -
           visibleBannerRows -
@@ -219,7 +237,7 @@ export function useLayoutBudget({
       )
     : rows - restingHeaderRows - visibleBannerRows - FOOTER_ROWS;
   const visiblePromptRows = Math.max(
-    PROMPT_ROWS,
+    restRows,
     modalShown ? Math.min(promptRows, promptMaxRows) : promptRows,
   );
   const contentRows =
@@ -241,7 +259,7 @@ export function useLayoutBudget({
   // the modal is not shown: an option or a command cut off by the terminal edge could be
   // approved unseen.
   const tooSmall =
-    rows < PROMPT_ROWS + FOOTER_ROWS + MIN_CONTENT_ROWS ||
+    rows < restRows + FOOTER_ROWS + MIN_CONTENT_ROWS ||
     (modalShown && contentRows < modalLeastRows);
   // The dock gives up rows first. Pickers/settings/sessions keep it at 0; the
   // permission modal keeps its full rows and the dock only gets what is left.

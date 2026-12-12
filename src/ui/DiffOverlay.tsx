@@ -14,6 +14,7 @@ import { useTheme } from "./theme.js";
 import { toneColor } from "./ToolCallViewer.js";
 import { PAGER_START, WrappedDocument, clampTop, endPosition, moveRows, pageRows, type PagerPosition } from "./tool-call-view.js";
 import { PickerFrame } from "./use-windowed-list.js";
+import { keyHints } from "./shortcuts.js";
 
 /** Where `/diff` reads from; injectable so tests can hand it fixed results. */
 export interface DiffReader {
@@ -162,7 +163,7 @@ export function DiffOverlay({
     <PickerFrame
       title="Working-tree changes"
       {...(location ? { subtitle: truncateCells(location, width) } : {})}
-      hint="↑↓ files · Enter diff · n/p hunk · r reload · Esc close"
+      hint={keyHints("diffFiles", "diffOpen", "diffHunk", "diffReload", "diffClose")}
       showSpacer={false}
     >
       <Text dimColor wrap="truncate-end">{NOT_ATTRIBUTED}</Text>

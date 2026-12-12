@@ -1,7 +1,7 @@
 import React, { useImperativeHandle, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AskQuestionItem } from "../types/acp.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import { extractPrintableInput, isSgrMouseSequence } from "./terminal.js";
 import { truncateCells, useTerminalSize, wrapCells } from "./text-layout.js";
 import { useTheme } from "./theme.js";
@@ -87,7 +87,7 @@ function AskQuestionStep({
   // Condensed: title + indicators. Framed: border, title, spacer, indicators.
   const questionWidth = columns - (condensed ? 2 : 4);
   const wrappedQuestion = wrapCells(
-    stripTerminalControls(question.question, { keepLayout: true }),
+    cleanTranscriptText(question.question, { keepLayout: true, scope: "prose" }),
     questionWidth,
   );
   // A question taller than the rows allow is cut short so one option still shows.
@@ -261,7 +261,7 @@ function AskQuestionStep({
             <Box key={`${index}-${option}`} flexDirection="row" gap={1}>
               <Text color={isFocused ? accent : undefined} bold={isFocused}>
                 {isFocused ? "❯" : " "} {isMultiSelect ? `${prefix} ` : ""}
-                {stripTerminalControls(option)}
+                {cleanTranscriptText(option, { scope: "prose" })}
               </Text>
             </Box>
           );

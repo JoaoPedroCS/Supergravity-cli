@@ -19,7 +19,8 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Launch folder vs project root; `--cwd`; deleted current folder → exit 1 → C "gives the App the project root and the launch folder separately"; C "a current folder that no longer exists"; SP "resolveLaunchFolders"; A "launch folder vs project root"; `--cwd` on a denied Windows ACL: manual
 - React production build unless `NODE_ENV` set; failed load rolls back → C "a load failure rolls back"; Windows children: manual
 - Workspace root: `.git` dir short-circuit, bounded git fallback, `.sgy/worktrees/` reads own metadata → WU "resolveWorkspaceRoot"; WU "reads a worktree under .sgy/worktrees"
-- Debug log: `--debug`/`SUPERGRAVITY_DEBUG=1`/`ANTI_FRICTION_DEBUG=1`; XDG dir 0700, file 0600 `O_EXCL`; flush on exit → SP "debug-log"; SP "refuses to reuse an existing path"; P "debug log on %s never reuses"
+- Debug log: `--debug`/`SUPERGRAVITY_DEBUG=1`/`ANTI_FRICTION_DEBUG=1`; XDG dir 0700, file 0600 `O_EXCL`; two 10 MiB parts, oversize notices, five runs plus recent and live exceptions, paths on exit except SIGHUP → SP "debug-log"; SP "refuses to reuse an existing path"; P "debug log on %s never reuses"
+- Rotation, file ownership, pruning and exit paths → SP "bounded parts", "prunes old debug runs" and C "POSIX PTY terminal contract"
 - Debug log redacts base64 images and the orchestrator bridge token → SP "elides base64 image data"; SP "never writes the orchestrator bridge token"; SP "scrubs a registered secret"
 - Windows spawn: `.exe`/`.com` > `.cmd`/`.bat` via `ComSpec`, `windowsHide` → SP "resolveAgySpawn"; real Windows: manual
 
@@ -58,7 +59,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Background updates isolated, badges throttled, bursts coalesced → SS "isolates background chunk updates"; SS "Review Focus #2"
 - Status transitions, commands, usage, mode, config updates → SS "applies commands, usage, mode, config options"; SS "a thought chunk during an approval"
 - Usage summed; invalid `usage_update` rejected → SS "sums token usage"; SS "rejects invalid usage_update"
-- agy text stripped of terminal controls once at store entry, split escapes joined, linear time → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
+- agy text stripped of terminal controls once at store entry, split 7-bit and 8-bit escapes joined, incomplete CSI dropped at turn end → SS "agent text reaching the store is free of terminal escapes"; WU "stripTerminalControls"
 - Tool-call parser (malformed → plain line) → FX "parseToolCall"
 - Tool output kept as first and last 2,048 chars with a marker → SS "tool result text"; CS "marks the dropped middle"
 - Bounded diffs, >64 KB precomputed → SS "captures bounded tool call diffs"
@@ -119,7 +120,9 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/restart` (confirm if a turn runs) → A "/restart respawns agy acp"
 - `/add-dir` with escaped shell characters → A "adds a folder dropped with escaped shell characters"
 - `/init` confirms if `AGENTS.md` exists → SR "dispatchSlash"; what agy writes: manual
-- `/help`, `/commands` overlay (`Esc`/`?`/`q`) → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
+- `/find [text]` opens local transcript search → A "searches old failures"
+- `/help`, `/commands` filter by key, action or command. `q` types, Esc clears then closes, ? closes an empty filter → SR "filters help", PM "keeps a long query on the reserved row"
+- Help catalog → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
 - `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
 
 ## 10. Pickers and settings (owner: PM)
@@ -135,11 +138,15 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - ContextPanel occupancy grid and token breakdown → CL "<ContextPanel />"; CL "buildOccupancyGrid"
 - Settings modal: Status/Config/Usage/Stats tabs, `←`/`→`/`Tab`, aligned values, one hint line → PM "<SettingsModal />"; PM "SettingsModal tabs, colors and motion"; PM "aligns config values"; PM "SettingsModal Config tab keys in one chunk"
 - Usage tab, Stats tab (heatmap, streaks, `t` All/7d/30d) → PM "Usage tab shows quota buckets"; PM "Stats tab: heatmap"
+- Config → Chrome switches between standard and compact → PM "SettingsModal Config tab keys in one chunk"
 - Reduced motion row (`on (<cause>)`) → PM "toggles reduced motion"; PM "reduced motion row"
 - Status tab Orchestrator row live → A "updates the Status tab's Orchestrator row"
 
 ## 11. Transcript (owner: CS)
 - Arrival order thought → text → tools; braille spinner; `Thought for Ns` → CS "transcript scenario over the real App"; CS "thinking labels"; CS "thinking and checklist animation"
+- Hidden direction and zero-width marks in prose, titles, tool rows, output, diffs and `/view`. Recall and answers keep original values → SS "spells out hidden format characters", CS "tool call viewer", A "editing session" and "handles inline approvals"
+- `Ctrl+T` and `/find` search text, failures and edits. Tab changes scope, arrows and Enter navigate, → opens the call at a wrapped offset → CS "transcript search", "opens a search hit" and A "searches old failures"
+- Search keeps a draft and a stable hit as output arrives. Esc restores an entry anchor or tail. `Ctrl+O` toggles just that entry during search → CS "restores a pinned entry", "starts at the latest hit" and A "searches old failures"
 - Detail levels `minimal`/`balanced`/`detailed`, `/focus`, `Ctrl+O` per session → CS "streams thought, text, reads"; CS "minimal (focused) and detailed tool activity"; CS "balanced view grouping"; CS "minimal tool summary"
 - Tool rows: one-row header, non-zero exit failed, ≤3 result lines, `Ctrl+O` up to 200 lines → CS "tool row header"; CS "tool call outcomes"; CS "failure reasons under tool rows"; CS "collapsed command labels"
 - `fileIcons` `unicode`|`nerd`|`off` → PS "local-config"; CS "tool call pills"
@@ -155,16 +162,17 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Right-aligned user bubbles; `HH:MM` timestamps → CS "user message bubble"; CS "message HH:MM timestamps"
 - System lines and notices → CS "system lines"
 - Markdown: fences, inline spans, setext, rules, task lists, quote rail, GFM tables/cards → CS "parses CommonMark fences"; CS "parses nested inline spans"; CS "turns only a finished underline"; CS "renders rules, task lists"; CS "draws block quotes"; CS "lays out GFM tables"; CS "stacks a table as cards"
-- OSC 8 links, bare URLs, relative `file://` → CS "renders markdown links as OSC 8"; CS "links bare URLs"
+- OSC 8 links with mismatched hosts revealed, bare URLs, decoded relative `file://` paths → CS "renders markdown links as OSC 8"; CS "links bare URLs"
 - Syntax highlighting; `── lang ──` header → CS "syntax highlighting, inline markdown"; CS "code block language header"
 - One blank row between blocks; tabs at 8-col stops; linear-time parsing → CS "keeps one blank row between paragraphs"; CS "tab-indented text layout"; CS "in linear time"
 
 ## 12. Layout, header, footer and dock (owner: CL)
 - Row budget: prompt + footer never shrink, measured prompt height → CL "useLayoutBudget"; CL "the layout budget follows the measured prompt height"; CL "layout matrix"
-- Under 5 rows: `Terminal too small` + footer, keys ignored, approval note → CL "shows a too-small notice"; A "ignores keys for a hidden permission"; A "ignores Ctrl+C and Ctrl+O while the terminal is too small"
+- Under 5 rows in standard chrome or 4 in compact chrome: `Terminal too small` + footer, keys ignored, approval note → CL "shows a too-small notice"; A "ignores keys for a hidden permission"; A "ignores Ctrl+C and Ctrl+O while the terminal is too small"
+- Compact chrome leaves 20 resting chat rows at 80×24 with a pinned header. Standard leaves 15 without a mascot. Compact selection and approvals → CL "useLayoutBudget", PI "PromptInput mouse selection" and A "shows a permission request over a tall draft"
 - Header modes full → compact → line → hidden, `headerSize: small`, monotonic, slash menu never shrinks it → CL "header modes keep the prompt and footer on screen"; CL "a taller terminal never gets a smaller header"; CL "never change the header"; CL "the slash menu stays inside short terminals"
 - `stickyHeader` scroll-with-chat moves effort to the prompt border → A "shows effort once while the header is still fixed"
-- Header content: title, status glyph (`■` interrupted), model·effort, folder, `+N dirs` → CL "<Header />"; CL "header status glyphs"; CL "layout matrix"
+- Header content: title, status glyph (`■` interrupted), model·effort, folder, branch or detached HEAD, `+N dirs` → CL "only labels the active checkout", CL "<Header />"; CL "header status glyphs"; CL "layout matrix"
 - Banner 2 + ≤3 lines, `Warning:` → CL "banner height"; CL "keeps a one-line banner"
 - Welcome and model art (`small`/`normal`/`big`, wordmark under `NO_COLOR` or <70 cols) → CL "<Welcome />"; CL "model art"; CL "ModelArt width fallbacks"; CL "mascot under NO_COLOR"; A "renders Big model art"
 - Art pulses while working, flickers on click → CL "subscribes to the clock while working"
@@ -175,10 +183,12 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 
 ## 13. Agents view (owner: SW)
 - `←` opens, `→` re-enters → A "opens Agents view with Left Arrow"
+- Compact Agents header and draft give more rows to sessions → SW "fits more sessions"
 - Header previews hovered session without switching → SW "the header follows the highlighted row"; A "updates Agents View header to hovered session"
 - Groups Needs input/Working/Idle, no redundant badges, `· current` → SW "groups badges as needsInput"; SW "labels rows without redundant"
 - Nested builders → SW "nests child Builder sessions"
 - `+ New session` row → SW "pins one + New session row"; A "inline effort selection from + New session"; A "creates session directly from + New session"
+- Draft editing, arrows only on empty input, launch-folder history, mentions, attachments, retries and main stash → SW "draft bar" and A "keeps the main stash"
 - Draft bar: default preview, `Esc` twice clears, pasted newlines, chunk-safe, hint shortens → SW "draft bar"; SW "Esc twice clears the draft first"; A "the Agents draft previews and creates the saved default"
 - Gemini quota strip → SW "compact Gemini quota indicator"
 - `open-sessions.json` rows restored as Idle, lazy load, `Loading "<title>"…` → SW "lists unloaded persisted sessions under Idle"; SW "with a Loading"; A "persists non-closed Agents sessions across restart"
@@ -219,7 +229,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - State dir `$XDG_STATE_HOME/supergravity` / `%LOCALAPPDATA%\supergravity`, one-time `anti-friction/` migration → PS "state-dir"; PS "migrates the legacy dir"
 - Atomic 0600 writes, Windows `EPERM`/`EBUSY` retry → PS "writeFileAtomic"; PS "every state file is 0600"; real Windows locks: manual
 - Write failure keeps memory, shows a banner → PS "state files that cannot be written"; A "still sends a prompt when the state dir cannot be written"
-- `config.json` keys, read-merge-write → PS "local-config"; PS "store persists across reloads"
+- `config.json` keys including `chrome` (unknown values fall back to `standard`), read-merge-write → PS "local-config"; PS "store persists across reloads"
 - `sessions.json` (title, color, dirs, role, settings; replayed load never persisted) → PS "local-session-meta"; SS "persists settings on applyConfig"
 - `open-sessions.json` (50 per workspace) → PS "local-open-sessions"; PS "caps each workspace at 50"
 - `history.json`: 500/workspace, 5000 total, 2 MB, >16 KiB skipped, dedup, no chips → PS "local-history (history.json)"; PS "caps the total bytes"; PS "skips oversized session prompts"
@@ -271,6 +281,9 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Which `AGENTS.md` real agy writes on `/init` (session folder vs git root) → needs real agy → in a subfolder with `AGENTS.md` only at the root, run `/init`, see which file is written.
 - agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → different `probe.txt` in X and Y: agy must read Y's and write `Y/out.txt`.
 - Path keys on case-insensitive volumes (macOS case, drive-letter case, UNC, junctions, `subst`) → no macOS/Windows machine → `~/Code/Repo` vs `~/code/repo`, `C:` vs `c:`: history and open sessions not split.
+- Bidi rendering and OSC 8 destinations in Konsole and GNOME Console → manual §10
+- Windows rotation of a just-closed debug part on the local filesystem → manual §10
+- Compact prompt mouse coordinates inside tmux → manual §10
 - Real agy advertising `/view` → needs real `available_commands_update` → type `/`: `/view` listed once.
 - Last line of a long failing run in chat → real output shapes come from agy → a 500-line command exiting 1: row ends with the real last line; `/view` shows head, marker, tail.
 - `@` past 10,000 files and typing speed → needs a big repo and a person → type `@` + the exact name of a file sorting last: offered first; exact deep path in a big non-git folder appears after `Indexing files…`.

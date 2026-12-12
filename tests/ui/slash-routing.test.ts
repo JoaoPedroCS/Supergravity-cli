@@ -22,9 +22,11 @@ import {
   classifyAgentCommand,
   formatCompactFeedback,
   formatHelpText,
+  buildHelpItems,
+  filterHelpItems,
 } from "../../src/ui/slash-commands.js";
 import { withPlatform } from "../helpers/env.js";
-import { SHORTCUT_GROUPS } from "../../src/ui/shortcuts.js";
+import { SHORTCUT_GROUPS, SHORTCUTS } from "../../src/ui/shortcuts.js";
 
 function parse(text: string) {
   const slash = parseSlashCommand(text);
@@ -917,13 +919,43 @@ describe("formatHelpText content", () => {
     expect(help).not.toContain("\u001b");
   });
 
-  it("formatHelpText lists every shortcut", () => {
+  it("formatHelpText lists every shortcut, and every catalog id is in exactly one group", () => {
     const help = formatHelpText([]);
-    for (const { shortcuts } of SHORTCUT_GROUPS) {
-      for (const { keys } of shortcuts) {
-        expect(help).toContain(keys);
-      }
+    const grouped = SHORTCUT_GROUPS.flatMap((group) => group.ids);
+    expect([...grouped].sort()).toEqual(Object.keys(SHORTCUTS).sort());
+    for (const id of grouped) {
+      expect(help).toContain(`${SHORTCUTS[id].keys} — ${SHORTCUTS[id].action}`);
     }
+    const ids = buildHelpItems([]).map((item) => item.id);
+    for (const id of grouped) expect(ids).toContain(id);
+    for (const cmd of LOCAL_SLASH_COMMANDS.filter((c) => !c.aliasOf)) expect(ids).toContain(`/${cmd.name}`);
+  });
+
+  it("buildHelpItems lists shortcuts before commands", () => {
+    const sections = buildHelpItems([{ name: "compact", description: "Compact context" }]).map((item) => item.section);
+    expect(sections.indexOf("Editing")).toBe(0);
+    expect(sections.lastIndexOf("Changes (/diff)")).toBeLessThan(sections.indexOf("Supergravity"));
+    expect(sections.indexOf("Supergravity")).toBeLessThan(sections.indexOf("agy"));
+  });
+
+  it.each<[string, readonly string[], readonly string[]]>([
+    ["queue", ["recallQueued", "resumeQueue", "submitOrQueue", "forceSend"], []],
+    ["send now", ["forceSend"], ["recallQueued"]],
+    ["ctrl+o", ["expandTranscript"], ["forceSend"]],
+    ["hunk", ["diffHunk"], ["viewCalls"]],
+    ["DESLOP", ["/deslop"], ["forceSend"]],
+    ["agents view", ["agentsNavigate", "agentsOpen", "agentsCancel", "agentsClose", "agentsBack"], ["/diff"]],
+    ["zzz", [], ["forceSend", "/help"]],
+  ])("filters help for %j", (query, finds, misses) => {
+    const ids = filterHelpItems(buildHelpItems([{ name: "deslop", description: "Remove AI slop" }]), query).map((item) => item.id);
+    for (const id of finds) expect(ids).toContain(id);
+    for (const id of misses) expect(ids).not.toContain(id);
+    if (finds.length === 0) expect(ids).toEqual([]);
+  });
+
+  it("names agy commands as data, cleaned of controls and hidden marks", () => {
+    const items = buildHelpItems([{ name: "evil", description: "do \u001b[31mred\u202e" }]);
+    expect(items.find((item) => item.id === "/evil")?.text).toBe("/evil — do red\\u202e");
   });
 });
 

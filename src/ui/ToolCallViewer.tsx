@@ -19,6 +19,7 @@ import {
   type ViewTone,
 } from "./tool-call-view.js";
 import { PickerFrame, ScrollIndicators } from "./use-windowed-list.js";
+import { keyHints } from "./shortcuts.js";
 
 export interface ToolCallViewerProps {
   /** The active session; the target is resolved against it on every render. */
@@ -82,7 +83,10 @@ export function ToolCallViewer({
     [toolCall, workspaceRoot],
   );
   const doc = useMemo(() => new WrappedDocument(lines, width), [lines, width]);
-  const [state, setState] = useState<PagerState>({ top: PAGER_START, follow: false });
+  const [state, setState] = useState<PagerState>(() => ({
+    top: doc.position(target.initialLine ?? 0, target.initialOffset ?? 0),
+    follow: false,
+  }));
   // A second key in the same input chunk acts on the newly selected call.
   const indexRef = useRef(resolved?.index);
   indexRef.current = resolved?.index;
@@ -158,7 +162,7 @@ export function ToolCallViewer({
     <PickerFrame
       title={truncateCells(title || oneLine(toolCall.name), Math.max(1, width))}
       subtitle={subtitle}
-      hint="↑↓ PgUp/PgDn Home/End · [ ] calls · Esc close"
+      hint={keyHints("viewScroll", "viewCalls", "viewClose")}
     >
       {rows.map((row, i) => {
         const line = lines[row.line]!;

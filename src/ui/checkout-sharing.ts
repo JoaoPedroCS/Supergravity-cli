@@ -2,7 +2,7 @@ import path from "node:path";
 import type { CheckoutInfo } from "../acp/git-checkout.js";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import type { BadgeSummary } from "../types/acp.js";
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText, stripTerminalControls } from "../util/terminal-text.js";
 import { resolveBadgeParentId, resolveBadgeRole } from "./AgentsSessionList.js";
 
 /** What the Agents list shows beside a row: its branch (or commit) and whether it is shared. */
@@ -26,9 +26,10 @@ export function checkoutKey(checkout: CheckoutInfo | undefined): string | null {
   return null;
 }
 
-function refLabel(checkout: CheckoutInfo | undefined): string | undefined {
+/** A checkout's branch, or its short commit when HEAD is detached; hidden marks spelled out. */
+export function refLabel(checkout: CheckoutInfo | undefined): string | undefined {
   if (checkout?.kind !== "git") return undefined;
-  const label = stripTerminalControls(checkout.branch ?? checkout.head ?? "").trim();
+  const label = cleanTranscriptText(checkout.branch ?? checkout.head ?? "").trim();
   return label || undefined;
 }
 

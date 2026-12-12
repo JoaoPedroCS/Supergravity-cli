@@ -147,6 +147,7 @@ describe("SessionSwitcher", () => {
             defaultPreview={{ modelId: "", modeId: "default", cwd: "/repo" }}
             onSubmitPrompt={() => true}
             onActivateSelectedRow={vi.fn()}
+            onMoveSelection={vi.fn()}
             onClose={vi.fn()}
             onEscape={() => false}
             onActivity={vi.fn()}
@@ -173,6 +174,8 @@ describe("SessionSwitcher", () => {
     ["Right opens the highlighted row", "", [RIGHT], ["s-approval"]],
     ["Down, Down, Right starts a new session", "", [DOWN, DOWN, RIGHT], ["new"]],
     ["Right does nothing with a non-empty draft", "hello", [RIGHT], []],
+    ["Down with a non-empty draft moves the cursor, not the selection", "x", [DOWN, "\u007f", "\r"], ["s-approval"]],
+    ["a Backspace and a Down in one chunk see the emptied draft", "x", ["\u007f" + DOWN, "\r"], ["s-working"]],
   ])("%s", async (_name, draft, keys, expected) => {
     const { props, calls } = switcherProps({ draft });
     const sw = await mountSwitcher(props);
@@ -280,6 +283,16 @@ describe("SessionSwitcher", () => {
     if (frameText) expect(sw.frame()).toContain(frameText);
   });
 
+  it("fits more sessions at 80x24 with compact chrome", async () => {
+    const { props } = switcherProps({ badges: idleBadges(40), activeSessionId: "s-0", columns: 80, rows: 24 });
+    const sw = await mountSwitcher(props);
+    const visible = () => sw.frame().match(/Session \d+/g)?.length ?? 0;
+    const standard = visible();
+    await sw.rerender({ ...props, chrome: "compact" });
+    expect(visible()).toBeGreaterThan(standard);
+    expect(sw.frame().split("\n").length).toBeLessThanOrEqual(24);
+  });
+
   // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
   // then the header) so the frame never outgrows the terminal; 9 rows is the floor
   // that still holds the list row, + New session, the draft box, the hint and the key hints.
@@ -320,7 +333,7 @@ describe("SessionSwitcher", () => {
       });
       const frame = sw.frame();
       expect(frame.split("\n").length).toBeLessThanOrEqual(rows);
-      for (const text of ["› /m", "Slash commands run inside a session", "Esc back"]) {
+      for (const text of ["> /m", "Slash commands run inside a session", "Esc back"]) {
         expect(frame).toContain(text);
       }
     },
@@ -451,12 +464,12 @@ describe("SessionSwitcher", () => {
       const onClose = vi.fn();
       const instance = await mountHarness({ onClose });
       await write(instance, "abc");
-      expect(instance.lastFrame() ?? "").toContain("› abc");
+      expect(instance.lastFrame() ?? "").toContain("> abc");
       await pressEscKey(instance);
-      expect(instance.lastFrame() ?? "").toContain("› abc");
+      expect(instance.lastFrame() ?? "").toContain("> abc");
       expect(instance.lastFrame() ?? "").toContain("Esc again to clear the draft");
       await pressEscKey(instance);
-      expect(instance.lastFrame() ?? "").not.toContain("› abc");
+      expect(instance.lastFrame() ?? "").not.toContain("> abc");
       expect(onClose).not.toHaveBeenCalled();
       await pressEscKey(instance);
       expect(onClose).toHaveBeenCalledTimes(1);
@@ -819,7 +832,7 @@ describe("SessionSwitcher", () => {
       await pressEsc(instance.stdin);
       await pressEsc(instance.stdin);
       expect(onClose).not.toHaveBeenCalled();
-      expect(instance.lastFrame() ?? "").not.toContain("› abc");
+      expect(instance.lastFrame() ?? "").not.toContain("> abc");
       await pressEsc(instance.stdin);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -1394,6 +1407,7 @@ describe("Agents view input, scrolling and loading", () => {
           defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
           onSubmitPrompt,
           onActivateSelectedRow: vi.fn(),
+          onMoveSelection: vi.fn(),
           onClose,
           onEscape: () => false,
           onActivity: vi.fn(),
@@ -1424,6 +1438,61 @@ describe("Agents view input, scrolling and loading", () => {
       expect(bar.onSubmitPrompt).toHaveBeenCalledWith("first line\nsecond line");
     });
 
+    it("edits mid-line: ← over a typo, fix it, Enter sends the corrected text", async () => {
+      const bar = await act(async () => renderDraftBar());
+      await act(async () => {
+        bar.instance.stdin.write("fix teh bug");
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          bar.instance.stdin.write("\u001b[D");
+        });
+      }
+      await act(async () => {
+        bar.instance.stdin.write("\u007f\u007f");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("he");
+      });
+      await act(async () => {
+        bar.instance.stdin.write("\r");
+      });
+      expect(bar.onSubmitPrompt).toHaveBeenCalledWith("fix the bug");
+    });
+
+    it.each(["", " edited"])("keeps the draft through duplicate Enter and rejection with edits %s", async (edit) => {
+      let release!: (value: boolean) => void;
+      const onSubmitPrompt = vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)));
+      const instance = render(
+        React.createElement(AgentsDraftBar, {
+          defaultPreview: { modelId: "", modeId: "default", cwd: "/repo" },
+          onSubmitPrompt,
+          onActivateSelectedRow: vi.fn(),
+          onMoveSelection: vi.fn(),
+          onClose: vi.fn(),
+          onEscape: () => false,
+          onActivity: vi.fn(),
+        }),
+      );
+      await act(async () => {
+        instance.stdin.write("keep this");
+      });
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(instance.lastFrame()).toContain("> keep this");
+      // A second Enter while the first is still creating its session sends nothing more.
+      await act(async () => {
+        instance.stdin.write("\r");
+      });
+      expect(onSubmitPrompt).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (edit) instance.stdin.write(edit);
+        release(false);
+      });
+      expect(instance.lastFrame()).toContain("> keep this" + edit);
+    });
+
     it("clears the draft only on a second Esc", async () => {
       const bar = await act(async () => renderDraftBar());
       await act(async () => {
@@ -1451,6 +1520,7 @@ describe("Agents view input, scrolling and loading", () => {
               columns,
               onSubmitPrompt: vi.fn(),
               onActivateSelectedRow: vi.fn(),
+              onMoveSelection: vi.fn(),
               onClose: vi.fn(),
               onEscape: () => false,
               onActivity: vi.fn(),

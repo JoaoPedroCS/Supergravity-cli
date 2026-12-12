@@ -1,4 +1,4 @@
-import { stripTerminalControls } from "../util/terminal-text.js";
+import { cleanTranscriptText } from "../util/terminal-text.js";
 import type { TranscriptEntry } from "../types/acp.js";
 
 export const FIRST_PROMPT_TITLE_MAX_CHARS = 40;
@@ -44,7 +44,7 @@ const WHITESPACE_CHAR_RE = /\s/;
 
 function collapseAndTruncatePrompt(prompt: string, maxChars: number): string {
   // Rows restored from an older open-sessions.json may still carry escapes.
-  const raw = stripTerminalControls(prompt, { keepLayout: true });
+  const raw = cleanTranscriptText(prompt, { keepLayout: true, scope: "prose" });
   const out: string[] = [];
   let pendingSpace = false;
   let i = 0;
@@ -87,12 +87,12 @@ export function resolveSessionDisplayTitle({
   firstPrompt,
   overrideTitle,
 }: ResolveSessionDisplayTitleInput): SessionDisplayTitle {
-  const trimmedOverride = overrideTitle?.trim();
+  const trimmedOverride = overrideTitle && cleanTranscriptText(overrideTitle, { scope: "prose" }).trim();
   if (trimmedOverride) {
     return { text: trimmedOverride, isPlaceholder: false };
   }
 
-  const trimmedTitle = title?.trim();
+  const trimmedTitle = title && cleanTranscriptText(title, { scope: "prose" }).trim();
   if (
     trimmedTitle &&
     trimmedTitle !== sessionId &&

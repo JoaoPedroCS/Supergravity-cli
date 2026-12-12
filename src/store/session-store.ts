@@ -144,6 +144,11 @@ export class SessionStore {
     this.checkouts.refresh(wanted);
   }
 
+  /** Look up one folder again (the active session's), leaving the other folders as they are. */
+  refreshCheckout(cwd: string): void {
+    this.checkouts?.refresh([cwd]);
+  }
+
   private checkoutFolders(): Set<string> {
     return new Set([...Array.from(this.sessions.values(), (s) => s.cwd), ...this.checkoutExtras].filter(Boolean));
   }

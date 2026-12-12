@@ -125,5 +125,12 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
 - User-message escape sequences stripped; unhandled rejections show a banner instead of killing all sessions; Agents drafts recorded in history; tests independent of inherited `NO_COLOR`/`FORCE_COLOR=0`/`TERM=dumb`.
 - **Difficulties:** a partial OSC payload in a kept tail could reach the screen; pager anchoring through resize and batched keys; folders reopened mid-lookup stayed unknown.
 
+### 0.4.0 — `/diff`, SIGHUP and Ctrl+Z, crash-loop guard (PR #9, `ac21e73`, 12 December 2026)
+- `/diff`: a local, read-only working-tree browser (staged, unstaged, untracked; hunk jumps), reading Git through `src/git/` with plumbing diffs that never rewrite the index, literal pathspecs and configured clean filters switched off. Files whose names aren't valid UTF-8 are listed but not shown.
+- SIGHUP exits 129 like SIGTERM (stats flushed, agy stopped); a signal during startup owns shutdown. `Ctrl+Z` suspends through Ink's `suspendTerminal` and stops the whole job (agy too); Windows shows a notice.
+- The crash-loop guard counts crashes per recovery episode (a settle less than 60 s ago), not per 5 s window.
+- File checkpoints and `/restore` (TUI H6) moved to 0.4.1.
+- **Difficulties:** `git diff` refreshes `.git/index` even with `--no-optional-locks`, so the reader uses `diff-files`/`diff-index`; `--no-ext-diff --no-textconv` don't stop clean filters; a failed filter query must fail closed (only exit 1 means none). Node queues a signal only while it has a listener, so the SIGCONT listener goes in before `kill(0, SIGTSTP)`. Ink resumes raw mode before writing, so sgy's own modes are re-entered after `suspendTerminal` returns (else `bg` writes them to the shell). `stripVTControlCharacters` in tests hides raw C1 sequences: assert on `getLastRawFrame()`. Without `openat`, the untracked-file read is not race-free against an adversary flipping folders.
+
 ## Next
-Planned versions (0.4.0–0.7.0) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
+Planned versions (0.4.1–0.7.0) are in `docs/PDCA/2-Plan/`. When a version ships, add its entry above.
