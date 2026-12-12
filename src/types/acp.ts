@@ -1,3 +1,5 @@
+import type { CheckoutInfo } from "../acp/git-checkout.js";
+
 export type SessionStatus =
   | "idle"
   | "thinking"
@@ -277,6 +279,8 @@ export interface BadgeSummary {
   overrideTitle?: string;
   firstPrompt?: string;
   cwd: string;
+  /** The folder's checkout, once looked up (Agents view only; never persisted). */
+  checkout?: CheckoutInfo;
   status: SessionStatus;
   badge: SessionBadge;
   isActive: boolean;

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInMemorySessionMetaStore, createLocalSessionMetaStore } from "../../src/store/local-session-meta.js";
 import { extractQuestions, findLastPendingAskQuestion } from "../../src/store/ask-question.js";
+import type { CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { SessionStore, type TurnCompletedEvent } from "../../src/store/session-store.js";
 import { mapStatusToBadge } from "../../src/store/session-transitions.js";
 import {
@@ -2020,5 +2021,95 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     });
     send("31mb");
     expect(store.getSession("s-1")!.activeTurn!.text).toBe("31mb");
+  });
+});
+
+describe("checkout lookups", () => {
+  type Held = { cwd: string; resolve: (info: CheckoutInfo) => void };
+  function heldReader() {
+    const calls: Held[] = [];
+    const read = vi.fn(
+      (cwd: string) => new Promise<CheckoutInfo>((resolve) => calls.push({ cwd, resolve })),
+    );
+    return { calls, read };
+  }
+  const onBranch = (cwd: string, branch: string): CheckoutInfo => ({
+    kind: "git",
+    cwd,
+    toplevel: "/repo",
+    commonDir: "/repo/.git",
+    branch,
+    head: "abc1234",
+  });
+  const badgeOf = (store: SessionStore, id: string) =>
+    store.getBadgeSummaries().find((b) => b.sessionId === id);
+
+  it("coalesces a refresh while one is in flight into one more read, and subscribers see the latest", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    const emitted: Array<string | null | undefined> = [];
+    store.subscribeBadges(() => {
+      const checkout = badgeOf(store, "s1")?.checkout;
+      emitted.push(checkout?.kind === "git" ? checkout.branch : undefined);
+    });
+    store.refreshCheckouts();
+    store.refreshCheckouts();
+    expect(reader.read).toHaveBeenCalledTimes(1);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "old"));
+    await vi.waitFor(() => expect(reader.read).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(emitted.at(-1)).toBe("old"));
+    reader.calls[1]!.resolve(onBranch("/workspace/s1", "new"));
+    await vi.waitFor(() => expect(emitted.at(-1)).toBe("new"));
+    expect(store.getCheckout("/workspace/s1")).toMatchObject({ branch: "new" });
+  });
+
+  it.each([
+    { row: "a removed session", end: (store: SessionStore) => store.removeSession("s1") },
+    { row: "a disposed store", end: (store: SessionStore) => store.dispose() },
+  ])("drops the late result of $row", async ({ end }) => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts();
+    end(store);
+    const listener = vi.fn();
+    store.subscribeBadges(listener);
+    reader.calls[0]!.resolve(onBranch("/workspace/s1", "late"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getCheckout("/workspace/s1")).toBeUndefined();
+    store.refreshCheckouts();
+    // A disposed store reads nothing more; after a removal only live sessions are read.
+    expect(reader.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits concurrent reads, keeps extra folders and refreshes a session when its turn completes", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    for (const id of ["a", "b", "c"]) store.upsertSession(makeSession(id));
+    store.refreshCheckouts(["/launch"]);
+    expect(reader.calls.map((c) => c.cwd)).toEqual(["/workspace/a", "/workspace/b"]);
+    reader.calls[0]!.resolve(onBranch("/workspace/a", "x"));
+    await vi.waitFor(() => expect(reader.calls).toHaveLength(3));
+    for (const call of reader.calls.slice(1)) call.resolve(onBranch(call.cwd, "x"));
+    await vi.waitFor(() => expect(reader.calls.map((c) => c.cwd)).toContain("/launch"));
+    reader.calls.at(-1)!.resolve({ kind: "folder", cwd: "/launch" });
+    await vi.waitFor(() => expect(store.getCheckout("/launch")).toEqual({ kind: "folder", cwd: "/launch" }));
+    // Removing a session keeps the extra folder.
+    store.removeSession("c");
+    expect(store.getCheckout("/launch")).toBeDefined();
+    const before = reader.calls.length;
+    store.beginTurn("a", "go");
+    store.completeTurn("a", "end_turn");
+    expect(reader.calls.slice(before).map((c) => c.cwd)).toEqual(["/workspace/a"]);
+  });
+
+  it("does no lookups without a reader", () => {
+    const store = new SessionStore({ badgeThrottleMs: 0 });
+    store.upsertSession(makeSession("s1"));
+    store.refreshCheckouts(["/launch"]);
+    expect(store.getCheckout("/workspace/s1")).toBeUndefined();
+    expect(badgeOf(store, "s1")?.checkout).toBeUndefined();
   });
 });

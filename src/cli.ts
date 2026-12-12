@@ -22,6 +22,7 @@ import {
   migrateLegacyStateDir,
   resolveStateDir,
 } from "./store/state-dir.js";
+import { readCheckout } from "./acp/git-checkout.js";
 import { SessionStore } from "./store/session-store.js";
 import { resolveSessionDisplayTitle } from "./store/session-title.js";
 import type { QuotaManager } from "./acp/quota.js";
@@ -430,6 +431,7 @@ async function runMain(
   const store = new SessionStore({
     localMetaStore,
     onTurnCompleted: (event) => statsStore.recordTurn(event),
+    readCheckout: (cwd) => readCheckout(cwd),
   });
   const localConfigStore =
     deps.localConfigStore ?? createLocalConfigStore(path.join(stateDir, "config.json"));

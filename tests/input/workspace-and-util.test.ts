@@ -20,6 +20,7 @@ import {
   type WorkspaceEntry,
   type WorkspaceListing,
 } from "../../src/input/workspace-files.js";
+import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand } from "../helpers/env.js";
@@ -431,6 +432,114 @@ describe("probeWorkspacePath", () => {
     const dir = makeTempDir("sgy-ws-probe-link-");
     fs.symlinkSync(outside, path.join(dir, "escape"), "junction");
     await expect(probeWorkspacePath(dir, "escape/secret.txt")).resolves.toBeNull();
+  });
+});
+
+// ---- git checkouts ----
+describe.runIf(hasCommand("git"))("readCheckout", () => {
+  beforeEach(() => {
+    const tmp = os.tmpdir();
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tmp, fs.realpathSync(tmp)].join(path.delimiter));
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) vi.stubEnv(name, undefined);
+  });
+
+  const identity = {
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", args, { cwd, env: { ...gitEnvFor(cwd), ...identity }, encoding: "utf8" }).trim();
+  /** A repo on branch `main` with one commit. */
+  const committedRepo = (prefix: string): string => {
+    const repo = fs.realpathSync(makeTempDir(prefix));
+    git(repo, "init", "-q");
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/main");
+    writeFile(repo, "a.txt", "a");
+    git(repo, "add", "a.txt");
+    git(repo, "commit", "-q", "-m", "first");
+    return repo;
+  };
+  const real = (p: string) => fs.realpathSync(p);
+
+  it.each<[string, () => { cwd: string; expected: Partial<CheckoutInfo> & Record<string, unknown> }]>([
+    ["a main checkout", () => {
+      const repo = committedRepo("sgy-co-main-");
+      return { cwd: repo, expected: { kind: "git", toplevel: repo, commonDir: real(path.join(repo, ".git")), branch: "main" } };
+    }],
+    ["a subfolder", () => {
+      const repo = committedRepo("sgy-co-sub-");
+      fs.mkdirSync(path.join(repo, "pkg"));
+      return { cwd: path.join(repo, "pkg"), expected: { kind: "git", toplevel: repo, branch: "main" } };
+    }],
+    ["a linked worktree", () => {
+      const repo = committedRepo("sgy-co-linked-");
+      const wt = path.join(path.dirname(repo), `${path.basename(repo)}-wt`);
+      tempDirs.push(wt);
+      git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+      return { cwd: wt, expected: { kind: "git", toplevel: real(wt), commonDir: real(path.join(repo, ".git")), branch: "feat" } };
+    }],
+    ["a detached HEAD", () => {
+      const repo = committedRepo("sgy-co-detached-");
+      git(repo, "checkout", "-q", "--detach");
+      return { cwd: repo, expected: { kind: "git", branch: null, head: git(repo, "rev-parse", "--short", "HEAD") } };
+    }],
+    ["a separate Git directory", () => {
+      const parent = real(makeTempDir("sgy-co-separate-"));
+      const work = path.join(parent, "work");
+      git(parent, "init", "-q", `--separate-git-dir=${path.join(parent, "store.git")}`, work);
+      return { cwd: work, expected: { kind: "git", toplevel: work, commonDir: path.join(parent, "store.git"), head: null } };
+    }],
+    ["an unborn branch", () => {
+      const repo = real(makeTempDir("sgy-co-unborn-"));
+      git(repo, "init", "-q");
+      git(repo, "symbolic-ref", "HEAD", "refs/heads/first");
+      return { cwd: repo, expected: { kind: "git", branch: "first", head: null } };
+    }],
+    ["a bare repository", () => {
+      const bare = real(makeTempDir("sgy-co-bare-"));
+      git(bare, "init", "-q", "--bare");
+      return { cwd: bare, expected: { kind: "unavailable", reason: "bare" } };
+    }],
+    ["a missing folder", () => ({ cwd: path.join(makeTempDir("sgy-co-gone-"), "missing"), expected: { kind: "unavailable", reason: "missing" } })],
+    ["a folder outside Git", () => {
+      const dir = real(makeTempDir("sgy-co-plain-"));
+      return { cwd: dir, expected: { kind: "folder", cwd: dir } };
+    }],
+  ])("%s", async (_row, setup) => {
+    const { cwd, expected } = setup();
+    const info = await readCheckout(cwd);
+    expect(info).toMatchObject(expected);
+    if (info.kind === "git" && expected.head === undefined) expect(info.head).toMatch(/^[0-9a-f]{4,}$/);
+  });
+
+  it("reads a worktree under .sgy/worktrees from its own metadata, not the parent's inherited Git variables", async () => {
+    const repo = committedRepo("sgy-co-managed-");
+    const wt = path.join(repo, ".sgy", "worktrees", "w1");
+    git(repo, "worktree", "add", "-q", "-b", "sgy/w1", wt);
+    writeFile(wt, "only-in-wt.txt", "");
+    vi.stubEnv("GIT_DIR", path.join(repo, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", repo);
+
+    await expect(readCheckout(wt)).resolves.toMatchObject({ kind: "git", toplevel: real(wt), branch: "sgy/w1" });
+    // The parent keeps the inherited variables (the 0.2.1 rule) and never lists the worktree.
+    await expect(readCheckout(repo)).resolves.toMatchObject({ kind: "git", toplevel: repo, branch: "main" });
+    await expect(resolveWorkspaceRoot(wt)).resolves.toBe(real(wt));
+    const fromParent = (await listWorkspaceEntries(repo)).entries.map((e) => e.path);
+    expect(fromParent.some((p) => p.startsWith(".sgy"))).toBe(false);
+    const fromWorktree = (await listWorkspaceEntries(wt)).entries.map((e) => e.path);
+    expect(fromWorktree).toContain("only-in-wt.txt");
+    expect(fromWorktree).toContain("a.txt");
+  });
+
+  it("never lists a managed worktree from its parent when it falls back to readdir", async () => {
+    const dir = real(makeTempDir("sgy-co-readdir-"));
+    writeFile(dir, ".sgy/worktrees/w/inner.ts", "");
+    writeFile(dir, ".sgy/notes.md", "");
+    const paths = (await listWorkspaceEntries(dir)).entries.map((e) => e.path);
+    expect(paths).toContain(".sgy/notes.md");
+    expect(paths.some((p) => p.startsWith(".sgy/worktrees"))).toBe(false);
   });
 });
 

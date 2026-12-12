@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { SessionLocalMetaMap } from "../store/local-session-meta.js";
 import { resolveSessionDisplayTitle } from "../store/session-title.js";
 import type { BadgeSummary, SessionBadge } from "../types/acp.js";
+import type { CheckoutMark } from "./checkout-sharing.js";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
 import { formatShortModelLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
@@ -113,8 +114,46 @@ export interface AgentsSessionListProps {
   stepProgress?: Record<string, { done: number; total: number }>;
   sessionPreviews?: Readonly<Record<string, SessionPreviewInfo>>;
   builderTtl?: Readonly<Record<string, string>>;
+  /** Branch and shared-checkout marks per session (see `computeCheckoutSharing`). */
+  checkoutMarks?: ReadonlyMap<string, CheckoutMark>;
   effectiveColumns: number;
   accent: string | undefined;
+}
+
+const SHARED_TAG = "⚠ shared";
+const SHARED_TAG_SHORT = "⚠";
+const MAX_REF_COLUMNS = 20;
+/** Title columns kept before the branch, then the word "shared", give way. */
+const TITLE_KEEP_COLUMNS = 24;
+
+/**
+ * The branch and shared tag that fit beside a title of `titleLength` in `available` columns:
+ * the branch goes first, then the tag shortens to ⚠ (it never goes away).
+ */
+function fitCheckoutMark(
+  mark: CheckoutMark | undefined,
+  titleLength: number,
+  available: number,
+): { ref: string | null; tag: string | null; columns: number } {
+  if (!mark) return { ref: null, tag: null, columns: 0 };
+  const ref = mark.ref ? truncateText(mark.ref, MAX_REF_COLUMNS) : null;
+  const keep = Math.min(titleLength, TITLE_KEEP_COLUMNS);
+  const cost = (withRef: boolean, tag: string | null) =>
+    (withRef && ref ? ref.length + 1 : 0) + (tag ? tag.length + 1 : 0);
+  const fullTag = mark.shared ? SHARED_TAG : null;
+  if (available - cost(true, fullTag) >= keep) return { ref, tag: fullTag, columns: cost(true, fullTag) };
+  if (available - cost(false, fullTag) >= keep) return { ref: null, tag: fullTag, columns: cost(false, fullTag) };
+  const shortTag = mark.shared ? SHARED_TAG_SHORT : null;
+  return { ref: null, tag: shortTag, columns: cost(false, shortTag) };
+}
+
+function CheckoutMarkText({ ref: refText, tag, color }: { ref: string | null; tag: string | null; color: string | undefined }) {
+  return (
+    <>
+      {refText ? <Text dimColor wrap="truncate">{refText}</Text> : null}
+      {tag ? <Text color={color}>{tag}</Text> : null}
+    </>
+  );
 }
 
 function badgeTitle(badge: BadgeSummary, localMeta: SessionLocalMetaMap | undefined) {
@@ -154,6 +193,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
   stepProgress,
   sessionPreviews,
   builderTtl,
+  checkoutMarks,
   effectiveColumns,
   accent,
 }: AgentsSessionListProps): React.JSX.Element {
@@ -217,9 +257,14 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                 (isActive ? 10 : 0) +
                 (progressText ? progressText.length + 1 : 0) +
                 2;
+              const checkoutFit = fitCheckoutMark(
+                checkoutMarks?.get(badge.sessionId),
+                rawLabel.length,
+                effectiveColumns - 4 - reserved,
+              );
               const labelText = truncateText(
                 rawLabel,
-                Math.max(8, effectiveColumns - 4 - reserved),
+                Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
               );
               return (
                 <Box key={badge.sessionId} flexDirection="row" gap={1}>
@@ -238,6 +283,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                       selected={isSelected}
                     />
                   </Text>
+                  <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
                   {showBadge ? (
                     <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
                       [{badge.badge}]
@@ -262,9 +308,14 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
               (isActive ? 10 : 0) +
               (progressText ? progressText.length + 1 : 0) +
               2;
+            const checkoutFit = fitCheckoutMark(
+              checkoutMarks?.get(badge.sessionId),
+              displayTitle.text.length,
+              effectiveColumns - 4 - reserved,
+            );
             const titleText = truncateText(
               displayTitle.text,
-              Math.max(8, effectiveColumns - 4 - reserved),
+              Math.max(8, effectiveColumns - 4 - reserved - checkoutFit.columns),
             );
             return (
               <Box key={badge.sessionId} flexDirection="row" gap={1}>
@@ -277,6 +328,7 @@ export const AgentsSessionList = React.memo(function AgentsSessionList({
                   isPlaceholder={displayTitle.isPlaceholder}
                   selected={isSelected}
                 />
+                <CheckoutMarkText ref={checkoutFit.ref} tag={checkoutFit.tag} color={semantic.statusWarning} />
                 {showBadge ? (
                   <Text color={resolveBadgeColor(badge.badge, semantic, accent)}>
                     [{badge.badge}]

@@ -91,12 +91,28 @@ function withoutGitLocation(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return stripped;
 }
 
+/** Where Supergravity creates worktrees, relative to the project root. */
+export const MANAGED_WORKTREES_DIR = path.join(".sgy", "worktrees");
+
+/** Whether `folder` lies inside one worktree under `<root>/.sgy/worktrees/` (both real paths). */
+export function isManagedWorktreePath(folder: string, root: string): boolean {
+  const relative = path.relative(root, folder);
+  const parts = relative.split(path.sep);
+  const managed = MANAGED_WORKTREES_DIR.split(path.sep);
+  return (
+    parts.length > managed.length &&
+    managed.every((part, i) => (process.platform === "win32" ? parts[i]!.toLowerCase() === part : parts[i] === part)) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 /**
  * What inherited Git location variables mean for `folder`:
  * - `none`: no `GIT_DIR`.
  * - `unassociated`: `GIT_DIR` names no work tree (no `GIT_WORK_TREE`, no `core.worktree`), so
  *   Git would take the current folder as the work tree of whatever repository it names.
- * - `{ root }`: the work tree they name contains the folder.
+ * - `{ root }`: the work tree they name contains the folder (but not as a worktree under
+ *   `.sgy/worktrees/`, which counts as `unassociated` so Git finds its own metadata).
  * - `elsewhere`: it does not, or Git could not tell in time.
  */
 async function inheritedGitAssociation(
@@ -133,7 +149,11 @@ async function inheritedGitAssociation(
     const toplevel = stdout.trim();
     if (!toplevel) return "elsewhere";
     const root = fs.realpathSync(toplevel);
-    return isResolvedPathUnderRoot(fs.realpathSync(folder), root) ? { root } : "elsewhere";
+    const realFolder = fs.realpathSync(folder);
+    if (!isResolvedPathUnderRoot(realFolder, root)) return "elsewhere";
+    // A worktree Supergravity made inside that work tree is a checkout of its own: Git
+    // discovers it from its own `.git` file instead.
+    return isManagedWorktreePath(realFolder, root) ? "unassociated" : { root };
   } catch {
     return "elsewhere";
   }

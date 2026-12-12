@@ -1,3 +1,5 @@
+import type { CheckoutInfo } from "../acp/git-checkout.js";
+import { CheckoutCache, type CheckoutReader } from "./checkout-cache.js";
 import type {
   BadgeSummary,
   OrchestratorLink,
@@ -60,6 +62,8 @@ export interface SessionStoreOptions {
   onTurnCompleted?: (event: TurnCompletedEvent) => void;
   /** Optional clock for turn timestamps (defaults to `Date.now`). */
   now?: () => number;
+  /** Reads a folder's Git checkout for the Agents view; without it no lookups run. */
+  readCheckout?: CheckoutReader;
 }
 
 const DEFAULT_BADGE_THROTTLE_MS = 150;
@@ -103,6 +107,9 @@ export class SessionStore {
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private activePending = false;
   private nextEntrySeq = 1;
+  private readonly checkouts: CheckoutCache | null;
+  /** Folders looked up besides the open sessions' (the launch folder, restored rows). */
+  private checkoutExtras: readonly string[] = [];
 
   constructor(options: SessionStoreOptions = {}) {
     this.badgeThrottleMs = options.badgeThrottleMs ?? DEFAULT_BADGE_THROTTLE_MS;
@@ -112,6 +119,33 @@ export class SessionStore {
     this.onTurnCompleted = options.onTurnCompleted;
     this.now = options.now ?? Date.now;
     this.localMeta = this.localMetaStore.getAll();
+    this.checkouts = options.readCheckout
+      ? new CheckoutCache(options.readCheckout, () => {
+          this.invalidateBadges();
+          this.scheduleBadgeEmit();
+        })
+      : null;
+  }
+
+  /** The last checkout lookup for `cwd`, if one finished. */
+  getCheckout(cwd: string): CheckoutInfo | undefined {
+    return this.checkouts?.get(cwd);
+  }
+
+  /**
+   * Look up the checkout of every open session and of `extraCwds` (kept for later refreshes),
+   * forgetting any other folder. Results arrive as a badge notification.
+   */
+  refreshCheckouts(extraCwds: readonly string[] = this.checkoutExtras): void {
+    if (!this.checkouts) return;
+    this.checkoutExtras = [...extraCwds];
+    const wanted = this.checkoutFolders();
+    this.checkouts.retain(wanted);
+    this.checkouts.refresh(wanted);
+  }
+
+  private checkoutFolders(): Set<string> {
+    return new Set([...Array.from(this.sessions.values(), (s) => s.cwd), ...this.checkoutExtras].filter(Boolean));
   }
 
   getSessionLocalMeta(sessionId: string): SessionLocalMeta | undefined {
@@ -311,12 +345,14 @@ export class SessionStore {
         const overrideTitle = meta?.title;
         const role = session.role ?? meta?.role;
         const parentSessionId = session.parentSessionId ?? meta?.parentSessionId;
+        const checkout = this.checkouts?.get(session.cwd);
         return {
           sessionId: session.sessionId,
           title: session.title,
           ...(overrideTitle !== undefined ? { overrideTitle } : {}),
           ...(session.firstPrompt !== undefined ? { firstPrompt: session.firstPrompt } : {}),
           cwd: session.cwd,
+          ...(checkout !== undefined ? { checkout } : {}),
           status: session.status,
           badge: mapStatusToBadge(session.status),
           isActive: session.sessionId === this.activeSessionId,
@@ -427,6 +463,7 @@ export class SessionStore {
     }
     const wasActive = this.activeSessionId === id;
     this.sessions.delete(id);
+    this.checkouts?.retain(this.checkoutFolders());
     if (wasActive) {
       this.activeSessionId = this.sessions.keys().next().value ?? null;
     }
@@ -480,6 +517,8 @@ export class SessionStore {
       session,
       applyCompleteTurn(session, stopReason, usage, ts, () => this.nextEntryId()),
     );
+    // A turn may have switched branches or made the first commit.
+    this.checkouts?.refresh([session.cwd]);
     if (usage && this.onTurnCompleted && !session.activeTurn?.hidden) {
       try {
         this.onTurnCompleted({
@@ -559,6 +598,7 @@ export class SessionStore {
   }
 
   dispose(): void {
+    this.checkouts?.dispose();
     if (this.badgeTimer !== null) {
       clearTimeout(this.badgeTimer);
       this.badgeTimer = null;
