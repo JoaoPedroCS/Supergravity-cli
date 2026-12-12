@@ -503,7 +503,7 @@ export async function probeWorkspacePath(
   workspaceRoot: string,
   query: string,
 ): Promise<WorkspaceEntry | null> {
-  const rel = normalizeRelPath(normalizeMentionQuery(query).trim());
+  const rel = normalizeMentionQuery(query).replace(/\\/g, "/").replace(/\/+$/, "");
   if (
     rel.length === 0 ||
     rel.startsWith("/") ||
@@ -517,9 +517,17 @@ export async function probeWorkspacePath(
     const root = await fs.realpath(workspaceRoot);
     const target = await fs.realpath(path.join(root, ...rel.split("/")));
     const relative = path.relative(root, target);
-    if (relative.length === 0 || relative.startsWith("..") || path.isAbsolute(relative)) {
+    if (
+      relative.length === 0 ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
       return null;
     }
+    // A link inside the workspace may point into an excluded directory.
+    const canonical = relative.split(path.sep).join("/");
+    if (shouldSkipRelPath(process.platform === "win32" ? canonical.toLowerCase() : canonical)) return null;
     const stat = await fs.stat(target);
     if (!stat.isFile() && !stat.isDirectory()) return null;
     return makeEntry(rel, stat.isDirectory());

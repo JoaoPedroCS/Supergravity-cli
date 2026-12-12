@@ -414,6 +414,9 @@ describe("probeWorkspacePath", () => {
   it("finds a file or a folder by its exact relative path", async () => {
     const dir = makeTempDir("sgy-ws-probe-");
     writeFile(dir, "deep/inside/Makefile", "");
+    writeFile(dir, "..notes", "");
+    await expect(probeWorkspacePath(dir, "..notes")).resolves.toMatchObject({ path: "..notes" });
+    await expect(probeWorkspacePath(dir, "./deep/inside/Makefile")).resolves.toBeNull();
     await expect(probeWorkspacePath(dir, "deep/inside/Makefile")).resolves.toEqual(
       expect.objectContaining({ path: "deep/inside/Makefile", isDir: false }),
     );
@@ -433,6 +436,13 @@ describe("probeWorkspacePath", () => {
       await expect(probeWorkspacePath(dir, query)).resolves.toBeNull();
     },
   );
+
+  it.each([".git", "node_modules", ".sgy/worktrees"])("rejects aliases into %s", async (skipped) => {
+    const dir = makeTempDir("sgy-ws-probe-alias-");
+    writeFile(dir, `${skipped}/file`, "");
+    fs.symlinkSync(path.join(dir, skipped), path.join(dir, "alias"), "junction");
+    await expect(probeWorkspacePath(dir, "alias/file")).resolves.toBeNull();
+  });
 
   it("rejects a symlink that leads outside the workspace", async () => {
     const outside = makeTempDir("sgy-ws-probe-out-");
