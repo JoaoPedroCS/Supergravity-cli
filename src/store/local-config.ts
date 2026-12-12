@@ -65,6 +65,8 @@ export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
 export type FileIconMode = "nerd" | "unicode" | "off";
 export type ChatDetail = "minimal" | "balanced" | "detailed";
 export type HeaderSize = "full" | "small";
+/** `compact` trades borders for rows: a one-line header and a top-rule-only prompt. */
+export type Chrome = "standard" | "compact";
 
 export const CHAT_DETAIL_CYCLE: readonly ChatDetail[] = [
   "detailed",
@@ -86,6 +88,7 @@ export interface LocalConfig {
   reducedMotion?: boolean;
   stickyHeader: boolean;
   headerSize: HeaderSize;
+  chrome: Chrome;
   fileIcons: FileIconMode;
   chatDetail: ChatDetail;
   defaultModel?: string;
@@ -241,6 +244,10 @@ const FIELDS = {
     default: "full" as HeaderSize,
     parse: oneOf<HeaderSize>(["full", "small"]),
   },
+  chrome: {
+    default: "standard" as Chrome,
+    parse: oneOf<Chrome>(["standard", "compact"]),
+  },
   fileIcons: {
     default: "unicode" as FileIconMode,
     parse: oneOf<FileIconMode>(["nerd", "unicode", "off"]),
@@ -277,6 +284,7 @@ export interface LocalConfigStore {
   setDefaultMode(modeId: string): LocalConfig;
   setStickyHeader(sticky: boolean): LocalConfig;
   setHeaderSize(size: HeaderSize): LocalConfig;
+  setChrome(chrome: Chrome): LocalConfig;
   setFileIcons(mode: FileIconMode): LocalConfig;
   setChatDetail(detail: ChatDetail): LocalConfig;
   setAutoCompactOverride(override: string | undefined): LocalConfig;
@@ -295,6 +303,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
     quotaEnabled: FIELDS.quotaEnabled.parse(raw.quotaEnabled) ?? FIELDS.quotaEnabled.default,
     stickyHeader: FIELDS.stickyHeader.parse(raw.stickyHeader) ?? FIELDS.stickyHeader.default,
     headerSize: FIELDS.headerSize.parse(raw.headerSize) ?? FIELDS.headerSize.default,
+    chrome: FIELDS.chrome.parse(raw.chrome) ?? FIELDS.chrome.default,
     fileIcons: FIELDS.fileIcons.parse(raw.fileIcons) ?? FIELDS.fileIcons.default,
     chatDetail: FIELDS.chatDetail.parse(raw.chatDetail) ?? FIELDS.chatDetail.default,
     defaultMode: FIELDS.defaultMode.parse(raw.defaultMode) ?? FIELDS.defaultMode.default,
@@ -308,7 +317,7 @@ function normalizeLocalConfig(raw: Record<string, unknown>): LocalConfig {
   };
 }
 
-function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "fileIcons" | "chatDetail" | "defaultMode">(
+function resolveRequiredField<K extends "quotaEnabled" | "stickyHeader" | "headerSize" | "chrome" | "fileIcons" | "chatDetail" | "defaultMode">(
   key: K,
   base: LocalConfig,
   patch: LocalConfigPatch,
@@ -359,6 +368,7 @@ function applyConfigPatch(base: LocalConfig, patch: LocalConfigPatch): LocalConf
     quotaEnabled: resolveRequiredField("quotaEnabled", base, patch),
     stickyHeader: resolveRequiredField("stickyHeader", base, patch),
     headerSize: resolveRequiredField("headerSize", base, patch),
+    chrome: resolveRequiredField("chrome", base, patch),
     fileIcons: resolveRequiredField("fileIcons", base, patch),
     chatDetail: resolveRequiredField("chatDetail", base, patch),
     defaultMode: resolveRequiredField("defaultMode", base, patch),
@@ -439,6 +449,7 @@ function buildConfigStore(
     setDefaultMode: (defaultMode) => update({ defaultMode }),
     setStickyHeader: (stickyHeader) => update({ stickyHeader }),
     setHeaderSize: (headerSize) => update({ headerSize }),
+    setChrome: (chrome) => update({ chrome }),
     setFileIcons: (fileIcons) => update({ fileIcons }),
     setChatDetail: (chatDetail) => update({ chatDetail }),
     setAutoCompactOverride: (autoCompactOverride) => update({ autoCompactOverride }),

@@ -418,6 +418,7 @@ function makeProps(overrides: Partial<SettingsModalProps> = {}): SettingsModalPr
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
+    chrome: "standard",
   };
   return {
     initialTab: "status",
@@ -1528,6 +1529,7 @@ describe("<SettingsModal />", () => {
     quotaEnabled: true,
     stickyHeader: true,
     headerSize: "full",
+    chrome: "standard",
   };
 
   it("navigates tabs with ←/→, loads stats lazily, shows 'no session' rows, and Esc unwinds search and editing before closing", async () => {
@@ -1581,12 +1583,12 @@ describe("<SettingsModal />", () => {
 
     const onCloseEditing = vi.fn();
     const editing = await mount(React.createElement(SettingsModal, makeProps({ initialTab: "config", onClose: onCloseEditing })));
-    // Auto-compact threshold is the 9th row.
-    await editing.run(...Array<string>(8).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
+    // Auto-compact threshold is the 10th row.
+    await editing.run(...Array<string>(9).fill(DOWN), ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC);
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
     onCloseEditing.mockClear();
-    // "compact" also matches Header size: move to the Auto-compact row before editing.
-    await editing.run("compact", DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
+    // "compact" also matches Header size and Chrome: move to the Auto-compact row before editing.
+    await editing.run("compact", DOWN, DOWN, ENTER, { sees: ["Applies on next launch"] }, KITTY_ESC + KITTY_ESC + KITTY_ESC);
     expect(onCloseEditing).toHaveBeenCalledTimes(1);
   });
 
@@ -1657,6 +1659,8 @@ describe("<SettingsModal />", () => {
     ["Session header back to pinned", { stickyHeader: false }, [{ sees: ["scroll with chat"] }, DOWN, DOWN, DOWN, DOWN, " "], [{ stickyHeader: true }]],
     ["Header size full -> small", {}, [{ sees: ["Header size"] }, "header size", ENTER], [{ headerSize: "small" }]],
     ["Header size small -> full", { headerSize: "small" }, [{ sees: ["small"] }, "header size", ENTER], [{ headerSize: "full" }]],
+    ["Chrome standard -> compact", {}, [{ sees: ["Chrome"] }, "chrome", ENTER], [{ chrome: "compact" }]],
+    ["Chrome compact -> standard", { chrome: "compact" }, [{ sees: ["compact"] }, "chrome", ENTER], [{ chrome: "standard" }]],
     ["File icons cycle", {}, ["file icons", ENTER], [{ fileIcons: "nerd" }]],
     ["Chat view cycles", {}, ["chat view", ENTER], [{ chatDetail: "balanced" }]],
     ["Notifications toggle", {}, ["notifications", ENTER], [{ notifications: false }]],
@@ -2006,7 +2010,10 @@ describe("SettingsModal tabs, colors and motion", () => {
     });
     expect(instance.lastFrame() ?? "").toContain("compact");
     expect(instance.lastFrame() ?? "").toContain("Auto-compact threshold");
-    // "Header size" also matches "compact"; move to the Auto-compact row and edit it.
+    // "Header size" and "Chrome" also match "compact"; move to the Auto-compact row and edit it.
+    await act(async () => {
+      instance.stdin.write("\u001b[B");
+    });
     await act(async () => {
       instance.stdin.write("\u001b[B");
     });
@@ -2803,6 +2810,7 @@ describe("SettingsModal Config tab keys in one chunk", () => {
           quotaEnabled: true,
           stickyHeader: true,
           headerSize: "full",
+          chrome: "standard",
         },
       });
       let instance!: ReturnType<typeof render>;

@@ -1,3 +1,4 @@
+import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useStdin, type DOMElement } from "ink";
 import type { AvailableCommand, PromptAttachments, PromptImage } from "../types/acp.js";
@@ -49,7 +50,7 @@ import {
   type VisualRow,
 } from "./prompt-wrap.js";
 import { IDLE_HISTORY_NAV, stepHistory, type HistoryNav } from "./prompt-history.js";
-import { PromptWindow, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
+import { PromptWindow, promptInsets, promptBodyRows, promptPlaceholder } from "./prompt-window.js";
 import { adjustScrollWindow } from "./slash-menu-layout.js";
 import { extractPrintableInput } from "./terminal.js";
 import { useTerminalSize } from "./text-layout.js";
@@ -82,6 +83,7 @@ export interface PendingDraft {
 }
 
 export interface PromptInputProps {
+  chrome?: Chrome;
   ref?: React.Ref<PromptInputHandle>;
   disabled?: boolean;
   isTurnRunning: boolean;
@@ -191,6 +193,7 @@ interface VisualRowsCache {
  * `←` session switcher shortcut, and `Esc` cancel.
  */
 export const PromptInput = React.memo(function PromptInput({
+  chrome = "standard",
   disabled = false,
   mouseEnabled = true,
   isTurnRunning,
@@ -254,7 +257,8 @@ export const PromptInput = React.memo(function PromptInput({
   const visualRowsRef = useRef<VisualRowsCache | null>(null);
   const windowStartRef = useRef(0);
   // Border (2) + paddingX={1} (2) + "> " gutter (2) leaves terminalColumns - 6 cols for the text.
-  const innerWidth = Math.max(1, terminalColumns - 6);
+  const compact = chrome === "compact";
+  const innerWidth = Math.max(1, terminalColumns - promptInsets(compact).total);
   const visualRowsOf = ({
     value,
     pastes,
@@ -761,11 +765,12 @@ export const PromptInput = React.memo(function PromptInput({
   const selection = getSelectionRange(state);
   const cursorEnd = nextGraphemeBoundary(state.value, state.cursor);
   const visualRows = visualRowsOf(state);
-  const bodyRows = promptBodyRows(terminalRows);
+  const borderRows = compact ? 1 : 2;
+  const bodyRows = Math.max(1, Math.min(promptBodyRows(terminalRows), (maxRows ?? terminalRows) - borderRows));
   const cursorRow = visualRowOf(visualRows, state.cursor);
   // A scrolling draft gives one body row to the hidden-lines count.
-  const windowHeight = visualRows.length > bodyRows ? bodyRows - 1 : visualRows.length;
-  const promptRows = Math.min(visualRows.length, bodyRows) + 2;
+  const windowHeight = visualRows.length > bodyRows ? Math.max(1, bodyRows - 1) : visualRows.length;
+  const promptRows = Math.min(visualRows.length, bodyRows) + borderRows;
   const windowStart = adjustScrollWindow(
     windowStartRef.current,
     cursorRow,
@@ -788,6 +793,7 @@ export const PromptInput = React.memo(function PromptInput({
     stdin,
     boxRef: promptBoxRef,
     hasTopBorder: !showBorderLabel,
+    compact,
     stateRef,
     commitState,
     onCopySelection: () => copySelectedTextRef.current(),
@@ -833,12 +839,12 @@ export const PromptInput = React.memo(function PromptInput({
       {showBorderLabel ? (
         <Text wrap="truncate">
           <Text color={effectiveBorderColor}>
-            {`╭${"─".repeat(terminalColumns - labelText.length - 5)}`}
+            {`${compact ? "─" : "╭"}${"─".repeat(terminalColumns - labelText.length - 5)}`}
           </Text>
           <Text {...(borderLabel?.color ? { color: borderLabel.color } : {})}>
             {` ${labelText} `}
           </Text>
-          <Text color={effectiveBorderColor}>{"─╮"}</Text>
+          <Text color={effectiveBorderColor}>{compact ? "──" : "─╮"}</Text>
         </Text>
       ) : null}
       <Box
@@ -847,6 +853,9 @@ export const PromptInput = React.memo(function PromptInput({
         flexShrink={0}
         borderStyle="round"
         borderTop={!showBorderLabel}
+        borderBottom={!compact}
+        borderLeft={!compact}
+        borderRight={!compact}
         borderColor={effectiveBorderColor}
         paddingX={1}
       >
@@ -861,6 +870,7 @@ export const PromptInput = React.memo(function PromptInput({
           rows={visualRows}
           start={windowStart}
           height={windowHeight}
+          showHiddenCount={bodyRows > 1}
           cursorRow={cursorRow}
           cursor={state.cursor}
           cursorEnd={cursorEnd}

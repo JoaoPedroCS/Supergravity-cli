@@ -192,6 +192,7 @@ function OverlayHostContent({
     case "sessions":
       return (
         <LazySessionsOverlay
+          chrome={localConfig.chrome}
           store={store}
           client={client}
           workspaceRoot={workspaceRoot}

@@ -22,6 +22,7 @@ export interface SessionPreviewInfo {
 }
 
 export interface AgentsHeaderProps {
+  compact?: boolean;
   badges: readonly BadgeSummary[];
   preview: SessionPreviewInfo;
   mascotState: MascotState;
@@ -57,6 +58,7 @@ export function formatAgentsSessionCounts(
 }
 
 export const AgentsHeader = React.memo(function AgentsHeader({
+  compact,
   badges,
   preview,
   mascotState,
@@ -98,6 +100,17 @@ export const AgentsHeader = React.memo(function AgentsHeader({
   const effortLabel = preview.effort || "default";
 
   const { semantic } = currentTheme;
+
+  if (compact) {
+    return (
+      <Box flexDirection="column" flexShrink={0}>
+        <Text color={headerTint} wrap="truncate">
+          {[versionTierText, modelLabel, effortLabel].filter(Boolean).join(" · ")}
+        </Text>
+        {sharedLine ? <Text color={semantic.statusWarning} wrap="truncate">⚠ {sharedLine}</Text> : null}
+      </Box>
+    );
+  }
 
   return (
     <Box

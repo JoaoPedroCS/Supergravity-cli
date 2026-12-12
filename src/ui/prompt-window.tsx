@@ -3,6 +3,11 @@ import { Box, Text } from "ink";
 import { displayDraft, type PasteAttachment, type SelectionRange } from "./prompt-editing.js";
 import type { VisualRow } from "./prompt-wrap.js";
 
+/** Horizontal space for padding, prompt prefix and optional side borders. */
+export function promptInsets(compact: boolean) {
+  return compact ? { left: 3, total: 4 } : { left: 4, total: 6 };
+}
+
 /** Most visual rows the prompt body shows before it scrolls. */
 const MAX_PROMPT_BODY_ROWS = 10;
 
@@ -28,6 +33,7 @@ interface PromptWindowProps {
   rows: readonly VisualRow[];
   start: number;
   height: number;
+  showHiddenCount: boolean;
   cursorRow: number;
   cursor: number;
   cursorEnd: number;
@@ -42,6 +48,7 @@ export function PromptWindow({
   rows,
   start,
   height,
+  showHiddenCount,
   cursorRow,
   cursor,
   cursorEnd,
@@ -79,7 +86,7 @@ export function PromptWindow({
           </Text>
         );
       })}
-      {hidden.length > 0 ? (
+      {hidden.length > 0 && showHiddenCount ? (
         <Text dimColor wrap="truncate">
           {hidden.join("  ")}
         </Text>

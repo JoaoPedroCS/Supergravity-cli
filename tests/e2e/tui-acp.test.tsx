@@ -2295,9 +2295,10 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
 
   it.each([
     // Roomy enough for the full modal, with its "Command:" label.
-    [80, 24, "Command:"],
-    [80, 15, "echo 0"],
-  ])("shows a permission request over a tall draft at %ix%i, and gives the draft its rows back", async (columns, rows, shown) => {
+    [80, 24, "Command:", "standard"],
+    [80, 24, "Command:", "compact"],
+    [80, 15, "echo 0", "standard"],
+  ] as const)("shows a permission request over a tall draft at %ix%i, and gives the draft its rows back (%s, %s)", async (columns, rows, shown, chrome) => {
     const { server, store, client } = createConnectedClient({});
     stopClients.push(async () => {
       await client.stop();
@@ -2305,13 +2306,14 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await client.start();
     const sessionId = await client.createSession("/workspace/app");
     store.setActiveSession(sessionId);
+    const localConfigStore = savedConfig((c) => c.setChrome(chrome));
     const tty = await renderTty(
-      React.createElement(App, { store, client, workspaceRoot: "/workspace/app" }),
+      React.createElement(App, { store, client, workspaceRoot: "/workspace/app", localConfigStore }),
       { columns, rows },
     );
     const promptBodyRows = () => {
       const lines = tty.getLastFrame().replace(/\n$/, "").split("\n");
-      return lines.length - 3 - lines.findLastIndex((line) => line.startsWith("╭"));
+      return lines.length - (chrome === "compact" ? 2 : 3) - lines.findLastIndex((line) => line.startsWith(chrome === "compact" ? "─" : "╭"));
     };
     try {
       const draft = Array.from({ length: 9 }, (_, i) => `draft ${i + 1}`).join("\n");

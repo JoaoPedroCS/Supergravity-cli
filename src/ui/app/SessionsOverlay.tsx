@@ -1,3 +1,4 @@
+import type { Chrome } from "../../store/local-config.js";
 import React, {
   useCallback,
   useEffect,
@@ -45,6 +46,7 @@ import {
 } from "../new-session.js";
 
 export interface SessionsOverlayProps {
+  chrome?: Chrome;
   store: SessionStore;
   client: AcpClientLike;
   /** The project root: groups `/resume` and the open-session rows. */
@@ -87,6 +89,7 @@ export interface SessionsOverlayProps {
  * never re-render the active chat stream while the Home Screen is closed.
  */
 export function SessionsOverlay({
+  chrome = "standard",
   store,
   client,
   workspaceRoot,
@@ -612,6 +615,7 @@ export function SessionsOverlay({
 
   return (
     <SessionSwitcher
+      chrome={chrome}
       badges={allBadges}
       stepProgress={stepProgressMap}
       builderTtl={builderTtl}

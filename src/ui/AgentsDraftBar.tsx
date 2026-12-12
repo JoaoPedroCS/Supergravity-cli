@@ -1,3 +1,4 @@
+import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useBoxMetrics, useInput, type DOMElement } from "ink";
 import type { SessionPreviewInfo } from "./AgentsHeader.js";
@@ -6,12 +7,10 @@ import { resolveModelDisplayName } from "../domain/models.js";
 import { resolveModelTheme, useTheme } from "./theme.js";
 import type { PromptAttachments, PromptImage } from "../types/acp.js";
 import { PromptInput, type PromptInputHandle } from "./PromptInput.js";
-import { promptPlaceholder } from "./prompt-window.js";
+import { promptInsets, promptPlaceholder } from "./prompt-window.js";
 import { cellWidth } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 
-/** Prompt chrome around the text: round border (2) + paddingX (2) + "> " (2). */
-const DRAFT_ROW_CHROME = 6;
 const ESC_ARMED_NOTICE = "Esc again to clear the draft";
 
 export type AgentsDraftSubmit = (
@@ -20,6 +19,7 @@ export type AgentsDraftSubmit = (
 ) => boolean | void | Promise<boolean | void>;
 
 export interface AgentsDraftBarProps {
+  chrome?: Chrome;
   defaultPreview: SessionPreviewInfo;
   /** Columns the draft box may use. */
   columns?: number;
@@ -64,6 +64,7 @@ const NO_COMMANDS: [] = [];
  * with the view's own chrome. An empty draft hands ↑/↓/→/Enter to the session list.
  */
 export const AgentsDraftBar = React.memo(function AgentsDraftBar({
+  chrome = "standard",
   defaultPreview,
   columns = 80,
   maxRows,
@@ -116,7 +117,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
   const placeholderLead = `New chat with ${modelName || "agy default"} · `;
   const placeholder =
     placeholderLead +
-    promptPlaceholder(columns - DRAFT_ROW_CHROME - cellWidth(placeholderLead));
+    promptPlaceholder(columns - promptInsets(chrome === "compact").total - cellWidth(placeholderLead));
   const modeDisplay = formatModeDisplay(
     defaultPreview.modeId,
     defaultPreview.modeName
@@ -170,6 +171,7 @@ export const AgentsDraftBar = React.memo(function AgentsDraftBar({
     <>
       <Box ref={boxRef} flexDirection="column" flexShrink={0}>
       <PromptInput
+        chrome={chrome}
         ref={inputRef}
         isTurnRunning={false}
         availableCommands={NO_COMMANDS}

@@ -67,7 +67,8 @@ import { useCtrlCExit } from "./app/use-ctrl-c-exit.js";
 import { useRedraw } from "./app/use-redraw.js";
 import { useSuspendKey } from "./app/use-suspend-key.js";
 import type { TerminalModes } from "./terminal-suspend.js";
-import { PROMPT_ROWS, useLayoutBudget } from "./app/use-layout-budget.js";
+import { refLabel } from "./checkout-sharing.js";
+import { promptRestRows, useLayoutBudget } from "./app/use-layout-budget.js";
 import { newSessionDefaultsFromConfig } from "./new-session.js";
 import { useLocalConfig } from "./app/use-local-config.js";
 import { useOpenSessions } from "./app/use-open-sessions.js";
@@ -540,6 +541,7 @@ export function App({
     bannerRows: bannerHeight,
     headerScrollsWithChat,
     headerSize: localConfig.headerSize,
+    chrome: localConfig.chrome,
     ...(promptMetrics.hasMeasured ? { promptRows: promptMetrics.height } : {}),
     dockWantedRows: activeSession
       ? activityDockRows(activeSession, liveBuilders) + queuedPromptRows(activeQueue.length)
@@ -684,12 +686,15 @@ export function App({
   const activeTitle = activeSession
     ? localMeta[activeSession.sessionId]?.title
     : undefined;
+  const branch = activeSession ? refLabel(store.getCheckout(activeSession.cwd)) : undefined;
   const headerElement = useMemo(
     () =>
       activeSession && headerMode !== "hidden" ? (
         <Header
           session={activeSession}
           overrideTitle={activeTitle}
+          chrome={localConfig.chrome}
+          branch={branch}
           accentColor={activeAccentColor}
           showMascot={showHeaderMascot}
           mode={headerMode}
@@ -701,6 +706,8 @@ export function App({
     [
       activeSession,
       activeTitle,
+      branch,
+      localConfig.chrome,
       activeAccentColor,
       showHeaderMascot,
       headerMode,
@@ -766,6 +773,7 @@ export function App({
           <NoSessionBanner />
           {overlay !== null ? renderOverlay(overlay) : null}
           <PromptInput
+            chrome={localConfig.chrome}
             ref={promptInputRef}
             disabled={hasOverlay}
             mouseEnabled={mouseEnabled}
@@ -774,7 +782,7 @@ export function App({
             columns={columns}
             rows={rows}
             maxRows={Math.max(
-              PROMPT_ROWS,
+              promptRestRows(localConfig.chrome),
               rows - bannerHeight - noSessionBannerRows(columns) - (footerNotice ? 1 : 0),
             )}
             pendingDraft={pendingDraft}
@@ -905,6 +913,7 @@ export function App({
 
           <Box ref={promptBoxRef} flexDirection="column" flexShrink={0}>
             <PromptInput
+              chrome={localConfig.chrome}
               ref={promptInputRef}
               disabled={hasOverlay || tooSmall}
               mouseEnabled={mouseEnabled}

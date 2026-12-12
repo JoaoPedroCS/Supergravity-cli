@@ -6,7 +6,12 @@ import {
   ModelArt,
   type OrchestratorArtPair,
 } from "../mascot/ModelArt.js";
-import { MODEL_NORMAL_ROWS } from "../mascot/model-art.generated.js";
+import {
+  MODEL_NORMAL_COLS,
+  MODEL_NORMAL_ROWS,
+  MODEL_SMALL_COLS,
+} from "../mascot/model-art.generated.js";
+import type { Chrome } from "../store/local-config.js";
 import {
   getFirstUserPrompt,
   resolveSessionDisplayTitle,
@@ -16,6 +21,7 @@ import { formatOrchestratorPairLabel } from "./orchestrator-display.js";
 import { resolveValidSessionColor } from "./session-colors.js";
 import { MASCOT_MIN_COLUMNS } from "./layout-rect.js";
 import { SessionLabel } from "./SessionLabel.js";
+import { cellWidth } from "./text-layout.js";
 import { mapStatusToMascot, useTheme, type SemanticPalette } from "./theme.js";
 
 /** Minimum chat rows required before switching to the compact header. */
@@ -43,6 +49,28 @@ export interface HeaderProps {
   mouseEnabled?: boolean;
   /** Planner/Builder pair when the session is running in Custom Orchestrator mode. */
   orchestratorPair?: OrchestratorArtPair;
+  /** The folder's branch (or short commit), already cleaned; dropped first when space runs out. */
+  branch?: string;
+  /** `compact` puts the branch, model and effort on the one-line form. */
+  chrome?: Chrome;
+}
+
+const SEPARATOR_COLS = 3; // " · "
+
+/**
+ * How many of `optional` (most important first) fit after `fixed` columns in `width`,
+ * each behind a separator. Without a width all of them fit.
+ */
+function fittingCount(fixed: number, optional: readonly string[], width: number | undefined): number {
+  if (width === undefined) return optional.length;
+  let used = fixed;
+  let count = 0;
+  for (const text of optional) {
+    used += SEPARATOR_COLS + cellWidth(text);
+    if (used > width) break;
+    count += 1;
+  }
+  return count;
 }
 
 function resolveStatusMeta(
@@ -75,11 +103,14 @@ function HeaderTitleRow({
   accentColor,
   statusMeta,
   showBrand,
+  details = [],
 }: {
   displayTitle: { text: string; isPlaceholder: boolean };
   accentColor: string | undefined;
   statusMeta: { icon: string; label: string; color?: string };
   showBrand: boolean;
+  /** Dim facts after the title (the compact-chrome line). */
+  details?: readonly string[];
 }): React.JSX.Element {
   const { accent, semantic } = useTheme();
   return (
@@ -97,6 +128,12 @@ function HeaderTitleRow({
             color={accentColor}
             isPlaceholder={displayTitle.isPlaceholder}
           />
+          {details.map((text, i) => (
+            <Text key={i} color={semantic.textMuted}>
+              <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
+              {text}
+            </Text>
+          ))}
         </Text>
       </Box>
       <Box flexShrink={0}>
@@ -143,6 +180,8 @@ export const Header = React.memo(function Header({
   columns,
   mouseEnabled,
   orchestratorPair,
+  branch,
+  chrome = "standard",
 }: HeaderProps): React.JSX.Element {
   const { accent, dimAccent, semantic, colorMode } = useTheme();
   // Tiles are color blocks; without color they read as noise.
@@ -186,8 +225,22 @@ export const Header = React.memo(function Header({
 
   const artModelId = orchestratorPair ? "orchestrator" : session.modelId;
   const artEffort = orchestratorPair ? undefined : session.thoughtLevel;
+  const identityParts = orchestratorPairLabel
+    ? [`Orchestrator · ${orchestratorPairLabel}`]
+    : [modelName, ...(session.thoughtLevel ? [session.thoughtLevel] : [])];
+  const textColumns = (inset: number) => (columns === undefined ? undefined : columns - inset);
 
   if (mode === "line") {
+    let details: string[] = [];
+    if (chrome === "compact") {
+      // Kept most important first (model, effort, branch), drawn as title · branch · model · effort.
+      const optional = [...identityParts, ...(branch ? [branch] : [])];
+      const titleCols = cellWidth(displayTitle.text) + (validAccentColor ? 2 : 0);
+      const statusCols = cellWidth(`${statusMeta.icon} ${statusMeta.label}`) + 1;
+      const kept = optional.slice(0, fittingCount(titleCols, optional, textColumns(2 + statusCols)));
+      const keptBranch = branch !== undefined && kept.length === optional.length;
+      details = keptBranch ? [branch, ...kept.slice(0, -1)] : kept;
+    }
     return (
       <Box flexDirection="column" flexShrink={0} height={HEADER_LINE_ROWS} paddingX={1}>
         <HeaderTitleRow
@@ -195,14 +248,24 @@ export const Header = React.memo(function Header({
           accentColor={validAccentColor}
           statusMeta={statusMeta}
           showBrand={showBrand}
+          details={details}
         />
       </Box>
     );
   }
 
+  const branchFits = (fixedCols: number, inset: number): boolean =>
+    branch !== undefined && fittingCount(fixedCols, [branch], textColumns(inset)) === 1;
+  const branchText = <Text color={semantic.textMuted}>{` · ${branch}`}</Text>;
+
   if (mode === "compact") {
     const showCompactTile =
       tileAllowed && (columns === undefined || columns >= MODEL_ART_NORMAL_MIN_COLS);
+    const identityCols = cellWidth(identityParts.join(" · "));
+    const showBranch = branchFits(
+      identityCols + SEPARATOR_COLS + cellWidth(folderName),
+      4 + (showCompactTile ? MODEL_SMALL_COLS + 1 : 0),
+    );
     return (
       <Box
         flexDirection="row"
@@ -238,6 +301,7 @@ export const Header = React.memo(function Header({
               {modelIdentity}
               <Text color={semantic.textFaint} dimColor={!semantic.textFaint}> · </Text>
               <Text color={semantic.textMuted}>{folderName}</Text>
+              {showBranch ? branchText : null}
             </Text>
           )}
         </Box>
@@ -247,6 +311,12 @@ export const Header = React.memo(function Header({
 
   const showTile = showMascot && tileAllowed;
   const minHeight = computeFullHeaderRows(showTile, Boolean(session.errorMessage));
+  const extraDirs = session.additionalDirectories?.length ?? 0;
+  const extraDirsText = extraDirs > 0 ? `  +${extraDirs} dirs` : "";
+  const showBranch = branchFits(
+    cellWidth(folderName + extraDirsText),
+    4 + (showTile ? MODEL_NORMAL_COLS + 2 : 0),
+  );
 
   return (
     <Box
@@ -279,9 +349,10 @@ export const Header = React.memo(function Header({
 
         <Text wrap="truncate-middle">
           <Text color={semantic.textMuted}>{folderName}</Text>
-          {(session.additionalDirectories?.length ?? 0) > 0 ? (
+          {showBranch ? branchText : null}
+          {extraDirsText ? (
             <Text color={semantic.textFaint} dimColor={!semantic.textFaint}>
-              {`  +${session.additionalDirectories.length} dirs`}
+              {extraDirsText}
             </Text>
           ) : null}
         </Text>

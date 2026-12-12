@@ -283,6 +283,16 @@ describe("SessionSwitcher", () => {
     if (frameText) expect(sw.frame()).toContain(frameText);
   });
 
+  it("fits more sessions at 80x24 with compact chrome", async () => {
+    const { props } = switcherProps({ badges: idleBadges(40), activeSessionId: "s-0", columns: 80, rows: 24 });
+    const sw = await mountSwitcher(props);
+    const visible = () => sw.frame().match(/Session \d+/g)?.length ?? 0;
+    const standard = visible();
+    await sw.rerender({ ...props, chrome: "compact" });
+    expect(visible()).toBeGreaterThan(standard);
+    expect(sw.frame().split("\n").length).toBeLessThanOrEqual(24);
+  });
+
   // Short terminals drop the optional rows (spacer, divider, defaults strip, quota,
   // then the header) so the frame never outgrows the terminal; 9 rows is the floor
   // that still holds the list row, + New session, the draft box, the hint and the key hints.

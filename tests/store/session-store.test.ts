@@ -2236,6 +2236,18 @@ describe("checkout lookups", () => {
     expect(reader.calls.slice(before).map((c) => c.cwd)).toEqual(["/workspace/a"]);
   });
 
+  it("refreshCheckout reads one folder and keeps the other folders' results", async () => {
+    const reader = heldReader();
+    const store = new SessionStore({ badgeThrottleMs: 0, readCheckout: reader.read });
+    store.upsertSession(makeSession("a"));
+    store.refreshCheckouts(["/launch"]);
+    for (const call of reader.calls) call.resolve(onBranch(call.cwd, "x"));
+    await vi.waitFor(() => expect(store.getCheckout("/launch")).toBeDefined());
+    store.refreshCheckout("/workspace/a");
+    expect(reader.calls.slice(2).map((c) => c.cwd)).toEqual(["/workspace/a"]);
+    expect(store.getCheckout("/launch")).toBeDefined();
+  });
+
   it("does no lookups without a reader", () => {
     const store = new SessionStore({ badgeThrottleMs: 0 });
     store.upsertSession(makeSession("s1"));

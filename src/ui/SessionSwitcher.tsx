@@ -1,3 +1,5 @@
+import { promptRestRows } from "./app/use-layout-budget.js";
+import type { Chrome } from "../store/local-config.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import type { AccountTier } from "../acp/agent-info.js";
@@ -35,6 +37,7 @@ export {
 } from "./AgentsSessionList.js";
 
 export interface SessionSwitcherProps {
+  chrome?: Chrome;
   badges: BadgeSummary[];
   activeSessionId: string | null;
   /** Optional local per-session metadata overrides (`sessions.json`). */
@@ -105,8 +108,6 @@ const NEW_KEY = "new";
 
 const PINNED_NEW_SESSION_ROWS = 1;
 const FOOTER_MIN_ROWS = 1;
-/** An empty draft box; a multi-line draft is measured. */
-const DRAFT_BOX_ROWS = 3;
 const DEFAULTS_STRIP_ROWS = 1;
 /**
  * List rows given before the divider and footer spacer take any: a group
@@ -122,6 +123,7 @@ const MIN_COMFORT_LIST_ROWS = 4;
  * closes and removes the session).
  */
 export function SessionSwitcher({
+  chrome = "standard",
   badges,
   activeSessionId,
   localMeta,
@@ -196,7 +198,9 @@ export function SessionSwitcher({
   });
   const [windowStart, setWindowStart] = useState(0);
   const [dismissedHint, setDismissedHint] = useState<string | null>(null);
-  const [draftBoxRows, setDraftBoxRows] = useState(DRAFT_BOX_ROWS);
+  const compact = chrome === "compact";
+  const innerColumns = Math.max(1, effectiveColumns - (compact ? 2 : 4));
+  const [draftBoxRows, setDraftBoxRows] = useState(promptRestRows(chrome));
   const hintShown = Boolean(draftNotice || (draftHint && draftHint !== dismissedHint));
 
   const isOrchestratorPreview = Boolean(
@@ -249,9 +253,9 @@ export function SessionSwitcher({
   const pendingLine = lines.findIndex((line) => line.kind === "pending");
   const sessionLines = lines.length - (pendingLine >= 0 ? 1 : 0);
   const minListRows = sessionLines > 0 ? 1 : 0;
-  const rowsBesideDraft = HOME_BORDER_ROWS + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
+  const rowsBesideDraft = (compact ? 0 : HOME_BORDER_ROWS) + PINNED_NEW_SESSION_ROWS + (hintShown ? 1 : 0) + FOOTER_MIN_ROWS;
   // The draft (and its completion list) may grow into everything but the selected row.
-  const draftMaxRows = Math.max(DRAFT_BOX_ROWS, effectiveRows - rowsBesideDraft - minListRows);
+  const draftMaxRows = Math.max(promptRestRows(chrome), effectiveRows - rowsBesideDraft - minListRows);
   const coreRows = rowsBesideDraft + Math.min(draftBoxRows, draftMaxRows);
   let spareRows = effectiveRows - coreRows - minListRows;
   const pendingRows = pendingLine >= 0 && spareRows >= 1 ? 1 : 0;
@@ -266,7 +270,7 @@ export function SessionSwitcher({
     spareRows -= rowCount;
     return true;
   };
-  const showHeader = fits(true, AGENTS_HEADER_ROWS);
+  const showHeader = fits(true, compact ? 1 : AGENTS_HEADER_ROWS);
   // The selected row's shared-checkout line sits inside the header, one row taller.
   const showSharedLine = fits(showHeader && sharedLine !== null, 1);
   const showQuota = fits(quotaLine !== null, 1);
@@ -318,12 +322,13 @@ export function SessionSwitcher({
         flexGrow={1}
         flexShrink={1}
         minHeight={0}
-        borderStyle="round"
+        borderStyle={compact ? undefined : "round"}
         borderColor={accent}
         paddingX={1}
       >
       {showHeader ? (
         <AgentsHeader
+          compact={compact}
           badges={badges}
           preview={hoveredPreview}
           mascotState={mascotState}
@@ -365,7 +370,7 @@ export function SessionSwitcher({
       <Box flexDirection="column" flexShrink={0}>
         {showPinnedDivider ? (
           <Text dimColor wrap="truncate">
-            {"─".repeat(Math.max(1, effectiveColumns - 4))}
+            {"─".repeat(innerColumns)}
           </Text>
         ) : null}
         <Box flexDirection="row" gap={1}>
@@ -395,7 +400,8 @@ export function SessionSwitcher({
         ) : null}
         <AgentsDraftBar
           defaultPreview={fallbackDefaultPreview}
-          columns={Math.max(1, effectiveColumns - 4)}
+          columns={innerColumns}
+          chrome={chrome}
           hint={draftHint}
           notice={draftNotice}
           dismissedHint={dismissedHint}

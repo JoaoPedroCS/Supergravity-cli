@@ -82,6 +82,7 @@ export interface ConfigSettingRow {
     | "effort"
     | "header"
     | "headersize"
+    | "chrome"
     | "fileicons"
     | "chatdetail"
     | "autocompact"
@@ -167,6 +168,13 @@ export function buildConfigRows(
       value: localConfig.headerSize,
       note: "full or small (text-only)",
       searchText: "header size full small compact",
+    },
+    {
+      id: "chrome",
+      label: "Chrome",
+      value: localConfig.chrome,
+      note: "compact: one-line header, borderless prompt",
+      searchText: "chrome compact standard borders rows",
     },
     {
       id: "fileicons",

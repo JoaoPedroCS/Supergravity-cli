@@ -883,6 +883,7 @@ describe("PromptInput mouse selection", () => {
   // [name, props, keys, auto-copied texts, submitted text]
   const ROWS: Array<[string, Partial<PromptInputProps>, Step[], string[], string?]> = [
     ["a forward drag selects and auto-copies; the selection stays active", {}, ["hello world", ...drag([11, 2], [15, 2]), BS, "\r"], ["world"], "hello "],
+    ["compact starts one cell earlier", { chrome: "compact" }, ["hello world", ...drag([10, 2], [14, 2])], ["world"]],
     ["a backward drag", {}, ["hello world", ...drag([9, 2], [5, 2])], ["hello"]],
     ["a plain click moves the cursor without copying", {}, ["hello world", mouse("press", 11, 2), mouse("release", 11, 2), "X", "\r"], [], "hello Xworld"],
     ["a multi-line drag", {}, ["line one", KITTY_SHIFT_ENTER, "line two", ...drag([10, 2], [11, 3])], ["one\nline tw"]],
