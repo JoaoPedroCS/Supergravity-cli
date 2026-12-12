@@ -19,7 +19,9 @@ import {
   type DelegateTaskArgs,
   type DelegateTaskResult,
   type DelegateTaskToolOptions,
+  type McpBridgeEvent,
 } from "./mcp-server.js";
+import { OrchestratorLinkTracker, type OrchestratorLink } from "./orchestrator-links.js";
 import {
   computeSoftCutoffMs,
   getBuilderWarmRemainingSeconds as computeBuilderWarmRemainingSeconds,
@@ -59,6 +61,8 @@ export interface OrchestratorManagerOptions {
   client: OrchestratorClientBridge;
   config?: OrchestratorConfig;
   now?: () => number;
+  /** Bridge events, for the `--debug` log. A throwing sink is ignored. */
+  onBridgeEvent?: (event: McpBridgeEvent) => void;
 }
 
 interface QueuedDelegation {
@@ -167,11 +171,17 @@ export class OrchestratorManager {
   private readonly queue: QueuedDelegation[] = [];
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private activeSlots = 0;
+  private readonly links: OrchestratorLinkTracker;
+  private readonly onBridgeEvent: ((event: McpBridgeEvent) => void) | undefined;
 
   constructor(options: OrchestratorManagerOptions) {
     this.store = options.store;
     this.client = options.client;
     this.now = options.now ?? Date.now;
+    this.onBridgeEvent = options.onBridgeEvent;
+    this.links = new OrchestratorLinkTracker((sessionId, link) =>
+      this.store.setOrchestratorLink(sessionId, link),
+    );
     this.config = normalizeOrchestratorConfig(options.config ?? DEFAULT_ORCHESTRATOR_CONFIG);
     if (this.config.enabled) {
       this.ensureSweepTimer();
@@ -243,6 +253,24 @@ export class OrchestratorManager {
     if (slotId && this.mcpServer) {
       this.mcpServer.bindSession(slotId, sessionId);
     }
+    if (slotId) {
+      this.links.bind(slotId, sessionId);
+    }
+  }
+
+  /** A `session/load` that carried the shim (keyed by the session id) succeeded. */
+  markAttached(sessionId: string): void {
+    this.links.markAttached(sessionId);
+  }
+
+  /** How far this session's bridge got with agy; undefined when it was never attached. */
+  getLink(sessionId: string): OrchestratorLink | undefined {
+    return this.links.get(sessionId);
+  }
+
+  /** agy exited: every shim went with it. */
+  resetLinks(): void {
+    this.links.reset();
   }
 
   registerParentSession(sessionId: string): void {
@@ -253,6 +281,7 @@ export class OrchestratorManager {
 
   unbindSession(sessionId: string): void {
     this.mcpServer?.unbindSession(sessionId);
+    this.links.drop(sessionId);
     this.builders.delete(sessionId);
     this.keepaliveStates.delete(sessionId);
     for (const delegation of this.activeDelegations) {
@@ -393,6 +422,7 @@ export class OrchestratorManager {
     this.cancelAllDelegations();
     this.builders.clear();
     this.keepaliveStates.clear();
+    this.links.reset();
 
     const pending = this.startPromise;
     this.startPromise = null;
@@ -452,6 +482,14 @@ export class OrchestratorManager {
       toolOptions: this.buildToolOptions(),
       onDelegateTask: (parentSessionId, args) =>
         this.handleDelegateTask(parentSessionId, args),
+      onEvent: (event) => {
+        this.links.onBridgeEvent(event);
+        try {
+          this.onBridgeEvent?.(event);
+        } catch {
+          // The debug log never touches the bridge.
+        }
+      },
     });
 
     const promise = server.start().then(() => {

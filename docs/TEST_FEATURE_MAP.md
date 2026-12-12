@@ -890,6 +890,8 @@ Owner test files: `tests/acp/protocol.test.ts`; `tests/ui/chrome-and-layout.test
 | ACP-126 | tools/list_changed pushed on toggle; skipped for sockets whose writable ended | mcp-server.ts:322 | P › round-trips MCP JSON-RPC…; P › skips tool-change notifications… | yes | raw socket | P › skips tool-change notifications… |
 | ACP-127 | Server start deduped; close mid-start rejects; getPort before start throws | mcp-server.ts:216-300 | P › deduplicates concurrent OrchestratorMcpServer.start() calls and rejects if closed mid-start | yes | unit | same |
 | ACP-128 | Stdio shim: invalid env exits 1, auth line first, pipes stdin↔socket with backpressure, exits 0 when drained, 1 on socket error/reset | src/acp/mcp-shim.ts:11 | P › round-trips MCP JSON-RPC over the real stdio shim… (sub); P › exits with failure when the MCP socket resets after connecting | yes | sub + unit | P › round-trips MCP JSON-RPC… |
+| ACP-145 | Bridge events (connect ok/rejected, initialize, tools/list, every tools/call outcome, disconnect) go to the sink without the token; a throwing sink is ignored | src/acp/mcp-server.ts | NEW (v0.2.1) | yes | real stdio shim | P › reports bridge events to the sink, never the token: %s |
+| ACP-146 | Attachment facts by slot through the client: early connect before session/new answers, disconnect, failed new, failed load; `mcp` lines in the debug log without the token | src/acp/orchestrator-links.ts, orchestrator.ts, client.ts | NEW (v0.2.1) | yes | fake | P › attachment facts through the client: $row |
 
 ### Builders: delegation, reuse, reaping and keepalive
 

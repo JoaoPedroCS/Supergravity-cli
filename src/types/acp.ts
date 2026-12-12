@@ -222,6 +222,12 @@ export interface SessionMetadata {
   modelThoughtLevels?: Record<string, string[]>;
 }
 
+/**
+ * How far a Planner's `delegate_task` bridge got with agy: the session request carried the
+ * shim (attached), the shim authenticated (connected), agy called `tools/list` (listed).
+ */
+export type OrchestratorLink = "attached" | "connected" | "listed";
+
 export interface SessionState extends SessionMetadata {
   sessionId: string;
   cwd: string;
@@ -244,6 +250,8 @@ export interface SessionState extends SessionMetadata {
   role?: "planner" | "builder";
   parentSessionId?: string;
   lastActivityAt?: number;
+  /** Runtime only, never persisted: set by the orchestrator for attached Planners. */
+  orchestratorLink?: OrchestratorLink;
 }
 
 export type SessionBadge =

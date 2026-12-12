@@ -1,5 +1,6 @@
 import type {
   BadgeSummary,
+  OrchestratorLink,
   PendingPermission,
   SessionMetadata,
   SessionState,
@@ -184,6 +185,16 @@ export class SessionStore {
     }
   }
 
+  /** Runtime-only orchestrator attachment state; see `OrchestratorLink`. */
+  setOrchestratorLink(sessionId: string, link: OrchestratorLink | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.orchestratorLink === link) {
+      return;
+    }
+    const { orchestratorLink: _prev, ...rest } = session;
+    this.commitSession(session, link !== undefined ? { ...rest, orchestratorLink: link } : rest);
+  }
+
   touchSessionActivity(sessionId: string, timestamp: number = this.now()): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.lastActivityAt === timestamp) {
@@ -339,7 +350,12 @@ export class SessionStore {
     } else {
       this.loadingSessions.add(session.sessionId);
     }
-    this.commitSession(prev, { ...session });
+    // A load or fork upserts a fresh state; the attachment state is the orchestrator's to change.
+    const keepLink =
+      prev?.orchestratorLink !== undefined && session.orchestratorLink === undefined
+        ? { orchestratorLink: prev.orchestratorLink }
+        : {};
+    this.commitSession(prev, { ...session, ...keepLink });
     if (session.modelId && !prev) {
       this.persistSettings(session);
     }
