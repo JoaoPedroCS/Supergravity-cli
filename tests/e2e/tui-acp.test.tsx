@@ -1370,6 +1370,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
   });
 
   it("renders Big model art on empty session welcome screen and updates it on /model switch", async () => {
+    vi.stubEnv("NO_COLOR", undefined);
     const { server, store, sessionId, instance } = await mountRealApp();
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
     const artMode =
