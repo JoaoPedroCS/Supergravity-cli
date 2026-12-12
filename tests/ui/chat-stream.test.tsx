@@ -12,6 +12,7 @@ import { cellWidth as cellWidthOf } from "../../src/ui/text-layout.js";
 import { cleanup, render } from "ink-testing-library";
 import chalk from "chalk";
 import { Box, Text, useStdin, type DOMElement } from "ink";
+import { buildToolCallDocument } from "../../src/ui/tool-call-view.js";
 import { App } from "../../src/ui/App.js";
 import { createLocalConfigStore } from "../../src/store/local-config.js";
 import { Header } from "../../src/ui/Header.js";
@@ -2222,6 +2223,22 @@ describe("failure reasons under tool rows", () => {
     expect(frame).toContain("--reporter dot");
     const estimated = estimateEntryRows(entry, 60, { chatDetail: "detailed", fileIcons: "unicode", stripChoices: false, transcriptExpanded: true });
     expect(estimated).toBe(frame.trimEnd().split("\n").length + 1);
+  });
+
+  it.each(["", "\u001b[31m\u001b[0m", "Command exited with code 1.\nCommand output:\n\u001b[0m"])(
+    "uses the failure reason when raw output %j has no visible text",
+    (output) => {
+      const call = { ...failedRead, rawOutput: { output } };
+      const frame = renderChat({ entries: [assistantEntry({ text: "Failed.", toolCalls: [call] })] });
+      expect(frame).toContain("fourth line");
+      expect(buildToolCallDocument(call).map((line) => line.text)).toContain("fourth line");
+    },
+  );
+
+  it("preserves output indentation and blank lines after the command preamble", () => {
+    const output = "Command exited with code 0.\n\nCommand output:\n    start\n\nend\n\n";
+    const lines = buildToolCallDocument({ ...failedRead, rawOutput: { output } });
+    expect(lines.map((line) => line.text)).toEqual(["    start", "", "end", ""]);
   });
 
   it("marks the dropped middle of a long result text without inventing a line count", async () => {

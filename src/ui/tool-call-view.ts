@@ -196,7 +196,7 @@ export function buildToolCallDocument(toolCall: ToolCallRecord, workspaceRoot?: 
   const source = toolCallOutputSource(toolCall);
   if (source !== null) {
     if (lines.length > 0) lines.push({ text: "", tone: "plain" });
-    const items = outputItems({ ...source, text: source.cut === undefined ? source.text.replace(/\n+$/, "") : source.text }, true);
+    const items = outputItems({ ...source, text: source.cut === undefined ? source.text.replace(/\r?\n$/, "") : source.text }, true);
     for (const item of items) {
       lines.push(item.kind === "line" ? { text: item.text, tone: "plain" } : { text: OUTPUT_LOSS_TEXT, tone: "faint" });
     }

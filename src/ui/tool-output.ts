@@ -9,7 +9,7 @@ import { stripTerminalControls } from "../util/terminal-text.js";
 const OUTPUT_PREVIEW_LINES = 3;
 /** Lines of output or diff shown when the transcript is expanded with Ctrl+O. */
 export const EXPANDED_MAX_LINES = 200;
-const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.\s*(?:Command output:\s*)?/;
+const OUTPUT_PREAMBLE_RE = /^\s*Command exited with code -?\d+\.(?:\s*Command output:)?(?:[ \t]*\r?\n|[ \t]?)/;
 
 /** Where the stored result text dropped its middle (see `ToolCallRecord.resultTextCut`). */
 export const OUTPUT_LOSS_TEXT = "… (output too long: middle not kept)";
@@ -29,16 +29,17 @@ function rawOutputText(toolCall: ToolCallRecord): string | null {
   if (typeof raw !== "object" || raw === null) return null;
   const output = (raw as { output?: unknown }).output;
   if (typeof output !== "string") return null;
-  const text = output.replace(OUTPUT_PREAMBLE_RE, "");
+  const text = stripTerminalControls(output, { keepLayout: true }).replace(OUTPUT_PREAMBLE_RE, "");
   return text.trim().length > 0 ? text : null;
 }
 
 /** Everything the call printed: its whole raw output, else its (bounded) result text. */
-export function toolCallOutputSource(toolCall: ToolCallRecord): OutputSource | null {
+export function toolCallOutputSource(toolCall: ToolCallRecord, allowFallback = true): OutputSource | null {
   const raw = rawOutputText(toolCall);
   if (raw !== null) return { text: raw };
+  if (!allowFallback) return null;
   const result = toolCall.resultText;
-  if (!result || result.trim().length === 0) return null;
+  if (result === undefined || (toolCall.resultTextCut === undefined && !result.trim())) return null;
   return toolCall.resultTextCut !== undefined ? { text: result, cut: toolCall.resultTextCut } : { text: result };
 }
 
@@ -85,9 +86,7 @@ export function toolOutputPreview(
 ): OutputPreview {
   const failed = toolCallOutcome(toolCall) === "failed";
   if (!detailed && !failed) return { rows: [], hidden: 0 };
-  const raw = rawOutputText(toolCall);
-  const source: OutputSource | null =
-    raw !== null ? { text: raw } : failed ? toolCallOutputSource(toolCall) : null;
+  const source = toolCallOutputSource(toolCall, failed);
   if (!source) return { rows: [], hidden: 0 };
   const items = outputItems(source, false);
   const lines = items.filter((item) => item.kind === "line").length;
