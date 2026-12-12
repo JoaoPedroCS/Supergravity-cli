@@ -2587,7 +2587,61 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         await ctx.client.loadSession("p-old", "/repo");
         expect(mcps).toHaveLength(2);
         expect(ctx.client.orchestrator.getLink("p-old")).toBe("attached");
+        // A delayed launch can also arrive after the retry has already succeeded.
+        const loads = ctx.server.requests.filter((r) => r.method === "session/load");
+        const delayed = await connectMcpClientFromNewSession(loads[0]!.params);
+        mcps.push(delayed);
+        await delayed.listTools();
         expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("attached");
+        const current = await connectMcpClientFromNewSession(loads[1]!.params);
+        mcps.push(current);
+        await current.listTools();
+        expect(ctx.store.getSession("p-old")?.orchestratorLink).toBe("listed");
+      },
+    },
+    {
+      row: "a failed resume cannot publish readiness from its shim",
+      run: async () => {
+        const ctx = await startPlanner({
+          onSessionResume(msg, child) {
+            child.respondError(msg.id!, -32603, "resume failed");
+          },
+        });
+        await ctx.mcp.listTools();
+        ctx.mcp.close();
+        await vi.waitFor(() => expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached"));
+        await expect(ctx.client.addDirectory(ctx.parentId, "/extra")).rejects.toThrow();
+        const failed = ctx.server.requests.find((r) => r.method === "session/resume")!;
+        const delayed = await connectMcpClientFromNewSession(failed.params);
+        cleanups.push(() => delayed.close());
+        await delayed.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+      },
+    },
+    {
+      row: "a successful resume attaches a previously unconnected Planner label",
+      run: async () => {
+        const ctx = await startPlanner();
+        const sid = await ctx.client.createSession("/repo", { role: null });
+        ctx.store.setSessionRole(sid, "planner");
+        await ctx.client.addDirectory(sid, "/extra");
+        const resumed = ctx.server.requests.find((r) => r.method === "session/resume")!;
+        const current = await connectMcpClientFromNewSession(resumed.params);
+        cleanups.push(() => current.close());
+        await current.listTools();
+        expect(ctx.store.getSession(sid)?.orchestratorLink).toBe("listed");
+      },
+    },
+    {
+      row: "restart discards listings from the previous process even if its socket stays open",
+      run: async () => {
+        const ctx = await startPlanner();
+        await ctx.mcp.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("listed");
+        await ctx.client.restart();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
+        await ctx.mcp.listTools();
+        expect(ctx.store.getSession(ctx.parentId)?.orchestratorLink).toBe("attached");
       },
     },
   ])("attachment facts through the client: $row", async ({ run }) => {

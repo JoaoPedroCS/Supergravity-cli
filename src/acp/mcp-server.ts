@@ -398,6 +398,10 @@ export class OrchestratorMcpServer {
     this.sessionAliases.set(aliasId, realSessionId);
   }
 
+  clearSessionBindings(): void {
+    this.sessionAliases.clear();
+  }
+
   unbindSession(id: string): void {
     this.sessionAliases.delete(id);
     for (const [alias, real] of this.sessionAliases.entries()) {

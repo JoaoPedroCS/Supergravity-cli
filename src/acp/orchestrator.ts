@@ -239,37 +239,17 @@ export class OrchestratorManager {
     const server = await this.ensureServerStarted();
     this.slotSeq += 1;
     const slotId = `slot-${this.slotSeq}`;
+    this.links.begin(slotId);
     return {
       slotId,
       mcpServers: [server.buildMcpServerEntry(slotId)],
     };
   }
 
-  async getMcpServersForExistingSession(sessionId: string): Promise<McpServerStdio[]> {
-    if (!this.config.enabled || this.stopped || !this.isPlannerSession(sessionId)) {
-      return [];
-    }
-    const server = await this.ensureServerStarted();
-    return [server.buildMcpServerEntry(sessionId)];
-  }
-
   bindParentSession(slotId: string | undefined, sessionId: string): void {
-    if (slotId && this.mcpServer) {
+    if (slotId && this.mcpServer && this.links.bind(slotId, sessionId)) {
       this.mcpServer.bindSession(slotId, sessionId);
     }
-    if (slotId) {
-      this.links.bind(slotId, sessionId);
-    }
-  }
-
-  /** A `session/load` with the shim is about to go out; call the result if it fails. */
-  beginAttempt(sessionId: string): () => void {
-    return this.links.beginAttempt(sessionId);
-  }
-
-  /** A `session/load` that carried the shim (keyed by the session id) succeeded. */
-  markAttached(sessionId: string): void {
-    this.links.markAttached(sessionId);
   }
 
   /** How far this session's bridge got with agy; undefined when it was never attached. */
@@ -279,6 +259,7 @@ export class OrchestratorManager {
 
   /** agy exited: every shim went with it. */
   resetLinks(): void {
+    this.mcpServer?.clearSessionBindings();
     this.links.reset();
   }
 
