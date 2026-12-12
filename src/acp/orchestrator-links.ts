@@ -17,12 +17,18 @@ interface ConnectionFacts {
  * A new session's shim authenticates with its slot id and can connect and list before
  * `session/new` answers, so connections are kept by the id they used; `bind` maps a slot to
  * its session, which then sees the facts recorded on the slot.
+ *
+ * A load's shim uses the session id itself, so a failed load and its retry share a key:
+ * `beginAttempt` notes the connections open before the request, and a failed attempt drops
+ * the ones opened since and ignores that id's late connects until the next attempt.
  */
 export class OrchestratorLinkTracker {
   private readonly connections = new Map<number, ConnectionFacts>();
   private readonly slots = new Map<string, string>();
   private readonly attached = new Set<string>();
   private readonly published = new Map<string, OrchestratorLink | undefined>();
+  /** Ids whose last attempt failed: a connect for them belongs to that attempt. */
+  private readonly failedAttempts = new Set<string>();
 
   constructor(private readonly publish: (sessionId: string, link: OrchestratorLink | undefined) => void) {}
 
@@ -40,7 +46,7 @@ export class OrchestratorLinkTracker {
   onBridgeEvent(event: McpBridgeEvent): void {
     switch (event.event) {
       case "connect":
-        if (event.status === "ok") {
+        if (event.status === "ok" && !this.failedAttempts.has(this.resolve(event.id))) {
           this.connections.set(event.connection, { key: event.id, listed: false });
           this.refresh(this.resolve(event.id));
         }
@@ -72,8 +78,25 @@ export class OrchestratorLinkTracker {
     this.markAttached(sessionId);
   }
 
+  /**
+   * A request with the shim keyed by the session id itself is about to be sent. Returns the
+   * failure handler: it discards every connection for the id opened since this call.
+   */
+  beginAttempt(sessionId: string): () => void {
+    this.failedAttempts.delete(sessionId);
+    const before = new Set(this.connectionsOf(sessionId));
+    return () => {
+      for (const connection of this.connectionsOf(sessionId)) {
+        if (!before.has(connection)) this.connections.delete(connection);
+      }
+      this.failedAttempts.add(sessionId);
+      this.refresh(sessionId);
+    };
+  }
+
   /** A load (or other request with the shim, keyed by the session id itself) succeeded. */
   markAttached(sessionId: string): void {
+    this.failedAttempts.delete(sessionId);
     this.attached.add(sessionId);
     this.refresh(sessionId, true);
   }
@@ -86,6 +109,7 @@ export class OrchestratorLinkTracker {
     for (const [slot, sessionId] of this.slots) {
       if (slot === id || sessionId === id) this.slots.delete(slot);
     }
+    this.failedAttempts.delete(id);
     if (this.attached.delete(id)) this.refresh(id);
     this.published.delete(id);
   }
@@ -96,7 +120,12 @@ export class OrchestratorLinkTracker {
     this.connections.clear();
     this.slots.clear();
     this.attached.clear();
+    this.failedAttempts.clear();
     for (const sessionId of sessions) this.refresh(sessionId);
+  }
+
+  private connectionsOf(sessionId: string): number[] {
+    return [...this.connections].filter(([, facts]) => this.resolve(facts.key) === sessionId).map(([n]) => n);
   }
 
   private resolve(key: string): string {
