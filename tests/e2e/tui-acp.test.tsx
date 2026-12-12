@@ -1293,24 +1293,38 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await pressEsc(instance.stdin);
     await waitForFrame(frame, (f) => !f.includes("Quota polling"));
 
-    // /model → Orchestrator → Custom Orchestrator, d: saves orchestrator + planner defaults; this
-    // session keeps its role and model (it has no delegate_task), and /new opens an attached Planner.
+    // /model → Orchestrator → Custom Orchestrator: Enter saves the orchestrator config only (no
+    // default); d also saves orchestrator + planner defaults. Either way this session keeps its role
+    // and model (it has no delegate_task), and /new opens an attached Planner.
     const before = { role: session().role, modelId: session().modelId };
     const setModels = () => server.requests.filter((r) => r.method === "session/set_model").length;
     const setModelsBefore = setModels();
-    await open("/model", "Select Model");
-    await highlight("Orchestrator");
+    const openCustomOrchestrator = async () => {
+      await open("/model", "Select Model");
+      await highlight("Orchestrator");
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
+      await highlight("Custom Orchestrator");
+      await writeKeys(instance, ["\r"]);
+      await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
+    };
+    const defaultsBefore = { model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole };
+    await openCustomOrchestrator();
     await writeKeys(instance, ["\r"]);
-    await waitForFrame(frame, (f) => f.includes("Orchestrator Presets"));
-    await highlight("Custom Orchestrator");
-    await writeKeys(instance, ["\r"]);
-    await waitForFrame(frame, (f) => !f.includes("Orchestrator Presets"));
-    await writeKeys(instance, ["d"]);
     await vi.waitFor(() => expect(cfgStore.get().orchestrator?.enabled).toBe(true));
+    await waitForFrame(frame, (f) => f.includes("applies to new sessions: Agents"));
+    expect({ model: cfgStore.get().defaultModel, role: cfgStore.get().defaultRole }).toEqual(defaultsBefore);
+    expect(session().role).toBe(before.role);
+    expect(session().modelId).toBe(before.modelId);
+    expect(setModels()).toBe(setModelsBefore);
+
+    await openCustomOrchestrator();
+    await writeKeys(instance, ["d"]);
+    await vi.waitFor(() => expect(cfgStore.get().defaultRole).toBe("planner"));
     const saved = cfgStore.get();
-    expect(saved.defaultRole).toBe("planner");
+    expect(saved.orchestrator?.enabled).toBe(true);
     expect(saved.defaultModel).toBe(saved.orchestrator?.planner?.model);
-    await waitForFrame(frame, (f) => f.includes("applies to new sessions"));
+    await waitForFrame(frame, (f) => f.includes("saved as default · applies to new sessions"));
     expect(session().role).toBe(before.role);
     expect(session().modelId).toBe(before.modelId);
     expect(setModels()).toBe(setModelsBefore);
