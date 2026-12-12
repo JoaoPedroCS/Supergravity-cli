@@ -1650,8 +1650,12 @@ describe("<Header />", () => {
   });
 });
 
+// The theme enables the mascot, but the terminal determines which glyphs it renders.
+const neonBigLine = stripAnsi(
+  getModelBigArtLines("neon", supportsTruecolor() ? "truecolor" : "ansi256", 0)[1]!,
+).trim();
+
 describe("<Welcome />", () => {
-  const neonBigLine = stripAnsi(getModelBigArtLines("neon", "truecolor", 0)[1]!).trim();
   const pair = {
     plannerModelId: "gemini-4-neon",
     plannerEffort: "medium",
@@ -2101,9 +2105,6 @@ describe("<Welcome /> ModelArt width fallbacks", () => {
   });
 
   it("renders Big art from 70 cols and only the text wordmark at 50 cols", async () => {
-    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    const neonBigLine = stripAnsi(getModelBigArtLines("neon", "truecolor", 0)[1]!).trim();
-
     let big!: ReturnType<typeof render>;
     await act(async () => {
       big = render(
