@@ -246,7 +246,7 @@ Confidence: traced.
 
 *Points: 4*
 
-**Decided** (Decided by Joao, 12 December 2026): yes to the external editor. `Ctrl+G` opens `$VISUAL`/`$EDITOR` and force-send moves to another key (still to be chosen). Configurable keybindings were not part of the decision.
+**Decided** (Decided by Joao, 12 December 2026): yes to the external editor. `Ctrl+G` opens `$VISUAL`/`$EDITOR` and force-send moves to the `Ctrl+X Ctrl+S` chord, as in Claude Code. Configurable keybindings were not part of the decision.
 
 Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
 
