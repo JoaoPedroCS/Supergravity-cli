@@ -1,6 +1,6 @@
 # Supergravity — Fixed Bugs (history)
 
-This file records one commit per fix. Open bugs are in [PDCA/Pre-Plan/PENDING.md](./PDCA/Pre-Plan/PENDING.md#1-bugs), and current behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
+This file records one commit per fix. Open bugs are in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md#1-bugs), and current behavior is in [PROJECT_SCOPE.md](./PROJECT_SCOPE.md).
 
 ## Initial build (`c1e9535`..`68876f8`, review `4dcfaa6`)
 This was the scaffold, the ACP client (parallel turns, crash recovery), the store, the mascot, the layout, the pickers, the permission modal, `ask_question`, the session switcher, and the App and CLI.
@@ -326,7 +326,7 @@ The merge also settled two behaviors from the batches above: permission requests
 | W7 | The session name on a light pill rendered gray (bold palette black). | `71b73f0` |
 | W8 | PTY e2e tests could type before raw mode was on. | `28f93b0` |
 
-The orchestrator's "never delegates" report is not closed: the live diagnosis is in `docs/PDCA/Pre-Plan/MANUAL-TESTS.md` and the rest of the fix in `PENDING.md`.
+The orchestrator's "never delegates" report is not closed: the live diagnosis is in `docs/PDCA/1-Pre-Plan/MANUAL-TESTS.md` and the rest of the fix in `PENDING.md`.
 
 ## 0.3.0 (PR #8, squashed as `3533a2b`)
 | # | Fix | Commit |

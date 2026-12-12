@@ -8,7 +8,7 @@ HR is not a PDCA stage. It only records open disputes and Joao's decisions on th
 Use one file per release, for example `v0.2.1.md`. Number the entries and keep each one short. Write the claim out in full, because the stage file it cites is deleted after the PR is merged.
 
 ```markdown
-## 1. Check/v0.2.1.md, finding 3
+## 1. 4-Check/v0.2.1.md, finding 3
 - **Claim** (<agent>): <what was reported>
 - **Evidence:** <command, output, file:line, or "none">
 - **Position** (<agent>): couldn't reproduce | disagree
