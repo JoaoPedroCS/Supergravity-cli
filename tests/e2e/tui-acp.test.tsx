@@ -133,8 +133,9 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     };
 
     // Alt+Enter inserts a line break; ↑ moves to the first line, Ctrl+A to its start.
-    await writeKeys(instance, ["hello", "\u001b\r", "world", UP, "\u0001", "X", "\r"]);
-    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
+    await writeKeys(instance, ["hello", "\u001b\r", "wo\u202erld", UP, "\u0001", "X", "\r"]);
+    expect(await sent(1)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
+    await waitForFrame(frame, (f) => f.includes("wo\\u202erld"));
 
     // ↑ on the empty prompt recalls the last prompt; Ctrl+C clears it without the exit notice.
     await writeKeys(instance, [UP]);
@@ -147,7 +148,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     await writeKeys(instance, ["\u0012", "hel"]);
     await writeKeys(instance, ["\r"]);
     await writeKeys(instance, ["\r"]);
-    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nworld" }]);
+    expect(await sent(2)).toEqual([{ type: "text", text: "Xhello\nwo\u202erld" }]);
 
     // An image chip before a path-like prompt: the image block goes first, the text verbatim.
     await writeKeys(instance, ["\u0016"]);
@@ -1158,7 +1159,7 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
         activePromptId = msg.id!;
         if (text === "run check") return permission(child, "perm-1", sid, { command: longCommand });
         if (text === "esc check") return permission(child, "perm-2", sid);
-        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "Blue"] });
+        if (text === "pick color") ask(child, sid, { question: "Color?", options: ["Red", "B\u202elue"] });
         if (text === "pick many") ask(child, sid, { question: "Which?", options: ["A", "B", "C"], is_multi_select: true });
         if (text === "pick other") ask(child, sid, { question: "Name?", options: ["Red", "Blue"] });
         if (text === "pick later") ask(child, sid, { question: "Size?", options: ["Small", "Large"] });
@@ -1257,12 +1258,13 @@ describe("TUI <-> AcpClient <-> JSON-RPC E2E", () => {
     });
     expect(server.notifications.filter((n) => n.method === "session/cancel")).toHaveLength(1);
 
-    // ask_question single-select hides the numbered choices and sends the raw "Blue".
+    // The displayed option reveals the mark. Only the original value goes back to agy.
     await typeAndSubmit(instance, "pick color");
     await vi.waitFor(() => expect(status()).toBe("waiting_input"));
+    await waitForFrame(frame, (f) => f.includes("B\\u202elue") && f.includes("Esc Dismiss"));
     expect(frame()).not.toContain("[1] Red");
     await writeKeys(instance, ["\u001b[B", "\r"]);
-    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("Blue"));
+    await vi.waitFor(() => expect(promptTexts().at(-1)).toBe("B\u202elue"));
 
     // Multi-select: Space, ↓, Space, Enter sends "A, B".
     await typeAndSubmit(instance, "pick many");
