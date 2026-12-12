@@ -48,6 +48,9 @@ export interface McpToolDefinition {
 export type McpToolCallOutcome =
   | "ok"
   | "error"
+  | "cancelled"
+  | "escalated"
+  | "completed-with-error"
   | "invalid-arguments"
   | "unknown-tool"
   | "handler-threw";
@@ -205,6 +208,15 @@ function parseDelegateTaskArgs(
   }
 
   return { ok: true, value: parsed };
+}
+
+/** The log outcome of a Builder result: only a clean completion is `ok`. */
+export function delegateResultOutcome(result: DelegateTaskResult): McpToolCallOutcome {
+  if (result.status === "error") return "error";
+  if (result.status === "cancelled") return "cancelled";
+  if (result.status === "escalated") return "escalated";
+  if (result.last_error !== undefined && result.last_error !== null) return "completed-with-error";
+  return "ok";
 }
 
 function timingSafeTokenMatch(expected: string, actual: string): boolean {
@@ -635,7 +647,7 @@ export class OrchestratorMcpServer {
       try {
         const parentSessionId = this.sessionAliases.get(state.sessionId) ?? state.sessionId;
         const result = await this.onDelegateTask(parentSessionId, validated.value);
-        callEvent(result.status === "error" ? "error" : "ok");
+        callEvent(delegateResultOutcome(result));
         if (hasId) {
           this.sendResult(state.socket, id, {
             content: [{ type: "text", text: JSON.stringify(result) }],
