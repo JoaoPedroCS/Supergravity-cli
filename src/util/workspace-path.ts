@@ -17,7 +17,7 @@ export function workspaceRelativePath(filePath: string, workspaceRoot?: string):
  * Resolve `~`, `~/` (and `~\` on Windows) and relative paths (against `base`) to an absolute
  * path. `~user` is not expanded.
  */
-export function resolveUserPath(raw: string, base: string): string {
+export function resolveUserPath(raw: string, base: string | (() => string)): string {
   const home = os.homedir();
   const expanded =
     raw === "~"
@@ -25,5 +25,7 @@ export function resolveUserPath(raw: string, base: string): string {
       : raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))
         ? path.join(home, raw.slice(2))
         : raw;
-  return path.resolve(base, expanded);
+  // A lazy base is read only for a relative path (it may be a current folder that is gone).
+  if (path.isAbsolute(expanded)) return path.resolve(expanded);
+  return path.resolve(typeof base === "function" ? base() : base, expanded);
 }

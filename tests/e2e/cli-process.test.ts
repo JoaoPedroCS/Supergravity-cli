@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { render as inkRender } from "ink";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpClient } from "../../src/acp/client.js";
 import { preloadProductionReact } from "../../src/react-runtime.js";
 import { EXIT_CODE_SIGINT, EXIT_CODE_SIGTERM, main, parseCliFlags } from "../../src/cli.js";
@@ -404,6 +404,87 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(fs.existsSync(recordFile)).toBe(false);
     },
   );
+
+  // Windows cannot remove a process's current folder, so the spawned rows are POSIX only. tsx
+  // (esbuild) itself reads the current folder at load, so they run a fresh build of src/.
+  describe.runIf(isPosix)("a current folder that no longer exists", () => {
+    const buildRoot = path.resolve(__dirname, `../../node_modules/.cache/sgy-gone-cwd-${process.pid}`);
+    beforeAll(() => {
+      execFileSync(
+        process.execPath,
+        [path.resolve(__dirname, "../../node_modules/typescript/bin/tsc"), "-p", path.resolve(__dirname, "../../tsconfig.json"), "--outDir", path.join(buildRoot, "dist")],
+        { stdio: "ignore" },
+      );
+      // dist/cli.js reads ../package.json for its version.
+      fs.copyFileSync(path.resolve(__dirname, "../../package.json"), path.join(buildRoot, "package.json"));
+    }, 60_000);
+    afterAll(() => {
+      fs.rmSync(buildRoot, { recursive: true, force: true });
+    });
+
+    it.each([
+      { row: "--version", argv: () => ["--version"], code: 0, stdout: /^sgy \d+\.\d+\.\d+/, stderr: /^$/ },
+      { row: "--help", argv: () => ["--help"], code: 0, stdout: /--process-per-session/, stderr: /^$/ },
+      { row: "an absolute --cwd with --version", argv: (tmp: string) => ["--cwd", tmp, "--version"], code: 0, stdout: /^sgy \d/, stderr: /^$/ },
+      {
+        row: "a relative --cwd with --version",
+        argv: () => ["--cwd", "rel", "--version"],
+        code: 2,
+        stdout: /^$/,
+        stderr: /--cwd: the current folder no longer exists; use an absolute path/,
+      },
+      { row: "an unknown option", argv: () => ["--bogus"], code: 2, stdout: /^$/, stderr: /unknown option.*--bogus/ },
+      { row: "no arguments, not a TTY", argv: () => [], code: 2, stdout: /^$/, stderr: /needs an interactive terminal/ },
+    ])("$row", { timeout: 20_000 }, async ({ argv, code, stdout, stderr }) => {
+      const { tmp, env } = makeEnv();
+      const gone = path.join(tmp, "gone");
+      fs.mkdirSync(gone);
+      // `shift` drops the folder, so the CLI sees only the row's argv.
+      const child = spawn(
+        "sh",
+        ["-c", 'cd "$1" && rmdir "$1" && shift && exec "$@"', "sh", gone, process.execPath, path.join(buildRoot, "dist", "cli.js"), ...argv(tmp)],
+        { env, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      children.push(child);
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => {
+        out += String(d);
+      });
+      child.stderr.on("data", (d) => {
+        err += String(d);
+      });
+      const exitCode = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+      expect({ exitCode, out, err }).toMatchObject({ exitCode: code });
+      expect(out).toMatch(stdout);
+      expect(err).toMatch(stderr);
+      expect(fs.existsSync(gone)).toBe(false);
+    });
+
+    it("a TTY start with the folder gone exits 1 with the folder message, before Starting or agy", async () => {
+      vi.spyOn(process, "cwd").mockImplementation(() => {
+        throw Object.assign(new Error("ENOENT: process.cwd failed with error no such file or directory"), {
+          code: "ENOENT",
+        });
+      });
+      const written: string[] = [];
+      const errs: string[] = [];
+      const checkAgyAvailability = vi.fn();
+      const render = vi.fn();
+      await main([], {}, {
+        checkAgyAvailability,
+        render,
+        stderr: (m) => errs.push(m),
+        stdin: { isTTY: true },
+        stdout: fakeTtyStdout((chunk) => written.push(chunk)),
+      });
+      expect(process.exitCode).toBe(1);
+      expect(errs.join("\n")).toContain("the current folder no longer exists. cd into a folder, or pass --cwd <dir>");
+      expect(written.join("")).not.toContain("Starting agy acp");
+      expect(checkAgyAvailability).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+    });
+  });
 
   describe("argument errors exit 2 before anything is written or started", () => {
     const argErrorRows = (): Array<{ row: string; argv: (tmp: string) => string[]; message: RegExp }> => [
