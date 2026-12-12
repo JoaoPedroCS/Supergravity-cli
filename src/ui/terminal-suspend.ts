@@ -16,11 +16,36 @@ export type SuspendOutcome =
   /** Windows has no SIGTSTP. */
   | "unsupported";
 
-/**
- * After the stop request returns, a SIGCONT that ended a real stop is already pending; this
- * only bounds the wait for its event when no stop happened.
- */
+/** How long to wait for a SIGCONT event once the stop request returns, when nothing stopped the job. */
 const CONTINUE_WAIT_MS = 100;
+
+/**
+ * Stop the whole foreground job; true once a SIGCONT continued it. Group 0 is this process's
+ * group: under `npm run dev` or `npx` that also stops the wrappers, so the shell gets its
+ * prompt back. A stop signal to an orphaned group is discarded and the request returns at once.
+ */
+async function stopJob(): Promise<boolean> {
+  let onContinue!: () => void;
+  const continued = new Promise<boolean>((resolve) => {
+    onContinue = () => resolve(true);
+  });
+  // Listen before the stop: the SIGCONT that ends it arrives before kill() returns, and Node
+  // keeps a signal only while it has a listener.
+  process.on("SIGCONT", onContinue);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    process.kill(0, "SIGTSTP");
+    // A queued SIGCONT event is handled before an immediate, even when the loop's clock is
+    // stale from the stop and this timer fires at once.
+    const noStop = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => setImmediate(resolve, false), CONTINUE_WAIT_MS);
+    });
+    return await Promise.race([continued, noStop]);
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGCONT", onContinue);
+  }
+}
 
 /**
  * Ctrl+Z: hand the terminal back to the shell and stop the whole foreground job, like a
@@ -39,21 +64,7 @@ export async function suspendToShell(
     modes?.leave();
     try {
       beforeStop();
-      // Group 0 is this process's group: under `npm run dev` or `npx` that also stops the
-      // wrappers, so the shell gets its prompt back. A stop signal to an orphaned group is
-      // discarded and this returns at once. Back in the background (`bg`), the first raw
-      // mode change raises SIGTTOU, which stops the job again until `fg`.
-      process.kill(0, "SIGTSTP");
-      await new Promise<void>((resolve) => {
-        const done = (signal?: NodeJS.Signals): void => {
-          continued = signal === "SIGCONT";
-          clearTimeout(timer);
-          process.off("SIGCONT", done);
-          resolve();
-        };
-        const timer = setTimeout(done, CONTINUE_WAIT_MS);
-        process.on("SIGCONT", done);
-      });
+      continued = await stopJob();
     } finally {
       modes?.enter();
     }

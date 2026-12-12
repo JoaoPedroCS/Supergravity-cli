@@ -292,7 +292,9 @@ while fds:
                 elif len(parts) == 3 and parts[0] == "resize":
                     cols, rows = int(parts[1]), int(parts[2])
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-                    if alive():
+                    # With job control the kernel signals the terminal's foreground group itself:
+                    # a stopped job, which doesn't own the terminal, gets no SIGWINCH.
+                    if alive() and not job_control:
                         os.killpg(proc.pid, signal.SIGWINCH)
                 elif parts == ["fg"] and job_control and alive():
                     # Like a shell's fg: give the job the terminal, then continue the whole group
@@ -399,6 +401,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       report,
       /** Job-control mode only: give the job the terminal and continue it, like `fg`. */
       fg: () => child.stdin?.write("fg\n"),
+      resize: (columns: number, rows: number) => child.stdin?.write(`resize ${columns} ${rows}\n`),
     };
   }
 
@@ -1033,7 +1036,7 @@ sys.exit(rc if rc >= 0 else 128 - rc)
   );
 
   it(
-    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; fg brings the same screen and draft back",
+    "Ctrl+Z under job control stops the whole job (agy too) with the terminal restored; fg brings the same screen and draft back at the new size",
     { timeout: 30_000 },
     async () => {
       const { recordFile, env } = makeEnv();
@@ -1057,6 +1060,8 @@ sys.exit(rc if rc >= 0 else 128 - rc)
       expect(stripVTControlCharacters(suspended)).toMatch(/suspended.*fg/);
       expect(execFileSync("ps", ["-o", "stat=", "-p", String(agyPid)], { encoding: "utf8" })).toMatch(/^\s*T/);
 
+      // The shell owns the terminal while the job is stopped, so this resize never signals it.
+      proc.resize(100, 30);
       const resumeMark = proc.getStdout().length;
       proc.fg();
       await proc.report("continued", reports);
@@ -1065,7 +1070,10 @@ sys.exit(rc if rc >= 0 else 128 - rc)
         expect(resumed).toContain("\u001b[?1049h");
         expect(resumed).toContain(ENABLE_SGR_MOUSE);
         expect(stripVTControlCharacters(resumed)).toContain("kept draft");
+        // Redrawn at the size the terminal got while the job was stopped.
+        expect(stripVTControlCharacters(resumed)).toMatch(/─{90}/);
       }, { timeout: 8000 });
+      expect(stripVTControlCharacters(proc.getStdout().slice(resumeMark))).not.toMatch(/job control/);
       await proc.waitForRawMode();
       typeKeys("\u0003");
       typeKeys("\u0003");
