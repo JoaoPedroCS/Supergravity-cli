@@ -81,7 +81,9 @@ export async function readCheckout(
   }
   const failed: CheckoutInfo = { kind: "unavailable", cwd: real, reason: "failed" };
   try {
-    const { env } = await gitEnvForFolder(real, options.env ?? process.env, left());
+    const git = await gitEnvForFolder(real, options.env ?? process.env, left());
+    // The non-repository diagnostic below is localized by Git.
+    const env = { ...git.env, LC_ALL: "C" };
     const probe = await runGit(
       ["rev-parse", "--is-bare-repository", "--is-inside-git-dir", "--git-common-dir"],
       real,
@@ -98,7 +100,7 @@ export async function readCheckout(
     if (insideGitDir === "true") return { kind: "unavailable", cwd: real, reason: "git-dir" };
     if (!commonDirRaw) return failed;
     const top = await runGit(["rev-parse", "--show-toplevel"], real, env, left());
-    const toplevel = top.ok ? top.stdout.trim() : "";
+    const toplevel = top.ok ? top.stdout.replace(/\r?\n$/, "") : "";
     if (!toplevel) return failed;
     const [branch, head] = await Promise.all([
       runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], real, env, left()),

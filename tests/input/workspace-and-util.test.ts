@@ -23,7 +23,7 @@ import {
 import { readCheckout, type CheckoutInfo } from "../../src/acp/git-checkout.js";
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
-import { gitEnvFor, hasCommand } from "../helpers/env.js";
+import { gitEnvFor, hasCommand, isPosix } from "../helpers/env.js";
 import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
@@ -530,6 +530,16 @@ describe.runIf(hasCommand("git"))("readCheckout", () => {
     const info = await readCheckout(cwd);
     expect(info).toMatchObject(expected);
     if (info.kind === "git" && expected.head === undefined) expect(info.head).toMatch(/^[0-9a-f]{4,}$/);
+  });
+
+  it.runIf(isPosix)("distinguishes checkouts whose paths differ by trailing whitespace", async () => {
+    const parent = real(makeTempDir("sgy-co-spaces-"));
+    for (const name of ["repo", "repo "]) {
+      const cwd = path.join(parent, name);
+      fs.mkdirSync(cwd);
+      git(cwd, "init", "-q");
+      await expect(readCheckout(cwd)).resolves.toMatchObject({ kind: "git", toplevel: cwd });
+    }
   });
 
   it("reads a worktree under .sgy/worktrees from its own metadata, not the parent's inherited Git variables", async () => {

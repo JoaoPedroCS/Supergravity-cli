@@ -22,7 +22,7 @@ async function runGitRoot(cwd: string, timeoutMs: number): Promise<string> {
     ["rev-parse", "--show-toplevel"],
     { cwd, env, timeout: remaining },
   );
-  return stdout.trim();
+  return stdout.replace(/\r?\n$/, "");
 }
 
 /**
@@ -146,7 +146,7 @@ async function inheritedGitAssociation(
       env,
       timeout,
     });
-    const toplevel = stdout.trim();
+    const toplevel = stdout.replace(/\r?\n$/, "");
     if (!toplevel) return "elsewhere";
     const root = fs.realpathSync(toplevel);
     const realFolder = fs.realpathSync(folder);
