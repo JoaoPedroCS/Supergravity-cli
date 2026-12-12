@@ -2927,7 +2927,7 @@ describe("/diff overlay", () => {
     readStatus: async () => status,
     readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
   });
-  const REPO: WorkingTreeStatus = { kind: "repo", root: "/work/repo", branch: "main", files: FILES, omitted: 0, filters: [] };
+  const REPO: WorkingTreeStatus = { kind: "repo", root: "/work/repo", branch: "main", files: FILES, omitted: 0 };
   const press = async (tty: Awaited<ReturnType<typeof renderTty>>, keys: string) => {
     await act(async () => {
       tty.stdin.write(keys);

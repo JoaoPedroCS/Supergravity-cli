@@ -735,7 +735,7 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     fs.rmSync(marker, { force: true });
 
     const status = await readWorkingTreeStatus(repo);
-    expect(status.kind === "repo" && status.filters).toEqual(["log"]);
+    expect(status.kind).toBe("repo");
     if (status.kind !== "repo") return;
     const unstaged = status.files.find((f) => f.side === "unstaged" && f.path === "a.txt")!;
     expect(unstaged).toMatchObject({ filtered: true, added: null });

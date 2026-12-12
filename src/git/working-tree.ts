@@ -30,8 +30,6 @@ export type WorkingTreeStatus =
       files: ChangedFile[];
       /** Changed files past the list cap, not listed. */
       omitted: number;
-      /** Filter drivers switched off for these reads (see `filterOverrides`). */
-      filters: readonly string[];
     }
   | { kind: "not-a-repo"; folder: string }
   | { kind: "error"; message: string };
@@ -248,7 +246,6 @@ export async function readWorkingTreeStatus(folder: string): Promise<WorkingTree
       branch,
       files: files.slice(0, MAX_LISTED_FILES),
       omitted: Math.max(0, files.length - MAX_LISTED_FILES),
-      filters: repo.filters,
     };
   } catch (error) {
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
