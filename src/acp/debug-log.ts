@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../store/state-dir.js";
+import { stripTerminalControls } from "../util/terminal-text.js";
 import { isRecord } from "../util/guards.js";
 
 /** `in`/`out`: ACP frames; `mcp`: orchestrator bridge events. */
@@ -77,13 +78,46 @@ function bridgeTokenReplacer(_key: string, value: unknown): unknown {
   return value;
 }
 
-/** Replace every registered secret in a serialized line, wherever and however deep it sits. */
-function scrubSecrets(line: string, secrets: ReadonlySet<string>): string {
-  let scrubbed = line;
-  for (const secret of secrets) {
-    if (scrubbed.includes(secret)) scrubbed = scrubbed.split(secret).join(REDACTED);
+/** Redact echoed bridge tokens in JSON values and keys before they reach a consumer.
+ * Keep the original object (and any terminal formatting) unless a token actually occurs.
+ */
+export function scrubBridgePayload<T>(payload: T, secrets: ReadonlySet<string>): T {
+  if (!secrets.size) return payload;
+  function scrubText(text: string): string {
+    for (const secret of secrets) {
+      if (text.length < secret.length) continue;
+      if (text.includes(secret)) text = text.replaceAll(secret, REDACTED);
+      // A UI that strips controls could otherwise reassemble a colorized token.
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) {
+        const plain = stripTerminalControls(text, { keepLayout: true });
+        if (plain.includes(secret)) text = plain.replaceAll(secret, REDACTED);
+      }
+    }
+    return text;
   }
-  return scrubbed;
+  function visit(value: unknown): unknown {
+    if (typeof value === "string") return scrubText(value);
+    if (Array.isArray(value)) {
+      let copy: unknown[] | undefined;
+      for (let i = 0; i < value.length; i++) {
+        const item = visit(value[i]);
+        if (item !== value[i]) (copy ??= value.slice())[i] = item;
+      }
+      return copy ?? value;
+    }
+    if (!isRecord(value)) return value;
+    let copy: Record<string, unknown> | undefined;
+    for (const key of Object.keys(value)) {
+      const name = scrubText(key);
+      const item = visit(value[key]);
+      if (key === name && item === value[key]) continue;
+      copy ??= { ...value };
+      if (key !== name) delete copy[key];
+      copy[name] = item;
+    }
+    return copy ?? value;
+  }
+  return visit(payload) as T;
 }
 
 function serializeEntry(
@@ -99,7 +133,8 @@ function serializeEntry(
     line = JSON.stringify(JSON.parse(line) as unknown, bridgeTokenReplacer);
   }
   // Anything else (a stringified error, MCP metadata) loses the actual secret value.
-  return scrubSecrets(line, secrets);
+  for (const secret of secrets) line = line.replaceAll(secret, REDACTED);
+  return line;
 }
 
 /**

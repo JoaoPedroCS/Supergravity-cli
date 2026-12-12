@@ -2173,6 +2173,23 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
         ],
       },
     ],
+    [
+      "metadata, tool names and errors echoing the bridge token",
+      {
+        frames: [
+          { id: 1, method: "initialize", params: { clientInfo: { name: "$TOKEN" } } },
+          { id: 2, method: "tools/call", params: { name: "$TOKEN", arguments: { $TOKEN: true } } },
+          { id: 3, method: "tools/call", params: { name: "delegate_task", arguments: { task: "throw-token" } } },
+        ],
+        events: [
+          { event: "connect", status: "ok", id: "slot-7" },
+          { event: "initialize", id: "slot-7", clientInfo: { name: "[redacted]" } },
+          { event: "tools/call", id: "slot-7", tool: "[redacted]", argumentKeys: ["[redacted]"], outcome: "unknown-tool" },
+          { event: "tools/call", id: "slot-7", tool: "delegate_task", argumentKeys: ["task"], outcome: "handler-threw" },
+          { event: "disconnect", id: "slot-7" },
+        ],
+      },
+    ],
     ["a bad token", "bad-token"],
   ])("reports bridge events to the sink, never the token: %s", async (_row, row) => {
     const events: Array<Record<string, unknown>> = [];
@@ -2180,6 +2197,7 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
       toolOptions: { builderModel: "gemini-4-neon", builderEffort: "medium", maxParallel: 3, availableModels: [] },
       onDelegateTask: async (_parent, args) => {
         if (args.task === "throw-me") throw new Error("boom");
+        if (args.task === "throw-token") throw new Error(server.getToken());
         const results: Record<string, DelegateTaskResult> = {
           "fail-me": { status: "error", error: "no" },
           "cancel-me": { status: "cancelled", session_id: "b-1" },
@@ -2224,16 +2242,20 @@ describe("OrchestratorMcpServer & stdio MCP shim", () => {
     shim.stdout!.on("data", (chunk: string) => {
       out += chunk;
     });
-    for (const frame of row.frames) shim.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+    for (const frame of row.frames) {
+      const line = JSON.stringify({ jsonrpc: "2.0", ...frame }).replaceAll("$TOKEN", server.getToken());
+      shim.stdin!.write(`${line}\n`);
+    }
     const ids = row.frames.filter((frame) => frame.id !== undefined).map((frame) => frame.id);
     await vi.waitFor(() => {
       const answered = out.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { id?: unknown }).id);
       expect(answered).toEqual(expect.arrayContaining(ids));
     }, { timeout: 5000 });
     shim.stdin!.end();
+    expect.soft(out.includes(server.getToken())).toBe(false);
+    expect(JSON.stringify(events).includes(server.getToken())).toBe(false);
     await vi.waitFor(() => expect(withoutConnection()).toEqual(row.events), { timeout: 5000 });
     expect(new Set(events.map((event) => event.connection)).size).toBe(1);
-    expect(JSON.stringify(events)).not.toContain(server.getToken());
   });
 });
 
@@ -2405,7 +2427,7 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
         const token = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
           env: Array<{ name: string; value: string }>;
         }>)[0]!.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
-        expect(fs.readFileSync(debugPath, "utf8")).not.toContain(token);
+        expect(fs.readFileSync(debugPath, "utf8").includes(token)).toBe(false);
       },
     },
     {
@@ -2424,14 +2446,45 @@ describe("OrchestratorManager runtime & AcpClient integration", () => {
           expect(ctx.server.invariantErrors).toEqual([]);
         });
         await ctx.client.start();
-        await expect(ctx.client.createSession("/repo")).rejects.toThrow();
+        const failure = await ctx.client.createSession("/repo").catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
         debugLogger.close();
         const token = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
           env: Array<{ name: string; value: string }>;
         }>)[0]!.env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
         const written = fs.readFileSync(debugPath, "utf8");
         expect(written).toContain("invalid mcpServers");
-        expect(written).not.toContain(token);
+        expect(written.includes(token)).toBe(false);
+        expect(String(failure).includes(token)).toBe(false);
+        expect(String(failure)).toContain("invalid mcpServers");
+      },
+    },
+    {
+      row: "with debug off an echoed token cannot reach the transcript",
+      run: async () => {
+        let token = "";
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+        cleanups.push(() => { errors.mockRestore(); });
+        const ctx = await startPlanner({
+          onSessionPrompt: (msg, child) => {
+            child.stdout.write(`invalid: ${token}\n`);
+            const colored = `${token.slice(0, 32)}\u001b[31m${token.slice(32)}`;
+            child.notify("session/update", {
+              sessionId: msg.params!.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `diagnostic: ${token} and ${colored}` } },
+            });
+            child.respond(msg.id!, { stopReason: "end_turn" });
+          },
+        });
+        const env = (ctx.server.requests.find((r) => r.method === "session/new")!.params.mcpServers as Array<{
+          env: Array<{ name: string; value: string }>;
+        }>)[0]!.env;
+        token = env.find((e) => e.name === "SUPERGRAVITY_MCP_TOKEN")!.value;
+        await ctx.client.sendPrompt(ctx.parentId, "test");
+        const transcript = JSON.stringify(ctx.store.getSession(ctx.parentId)!.entries);
+        expect(transcript.includes(token)).toBe(false);
+        expect(transcript).toContain("diagnostic: [redacted] and [redacted]");
+        expect(JSON.stringify(errors.mock.calls).includes(token)).toBe(false);
       },
     },
     {

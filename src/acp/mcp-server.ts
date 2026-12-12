@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerStdio } from "@agentclientprotocol/sdk/unstable";
+import { scrubBridgePayload } from "./debug-log.js";
 import { isOrchestratorModel } from "../domain/models.js";
 import { errorMessage, isRecord, nonEmptyString } from "../util/guards.js";
 
@@ -243,6 +244,7 @@ function resolveShimCommandArgs(): string[] {
 
 export class OrchestratorMcpServer {
   private readonly token = crypto.randomBytes(32).toString("hex");
+  private readonly secrets = new Set([this.token]);
   private readonly onDelegateTask: OrchestratorMcpServerOptions["onDelegateTask"];
   private readonly onEvent: OrchestratorMcpServerOptions["onEvent"];
   private connectionSeq = 0;
@@ -532,13 +534,13 @@ export class OrchestratorMcpServer {
       return false;
     }
     state.authenticated = true;
-    state.sessionId = sessionId;
+    state.sessionId = scrubBridgePayload(sessionId, this.secrets);
     return true;
   }
 
   private sendJson(socket: net.Socket, payload: Record<string, unknown>): void {
     if (!socket.destroyed && !socket.writableEnded) {
-      socket.write(`${JSON.stringify(payload)}\n`);
+      socket.write(`${JSON.stringify(scrubBridgePayload(payload, this.secrets))}\n`);
     }
   }
 
@@ -558,7 +560,7 @@ export class OrchestratorMcpServer {
   private async handleJsonRpcLine(state: ClientConnectionState, line: string): Promise<void> {
     let message: unknown;
     try {
-      message = JSON.parse(line);
+      message = scrubBridgePayload(JSON.parse(line) as unknown, this.secrets);
     } catch {
       this.sendError(state.socket, null, -32700, "Parse error");
       return;

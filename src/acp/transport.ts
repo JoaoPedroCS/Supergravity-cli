@@ -15,7 +15,7 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk/unstable";
 import { markWrappedChild, mergeEnv, resolveAgySpawn, terminateChildProcess } from "./agy-command.js";
-import type { DebugLogger } from "./debug-log.js";
+import { scrubBridgePayload, type DebugLogger } from "./debug-log.js";
 import { formatStartupError } from "./startup-errors.js";
 import { isRecord } from "../util/guards.js";
 
@@ -47,12 +47,18 @@ function safeLog(debugLogger: DebugLogger, direction: "in" | "out", payload: Any
   }
 }
 
-export function createLoggedStream(base: Stream, debugLogger: DebugLogger): Stream {
+export function createLoggedStream(
+  base: Stream,
+  debugLogger: DebugLogger,
+  bridgeSecrets: ReadonlySet<string> = new Set(),
+): Stream {
   const loggingEnabled = debugLogger.filePath !== null;
 
   const readable = base.readable.pipeThrough(
     new TransformStream<AnyMessage, AnyMessage>({
-      transform(message, controller) {
+      transform(raw, controller) {
+        // agy can echo its MCP environment in errors and session updates, even without --debug.
+        const message = scrubBridgePayload(raw, bridgeSecrets);
         if (loggingEnabled) {
           safeLog(debugLogger, "in", message);
         }
@@ -183,8 +189,13 @@ const SHUTDOWN_CANCEL_TIMEOUT_MS = 500;
 export class AgyTransport {
   private platform: NodeJS.Platform = process.platform;
   private wrapped = false;
+  private readonly bridgeSecrets = new Set<string>();
   child: ChildProcess | null = null;
   connection: ClientConnection | null = null;
+
+  registerBridgeSecret(secret: string): void {
+    this.bridgeSecrets.add(secret);
+  }
 
   isConnected(): boolean {
     return Boolean(this.connection && !this.connection.signal.aborted);
@@ -293,7 +304,7 @@ export class AgyTransport {
       Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>,
       Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
     );
-    const stream = createLoggedStream(rawStream, options.debugLogger);
+    const stream = createLoggedStream(rawStream, options.debugLogger, this.bridgeSecrets);
 
     const app = client({ name: "supergravity-cli" })
       .onNotification(
@@ -364,7 +375,7 @@ export class AgyTransport {
       detachStderr();
       return initResponse;
     } catch (error) {
-      const capturedStderr = stderrText;
+      const capturedStderr = scrubBridgePayload(stderrText, this.bridgeSecrets);
       detachStderr();
       if (this.child === child) {
         this.child = null;
