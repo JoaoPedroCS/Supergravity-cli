@@ -95,6 +95,31 @@ export const GIT_OVERRIDE_ROWS: GitOverrideRow[] = [
     },
   },
   {
+    row: "GIT_DIR alone points at another repository",
+    setup: (tmp) => {
+      // Git takes the current folder as that repository's work tree and lists its index.
+      const { repo, other } = twoRepos(tmp);
+      vi.stubEnv("GIT_DIR", path.join(other, ".git"));
+      return { sessionFolder: path.join(repo, "pkg"), listing: ["local.txt"], projectRoot: repo };
+    },
+  },
+  {
+    row: "GIT_DIR alone names a separate git dir whose core.worktree contains the folder",
+    setup: (tmp) => {
+      const tree = path.join(tmp, "tree");
+      const sep = path.join(tmp, "sep.git");
+      fs.mkdirSync(tree, { recursive: true });
+      git(tmp, "init", "-q", "--bare", sep);
+      git(tmp, `--git-dir=${sep}`, "config", "core.bare", "false");
+      git(tmp, `--git-dir=${sep}`, "config", "core.worktree", tree);
+      write(tree, ".gitignore", "*.log\n");
+      write(tree, "sub/kept.txt");
+      write(tree, "sub/debug.log");
+      vi.stubEnv("GIT_DIR", sep);
+      return { sessionFolder: path.join(tree, "sub"), listing: ["kept.txt"], projectRoot: tree };
+    },
+  },
+  {
     row: "no Git variables",
     setup: (tmp) => {
       const { repo } = twoRepos(tmp);
