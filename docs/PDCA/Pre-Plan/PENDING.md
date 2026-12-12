@@ -43,9 +43,10 @@ Found by the test redesign (PR #4; plan recoverable with `git show 34901f3:docs/
 
 ## 3. Decisions waiting on the owner
 
-Left out of the TUI UX overhaul on purpose. Each needs an owner decision before anyone builds it. Items that also need real work are in section 4 and marked "decision first".
+Left out of the TUI UX overhaul on purpose. Each needs an owner decision before anyone builds it. Items that also need real work are in section 4 and marked "decision first". Items marked **Decided** no longer wait on anything.
 
-- **Key remaps:** move force-send off `Ctrl+G`, make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E` / `Ctrl+X Ctrl+S` fallbacks. Today `Ctrl+G` and `Ctrl+C` keep their meaning. Freeing `Ctrl+G` unblocks the external editor (section 4.4).
+- **Decided: external editor on `Ctrl+G`** (Decided by Joao, 12 December 2026): yes. `Ctrl+G` opens the draft in `$VISUAL`/`$EDITOR`, and force-send moves to another key (which key is still to be chosen). Planned for 0.6.0 (`review.md`, TUI L1).
+- **Key remaps** (still open): make `Ctrl+C` interrupt a running turn, add `Ctrl+X Ctrl+E` / `Ctrl+X Ctrl+S` fallbacks. Today `Ctrl+C` keeps its meaning.
 - **Esc Esc on the prompt:** clear the draft, or offer a rewind-style menu.
 - **`Ctrl+D` on an empty prompt exits, `Ctrl+Z` suspends:** today `Ctrl+D` only deletes forward and does nothing on an empty prompt; `Ctrl+Z` needs a SIGTSTP/SIGCONT handler that keeps the restore invariant.
 - **`←` on an empty prompt opens the Agents view,** and `←` means different things across overlays: keep it, or move it behind another key.
@@ -58,7 +59,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 - **File icons default:** `unicode` today; icons can read as cryptic at narrow widths.
 - **Timestamp format:** `HH:MM`, one row per assistant turn.
 - **A persistent mouse config key:** only `--no-mouse` exists today.
-- **`!` shell mode,** run locally and never sent to agy. Injecting shell output into the context, and a rewind command, are rejected (prompt overhead, and no ACP RPC).
+- **Decided: `!` shell mode** (Decided by Joao, 12 December 2026): yes, run locally and never sent to agy. Planned for 0.6.0 (`review.md`, Extra E5). Injecting shell output into the context, and a rewind command, are rejected (prompt overhead, and no ACP RPC).
 - **Exit code 1 always shows as failed:** any non-zero exit marks the call failed, so `grep` with no match reads as a failure. Kept on purpose; a per-command exception is open.
 - **Collapsing runs of spaces in prose** so wrapped rows start flush: kept, but it also collapses spaces someone wrote on purpose outside code.
 
@@ -94,11 +95,11 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
 
 ### 4.4 Everyday comfort
 
-- **Light theme** (P1 · M, decision first): one truecolor palette, tuned for dark backgrounds. On white most colors fall far below WCAG's 4.5:1 for text, measured at review time: `#86EFAC` strings 1.4, `#5EEAD4` paths 1.5, `#4ADE80` added lines 1.7, `#FBBF24` approval box and warnings 1.7, `#F87171` removed lines 2.8, `#E2F1FF` Hydrogen accent 1.2. The approval box matters most for safety. Add a light `SemanticPalette` and light model accents, detect the background with OSC 11 behind a `theme: auto | dark | light` setting, and test the contrast of every text color in both palettes. Skip a big theme catalogue; two correct palettes are worth more. Same owner decision also covers daltonized palettes. Related polish: `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier (section 5).
+- **Light and colorblind themes** (P1 · M, **decided**: yes, a light theme plus a daltonized theme alongside it; Decided by Joao, 12 December 2026; planned for 0.7.0, `review.md`, Extra E6): one truecolor palette, tuned for dark backgrounds. On white most colors fall far below WCAG's 4.5:1 for text, measured at review time: `#86EFAC` strings 1.4, `#5EEAD4` paths 1.5, `#4ADE80` added lines 1.7, `#FBBF24` approval box and warnings 1.7, `#F87171` removed lines 2.8, `#E2F1FF` Hydrogen accent 1.2. The approval box matters most for safety. Add a light `SemanticPalette` and light model accents, detect the background with OSC 11 behind a `theme: auto | dark | light` setting, and test the contrast of every text color in both palettes. Skip a big theme catalogue; two correct palettes are worth more. The daltonized theme ships with it. Related polish: `borderSubtle` contrast of at least 3:1 and an `ansi256` color tier (section 5).
 - **Alert when work finishes** (P1 · S, decision first): `use-attention.ts` rings the bell and sends OSC 9 only when a *background* session reaches `waiting_approval` or `waiting_input`. Alert when any turn longer than about 30 seconds ends; use focus reporting (`?1004h`) so the visible session alerts only when the window is unfocused; also set the window title with OSC 2. Make the setting three-way: off, needs me, needs me and finished.
 - **Better resume picker** (P1 · S): `/resume` filters as you type but shows only title and folder. `updatedAt` is fetched (`src/acp/session-lifecycle.ts`) and typed in `ResumePicker.tsx`, yet never shown or used. Sort newest first and show relative time; `Tab` switches between this project and all projects; add an error state with `r` to retry when `session/list` fails.
 - **One-key approvals** (P2 · S, decision first): `PermissionModal.tsx` handles only arrows and Enter. Use `y` for allow once, `n` for reject, and number keys for the rest (OpenTUI separates once `a`/`d` from always `A`/`D`). Match on the option's `kind`, not its position, and apply the same 250 ms guard that protects Enter.
-- **External editor** (P2 · S, decision first): open the draft in `$EDITOR`/`$VISUAL`. Native `agy` and the Rust TUI use `Ctrl+G`, which Supergravity uses for "send now", so the key-remap decision (section 3) comes first.
+- **External editor** (P2 · S, **decided**: yes, on `Ctrl+G`; Decided by Joao, 12 December 2026; 0.6.0): open the draft in `$EDITOR`/`$VISUAL`. Native `agy` and the Rust TUI use `Ctrl+G`, which Supergravity uses for "send now"; force-send moves to another key.
 - **[45/100 | Medium] `/handoff [focus]` command:** distill the session's relevant context (goal, key decisions, touched files, next steps, optionally steered by `[focus]`) and start a fresh session (`session/new`) seeded with it. No hidden prompt overhead; local-only slash handling unless `agy acp` advertises it.
 - **[40/100 | Easy] Setting to hide hints:** a `showHints` option in `/config` that hides `(shift+tab to cycle)` and `? for shortcuts` (`Esc to interrupt` and notices stay).
 

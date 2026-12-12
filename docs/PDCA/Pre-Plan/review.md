@@ -12,7 +12,7 @@ Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 lar
 | 2 | 0.4.0 | Reviewing and recovering changes; process lifecycle | TUI H5, TUI H6, Grade L1, Grade L2 | 23 |
 | 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
 | 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
-| 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 21 |
+| 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 23 |
 
 Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
 
@@ -246,7 +246,7 @@ Confidence: traced.
 
 *Points: 4*
 
-Needs the `Ctrl+G` key decision first (`PENDING.md` section 3).
+**Decided** (Decided by Joao, 12 December 2026): yes to the external editor. `Ctrl+G` opens `$VISUAL`/`$EDITOR` and force-send moves to another key (still to be chosen). Configurable keybindings were not part of the decision.
 
 Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
 
@@ -295,7 +295,9 @@ Hidden planner keepalive turns (`orchestrator-reaper.ts:179-188`, opt-in) can co
 
 *Points: 5*
 
-Run `!` commands locally without injecting output into context, and dump to native scrollback like Claude Code's `[`. From areas 2 and 8 and recommendation 6. `!` shell mode needs the owner decision in `PENDING.md` section 3.
+Run `!` commands locally without injecting output into context, and dump to native scrollback like Claude Code's `[`. From areas 2 and 8 and recommendation 6. 
+
+**Decided** (Decided by Joao, 12 December 2026): yes to `!` shell mode, run locally and never sent to agy.
 
 ### Extra E1. Lint, stricter types and a coverage gate
 
@@ -323,11 +325,13 @@ Split `App.tsx` (905 lines, 54 hook calls) into controller and view; `chat-selec
 
 Write `history.json` asynchronously, record bench numbers in CI on a fixed runner, and publish green CI and bench output. From areas 1 and 4. The write race is tracked in `PENDING.md` section 1.
 
-### Extra E6. Light or high-contrast palette and consistent hints
+### Extra E6. Light and colorblind themes and consistent hints
 
-*Points: 4*
+*Points: 6*
 
-Add a light or high-contrast palette, fix `borderSubtle` contrast and style key hints consistently. From area 3 and recommendation 10. Needs the owner decision on themes (`PENDING.md` section 4.4).
+Add a light theme and a daltonized theme, fix `borderSubtle` contrast and style key hints consistently. From area 3 and recommendation 10. 
+
+**Decided** (Decided by Joao, 12 December 2026): yes to a light theme, plus a colorblind (daltonized) theme alongside it.
 
 ### Extra E7. Orchestrator section in the README
 
