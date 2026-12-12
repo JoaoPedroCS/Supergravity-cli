@@ -1,8 +1,359 @@
 # Reviews
 
-Two reviews that feed `PENDING.md`, in priority order: the v0.2.0 TUI review, then the blind grade of 11 December 2026. Finding IDs (H, M, L) are numbered separately in each, so name the review when citing one.
+Two reviews that feed `PENDING.md`: the v0.2.0 TUI review (**TUI** IDs, priority) and the blind grade of 11 December 2026 (**Grade** IDs). **Extra** IDs are asks the blind grade made outside its numbered findings. Findings are split into five batches, one per minor version, most severe first. The rest of each review follows the batches.
 
-## Supergravity v0.2.0 TUI review
+## Batches
+
+Sized by estimated difficulty in relative points (about 1 small, 3 medium, 8 large), not by count. These are estimates; re-check each finding against the code before planning it.
+
+| Batch | Version | Theme | Findings | Points |
+| --- | --- | --- | --- | --- |
+| 1 | 0.3.0 | Visibility and safety of concurrent work | TUI H1, TUI H2, TUI H3, TUI H4, Grade M1, Grade M2, Grade M3, TUI M1, TUI M4 | 22 |
+| 2 | 0.4.0 | Reviewing and recovering changes; process lifecycle | TUI H5, TUI H6, Grade L1, Grade L2 | 23 |
+| 3 | 0.5.0 | Everyday friction and transcript safety | TUI M2, TUI M3, TUI M5, TUI M6, Grade L3, Grade L4, Grade L5, Grade L6 | 23 |
+| 4 | 0.6.0 | Editor, shell, tooling and loose ends | TUI L1, Grade L7, Grade L8, Grade S1, Grade S2, Grade S3, Extra E5, Extra E1 | 21 |
+| 5 | 0.7.0 | Engineering health and polish | Extra E2, Extra E3, Extra E4, Extra E6, Extra E7, Extra E8, Extra E9, Extra E10 | 21 |
+
+Not batched: vim mode (noted in area 2, never recommended) and the gaps ACP or policy rules out (area 8).
+
+## Batch 1: 0.3.0
+
+### TUI H1. Expanded diffs hide changes and give a misleading shortcut
+
+*Points: 3*
+
+Send a completed edit tool call adding 250 lines. In the detailed transcript the preview showed eight lines. Ctrl+O showed 200 and still offered Ctrl+O to reveal the remaining 50. Pressing it again returned to eight lines. This finding concerns the transcript preview, not the permission modal.
+
+**Fix and verify.** Stop offering expansion once the preview reaches its cap. Provide a paged view of the retained diff and clearly identify any content omitted upstream. Check that line 250 is reachable for this fixture and that closing the viewer restores the scroll position.
+
+See `src/ui/ToolCallRow.tsx` (`resolveInlineDiffMaxLines`, `diffOmittedText`), `src/ui/permission-details.ts` and `src/store/tool-call-model.ts`.
+
+### TUI H2. Long tool output can hide the failure summary
+
+*Points: 3*
+
+`previewLines` keeps the first 200 nonempty lines in expanded mode. Output rows also truncate long lines horizontally. A failing test run can lose its final diagnostic from the visible transcript.
+
+**Improve and verify.** Show an omission count, preserve the tail on failures and offer a scrollable view of retained output. Test with a unique failure message on line 251 and a long command whose distinguishing argument is at the end.
+
+See `src/ui/ToolCallRow.tsx` (`previewLines`, `toolResultLines` and the output row renderer).
+
+### TUI H3. File mentions report false negatives in large repositories
+
+*Points: 3*
+
+In a temporary Git repository with 10,000 numbered files and `z-last.ts`, Git listed the final file but typing `@z-last.ts` produced “No files match”. The initial index stops at 10,000 entries, including directories. The dropdown cannot tell a partial index from a complete one.
+
+**Fix and verify.** Track whether indexing finished. On a miss in a partial index, run a bounded query against the current session folder or indicate that results are incomplete. Verify that an exact match beyond the cap is discoverable and a late result cannot appear after switching folders.
+
+See `src/input/workspace-files.ts` and `src/ui/use-prompt-dropdown.ts`.
+
+### TUI H4. Concurrent sessions can edit the same working tree
+
+*Points: 8*
+
+`--isolated` gives each session an agy process. Two sessions opened in the same checkout still share files. One can test or overwrite another’s unfinished work. No overwrite was reproduced during this review.
+
+**Improve and verify.** Show the branch and working directory in Agents, flag sessions sharing a checkout and offer an optional separate Git worktree for new work. Keep parallel execution available. Verify that two sessions in different worktrees of the same repository do not trigger a shared-checkout warning.
+
+See `src/cli.ts`, `src/acp/workspace.ts` and `src/ui/app/SessionsOverlay.tsx`.
+
+### Grade M1. User-message text reaches the terminal without escape stripping.
+
+*Points: 1*
+
+Confidence: reproduced at the store level with a snippet; render path traced end to end.
+
+- **Where:**
+  - Text enters the store unchanged in three places:
+    - `src/store/session-updates.ts:175-216` (`userMessageChunk`) appends `u.content.text` as-is.
+    - `src/store/session-transitions.ts:154-171` (`applyBeginTurn`) stores `userText` as-is.
+    - `src/acp/orchestrator.ts:720` passes the model-written `delegate_task` `task` string to `sendPrompt`, which reaches `beginTurn`.
+  - It is printed in three places:
+    - `src/ui/ChatEntryView.tsx:348-361` prints it as `<Text bold>{displayText}</Text>`.
+    - `Header.tsx:158-163` and `AgentsSessionList.tsx:120-126` print it through `firstPrompt` → `resolveSessionDisplayTitle` → `collapseAndTruncatePrompt` (`session-title.ts:101-102`), which only collapses whitespace.
+- **Why it matters:** Every other untrusted string is stripped, either at store entry (agent chunks, titles, plans, diffs, tool results) or at render time (tool rows, permission modal). AGENTS.md calls `stripTerminalControls` "the one stripper for untrusted text". The snippet stored `"hi \u001b]52;c;cHduZWQ=\u0007\u001b[2J"` (an OSC 52 clipboard write followed by a screen clear) and a hidden OSC 8 link unchanged. The same run turned an agent chunk carrying OSC 52 into `"agent "`.
+- **Realistic sources:**
+  - Replayed history from another client's sessions (`session/load`).
+  - With the opt-in orchestrator, a prompt-injected planner writing a `delegate_task` task. That text shows in the builder's bubble and, until agy sends a title, in its Agents-view row. Trail of Bits documents this attack class against coding agents (screen clears, overwrites, deceptive links).
+- **Not executed:** Ink rendering itself. The codebase's own render-time stripping elsewhere shows it treats Ink as a pass-through.
+- **Fix:**
+  - Apply `stripTerminalControls(…, { keepLayout: true })` in `userMessageChunk` and `applyBeginTurn`, and in `collapseAndTruncatePrompt` as a belt-and-braces step.
+  - Add rows to the existing "agent text reaching the store is free of terminal escapes" table in `tests/store/session-store.test.ts` (about line 1709) for `user_message_chunk` and `beginTurn`.
+
+### Grade M2. The shipped CLI runs React's development build.
+
+*Points: 0*
+
+**Status:** shipped in 0.2.0 (`src/react-runtime.ts`); nothing left to build beyond the re-bench (see E4).
+
+Confidence: traced. There is no `NODE_ENV` anywhere in `src/`, and the authors' own ROADMAP follow-up list says so. The slowdown was not measured here.
+
+- **Where:** `src/cli.ts:349-367` dynamically imports `react` and `ink` with `NODE_ENV` unset.
+- **Why it matters:** The development builds of React and the reconciler add validation work and warnings on every commit. This TUI re-renders on every coalesced stream flush across a large tree.
+- **Fix:** Set `process.env.NODE_ENV ??= "production"` before the dynamic imports. Delete it from the env passed to agy (`transport.ts:254`, `agy-command.ts`) unless the user set it. `mergeEnv` already centralizes this. Then rerun `npm run bench` (it already measures streaming 500 chunks).
+
+### Grade M3. Any unhandled promise rejection kills the whole multi-session app.
+
+*Points: 2*
+
+Confidence: traced. I found no concrete trigger; every UI `void` call site I checked catches.
+
+- **Where:** `src/cli.ts:555-556` routes `unhandledRejection` to `handleFatal`, which calls `process.exit(1)`. Calls such as `void loadPermissionModal()` (`src/ui/App.tsx:235-236`) and `void this.orchestrator.stop()` (`src/acp/client.ts:201`) have no `.catch`.
+- **Why it matters:** One stray rejection, for example a failed lazy import after an upgrade under a running process, ends every parallel session's in-flight turn with no chance to save.
+- **Fix:** Keep the fatal path for `uncaughtException`. For `unhandledRejection`, log it to the debug log and show the error banner instead of exiting. Add `.catch` to the two preloads.
+
+### TUI M1. Agents drafts bypass persistent prompt history
+
+*Points: 1*
+
+Submit a prompt from Agents to start a session, then send another from the main composer. Both reached fake agy. Only the second appeared in `history.json`. The first remained in the session transcript.
+
+**Fix and verify.** Use the same workspace history recording path for both composers. In a fresh session in the same folder, confirm Ctrl+R finds both prompts once, in order, without reopening the original transcript.
+
+See `src/ui/app/use-agents-draft.ts`, `src/ui/app/use-prompt-submission.ts` and `src/store/local-history.ts`.
+
+### TUI M4. Inherited NO_COLOR breaks display tests
+
+*Points: 1*
+
+On Node 24.22.3, `NO_COLOR=1 npm test` produced 10 failures across `tests/ui/chrome-and-layout.test.tsx` and `tests/e2e/tui-acp.test.tsx`. With `env -u NO_COLOR npm test`, 2,158 passed and 3 were skipped. Type checking passed. This establishes an environment-sensitive test failure, not a confirmed runtime rendering defect.
+
+**Fix and verify.** Explicitly set and restore the color environment for tests that depend on it. Keep dedicated no-color coverage and run the suite under both environments.
+
+## Batch 2: 0.4.0
+
+### TUI H5. No built-in way to review all working-tree changes
+
+*Points: 8*
+
+Inline tool previews make users reconstruct the result of a multi-file task from individual calls. They cannot reliably identify edits from other sessions or the user.
+
+**Improve and verify.** Add a read-only `/diff` browser with file and hunk navigation. Distinguish staged, unstaged and untracked changes. Label the view as working-tree changes unless attribution is available. Check a file with both staged and unstaged hunks, a rename, a deletion and a non-Git folder.
+
+See `src/ui/slash-commands.ts`, `src/ui/app/slash-dispatch.ts` and `src/ui/ToolCallRow.tsx`.
+
+### TUI H6. No turn-based recovery for file edits
+
+*Points: 10*
+
+Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
+
+**Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
+
+### Grade L1. No SIGHUP handling and no Ctrl+Z suspend.
+
+*Points: 3*
+
+Confidence: traced in code. The consequence relies on Node's documented default for SIGHUP (terminate without `exit` handlers), which I did not re-fetch.
+
+- **Where:** `src/cli.ts:552-556` installs only SIGINT and SIGTERM handlers.
+- **Why it matters:** Closing the terminal window skips `statsStore.flushSync` and the graceful agy cancel and stop. agy and builders probably exit on stdin EOF, but that isn't guaranteed.
+- **Fix:** Handle SIGHUP like SIGTERM. Ctrl+Z is listed as an open decision in ROADMAP. Claude Code and Gemini CLI both document it.
+
+### Grade L2. The crash-loop guard only counts crashes less than 5 s apart.
+
+*Points: 2*
+
+Confidence: suspected.
+
+- **Where:** `src/acp/client.ts:76-77, 658-661`.
+- **Why it matters:** If agy dies deterministically during the `session/load` replay and each respawn plus load takes more than 5 s, the counter resets to 1 each time, so the client respawns and replays forever.
+- **Fix:** Count crashes per recovery attempt, or use a longer decaying window, for example 3 crashes in 60 s.
+
+## Batch 3: 0.5.0
+
+### TUI M2. Agents drafts lack the main editor’s controls
+
+*Points: 4*
+
+The draft bar appends text and deletes from the end. It lacks in-place cursor editing, word navigation, history search, file completion and image attachments. Multiline pasted text appears on one row.
+
+**Improve and verify.** Share editing behavior with the main composer. Check that users can correct a typo in the middle of a draft, complete a file path relative to the launch folder and still navigate sessions when the draft is empty.
+
+See `src/ui/AgentsDraftBar.tsx` and `src/ui/PromptInput.tsx`.
+
+### TUI M3. Long transcripts are difficult to search and navigate
+
+*Points: 6*
+
+Ctrl+R searches prompts. Ctrl+O expands several categories across the transcript. Finding one old error or edit can require scrolling through unrelated output.
+
+**Improve and verify.** Add transcript search, next and previous matches, jumps to failures or edits, and per-call expansion. Test a match outside the rendered window and verify that leaving search restores the previous position. Consider bookmarks and transcript export separately.
+
+See `src/ui/ChatStream.tsx`, `src/ui/chat-virtual.ts` and `src/ui/shortcuts.ts`.
+
+### TUI M5. Header and input take nine rows at 80×24
+
+*Points: 3*
+
+The five-row header, three-row composer and one-row footer leave 15 rows for conversation before activity and queue indicators. Agents also uses nested borders.
+
+**Improve and verify.** Offer compact chrome independently of transcript detail. Compare usable rows at 80×24 and narrower split panes. Keep permission mode, session identity and pending approvals visible.
+
+### TUI M6. Shortcuts are difficult to discover
+
+*Points: 3*
+
+At 80×24, the first help screen showed nine commands with 54 more rows below. Queue editing, interrupt-and-send and transcript expansion are easy to miss.
+
+**Improve and verify.** Make help searchable across command names, shortcuts and action descriptions. Verify that searching for “queue” reveals the relevant editing and resume actions.
+
+See `src/ui/HelpOverlay.tsx` and `src/ui/shortcuts.ts`.
+
+### Grade L3. OSC 8 links hide their target.
+
+*Points: 2*
+
+Confidence: traced.
+
+- **Where:** `src/ui/chat-markdown.tsx:159-167` (`formatLinkText`) shows only the label when hyperlinks are enabled.
+- **Why it matters:** The label `[https://github.com/…](https://evil.example)` reads as the safe URL.
+- **Fix:** When the label differs from the URL and looks like a URL or host, append the real host dimmed.
+
+### Grade L4. Bidi and zero-width characters are stripped or spelled out only in the permission modal.
+
+*Points: 2*
+
+Confidence: reproduced with the regex snippet (`U+202E` survives `stripTerminalControls`).
+
+- **Where:** `permission-details.ts:79-91` handles them; the transcript doesn't.
+- **Why it matters:** The transcript can visually reorder file names or commands in agent prose.
+- **Fix:** Reuse `HIDDEN_FORMAT_RE` in the transcript path and mark matches visibly, as the modal does.
+
+### Grade L5. An 8-bit CSI split across chunks leaks its parameters as text.
+
+*Points: 1*
+
+Confidence: reproduced. Sending `"a\u009b3"` then `"1mb"` produced the visible text `"a31mb"`. This is cosmetic only.
+
+- **Where:** `UNFINISHED_ESCAPE_RE` in `session-updates.ts:235-236` holds back only 7-bit `ESC` prefixes.
+- **Fix:** Add `[\u009b\u009d]…$` alternatives to the hold-back regex.
+
+### Grade L6. The debug log is unbounded and never pruned.
+
+*Points: 2*
+
+Confidence: traced.
+
+- **Where:** `src/acp/debug-log.ts:92-150`.
+- **Why it matters:** The log is opt-in and created 0600 with `O_EXCL`, which is good. But it holds full prompts and tool output, and old logs pile up in the state dir.
+- **Fix:** Cap the size, keep the last N logs, and print the path again on exit.
+
+## Batch 4: 0.6.0
+
+### TUI L1. No configurable keybindings or external prompt editor
+
+*Points: 4*
+
+Needs the `Ctrl+G` key decision first (`PENDING.md` section 3).
+
+Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
+
+### Grade L7. Large diffs fall back to "everything removed, everything added".
+
+*Points: 3*
+
+Confidence: reproduced. A 30k-line file with 3,000 scattered one-line edits produced 59,991 ops in about 40 ms. The bound protects responsiveness, but the preview is useless.
+
+- **Where:** `src/util/diff.ts:16, 39, 72-77`.
+- **Fix:** After the bound is hit, fall back to a patience or histogram diff over unique lines, or show stats only.
+
+### Grade L8. Process docs violate the repo's own rules.
+
+*Points: 1*
+
+**Status:** partly stale: `docs/TEST_REDESIGN_PLAN.md` is gone. Check the other two bullets.
+
+Confidence: traced.
+
+- **Where:**
+  - `docs/TEST_REDESIGN_PLAN.md` (1,432 lines) says the redesign is done and that the file is to be deleted.
+  - `docs/TEST_FEATURE_MAP.md` pins line numbers to old commit `5146ad6`.
+  - README calls macOS and Windows "first-class … implemented in Batch 18", which is internal jargon.
+- **Fix:** Fold in and delete the plan, drop the line numbers, and rewrite the README platform section.
+
+### Grade S1. Windows relative `PATH` entries (suspected, unverified)
+
+*Points: 1*
+
+On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
+
+### Grade S2. `heldEscapes` is a hidden global (suspected, unverified)
+
+*Points: 1*
+
+`heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
+
+### Grade S3. Hidden keepalive turns can queue a user prompt (suspected, unverified)
+
+*Points: 2*
+
+Hidden planner keepalive turns (`orchestrator-reaper.ts:179-188`, opt-in) can collide with a user's Enter, so the user's prompt is queued behind a `"."` turn they can't see. The queue should cover this, but I did not trace it end to end.
+
+### Extra E5. Local `!` shell mode and a native-scrollback dump
+
+*Points: 5*
+
+Run `!` commands locally without injecting output into context, and dump to native scrollback like Claude Code's `[`. From areas 2 and 8 and recommendation 6. `!` shell mode needs the owner decision in `PENDING.md` section 3.
+
+### Extra E1. Lint, stricter types and a coverage gate
+
+*Points: 4*
+
+Add ESLint or Biome and a formatter, enable `noUncheckedIndexedAccess` (214 non-null assertions today) and add a coverage gate in CI. From blind grade areas 5 and 6 and recommendation 8.
+
+## Batch 5: 0.7.0
+
+### Extra E2. Property tests and shorter scenario tests
+
+*Points: 3*
+
+Add property or fuzz tests for the sanitizer and markdown parser covering every store ingress, and split the long multi-behavior tests (for example `tui-acp.test.tsx:101`). From areas 6 and 9 and recommendation 8.
+
+### Extra E3. Split `App.tsx` and near-cap files
+
+*Points: 4*
+
+Split `App.tsx` (905 lines, 54 hook calls) into controller and view; `chat-selection.ts` (914) and `PromptInput.tsx` (812) are also near the cap. From area 5.
+
+### Extra E4. Async history writes and recorded benchmarks
+
+*Points: 3*
+
+Write `history.json` asynchronously, record bench numbers in CI on a fixed runner, and publish green CI and bench output. From areas 1 and 4. The write race is tracked in `PENDING.md` section 1.
+
+### Extra E6. Light or high-contrast palette and consistent hints
+
+*Points: 4*
+
+Add a light or high-contrast palette, fix `borderSubtle` contrast and style key hints consistently. From area 3 and recommendation 10. Needs the owner decision on themes (`PENDING.md` section 4.4).
+
+### Extra E7. Orchestrator section in the README
+
+*Points: 1*
+
+Add it. From area 7 and recommendation 9, which also asked for npm publishing and README screenshots; both are done.
+
+### Extra E8. `@path#Lx-y` line ranges
+
+*Points: 2*
+
+Support line ranges in file mentions, locally, with no prompt overhead. From area 8.
+
+### Extra E9. Hard-coded model catalog will drift
+
+*Points: 2*
+
+`src/domain/models.ts` hard-codes models that change with agy releases. From area 5.
+
+### Extra E10. One MCP bridge token for all sessions
+
+*Points: 2*
+
+An authenticated shim can claim any session ID. Low risk, since both ends are agy-spawned. From area 9.
+
+## Context: v0.2.0 TUI review
 
 Reviewed `feat/v0.2.0` at `ef22b10` against `origin/master`. Findings describe the app at that revision. Their presence here does not establish that the branch introduced them.
 
@@ -28,112 +379,11 @@ Severity reflects user impact. High findings can hide important information or p
 | Medium | M6 | Shortcuts are difficult to discover | Terminal observation |
 | Low | L1 | No configurable keybindings or external prompt editor | Feature gap |
 
-### High
-
-#### H1. Expanded diffs hide changes and give a misleading shortcut
-
-Send a completed edit tool call adding 250 lines. In the detailed transcript the preview showed eight lines. Ctrl+O showed 200 and still offered Ctrl+O to reveal the remaining 50. Pressing it again returned to eight lines. This finding concerns the transcript preview, not the permission modal.
-
-**Fix and verify.** Stop offering expansion once the preview reaches its cap. Provide a paged view of the retained diff and clearly identify any content omitted upstream. Check that line 250 is reachable for this fixture and that closing the viewer restores the scroll position.
-
-See `src/ui/ToolCallRow.tsx` (`resolveInlineDiffMaxLines`, `diffOmittedText`), `src/ui/permission-details.ts` and `src/store/tool-call-model.ts`.
-
-#### H2. Long tool output can hide the failure summary
-
-`previewLines` keeps the first 200 nonempty lines in expanded mode. Output rows also truncate long lines horizontally. A failing test run can lose its final diagnostic from the visible transcript.
-
-**Improve and verify.** Show an omission count, preserve the tail on failures and offer a scrollable view of retained output. Test with a unique failure message on line 251 and a long command whose distinguishing argument is at the end.
-
-See `src/ui/ToolCallRow.tsx` (`previewLines`, `toolResultLines` and the output row renderer).
-
-#### H3. File mentions report false negatives in large repositories
-
-In a temporary Git repository with 10,000 numbered files and `z-last.ts`, Git listed the final file but typing `@z-last.ts` produced “No files match”. The initial index stops at 10,000 entries, including directories. The dropdown cannot tell a partial index from a complete one.
-
-**Fix and verify.** Track whether indexing finished. On a miss in a partial index, run a bounded query against the current session folder or indicate that results are incomplete. Verify that an exact match beyond the cap is discoverable and a late result cannot appear after switching folders.
-
-See `src/input/workspace-files.ts` and `src/ui/use-prompt-dropdown.ts`.
-
-#### H4. Concurrent sessions can edit the same working tree
-
-`--isolated` gives each session an agy process. Two sessions opened in the same checkout still share files. One can test or overwrite another’s unfinished work. No overwrite was reproduced during this review.
-
-**Improve and verify.** Show the branch and working directory in Agents, flag sessions sharing a checkout and offer an optional separate Git worktree for new work. Keep parallel execution available. Verify that two sessions in different worktrees of the same repository do not trigger a shared-checkout warning.
-
-See `src/cli.ts`, `src/acp/workspace.ts` and `src/ui/app/SessionsOverlay.tsx`.
-
-#### H5. No built-in way to review all working-tree changes
-
-Inline tool previews make users reconstruct the result of a multi-file task from individual calls. They cannot reliably identify edits from other sessions or the user.
-
-**Improve and verify.** Add a read-only `/diff` browser with file and hunk navigation. Distinguish staged, unstaged and untracked changes. Label the view as working-tree changes unless attribution is available. Check a file with both staged and unstaged hunks, a rename, a deletion and a non-Git folder.
-
-See `src/ui/slash-commands.ts`, `src/ui/app/slash-dispatch.ts` and `src/ui/ToolCallRow.tsx`.
-
-#### H6. No turn-based recovery for file edits
-
-Forking or reloading a conversation does not restore files. After a bad refactor, users may need to separate that turn’s edits from earlier uncommitted changes manually.
-
-**Improve and verify.** Explore before-and-after snapshots with a selective restore preview. Preserve pre-existing edits and flag conflicting changes made after the turn. Test with an already dirty file, an agent edit and a later user edit to the same file. Leave agy history untouched.
-
-### Medium
-
-#### M1. Agents drafts bypass persistent prompt history
-
-Submit a prompt from Agents to start a session, then send another from the main composer. Both reached fake agy. Only the second appeared in `history.json`. The first remained in the session transcript.
-
-**Fix and verify.** Use the same workspace history recording path for both composers. In a fresh session in the same folder, confirm Ctrl+R finds both prompts once, in order, without reopening the original transcript.
-
-See `src/ui/app/use-agents-draft.ts`, `src/ui/app/use-prompt-submission.ts` and `src/store/local-history.ts`.
-
-#### M2. Agents drafts lack the main editor’s controls
-
-The draft bar appends text and deletes from the end. It lacks in-place cursor editing, word navigation, history search, file completion and image attachments. Multiline pasted text appears on one row.
-
-**Improve and verify.** Share editing behavior with the main composer. Check that users can correct a typo in the middle of a draft, complete a file path relative to the launch folder and still navigate sessions when the draft is empty.
-
-See `src/ui/AgentsDraftBar.tsx` and `src/ui/PromptInput.tsx`.
-
-#### M3. Long transcripts are difficult to search and navigate
-
-Ctrl+R searches prompts. Ctrl+O expands several categories across the transcript. Finding one old error or edit can require scrolling through unrelated output.
-
-**Improve and verify.** Add transcript search, next and previous matches, jumps to failures or edits, and per-call expansion. Test a match outside the rendered window and verify that leaving search restores the previous position. Consider bookmarks and transcript export separately.
-
-See `src/ui/ChatStream.tsx`, `src/ui/chat-virtual.ts` and `src/ui/shortcuts.ts`.
-
-#### M4. Inherited NO_COLOR breaks display tests
-
-On Node 24.22.3, `NO_COLOR=1 npm test` produced 10 failures across `tests/ui/chrome-and-layout.test.tsx` and `tests/e2e/tui-acp.test.tsx`. With `env -u NO_COLOR npm test`, 2,158 passed and 3 were skipped. Type checking passed. This establishes an environment-sensitive test failure, not a confirmed runtime rendering defect.
-
-**Fix and verify.** Explicitly set and restore the color environment for tests that depend on it. Keep dedicated no-color coverage and run the suite under both environments.
-
-#### M5. Header and input take nine rows at 80×24
-
-The five-row header, three-row composer and one-row footer leave 15 rows for conversation before activity and queue indicators. Agents also uses nested borders.
-
-**Improve and verify.** Offer compact chrome independently of transcript detail. Compare usable rows at 80×24 and narrower split panes. Keep permission mode, session identity and pending approvals visible.
-
-#### M6. Shortcuts are difficult to discover
-
-At 80×24, the first help screen showed nine commands with 54 more rows below. Queue editing, interrupt-and-send and transcript expansion are easy to miss.
-
-**Improve and verify.** Make help searchable across command names, shortcuts and action descriptions. Verify that searching for “queue” reveals the relevant editing and resume actions.
-
-See `src/ui/HelpOverlay.tsx` and `src/ui/shortcuts.ts`.
-
-### Low
-
-#### L1. No configurable keybindings or external prompt editor
-
-Consider remappable shortcuts and an editor action using `VISUAL` or `EDITOR`. Check for conflicting bindings, update help from the active bindings and return edited text to the composer without sending it. Preserve the draft if launching the editor fails.
-
 ### Suggested first pass
 
 Start with H1’s misleading hint, H3’s incomplete-index reporting, M1 and M4. These are independently reproducible. Scope the full diff viewer, workspace isolation and restoration separately so each gets its own verification plan.
 
-
-## Supergravity CLI (`sgy`): code review and competitive grade
+## Context: blind grade (Supergravity CLI code review and competitive grade)
 
 - **Reviewer:** Opus 5.5; Fable was unavailable for usage credits
 - **Date:** 11 Dec 2026
@@ -167,95 +417,6 @@ Start with H1’s misleading hint, H3’s incomplete-index reporting, M1 and M4.
 ### Findings by severity
 
 There are no HIGH findings. The code is defensive throughout, and the issues below are gaps rather than systemic defects.
-
-#### MEDIUM
-
-**M1. User-message text reaches the terminal without escape stripping.** Confidence: reproduced at the store level with a snippet; render path traced end to end.
-
-- **Where:**
-  - Text enters the store unchanged in three places:
-    - `src/store/session-updates.ts:175-216` (`userMessageChunk`) appends `u.content.text` as-is.
-    - `src/store/session-transitions.ts:154-171` (`applyBeginTurn`) stores `userText` as-is.
-    - `src/acp/orchestrator.ts:720` passes the model-written `delegate_task` `task` string to `sendPrompt`, which reaches `beginTurn`.
-  - It is printed in three places:
-    - `src/ui/ChatEntryView.tsx:348-361` prints it as `<Text bold>{displayText}</Text>`.
-    - `Header.tsx:158-163` and `AgentsSessionList.tsx:120-126` print it through `firstPrompt` → `resolveSessionDisplayTitle` → `collapseAndTruncatePrompt` (`session-title.ts:101-102`), which only collapses whitespace.
-- **Why it matters:** Every other untrusted string is stripped, either at store entry (agent chunks, titles, plans, diffs, tool results) or at render time (tool rows, permission modal). AGENTS.md calls `stripTerminalControls` "the one stripper for untrusted text". The snippet stored `"hi \u001b]52;c;cHduZWQ=\u0007\u001b[2J"` (an OSC 52 clipboard write followed by a screen clear) and a hidden OSC 8 link unchanged. The same run turned an agent chunk carrying OSC 52 into `"agent "`.
-- **Realistic sources:**
-  - Replayed history from another client's sessions (`session/load`).
-  - With the opt-in orchestrator, a prompt-injected planner writing a `delegate_task` task. That text shows in the builder's bubble and, until agy sends a title, in its Agents-view row. Trail of Bits documents this attack class against coding agents (screen clears, overwrites, deceptive links).
-- **Not executed:** Ink rendering itself. The codebase's own render-time stripping elsewhere shows it treats Ink as a pass-through.
-- **Fix:**
-  - Apply `stripTerminalControls(…, { keepLayout: true })` in `userMessageChunk` and `applyBeginTurn`, and in `collapseAndTruncatePrompt` as a belt-and-braces step.
-  - Add rows to the existing "agent text reaching the store is free of terminal escapes" table in `tests/store/session-store.test.ts` (about line 1709) for `user_message_chunk` and `beginTurn`.
-
-**M2. The shipped CLI runs React's development build.** Confidence: traced. There is no `NODE_ENV` anywhere in `src/`, and the authors' own ROADMAP follow-up list says so. The slowdown was not measured here.
-
-- **Where:** `src/cli.ts:349-367` dynamically imports `react` and `ink` with `NODE_ENV` unset.
-- **Why it matters:** The development builds of React and the reconciler add validation work and warnings on every commit. This TUI re-renders on every coalesced stream flush across a large tree.
-- **Fix:** Set `process.env.NODE_ENV ??= "production"` before the dynamic imports. Delete it from the env passed to agy (`transport.ts:254`, `agy-command.ts`) unless the user set it. `mergeEnv` already centralizes this. Then rerun `npm run bench` (it already measures streaming 500 chunks).
-
-**M3. Any unhandled promise rejection kills the whole multi-session app.** Confidence: traced. I found no concrete trigger; every UI `void` call site I checked catches.
-
-- **Where:** `src/cli.ts:555-556` routes `unhandledRejection` to `handleFatal`, which calls `process.exit(1)`. Calls such as `void loadPermissionModal()` (`src/ui/App.tsx:235-236`) and `void this.orchestrator.stop()` (`src/acp/client.ts:201`) have no `.catch`.
-- **Why it matters:** One stray rejection, for example a failed lazy import after an upgrade under a running process, ends every parallel session's in-flight turn with no chance to save.
-- **Fix:** Keep the fatal path for `uncaughtException`. For `unhandledRejection`, log it to the debug log and show the error banner instead of exiting. Add `.catch` to the two preloads.
-
-#### LOW
-
-**L1. No SIGHUP handling and no Ctrl+Z suspend.** Confidence: traced in code. The consequence relies on Node's documented default for SIGHUP (terminate without `exit` handlers), which I did not re-fetch.
-
-- **Where:** `src/cli.ts:552-556` installs only SIGINT and SIGTERM handlers.
-- **Why it matters:** Closing the terminal window skips `statsStore.flushSync` and the graceful agy cancel and stop. agy and builders probably exit on stdin EOF, but that isn't guaranteed.
-- **Fix:** Handle SIGHUP like SIGTERM. Ctrl+Z is listed as an open decision in ROADMAP. Claude Code and Gemini CLI both document it.
-
-**L2. The crash-loop guard only counts crashes less than 5 s apart.** Confidence: suspected.
-
-- **Where:** `src/acp/client.ts:76-77, 658-661`.
-- **Why it matters:** If agy dies deterministically during the `session/load` replay and each respawn plus load takes more than 5 s, the counter resets to 1 each time, so the client respawns and replays forever.
-- **Fix:** Count crashes per recovery attempt, or use a longer decaying window, for example 3 crashes in 60 s.
-
-**L3. OSC 8 links hide their target.** Confidence: traced.
-
-- **Where:** `src/ui/chat-markdown.tsx:159-167` (`formatLinkText`) shows only the label when hyperlinks are enabled.
-- **Why it matters:** The label `[https://github.com/…](https://evil.example)` reads as the safe URL.
-- **Fix:** When the label differs from the URL and looks like a URL or host, append the real host dimmed.
-
-**L4. Bidi and zero-width characters are stripped or spelled out only in the permission modal.** Confidence: reproduced with the regex snippet (`U+202E` survives `stripTerminalControls`).
-
-- **Where:** `permission-details.ts:79-91` handles them; the transcript doesn't.
-- **Why it matters:** The transcript can visually reorder file names or commands in agent prose.
-- **Fix:** Reuse `HIDDEN_FORMAT_RE` in the transcript path and mark matches visibly, as the modal does.
-
-**L5. An 8-bit CSI split across chunks leaks its parameters as text.** Confidence: reproduced. Sending `"a\u009b3"` then `"1mb"` produced the visible text `"a31mb"`. This is cosmetic only.
-
-- **Where:** `UNFINISHED_ESCAPE_RE` in `session-updates.ts:235-236` holds back only 7-bit `ESC` prefixes.
-- **Fix:** Add `[\u009b\u009d]…$` alternatives to the hold-back regex.
-
-**L6. The debug log is unbounded and never pruned.** Confidence: traced.
-
-- **Where:** `src/acp/debug-log.ts:92-150`.
-- **Why it matters:** The log is opt-in and created 0600 with `O_EXCL`, which is good. But it holds full prompts and tool output, and old logs pile up in the state dir.
-- **Fix:** Cap the size, keep the last N logs, and print the path again on exit.
-
-**L7. Large diffs fall back to "everything removed, everything added".** Confidence: reproduced. A 30k-line file with 3,000 scattered one-line edits produced 59,991 ops in about 40 ms. The bound protects responsiveness, but the preview is useless.
-
-- **Where:** `src/util/diff.ts:16, 39, 72-77`.
-- **Fix:** After the bound is hit, fall back to a patience or histogram diff over unique lines, or show stats only.
-
-**L8. Process docs violate the repo's own rules.** Confidence: traced.
-
-- **Where:**
-  - `docs/TEST_REDESIGN_PLAN.md` (1,432 lines) says the redesign is done and that the file is to be deleted.
-  - `docs/TEST_FEATURE_MAP.md` pins line numbers to old commit `5146ad6`.
-  - README calls macOS and Windows "first-class … implemented in Batch 18", which is internal jargon.
-- **Fix:** Fold in and delete the plan, drop the line numbers, and rewrite the README platform section.
-
-#### Suspected, unverified
-
-- On Windows, `resolveAgySpawn` (`agy-command.ts:79-112`) doesn't skip relative `PATH` entries, so a `.` entry would resolve `agy.exe` from the current directory.
-- `heldEscapes` is a module-level `Map` (`session-updates.ts:233`) shared by every `SessionStore` instance. It is cleaned on reset and remove, but this is a hidden global for tests and future multi-store use.
-- Hidden planner keepalive turns (`orchestrator-reaper.ts:179-188`, opt-in) can collide with a user's Enter, so the user's prompt is queued behind a `"."` turn they can't see. The queue should cover this, but I did not trace it end to end.
 
 ### Areas in detail
 
