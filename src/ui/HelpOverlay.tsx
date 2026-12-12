@@ -4,7 +4,7 @@ import type { AvailableCommand } from "../types/acp.js";
 import { stripTerminalControls } from "../util/terminal-text.js";
 import { isSgrMouseSequence } from "./terminal.js";
 import { buildHelpItems, filterHelpItems, formatHelpItem } from "./slash-commands.js";
-import { wrapCells } from "./text-layout.js";
+import { truncateMiddleCells, wrapCells } from "./text-layout.js";
 import { useChunkSafeState } from "./use-chunk-safe-state.js";
 import { PickerFrame, ScrollIndicators, useScrollOffset } from "./use-windowed-list.js";
 
@@ -71,7 +71,7 @@ export function HelpOverlay({
     }
     if (handleKey(key)) return;
     if (key.backspace || key.delete) {
-      setQuery((prev) => prev.slice(0, -1));
+      setQuery((prev) => Array.from(prev).slice(0, -1).join(""));
       return;
     }
     if (key.ctrl && input === "u") {
@@ -87,11 +87,11 @@ export function HelpOverlay({
 
   return (
     <PickerFrame title="Help" hint="type to filter · ↑/↓ PgUp/PgDn scroll · Esc clear/close" showSpacer={showSpacer}>
-      <Text>
+      <Text wrap="truncate">
         <Text dimColor>Search: </Text>
-        {query.length > 0 ? query : <Text dimColor>type to filter</Text>}
+        {query.length > 0 ? truncateMiddleCells(query, Math.max(1, columns - CHROME_COLUMNS - 8)) : <Text dimColor>type to filter</Text>}
       </Text>
-      {lines.length === 0 ? <Text dimColor>No matches</Text> : null}
+      {lines.length === 0 && visibleRows > 0 ? <Text dimColor>No matches</Text> : null}
       {lines.slice(top, top + visibleRows).map((line, index) => (
         <Text key={top + index} bold={line.heading}>
           {line.text.length > 0 ? line.text : " "}

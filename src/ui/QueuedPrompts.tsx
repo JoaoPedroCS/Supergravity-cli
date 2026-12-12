@@ -23,8 +23,8 @@ function firstLine(prompt: QueuedPrompt): string {
 /** The queue's title: as many of its hints as fit in `width` cells, dropped from the end. */
 function queueTitle(count: number, paused: boolean, width: number): string {
   const [head, ...hints]: [string, ...string[]] = paused
-    ? [`⏸ ${count} queued · paused`, "Enter sends next", "↑ edit"]
-    : [`⏳ ${count} queued`, "↑ edit", keyHints("forceSend"), "Esc interrupt"];
+    ? [`⏸ ${count} queued · paused`, keyHints("resumeQueue"), keyHints("recallQueued")]
+    : [`⏳ ${count} queued`, keyHints("recallQueued"), keyHints("forceSend"), keyHints("cancelTurn")];
   let title = head;
   for (const hint of hints) {
     const longer = `${title} · ${hint}`;

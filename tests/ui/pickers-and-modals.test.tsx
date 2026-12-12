@@ -2458,7 +2458,7 @@ describe("ask_question layout and layered Esc", () => {
 });
 
 describe("help overlay", () => {
-    const renderHelp = (onClose = vi.fn()) =>
+  const renderHelp = (onClose = vi.fn()) =>
     renderTty(
       React.createElement(HelpOverlay, {
         availableCommands: [{ name: "compact", description: "Compact context" }],
@@ -2468,6 +2468,14 @@ describe("help overlay", () => {
       }),
       { columns: 80, rows: 24 },
     );
+
+  it("keeps a long query on the reserved row", async () => {
+    const tty = await renderHelp();
+    await act(async () => tty.stdin.write("z".repeat(500)));
+    const frame = await waitForFrame(tty.getLastFrame, (f) => f.includes("No matches"));
+    expect(frame.split("\n").filter((row) => row.includes("zzz"))).toHaveLength(1);
+    await tty.unmount();
+  });
 
   it("scrolls to the end within its height", async () => {
     const tty = await renderHelp();
