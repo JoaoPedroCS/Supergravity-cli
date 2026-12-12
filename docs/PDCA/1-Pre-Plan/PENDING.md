@@ -1,12 +1,12 @@
 # Pending
 
-Everything still to do on Supergravity, in one place: open bugs, decisions waiting on the owner, improvements, polish, manual checks, items blocked on `agy`, and ideas. `docs/ROADMAP.md` only records what was built.
+Everything still to do on Supergravity, in one place: open bugs, decisions waiting on the owner, improvements, polish, manual checks, items blocked on `agy`, and ideas. `docs/PROJECT_SCOPE.md` › [Version history](../PROJECT_SCOPE.md#version-history) records what was built.
 
 How to use this file:
 
 - Each item has enough context to act on later. Check it against the code first; line numbers and file names drift.
 - A concrete plan (for example `../2-Plan/v0.4.0.md`) lives in `docs/PDCA/2-Plan/` and may take items from here. Leave an item here until its PR is merged (see "PDCA workflow" in `AGENTS.md`).
-- When an item ships, delete it here, add it to a shipped batch in `ROADMAP.md`, record the behavior in `PROJECT_SCOPE.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
+- When an item ships, delete it here, add it to its version entry in [PROJECT_SCOPE.md](../PROJECT_SCOPE.md#version-history), record the behavior in `FEATURES.md`, and record a bug fix in `BUGS_FIXED.md` with its commit.
 - Every item must keep the invariants in `AGENTS.md`.
 - Tags: **P1–P3** priority and **S/M/L** effort (S is under half a day, M one to three days, L a week or more) come from the 10 December 2026 review against the other agy TUIs. **[N/100 | Difficulty]** scores come from the old roadmap's Future Ideas list.
 
@@ -76,7 +76,7 @@ Left out of the TUI UX overhaul on purpose. Each needs an owner decision before 
   - `-c`/`--continue` and `--resume` with no id (the picker at launch) go with it.
 - **Launch folder follow-ups:** 0.2.0 opens sessions in the launch folder (or `--cwd`) and groups them by project root. Still open: `/new <dir>` to open a session elsewhere, and a "start at repo root" setting for people used to the old behavior.
 - **README install section is out of date:** `supergravity-cli` 0.1.0 is on npm, but `README.md` still says "recommended until published to npm" and "Once published to npm". Lead with `npm i -g supergravity-cli` and keep "from source" second.
-- **Release process** (S): 0.1.0 was published by hand. The repo still has no git tags or GitHub releases, no `CHANGELOG.md` (the shipped batches in `ROADMAP.md` are most of the content) and only `ci.yml` as a workflow. Publish later versions from a tagged GitHub Actions workflow with npm provenance (`prepublishOnly` already runs typecheck, build and tests). The package also ships declaration and source-map files (`tsconfig.json` sets `declaration` and `sourceMap`, and `files` includes all of `dist`); drop them from the package.
+- **Release process** (S): 0.1.0 was published by hand. The repo still has no git tags or GitHub releases, no `CHANGELOG.md` (the [Version history](../PROJECT_SCOPE.md#version-history) in `PROJECT_SCOPE.md` is most of the content) and only `ci.yml` as a workflow. Publish later versions from a tagged GitHub Actions workflow with npm provenance (`prepublishOnly` already runs typecheck, build and tests). The package also ships declaration and source-map files (`tsconfig.json` sets `declaration` and `sourceMap`, and `files` includes all of `dist`); drop them from the package.
 - **GIF, demo mode and a comparison table** (P1 · M): the README now has screenshots (commit `30a9364`). Still missing: a short GIF at the top (two sessions running, one asks for approval, switch, approve); `sgy --demo`, which replays a scripted session with no login (the Rust TUI has one; `tests/helpers/fake-agy.ts` is a good start, and it can generate the screenshots too); and a short "Why not plain `agy`?" table that is honest that `agy` has rewind, voice and a diff viewer.
 
 ### 4.2 Parallel sessions

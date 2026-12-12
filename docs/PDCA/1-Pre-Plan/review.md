@@ -43,7 +43,7 @@ Confidence: traced in code. The consequence relies on Node's documented default 
 
 - **Where:** `src/cli.ts:552-556` installs only SIGINT and SIGTERM handlers.
 - **Why it matters:** Closing the terminal window skips `statsStore.flushSync` and the graceful agy cancel and stop. agy and builders probably exit on stdin EOF, but that isn't guaranteed.
-- **Fix:** Handle SIGHUP like SIGTERM. Ctrl+Z is listed as an open decision in ROADMAP. Claude Code and Gemini CLI both document it.
+- **Fix:** Handle SIGHUP like SIGTERM. Ctrl+Z is listed as an open decision in the old ROADMAP (now in `PENDING.md`). Claude Code and Gemini CLI both document it.
 
 ### Grade L2. The crash-loop guard only counts crashes less than 5 s apart.
 
@@ -349,8 +349,8 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 - No Ctrl+Z.
 - No rewind or undo. agy's own TUI has `/rewind`, but ACP does not expose it.
 - No vim mode.
-- Alternate screen only, with no route to native scrollback. Claude Code documents `[` to dump to scrollback; the ROADMAP lists it as "later".
-- The ROADMAP admits several of these: inconsistent key hints, no type-ahead guard on `ask_question`, `Ctrl+C` in overlays arming exit.
+- Alternate screen only, with no route to native scrollback. Claude Code documents `[` to dump to scrollback; the old ROADMAP listed it as "later".
+- The old ROADMAP admitted several of these: inconsistent key hints, no type-ahead guard on `ask_question`, `Ctrl+C` in overlays arming exit.
 
 **+1 point:** add `$EDITOR` (with Ctrl+G freed), `!` local shell mode and Ctrl+Z.
 
@@ -364,7 +364,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 - High-quality pixel model art (`Mascot-look/models/gallery-big.png`, `src/mascot`).
 
 **Against:**
-- No light, daltonized or high-contrast palettes, and `borderSubtle` contrast is under 3:1 (all in the ROADMAP).
+- No light, daltonized or high-contrast palettes, and `borderSubtle` contrast is under 3:1 (all in the old ROADMAP, now `PENDING.md`).
 - No screenshots anywhere, so a user can't judge it before installing.
 
 **+1 point:** a light/high-contrast palette, consistent hint styling, and README screenshots or a GIF.
@@ -383,7 +383,7 @@ There are no HIGH findings. The code is defensive throughout, and the issues bel
 **Against:**
 - M2.
 - The alternate-screen Ink model reconciles and diffs the whole frame.
-- `history.json` is rewritten synchronously on submit (ROADMAP).
+- `history.json` is rewritten synchronously on submit (old ROADMAP).
 - The PROJECT_SCOPE memory figures (~274 MB peak) are self-reported and I didn't re-measure them.
 
 **+1 point:** fix M2, add async history writes, and record bench numbers in CI on a fixed runner.
