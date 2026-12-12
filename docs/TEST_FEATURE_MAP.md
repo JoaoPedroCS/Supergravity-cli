@@ -120,8 +120,10 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - `/add-dir` with escaped shell characters → A "adds a folder dropped with escaped shell characters"
 - `/init` confirms if `AGENTS.md` exists → SR "dispatchSlash"; what agy writes: manual
 - `/help`, `/commands` overlay (`Esc`/`?`/`q`) → SR "formatHelpText"; PM "help overlay"; PM "HelpOverlay height"
+- `/diff` runs locally even when agy advertises `diff`, sends nothing; arguments show usage → SR "dispatchSlash"; A "/diff lists a modified file"
 
 ## 10. Pickers and settings (owner: PM)
+- `/diff` overlay: Staged/Unstaged/Untracked groups, one file's staged and unstaged diffs open separately, `n`/`p` hunks, "not attributed" line, non-Git/error/clean/capped states, stacked under 100 columns, `Esc` closes → PM "/diff overlay"
 - Windowed lists: `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+N/P`, chunk-safe → PM "list navigation keys"; PM "keys coalesced into one stdin chunk"; PM "shared picker primitives"
 - Confirm row: `Cancel` focused on destructive, `y`/`n` → PM "confirm button row"
 - Failed model/config change → banner, session and permission kept → A "without orphaning permissions on model failure"
@@ -244,6 +246,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Files <1000 lines, layering, never names `~/.gemini` or a keyring → SP "keeps every src file under 1000 lines"; runtime never reads them: manual
 - Wire invariants (no capabilities, no prompt wrapper) → FA
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
+- `/diff` reader: staged and unstaged sides, renames, deletions, untracked text/binary, spaces, newlines and wildcard names (literal pathspecs), unborn branch, conflicts as a summary, inherited relative `GIT_DIR`, links never followed, no clean filter run, no index write or lock left, non-Git folder, no git → WU "/diff working-tree reader"
 
 ## 19. Tests can't cover these: check by hand when you touch them
 Format: what → why untestable → how to check. Also do the per-release list in `MANUAL-TESTS.html`.

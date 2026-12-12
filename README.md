@@ -94,6 +94,7 @@ sgy --version
 | `/focus` · `/config` | Toggle compact focus mode or open settings |
 | `/restart` · `/reload` | Restart `agy acp` in place or replay session history |
 | `/view` | Page through a tool call's whole command, diff and output (`[` / `]` for other calls) |
+| `/diff` | Review the repository's staged, unstaged and untracked changes (read-only; `n` / `p` move between hunks) |
 | `?` / `/help` | Open the help overlay with every command and shortcut |
 
 ## State Directory

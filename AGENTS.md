@@ -62,6 +62,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `use-chunk-safe-state.ts`: state that key handlers read before the next render, for keys that arrive in one chunk.
   - `ToolCallRow.tsx`: tool call rows, status icons and categories. `tool-output.ts`: output previews and the loss marker.
   - `ToolCallViewer.tsx` and `tool-call-view.ts`: `/view`, the tool call pager.
+  - `DiffOverlay.tsx` and `diff-view.ts`: `/diff`, the working-tree browser (reuses the pager).
   - `checkout-sharing.ts`: which Agents rows share a checkout.
   - `ErrorBanner.tsx`: the error banner and the no-session notice, with their row counts.
   - `HelpOverlay.tsx` and `shortcuts.ts`: the help overlay and the shortcut groups it lists.
@@ -73,7 +74,7 @@ When you fix a bug, remove it from `PDCA/1-Pre-Plan/PENDING.md` and, if it could
   - `git-command.ts`: `runGit`, the one bounded Git runner (argument arrays, timeout, output cap, bytes out, optional stdin; `--no-optional-locks` and fsmonitor off on every call).
   - `working-tree.ts`: the `/diff` reader (`readWorkingTreeStatus`, `readFileDiff`). Read-only: plumbing diffs that never rewrite the index, `--literal-pathspecs`, configured clean filters switched off.
 - **`src/domain/models.ts`:** model and effort rules.
-- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text) and `workspace-path.ts` (`workspaceRelativePath`).
+- **`src/util/`:** guards, semver, fuzzy match, `terminal-text.ts` (`stripTerminalControls`, the one stripper for untrusted text, and `showControls`, which spells hidden characters out) and `workspace-path.ts` (`workspaceRelativePath`).
 - **`src/input/`:** clipboard, pasted image paths, workspace file index.
 - **`src/mascot/`:** periodic model tiles (`ModelArt.tsx`) and generated art (`model-art.generated.ts`).
 

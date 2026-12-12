@@ -25,6 +25,8 @@ import { AskQuestionPicker, type AskQuestionPickerHandle } from "../../src/ui/As
 import { ConfirmPrompt } from "../../src/ui/ConfirmPrompt.js";
 import { ConfigPicker } from "../../src/ui/ConfigPicker.js";
 import { ContextPanel } from "../../src/ui/ContextPanel.js";
+import { DiffOverlay, type DiffReader } from "../../src/ui/DiffOverlay.js";
+import type { ChangedFile, FileDiff, WorkingTreeStatus } from "../../src/git/working-tree.js";
 import { resolveModelDisplayName } from "../../src/domain/models.js";
 import { buildPermissionDetailLines, diffLines } from "../../src/ui/permission-details.js";
 import { EffortPicker } from "../../src/ui/EffortPicker.js";
@@ -2900,5 +2902,89 @@ describe("permission Enter guard", () => {
     await act(async () => { inst.stdin.write("\r"); });
     expect(onSelect).toHaveBeenCalledTimes(2);
     vi.restoreAllMocks();
+  });
+});
+
+describe("/diff overlay", () => {
+  const FILES: ChangedFile[] = [
+    { path: "a.txt", side: "staged", kind: "M", added: 2, removed: 0 },
+    { path: "a.txt", side: "unstaged", kind: "M", added: 1, removed: 0 },
+    { path: "new.txt", side: "untracked", kind: "?", added: null, removed: null },
+  ];
+  const hunk = (start: number, text: string) => ({
+    header: `@@ -${start},1 +${start},2 @@`,
+    lines: [
+      { kind: "context" as const, text: `line ${start}`, oldNo: start, newNo: start },
+      { kind: "add" as const, text, newNo: start + 1 },
+    ],
+  });
+  const DIFFS: Record<string, FileDiff> = {
+    "staged:a.txt": { kind: "patch", hunks: [hunk(1, "staged-one"), hunk(80, "staged-two")] },
+    "unstaged:a.txt": { kind: "patch", hunks: [hunk(3, "unstaged-only")] },
+    "untracked:new.txt": { kind: "patch", hunks: [hunk(1, "fresh")] },
+  };
+  const readerFor = (status: WorkingTreeStatus): DiffReader => ({
+    readStatus: async () => status,
+    readDiff: async (_folder, file) => DIFFS[`${file.side}:${file.path}`]!,
+  });
+  const REPO: WorkingTreeStatus = { kind: "repo", root: "/work/repo", branch: "main", files: FILES, omitted: 0, filters: [] };
+  const press = async (tty: Awaited<ReturnType<typeof renderTty>>, keys: string) => {
+    await act(async () => {
+      tty.stdin.write(keys);
+    });
+  };
+
+  it("moves between files, opens the staged and unstaged diffs of one file separately, jumps hunks and closes on Esc", async () => {
+    const onClose = vi.fn();
+    const tty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={120} maxHeightRows={20} onClose={onClose} reader={readerFor(REPO)} />,
+      { columns: 120, rows: 24 },
+    );
+    const frame = () => tty.getLastFrame();
+    await waitForFrame(frame, (f) => f.includes("+ staged-one"));
+    expect(frame()).toMatch(/Not attributed to sessions/);
+    for (const group of ["Staged (1)", "Unstaged (1)", "Untracked (1)"]) expect(frame()).toContain(group);
+    // Side by side: the first file row and the first diff row share a terminal row.
+    expect(frame().split("\n").some((row) => row.includes("M a.txt") && row.includes("line 1"))).toBe(true);
+
+    await press(tty, "\u001b[B");
+    await waitForFrame(frame, (f) => f.includes("+ unstaged-only") && !f.includes("staged-one"));
+    await press(tty, "\u001b[A\r");
+    await waitForFrame(frame, (f) => f.includes("hunk 1/2"));
+    await press(tty, "n");
+    await waitForFrame(frame, (f) => f.includes("hunk 2/2") && f.includes("+ staged-two"));
+    await press(tty, "p");
+    await waitForFrame(frame, (f) => f.includes("hunk 1/2"));
+    await pressEsc(tty.stdin);
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    await tty.unmount();
+  });
+
+  it.each<[string, WorkingTreeStatus, number, RegExp]>([
+    ["a folder outside Git", { kind: "not-a-repo", folder: "/plain" }, 120, /Not a Git repository: \/diff shows Git working-tree changes \(\/plain\)/],
+    ["a status read that timed out", { kind: "error", message: "git status timed out after 5 s" }, 120, /timed out after 5 s/],
+    ["a clean tree", { ...REPO, files: [] } as WorkingTreeStatus, 120, /No changes/],
+    ["a list cut at the cap", { ...REPO, omitted: 7 } as WorkingTreeStatus, 120, /7 more files not shown/],
+  ])("%s", async (_row, status, columns, expected) => {
+    const tty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={columns} maxHeightRows={16} onClose={vi.fn()} reader={readerFor(status)} />,
+      { columns, rows: 20 },
+    );
+    await waitForFrame(tty.getLastFrame, (f) => expected.test(f));
+    await tty.unmount();
+  });
+
+  it("stacks the list above the diff under 100 columns", async () => {
+    const tty = await renderTty(
+      <DiffOverlay folder="/work/repo" columns={80} maxHeightRows={20} onClose={vi.fn()} reader={readerFor(REPO)} />,
+      { columns: 80, rows: 24 },
+    );
+    const rows = (await waitForFrame(tty.getLastFrame, (f) => f.includes("+ staged-one"))).split("\n");
+    const fileRow = rows.findIndex((row) => row.includes("M a.txt"));
+    const diffRow = rows.findIndex((row) => row.includes("+ staged-one"));
+    expect(fileRow).toBeGreaterThanOrEqual(0);
+    expect(diffRow).toBeGreaterThan(fileRow);
+    expect(rows[fileRow]).not.toContain("@@");
+    await tty.unmount();
   });
 });
