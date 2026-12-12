@@ -19,6 +19,7 @@ import {
 import { fuzzyFilter, fuzzyScore } from "../../src/util/fuzzy.js";
 import { compareSemver, extractVersion, parseSemver } from "../../src/util/semver.js";
 import { gitEnvFor, hasCommand } from "../helpers/env.js";
+import { GIT_OVERRIDE_ROWS, gitOverrideArea } from "../helpers/git-override-rows.js";
 import { stripTerminalControls } from "../../src/util/terminal-text.js";
 import { workspaceRelativePath } from "../../src/util/workspace-path.js";
 
@@ -225,28 +226,13 @@ describe("listWorkspaceEntries", () => {
     );
   });
 
-  it.runIf(hasCommand("git")).each(["work tree", "index"])(
-    "lists only the session folder when the shell points Git at a different %s",
-    async (override) => {
-      const repo = makeTempDir("sgy-ws-override-");
-      const other = makeTempDir("sgy-ws-other-");
-      for (const dir of [repo, other]) {
-        execFileSync("git", ["init", "-q"], { cwd: dir, env: gitEnvFor(dir) });
-      }
-      writeFile(repo, ".gitignore", "*.log\n");
-      writeFile(repo, "pkg/local.txt");
-      writeFile(repo, "pkg/debug.log");
-      writeFile(other, "pkg/foreign.txt");
-      execFileSync("git", ["add", "pkg/foreign.txt"], { cwd: other, env: gitEnvFor(other) });
-      if (override === "work tree") {
-        vi.stubEnv("GIT_DIR", path.join(other, ".git"));
-        vi.stubEnv("GIT_WORK_TREE", other);
-      } else {
-        vi.stubEnv("GIT_INDEX_FILE", path.join(other, ".git", "index"));
-      }
-
-      const entries = await listWorkspaceEntries(path.join(repo, "pkg"));
-      expect(entries.map((entry) => entry.path)).toEqual(["local.txt"]);
+  // The rows are shared with ACP-142 (resolveLaunchFolders) in tests/acp/subprocess-policy.test.ts.
+  it.runIf(hasCommand("git")).each(GIT_OVERRIDE_ROWS)(
+    "applies inherited Git variables only when their work tree contains the folder: $row",
+    async ({ setup }) => {
+      const { sessionFolder, listing } = setup(gitOverrideArea(() => makeTempDir("sgy-ws-override-")));
+      const entries = await listWorkspaceEntries(sessionFolder);
+      expect(entries.map((entry) => entry.path).sort()).toEqual([...listing].sort());
     },
   );
 
