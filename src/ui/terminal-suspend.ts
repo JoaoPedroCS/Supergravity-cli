@@ -35,36 +35,29 @@ export async function suspendToShell(
 ): Promise<SuspendOutcome> {
   if (process.platform === "win32") return "unsupported";
   let continued = false;
-  const onContinue = (): void => {
-    continued = true;
-  };
-  process.on("SIGCONT", onContinue);
-  try {
-    await suspendTerminal(async () => {
-      modes?.leave();
-      try {
-        beforeStop();
-        // Group 0 is this process's group: under `npm run dev` or `npx` that also stops the
-        // wrappers, so the shell gets its prompt back. A stop signal to an orphaned group is
-        // discarded and this returns at once. Back in the background (`bg`), the first raw
-        // mode change raises SIGTTOU, which stops the job again until `fg`.
-        process.kill(0, "SIGTSTP");
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, CONTINUE_WAIT_MS);
-          function done(): void {
-            clearTimeout(timer);
-            process.off("SIGCONT", done);
-            resolve();
-          }
-          process.on("SIGCONT", done);
-        });
-      } finally {
-        modes?.enter();
-      }
-    });
-  } finally {
-    process.off("SIGCONT", onContinue);
-  }
+  await suspendTerminal(async () => {
+    modes?.leave();
+    try {
+      beforeStop();
+      // Group 0 is this process's group: under `npm run dev` or `npx` that also stops the
+      // wrappers, so the shell gets its prompt back. A stop signal to an orphaned group is
+      // discarded and this returns at once. Back in the background (`bg`), the first raw
+      // mode change raises SIGTTOU, which stops the job again until `fg`.
+      process.kill(0, "SIGTSTP");
+      await new Promise<void>((resolve) => {
+        const done = (signal?: NodeJS.Signals): void => {
+          continued = signal === "SIGCONT";
+          clearTimeout(timer);
+          process.off("SIGCONT", done);
+          resolve();
+        };
+        const timer = setTimeout(done, CONTINUE_WAIT_MS);
+        process.on("SIGCONT", done);
+      });
+    } finally {
+      modes?.enter();
+    }
+  });
   // The terminal sent SIGWINCH to the shell, not to the stopped job: re-read the size.
   if (continued) process.kill(process.pid, "SIGWINCH");
   return continued ? "resumed" : "no-job-control";

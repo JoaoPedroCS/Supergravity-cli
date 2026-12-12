@@ -18,7 +18,6 @@ export interface ChangedFile {
   removed: number | null;
   /** A conflict: `XY` of the unmerged entry, e.g. `UU` or `AA`. */
   conflict?: string;
-  submodule?: boolean;
   /** The work tree side of this path goes through a configured Git filter, so it isn't read. */
   filtered?: boolean;
 }
@@ -179,14 +178,13 @@ function parseStatus(output: string): { branch: string | null; files: ChangedFil
       const renamed = record.startsWith("2 ");
       const parts = record.split(" ");
       const xy = parts[1]!;
-      const submodule = parts[2]!.startsWith("S");
-      // Fields before the path: 9 for an ordinary change, 10 with a rename score.
+      // The path follows 8 fields, or 9 with a rename score.
       const file = parts.slice(renamed ? 9 : 8).join(" ");
       const origPath = renamed ? fields[(i += 1)] : undefined;
       if (xy[0] !== ".") {
-        files.push({ path: file, side: "staged", kind: xy[0]!, added: null, removed: null, submodule, ...(origPath !== undefined ? { origPath } : {}) });
+        files.push({ path: file, side: "staged", kind: xy[0]!, added: null, removed: null, ...(origPath !== undefined ? { origPath } : {}) });
       }
-      if (xy[1] !== ".") files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null, submodule });
+      if (xy[1] !== ".") files.push({ path: file, side: "unstaged", kind: xy[1]!, added: null, removed: null });
     } else if (record.startsWith("u ")) {
       const parts = record.split(" ");
       files.push({ path: parts.slice(10).join(" "), side: "unstaged", kind: "U", added: null, removed: null, conflict: parts[1]! });
