@@ -1,6 +1,6 @@
 # Supergravity — Scope, Decisions and History
 
-What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); per-fix commits are in [BUGS_FIXED.md](./BUGS_FIXED.md); open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 0aaf104:docs/PROJECT_SCOPE.md`.
+What sgy is, what it refuses to be and why, then what each version shipped and what bit us. Invariants are in `AGENTS.md`; the per-feature checklist with its tests is in [TEST_FEATURE_MAP.md](./TEST_FEATURE_MAP.md); fix commits are in `git log`; open work is in [PDCA/1-Pre-Plan/PENDING.md](./PDCA/1-Pre-Plan/PENDING.md) and future versions in `PDCA/2-Plan/`. The full behavior spec this file replaced is at `git show 0aaf104:docs/PROJECT_SCOPE.md`.
 
 ## Scope
 
@@ -94,6 +94,15 @@ Built in batches (commits `c1e9535`..`78203c4`, PRs #1–#5), published to npm b
   - Backspace split emoji into lone surrogates that reached agy; editing is grapheme-aware now.
   - Without the kitty keyboard protocol, Ctrl+Shift+C is Ctrl+C (clears the draft). `Ctrl+S` in `Ctrl+R` needs flow control off (raw mode does it; tmux/screen may not).
   - macOS Terminal.app gets no truecolor (falls back to 256/16 colors).
+  - **Escape injection:** agy text (titles, tool output, approvals, link targets, pastes) carried terminal escapes to the screen. All of it is now stripped as it enters the store, in linear time (an unterminated OSC was quadratic), with escapes split across streamed chunks held and joined. Any new path for agy text must go through `stripTerminalControls`.
+  - **Keys in one chunk** (`↓` then Enter, text plus Enter, CRLF) acted on stale state or were lost; selection is updated synchronously (`use-chunk-safe-state.ts`). Type-ahead or a held Enter could approve a permission, hence the re-armed Enter guard.
+  - Tool calls kept spinning after a cancel, crash or history replay, and late updates revived them; unfinished calls are now marked interrupted. Replies cut off by limits or refusals showed as done.
+  - Concurrent `stats.json` rewrites lost turns, hence append-only `stats.jsonl` (an append after a truncated line used to glue lines).
+  - The UI used the live auto-compact value while agy used the launch value, hence "Applies on next launch". Settings replayed by `session/load` were once saved as the session's own; a late load could replace the session just picked.
+  - Version gates rejected `v1.5.x`, and version detection matched example versions in `agy --help`. `--process-per-session` once silently did nothing.
+  - Windows: environment overrides must replace keys case-insensitively, and `.cmd` shims need `ComSpec` and a `taskkill /T` tree kill. A background child of `agy remote-control` can hold the pipes open after agy exits, so the runner drains with an idle timeout.
+  - Piped stdin/stdout used to start the UI and write escapes (now exit 2). Copying inside tmux missed the system clipboard, and an OSC 52-only copy can't be confirmed.
+  - Early UX decisions from bugs: a single Ctrl+C quit (now a double press), the first Ctrl+X closed a session (now cancel, then close), a bare `/` or partial `/clear` ran a command (now it only completes).
 
 ### 0.2.0 — launch folder, Node 22, production React (PR #6, `a097357`, 12 December 2026)
 - Sessions open in the launch folder (or `--cwd <dir>`), grouped by project root; the `agy acp` process keeps the shell's folder. Before, they opened at the repo root.
