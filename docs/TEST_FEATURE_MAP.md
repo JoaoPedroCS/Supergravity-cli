@@ -244,7 +244,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Semver, fuzzy match, workspace-relative paths → WU "semver"; WU "fuzzyScore"; WU "fuzzyFilter"; WU "workspaceRelativePath"
 
 ## 19. Tests can't cover these: check by hand when you touch them
-Format: what → why untestable → how to check. Also do the per-release list in `PDCA/1-Pre-Plan/MANUAL-TESTS.md`.
+Format: what → why untestable → how to check. Also do the per-release list in `MANUAL-TESTS.html`.
 - Real agy contract (`agy acp --help` text, ACP messages, `agy usage --json` shape, `remote-control`) → no agy or sign-in in CI; suite uses `tests/fixtures/` and the fake agy → after each agy release run `sgy` once and re-record fixtures.
 - Windows processes (`.cmd`/`.bat` via `ComSpec`, `taskkill /T /F` tree kill, `.exe` first) → needs real Windows trees; branches run with injected platform → start `sgy` with a `.cmd` agy shim, Ctrl+C twice, no `agy`/`node` left.
 - Windows rename retry vs real AV/indexer locks → can't force a lock → if users report `EBUSY` on save, add a backoff.
@@ -261,7 +261,7 @@ Format: what → why untestable → how to check. Also do the per-release list i
 - Kitty keyboard support per terminal → terminal-side (negotiation is tested) → Ctrl+Shift+C in kitty, WezTerm, foot, Ghostty.
 - Never reading `~/.gemini`, agy tokens or the keyring at runtime → a test proves only paths it runs (static check exists) → review any new `$HOME` access.
 - `NODE_ENV` unset in children on Windows with the React preload → Windows CI can't start the full app → on Windows run `sgy` with `NODE_ENV` unset; a tool agy runs must not see it.
-- Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts (`MANUAL-TESTS.md` §1); `npm run probe:mcp` checks the shim.
+- Planner choosing `delegate_task` over `invoke_subagent`; delegation count → a model's choice → with real agy, Custom Orchestrator and `--debug`, count calls over 10 delegation-heavy prompts (`MANUAL-TESTS.html` §1); `npm run probe:mcp` checks the shim.
 - `--cwd` on a Windows folder whose ACL denies listing → real ACL/user differs from CI admin → deny listing, `sgy --cwd <folder>` exits 2 with `can't open folder`.
 - Which `AGENTS.md` real agy writes on `/init` (session folder vs git root) → needs real agy → in a subfolder with `AGENTS.md` only at the root, run `/init`, see which file is written.
 - agy file tools resolving relative paths from the session folder (`sgy --cwd Y` run from X) → agy keeps the shell's folder → different `probe.txt` in X and Y: agy must read Y's and write `Y/out.txt`.
