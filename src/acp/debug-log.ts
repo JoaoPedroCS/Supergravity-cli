@@ -62,6 +62,27 @@ function shouldRedactImages(direction: DebugDirection, payload: unknown): boolea
   return direction === "out" && isRecord(payload) && payload.method === "session/prompt";
 }
 
+/** The env entry that carries the orchestrator bridge's secret in `mcpServers`. */
+const BRIDGE_TOKEN_ENV = "SUPERGRAVITY_MCP_TOKEN";
+
+/** JSON replacer that blanks the bridge token in any `{ name, value }` env entry. */
+function bridgeTokenReplacer(_key: string, value: unknown): unknown {
+  if (isRecord(value) && value.name === BRIDGE_TOKEN_ENV && typeof value.value === "string") {
+    return { ...value, value: "[redacted]" };
+  }
+  return value;
+}
+
+function serializeEntry(entry: { direction: DebugDirection; payload: unknown }): string {
+  const line = shouldRedactImages(entry.direction, entry.payload)
+    ? JSON.stringify(entry, imageDataReplacer)
+    : JSON.stringify(entry);
+  // Session requests that attach the orchestrator carry the token in `mcpServers[].env`.
+  return line.includes(`"${BRIDGE_TOKEN_ENV}"`)
+    ? JSON.stringify(JSON.parse(line) as unknown, bridgeTokenReplacer)
+    : line;
+}
+
 /**
  * Create an opt-in JSONL debug logger. The file is created atomically with mode
  * 0600 and `O_EXCL`, so an existing file or symlink at the path is never reused.
@@ -138,9 +159,7 @@ export function createDebugLogger(options: CreateDebugLoggerOptions): DebugLogge
         direction,
         payload,
       };
-      const line = shouldRedactImages(direction, payload)
-        ? JSON.stringify(entry, imageDataReplacer)
-        : JSON.stringify(entry);
+      const line = serializeEntry(entry);
       pending.push(`${line}\n`);
       if (flushTimer === null) {
         // Batch writes outside ACP dispatch while keeping exit cleanup synchronous.
