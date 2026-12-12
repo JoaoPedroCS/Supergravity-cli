@@ -255,6 +255,7 @@ export class AcpClient {
       previousRecovery,
     ).then(async () => {
       ensureNotStopped();
+      this.orchestrator.resetLinks();
       this.consecutiveCrashCount = 0;
       this.lastCrashAt = 0;
       this.loggedOutMessage = null;
@@ -458,8 +459,7 @@ export class AcpClient {
   /** `/add-dir`: attach another folder to an open session via `session/resume`. */
   async addDirectory(sessionId: string, absPath: string): Promise<void> {
     await this.waitForSessionRecovery(sessionId);
-    const mcpServers = await this.orchestrator.getMcpServersForExistingSession(sessionId);
-    return addDirectoryLifecycle({
+    return this.withPlannerAttachment(sessionId, (mcpServers) => addDirectoryLifecycle({
       conn: this.transport.requireConnection(),
       store: this.store,
       info: this.agentInfo,
@@ -467,7 +467,7 @@ export class AcpClient {
       absPath,
       turnActive: this.activeTurns.has(sessionId),
       mcpServers,
-    });
+    }));
   }
 
   getAgentInfo(): AgentInfo {
@@ -588,18 +588,33 @@ export class AcpClient {
     },
     connOverride?: ClientConnection,
   ): Promise<void> {
-    const mcpServers = options.mcpServers ?? await this.orchestrator.getMcpServersForExistingSession(sessionId);
-    const failAttempt = mcpServers.length > 0 ? this.orchestrator.beginAttempt(sessionId) : undefined;
+    // A fork owns its slot across both requests and binds it after the load.
+    if (options.mcpServers) return this.sendLoad(sessionId, cwd, options, options.mcpServers, connOverride);
+    return this.withPlannerAttachment(sessionId, (servers) =>
+      this.sendLoad(sessionId, cwd, options, servers, connOverride),
+    );
+  }
+
+  /** A load or resume can start its shim before answering, or even after failing. */
+  private async withPlannerAttachment(
+    sessionId: string,
+    request: (servers: McpServer[]) => Promise<void>,
+  ): Promise<void> {
+    if (!this.orchestrator.isPlannerSession(sessionId)) return request([]);
+    const { slotId, mcpServers } = await this.orchestrator.getMcpServersForNewSession();
+    if (!slotId) return request([]);
     try {
-      await this.sendLoad(sessionId, cwd, options, mcpServers, connOverride);
+      await request(mcpServers);
     } catch (error) {
-      failAttempt?.();
+      this.orchestrator.unbindSession(slotId);
       throw error;
     }
-    if (!options.mcpServers && mcpServers.length > 0 && !this.closedSessions.has(sessionId)) {
-      this.orchestrator.markAttached(sessionId);
-      this.orchestrator.registerParentSession(sessionId);
+    if (this.closedSessions.has(sessionId)) {
+      this.orchestrator.unbindSession(slotId);
+      return;
     }
+    this.orchestrator.bindParentSession(slotId, sessionId);
+    this.orchestrator.registerParentSession(sessionId);
   }
 
   private sendLoad(
