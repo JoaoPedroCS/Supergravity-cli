@@ -839,13 +839,14 @@ describe("mcp probe", () => {
   const HEX_TOKEN = /[0-9a-f]{64}/;
 
   /** A preload that, only inside the shim (it alone has the token), writes the token and fails. */
-  const leakyShimPreload = (): string => {
+  const leakyShimPreload = (colored = false): string => {
     const file = path.join(tmpDir("sgy-probe-leak-"), "leak.mjs");
     fs.writeFileSync(file, [
       "const token = process.env.SUPERGRAVITY_MCP_TOKEN;",
       "if (token) {",
-      "  process.stdout.write(`not json ${token} \\u001b]0;title\\u0007\\n`);",
-      "  process.stderr.write(`env token=${token} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
+      colored ? '  const value = token.slice(0, 32) + "\\u001b[31m" + token.slice(32);' : "  const value = token;",
+      "  process.stdout.write(`not json ${value} \\u001b]0;title\\u0007\\n`);",
+      "  process.stderr.write(`env token=${value} \\u001b[31mred\\u001b[0m\\n`, () => process.exit(3));",
       "}",
     ].join("\n"));
     return pathToFileURL(file).href;
@@ -862,12 +863,13 @@ describe("mcp probe", () => {
   it.each([
     { row: "NODE_DEBUG=child_process", env: () => ({ NODE_DEBUG: "child_process" }), status: 2, says: "NODE_DEBUG" },
     { row: "a shim that writes its token and fails", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload()}` }), status: 1, says: "[redacted]" },
+    { row: "terminal controls inside the token", env: () => ({ NODE_OPTIONS: `--import=${leakyShimPreload(true)}` }), status: 1, says: "[redacted]" },
   ])("never prints the token or raw control characters: $row", ({ env, status, says }) => {
     const result = runProbe(env());
     const output = `${result.stdout}${result.stderr}`;
     expect(result.status).toBe(status);
+    expect(HEX_TOKEN.test(output)).toBe(false);
     expect(output).toContain(says);
-    expect(output).not.toMatch(HEX_TOKEN);
     expect(output).not.toContain("\u001b");
     expect(output).not.toContain("\u0007");
   });

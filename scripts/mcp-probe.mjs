@@ -35,9 +35,9 @@ let token = null;
 let strip = (text) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 /** Diagnostic text made safe to print: no token, no terminal controls. */
 function clean(value) {
-  let text = String(value);
-  if (token) text = text.split(token).join("[redacted]");
-  return strip(text);
+  // Removing a control sequence can join two parts of the token. Redact the final text.
+  const text = strip(String(value));
+  return token ? text.replaceAll(token, "[redacted]") : text;
 }
 
 function fail(stage, detail) {
