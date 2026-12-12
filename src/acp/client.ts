@@ -74,7 +74,11 @@ interface RestartState {
 }
 
 const MAX_CONSECUTIVE_CRASHES = 3;
-const CRASH_WINDOW_MS = 5000;
+/**
+ * A crash belongs to the current recovery episode while a recovery runs or
+ * within this long after one settled; past it, agy counts as stable again.
+ */
+const STABLE_AFTER_RECOVERY_MS = 60_000;
 const DEFAULT_KILL_GRACE_MS = 2000;
 
 const REPLAY_CONTENT_UPDATES: ReadonlySet<string> = new Set([
@@ -110,7 +114,8 @@ export class AcpClient {
   private intentionallyStopped = false;
   private stopGeneration = 0;
   private consecutiveCrashCount = 0;
-  private lastCrashAt = 0;
+  private lastRecoverySettledAt = Number.NEGATIVE_INFINITY;
+  private readonly now: () => number;
 
   private readonly activeTurns = new Map<string, ActiveTurnEntry>();
   private readonly rehydratingSessions = new Set<string>();
@@ -129,6 +134,7 @@ export class AcpClient {
     this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
     this.autoCompactOverride = options.autoCompactOverride?.normalized;
     this.appVersion = options.appVersion ?? "0.1.0";
+    this.now = options.now ?? Date.now;
     this.permissions = new PermissionBroker(options.store);
     this.orchestrator = new OrchestratorManager({
       store: this.store,
@@ -258,7 +264,7 @@ export class AcpClient {
       ensureNotStopped();
       this.orchestrator.resetLinks();
       this.consecutiveCrashCount = 0;
-      this.lastCrashAt = 0;
+      this.lastRecoverySettledAt = Number.NEGATIVE_INFINITY;
       this.loggedOutMessage = null;
       this.intentionallyStopped = false;
       restartState.spawnedWith = { autoCompactOverride: this.autoCompactOverride };
@@ -693,15 +699,15 @@ export class AcpClient {
     );
     this.transport.clearDead(deadChild, deadConn);
 
-    const now = Date.now();
-    this.consecutiveCrashCount =
-      now - this.lastCrashAt < CRASH_WINDOW_MS ? this.consecutiveCrashCount + 1 : 1;
-    this.lastCrashAt = now;
+    const sameEpisode =
+      this.recoveryPromise !== null ||
+      this.now() - this.lastRecoverySettledAt < STABLE_AFTER_RECOVERY_MS;
+    this.consecutiveCrashCount = sameEpisode ? this.consecutiveCrashCount + 1 : 1;
     if (this.consecutiveCrashCount > MAX_CONSECUTIVE_CRASHES) {
       for (const session of this.store.listSessions()) {
         this.store.setSessionError(
           session.sessionId,
-          "agy acp crashed repeatedly and could not be recovered.",
+          "agy acp crashed repeatedly and could not be recovered. Run /restart to try again.",
         );
       }
       return;
@@ -725,7 +731,10 @@ export class AcpClient {
       })
       .finally(() => {
         if (this.transportReadyPromise === transportReady) this.transportReadyPromise = null;
-        if (this.recoveryPromise === recovery) this.recoveryPromise = null;
+        if (this.recoveryPromise === recovery) {
+          this.recoveryPromise = null;
+          this.lastRecoverySettledAt = this.now();
+        }
       });
     this.recoveryPromise = recovery;
   }

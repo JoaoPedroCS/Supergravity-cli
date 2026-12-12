@@ -33,7 +33,7 @@ Every shipped feature once, by category, with the test(s) that cover it; the che
 - Model and effort catalog → W "domain/models"; W "effort-catalog"
 - `runAgyCommand`: policy env, timeout, output cap, UTF-8 chunks → SP "runAgyCommand"
 - Crash recovery: turns → interrupted, respawn, reload open non-closed sessions (with extra dirs), restore settings → P "recovers from single and chained crashes"; P "Review Focus #1"; P "session lifecycle: permission, cancel, crash"
-- Crash-loop cap: >3 crashes in 5 s errors every session → P "stops respawning after more than 3 crashes"
+- Crash-loop cap: >3 crashes in one recovery episode (a recovery running, or settled <60 s ago) errors every session and names `/restart`, however long each replay takes; `/restart` recovers → P "stops respawning after the fourth crash of one recovery episode"; P "a crash … ms after a recovery settled starts a new episode"
 - Shutdown: cancel → SIGTERM → SIGKILL; Windows `taskkill /T /F` → P "escalates stop() SIGKILL"; C "supports --no-mouse and escalates SIGTERM"; SP "Windows termination"
 - Overlapping permission requests answered in order → P "answers overlapping session/request_permission calls"
 - `/remote-control start|status|stop` (30 s, 64 KiB, one in flight) → SP "createRemoteControl"; SP "parseRemoteControlStatus"
