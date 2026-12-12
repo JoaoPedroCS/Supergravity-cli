@@ -94,7 +94,34 @@ export function buildOrchestratorFooterStatus(options: {
     activeBuilders: orchestrator ? orchestrator.getActiveBuilderCount() : 0,
     maxParallel: config.maxParallel,
     cacheStatus: orchestrator ? orchestrator.getPlannerCacheStatus(activeSession.sessionId) : "cold",
+    readiness:
+      activeSession.orchestratorLink === "listed"
+        ? "ready"
+        : activeSession.orchestratorLink === undefined
+          ? "not-attached"
+          : "waiting",
   };
+}
+
+/** The Status tab's `Orchestrator:` value for a session, or null when it is not a Planner. */
+export function describeOrchestratorLink(
+  session: SessionState | null,
+  enabled: boolean,
+): string | null {
+  if (!session || (session.role !== "planner" && session.orchestratorLink === undefined)) {
+    return null;
+  }
+  if (!enabled) return "off";
+  switch (session.orchestratorLink) {
+    case "listed":
+      return "delegate_task listed";
+    case "connected":
+      return "connected · tools not listed";
+    case "attached":
+      return "attached · waiting for agy";
+    default:
+      return "not attached";
+  }
 }
 
 export function buildLiveBuilders(options: {

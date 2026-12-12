@@ -4,9 +4,10 @@ import { Box, Text, useInput } from "ink";
 import type { AccountTier, AgentInfo } from "../acp/agent-info.js";
 import type { QuotaViewState } from "../acp/quota.js";
 import type { ParsedAutoCompactOverride } from "../store/auto-compact.js";
-import type {
-  LocalConfig,
-  LocalConfigPatch,
+import {
+  resolveOrchestratorConfig,
+  type LocalConfig,
+  type LocalConfigPatch,
 } from "../store/local-config.js";
 import {
   summarizeStats,
@@ -16,6 +17,7 @@ import {
 } from "../store/local-stats.js";
 import type { SessionState } from "../types/acp.js";
 import { useStatsTurns } from "./app/use-store-snapshots.js";
+import { describeOrchestratorLink } from "./orchestrator-display.js";
 import { useTerminalColumns } from "./text-layout.js";
 import { useTheme } from "./theme.js";
 import { resolveOuterLayout } from "./settings/outer-layout.js";
@@ -325,6 +327,10 @@ export function SettingsModal({
               agentInfo={agentInfo}
               accountTier={accountTier}
               remoteStatus={remoteStatus}
+              orchestratorText={describeOrchestratorLink(
+                session,
+                resolveOrchestratorConfig(localConfig).enabled,
+              )}
               contentBudget={layout.contentBudget}
             />
           ) : activeTab === "config" ? (

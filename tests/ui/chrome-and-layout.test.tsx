@@ -1987,7 +1987,8 @@ describe("Orchestrator footer status and live builders", () => {
       buildOrchestratorFooterStatus({ config, activeSession: store.getSession("s-plain")!, orchestrator: undefined });
     expect(status()).toBeUndefined();
     store.setSessionRole("s-plain", "planner");
-    const cold = { builderLabel: "Hydrogen(med)", activeBuilders: 0, maxParallel: 3, cacheStatus: "cold" };
+    // A labeled session without the shim is "not-attached" (the readiness rows are in tui-acp).
+    const cold = { builderLabel: "Hydrogen(med)", activeBuilders: 0, maxParallel: 3, cacheStatus: "cold", readiness: "not-attached" };
     expect(status()).toEqual({ plannerLabel: "Neon(med)", ...cold });
     // After /model and /effort the live session wins over the configured planner.
     store.applyConfig("s-plain", { modelId: "gemini-4-carbon", thoughtLevel: "low" });

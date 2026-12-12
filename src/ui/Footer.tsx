@@ -131,14 +131,32 @@ export interface OrchestratorFooterStatus {
   activeBuilders: number;
   maxParallel: number;
   cacheStatus: "warm" | "expiring" | "cold";
+  /**
+   * `ready`: agy listed `delegate_task` for this session, so the builder count means
+   * something. `waiting`: the shim was attached but agy has not listed the tool.
+   * `not-attached`: the session is labeled a Planner but has no shim. Default `ready`.
+   */
+  readiness?: "ready" | "waiting" | "not-attached";
+}
+
+function formatOrchestratorNotReady(status: OrchestratorFooterStatus): string | null {
+  if (status.readiness === "waiting") return "Orch: waiting for agy";
+  if (status.readiness === "not-attached") return "Orch: not attached";
+  return null;
 }
 
 function formatOrchestratorFull(status: OrchestratorFooterStatus): string {
-  return `Orch: ${status.plannerLabel} → ${status.builderLabel} · ${status.activeBuilders}/${status.maxParallel} builders · cache: ${status.cacheStatus}`;
+  return (
+    formatOrchestratorNotReady(status) ??
+    `Orch: ${status.plannerLabel} → ${status.builderLabel} · ${status.activeBuilders}/${status.maxParallel} builders · cache: ${status.cacheStatus}`
+  );
 }
 
 function formatOrchestratorCompact(status: OrchestratorFooterStatus): string {
-  return `Orch: ${status.activeBuilders}/${status.maxParallel} · ${status.cacheStatus}`;
+  return (
+    formatOrchestratorNotReady(status) ??
+    `Orch: ${status.activeBuilders}/${status.maxParallel} · ${status.cacheStatus}`
+  );
 }
 
 export interface FooterPlanInput {
@@ -319,14 +337,16 @@ export const Footer = React.memo(function Footer({
 
   const sepColor = theme.semantic.textFaint;
   const mutedColor = theme.semantic.textMuted;
-  const orchestratorColor =
-    orchestratorStatus?.cacheStatus === "expiring"
+  const orchestratorReady = (orchestratorStatus?.readiness ?? "ready") === "ready";
+  const orchestratorColor = !orchestratorReady
+    ? theme.semantic.statusWarning
+    : orchestratorStatus?.cacheStatus === "expiring"
       ? theme.semantic.statusWarning
       : orchestratorStatus?.cacheStatus === "warm"
         ? theme.semantic.toolSubagent
         : mutedColor;
   const orchestratorDim =
-    orchestratorStatus?.cacheStatus === "cold" && !mutedColor;
+    orchestratorReady && orchestratorStatus?.cacheStatus === "cold" && !mutedColor;
 
   return (
     <Box
