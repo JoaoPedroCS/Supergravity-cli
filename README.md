@@ -78,7 +78,7 @@ sgy --version
 | Shortcut / Command | What it does |
 |---|---|
 | `Shift+Tab` | Cycle permission mode (`default` → `accept-edits` → `auto` → `plan`) |
-| `←` (empty prompt) | Open the Agents view (manage parallel sessions) |
+| `←` (empty prompt) | Open the Agents view (manage parallel sessions; `⚠ shared` marks sessions editing the same checkout) |
 | `/` · `@` | Fuzzy slash-command menu · workspace file mentions (a prompt that starts with a path like `/etc/hosts` is sent as a prompt) |
 | `Ctrl+V` | Paste text or clipboard images (`[Image #N]` chips) |
 | `PgUp` / `PgDn` · Wheel | Scroll chat history (drag to auto-copy) |
@@ -92,6 +92,7 @@ sgy --version
 | `/context` · `/usage` | Inspect context breakdown and account quota |
 | `/focus` · `/config` | Toggle compact focus mode or open settings |
 | `/restart` · `/reload` | Restart `agy acp` in place or replay session history |
+| `/view` | Page through a tool call's whole command, diff and output (`[` / `]` for other calls) |
 | `?` / `/help` | Open the help overlay with every command and shortcut |
 
 ## State Directory

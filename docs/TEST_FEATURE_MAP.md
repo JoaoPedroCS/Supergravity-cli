@@ -61,12 +61,12 @@ Levels: PU = pure-unit, RC = renderTty/ink component, APP = real `<App/>` over f
 
 | Code area (by ID prefix) | Rows | Prefix |
 |---|---|---|
-| CLI entry and ACP client, transport, quota, orchestrator | 139 | ACP- |
-| Store, persistence and state dir | 104 | ST- |
-| Input (clipboard, image paths, workspace files) | 26 | IN- |
-| Util and domain (semver, fuzzy, diff, models) | 19 | UT- |
-| UI input side (prompt, queue, slash, pickers, modals, settings) | 160 | UIP- |
-| UI output side (chat, layout, header, footer, Agents view, terminal) | 151 | UIV- |
+| CLI entry and ACP client, transport, quota, orchestrator | 142 | ACP- |
+| Store, persistence and state dir | 107 | ST- |
+| Input (clipboard, image paths, workspace files) | 29 | IN- |
+| Util and domain (semver, fuzzy, diff, models) | 20 | UT- |
+| UI input side (prompt, queue, slash, pickers, modals, settings) | 163 | UIP- |
+| UI output side (chat, layout, header, footer, Agents view, terminal) | 155 | UIV- |
 | Documented behaviors with no code row | 25 | X- |
 
 - ST-, IN-, UT-: **Behavior count: 149 rows** (ST 104, IN 26, UT 19). That is 147 live behaviors; ST-113 and ST-114 are dead or unreachable code.
@@ -126,6 +126,8 @@ Owner test files: `tests/e2e/cli-process.test.ts`; `tests/acp/protocol.test.ts` 
 | ID | Behavior | src | Current tests | Testable? | Best level | Proposed owner |
 |---|---|---|---|---|---|---|
 | ACP-109 | resolveWorkspaceRoot: .git dir short-circuits; .git file or GIT_DIR uses bounded git (5 s); falls back to cwd | src/acp/workspace.ts:24 | I › resolves a standard .git directory…; I › uses the bounded git fallback…; S › resolves git toplevel inside repo… | yes | unit | I › uses the bounded git fallback… |
+| ACP-151 | `readCheckout(cwd)` tells a Git checkout (real toplevel and common dir, branch or null, short HEAD or null), a folder outside Git and an unavailable result (missing, bare, inside a Git dir, failed). Bounded Git from the folder with `gitEnvForFolder`. | src/acp/git-checkout.ts | WU › readCheckout › main, subfolder, linked, detached, separate Git dir, unborn, bare, missing, outside Git | yes | fs-in-tmpdir + git | WU › readCheckout it.each |
+| ACP-152 | A worktree under `<root>/.sgy/worktrees/` is discovered from its own metadata even when inherited `GIT_DIR`/`GIT_WORK_TREE` name the parent; the parent keeps the 0.2.1 rule and never lists the worktree. | src/acp/workspace.ts `inheritedGitAssociation`, src/input/workspace-files.ts | WU › reads a worktree under .sgy/worktrees from its own metadata…; WU › never lists a managed worktree from its parent when it falls back to readdir | yes | fs-in-tmpdir + git | KEEP |
 
 
 ## 2. agy process and ACP protocol
@@ -346,6 +348,8 @@ Owner test files: `tests/store/session-store.test.ts`; `tests/store/acp-fixtures
 | ST-126 | Step id and description are preserved when non-empty. | task-steps.ts:22-24 (uncov) | none | yes | pure-unit | row in ST-125 (gap) |
 | ST-127 | Plan entries render as steps. Empty steps clear the dock. Other tools are ignored. | task-steps.ts:32-60 | AF › maps plan entries; AF › empty steps clear the dock; plan updates render as done; AF › ignores other tools and malformed payloads | yes | pure-unit | KEEP 2 |
 | ST-128 | The checklist freezes at turn end. Turn 2 starts fresh. resetTranscript clears. Replay keeps each turn's last checklist once. | task-steps.ts:62; session-updates.ts:173 | AF › tracks the real agy fixture and freezes the last checklist at turn end; AF › turn 2 starts fresh and turn 1's frozen block is unchanged; resetTranscript clears; AF › replayed history keeps each turn's last checklist once; AF › restores checklist blocks on session/load replayUpdates; AF › maps every status from task-steps-live.json and freezes them at turn end | yes | fixture replay | NEW: AF fixture replay task-steps-live (live + replay) |
+| ST-141 | User text is stored without terminal escapes (live `beginTurn`, replayed `user_message_chunk` with split sequences held across chunks, session titles); agy still receives the prompt byte for byte. | session-transitions.ts `applyBeginTurn`, session-updates.ts `userMessageChunk`, session-title.ts | SS › escape rows (beginTurn, replayed chunks it.each, title); protocol › sends a prompt with terminal escapes to agy byte for byte and shows it clean | yes | pure-unit + fake | KEEP |
+| ST-142 | Tool output keeps its first and last 2,048 characters with the cut offset (no lone surrogates, a partial first tail line dropped); the command is parsed from the tool input; both survive partial updates. A diff over the memory cap keeps 250 ops and counts the omitted ones. | tool-call-model.ts `boundResultText`, `parseCommand` | SS › bounds, update and replacement rows; SS › a diff over the memory cap | yes | pure-unit | KEEP |
 
 
 ## 5. Approvals, permission mode and questions
@@ -449,6 +453,7 @@ Owner test files: `tests/ui/prompt-input.test.tsx`; `tests/e2e/tui-acp.test.tsx`
 | UIP-038 | Ctrl+R opens inline reverse search; typing filters (case-insensitive, newest first, deduped) | use-history-search.ts:30-50, 113-121 | PI-77 | yes | C | T-CTRLR |
 | UIP-039 | Ctrl+R again cycles matches; Enter accepts; Esc restores the saved draft | use-history-search.ts:89-105 | PI-77 | yes | C | T-CTRLR |
 | UIP-040 | Ctrl+G cancels the search (not force-send); Enter with no match restores the draft; Backspace edits the query | use-history-search.ts:81, 93-98, 106-110 | none (lines 108, 124-141 uncovered) | yes | C | T-CTRLR rows (gap) |
+| UIP-206 | A draft sent from the Agents view is recorded in prompt history under the new session's cwd once it is sent: a failed creation records nothing, a failed send keeps the entry, a sessionless local slash command records nothing. | use-agents-draft.ts, use-prompt-submission.ts `recordPromptHistory` | TA › prompt history recall (two Agents draft tests) | yes | A | KEEP |
 
 ### Selection and copy
 
@@ -518,6 +523,10 @@ Owner test files: `tests/input/clipboard-images.test.ts`; `tests/input/workspace
 | IN-026 | maxEntries cap applies to the git listing too. | workspace-files.ts:170, :183 (uncov) | none | yes | fs-in-tmpdir | row in the cache-key it.each |
 | UIP-079 | `@` opens a fuzzy file/dir dropdown (not for emails); Tab/Enter insert `@path ` (dirs: `@dir/` and stay open filtered); Esc dismisses | use-prompt-dropdown.ts:330-367, src/input/mentions | PI-24, PI-25, PI-26, PI-27 | yes | C | T-MENTION |
 | UIP-080 | Mention with spaces is quoted | input/mentions (formatMentionInsertion) | OT (workspace-and-util) | yes | U | other area (input) |
+| IN-027 | `listWorkspaceEntries` returns a listing with `complete` and `source`; a capped git listing keeps the eligible files past the cap in `rest`; a file that fits without its parents makes it incomplete; readdir is incomplete only when it skipped work. | workspace-files.ts `buildEntriesFromFiles`, `listViaReaddir` | WU › buildEntriesFromFiles rows (10,001 paths, exactly full, missing parent, skipped segments); WU › marks a capped git listing incomplete…; WU › marks a readdir listing incomplete only when it skipped work | yes | U + fs-in-tmpdir | KEEP |
+| IN-028 | Over a partial git listing `@` ranks exact paths, exact file names, fuzzy matches, then the shortest substring matches from the rest (at most 50, no duplicates); a complete listing matches as before. | workspace-files.ts `matchWorkspaceListing` | WU › matching a partial listing it.each | yes | U | KEEP |
+| IN-029 | An exact-path probe for a readdir listing that stopped early finds files and folders and rejects empty, absolute, drive, `.`/`..`, skipped and managed-worktree paths and symlink escapes. | workspace-files.ts `probeWorkspacePath` | WU › probeWorkspacePath rows | yes | fs-in-tmpdir | KEEP |
+| UIP-207 | The `@` dropdown uses the one matcher for render and keys, runs one probe at a time (newest waiting key kept, stale answers dropped) and says when a miss comes from an incomplete index. | use-prompt-dropdown.ts | PI › @ mentions over a partial index (late git match + Tab, partial vs complete miss, held probes) | yes | C | KEEP |
 
 ### Documented behaviors with no code row (X-)
 
@@ -614,6 +623,7 @@ Routing rule: `/x` reaches agy only if agy advertised `x`. Mid-turn: local comma
 | X-ID | D-ID | Behavior | src | Current test | Testable? / level | Proposed owner |
 |---|---|---|---|---|---|---|
 | X-013 | D-328 | `/add-dir` on Windows keeps `\` as separator; only `\ ` is an escape; `~\` expands | src/ui/app/slash-dispatch.ts:251, :261 | none (branch reads `process.platform` directly; tests/e2e/tui-acp.test.tsx › adds a folder dropped with escaped shell characters is POSIX-only) | yes / unit, needs `platform` injected (or `vi.spyOn(process, "platform", "get")`) | uiprompt T-DISPATCH: add win32 rows |
+| UIP-208 | `/view` opens the tool call viewer on the newest visible call; arguments show usage; with no calls it says so. | slash-dispatch.ts `viewHandler` | SR › /view rows; CS › tool call viewer (/view) over the real App | yes | U + APP | KEEP |
 
 
 ## 10. Pickers and the settings modal
@@ -709,6 +719,9 @@ Owner test files: `tests/ui/chat-stream.test.tsx`. Rows: 59.
 | UIV-095 | Historical entries not re-rendered while active turn streams | src/ui/ChatStream.tsx | CS-10 | yes | RC | CS-10 |
 | UIV-096 | Trailing numbered choices hidden while an ask is pending, restored on Esc; [answered] pill after submit | src/ui/chat-markdown.tsx:49 | CS-06, CS-07, CS-67, CS-68 | yes | PU + RC | CS-68 it.each, CS-06, CS-07 |
 | UIV-097 | Long assistant/system messages wrap inside viewport without clipping trailing chars | src/ui/ChatStream.tsx | CS-49 | yes | RC | CS-49 |
+| UIV-188 | The tool call viewer pages the whole call (command, diff, output, loss markers) with ↑↓ PgUp/PgDn Home/End, steps calls with `[`/`]`, closes on Esc or q and when its call disappears, and closes on a permission, a question or a session switch. | src/ui/ToolCallViewer.tsx, tool-call-view.ts, App.tsx | CS › tool call viewer (/view) over the real App (3 tests) | yes | APP | KEEP |
+| UIV-189 | A failing call's preview keeps its first line and the end of its output in every chat detail level; a gap row counts the hidden lines and says when the middle was not kept; an expanded run command wraps in full. | tool-output.ts, ToolCallRow.tsx | CS › failure reasons under tool rows (260-line rows, success head, command wrap, loss marker) | yes | RC | KEEP |
+| UIV-190 | The diff hint names `/view` when Ctrl+O cannot show everything and says when lines were not kept. | ToolCallRow.tsx `diffHintText` | CS › tool call viewer rows | yes | RC | KEEP |
 
 ### Scrolling, virtualization and selection
 
@@ -868,6 +881,8 @@ Owner test files: `tests/ui/session-switcher.test.tsx`; `tests/e2e/tui-acp.test.
 | X-007 | D-138 | No active session shows "No active session. Press ← to open Sessions…" screen | src/ui/App.tsx:144-160, :787 | incidental only: tests/e2e/tui-acp.test.tsx › supports /reload, /fork, /add-dir, /logout, /remote-control, /focus, /copy, /config stickyHeader, and reactive /usage (its `toContain("No active session")` also matches the banner) | yes / app | uiview C3 AGENTS-SCENARIO: add "close last session → empty screen shown, ← reopens Agents" |
 | X-011 | D-311 | Agents/Resume restore joins every settings-restore warning into one banner (" · ") | src/ui/app/SessionsOverlay.tsx:225-229, :441-445 | none (protocol test only checks `restoreSessionSettings` returns []) | yes / app (session/load ok, set_model and set_config_option fail) | uiview C3 AGENTS-SCENARIO step 9 (error step): two failing settings → one banner with both |
 | X-019 | D-429 | Agents view never calls `session/list` (only `/resume` does) | src/ui/app/use-open-sessions.ts (store + open-sessions only); session/list only at src/ui/app/SessionsOverlay.tsx:142 and slash-dispatch.ts:631 | tests/e2e/tui-acp.test.tsx › multiplexes parallel background sessions, switches via Agents view & /resume, handles double Ctrl+X and + New session picker; tests/e2e/tui-acp.test.tsx › persists non-closed Agents sessions across restart and lazily restores on select with original model/effort/mode | yes / app | uiview C3 AGENTS-SCENARIO (assert no session/list after step 2) |
+| ST-143 | Checkout lookups beside the store: one read per folder (a refresh mid-read runs once more), two at a time, late results dropped after removal or dispose, refreshed on turn completion and when Agents opens or gains a folder; no lookups without a reader. | src/store/checkout-cache.ts, session-store.ts `refreshCheckouts` | SS › checkout lookups | yes | pure-unit | KEEP |
+| UIV-191 | Agents rows show the branch (or short SHA) and `⚠ shared` when another team (a Planner with its Builders counts as one) has a row in the same checkout; linked worktrees never share; the selected shared row adds a header line with the folder and count; narrow rows drop the branch, then shorten the tag to ⚠; restored rows use the same lookups. | checkout-sharing.ts, AgentsSessionList.tsx, AgentsHeader.tsx, SessionSwitcher.tsx, SessionsOverlay.tsx | SW › Agents rows that share a checkout (sharing it.each, branch and header, 9–30 rows, restored row) | yes | RC + fake | KEEP |
 
 
 ## 14. Orchestrator
@@ -1099,10 +1114,11 @@ Owner test files: `tests/ui/terminal-and-exit.test.tsx`; `tests/e2e/cli-process.
 | ACP-018 | SIGINT → exit 130, SIGTERM → exit 143, after restoring the terminal and async cleanup | src/cli.ts:394 | C › applies --process-per-session… (SIGTERM 143, sub) | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
 | ACP-019 | A second signal forces process.exit immediately | src/cli.ts:396-399 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
 | ACP-020 | Teardown deadline: process exits after 5 s even if client.stop() hangs | src/cli.ts:402 | none | yes | inproc-main + fake timers | NEW: cli signal & fatal teardown table (verified) |
-| ACP-021 | uncaughtException/unhandledRejection restore the terminal, print "Supergravity crashed: …", flush sync, exit 1 | src/cli.ts:410 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
+| ACP-021 | uncaughtException restores the terminal, prints "Supergravity crashed: …", flushes and exits 1 (an unhandled rejection no longer does: ACP-153) | src/cli.ts:410 | none | yes | inproc-main | NEW: cli signal & fatal teardown table (verified) |
 | ACP-022 | process "exit" handler restores terminal (mouse off, autowrap on, Ink unmount) and runs cleanupSync (stats flush, debug log close, stopSync) | src/cli.ts:326, 366, 417 | C › wires TTY alternate-screen… (partially) | partly | inproc-main | C › wires TTY alternate-screen… |
 | ACP-023 | Async cleanup disposes quota and remote-control before client.stop() | src/cli.ts:340 | C › wires TTY alternate-screen… | yes | inproc-main | C › wires TTY alternate-screen… |
 | ACP-024 | All process listeners are removed in `finally` (no leak across main() calls) | src/cli.ts:483-490 | none (found by the experiment: leaked listeners only when a test never lets main() finish) | yes | inproc-main | NEW: cli signal & fatal teardown table (assert listener counts restored) |
+| ACP-153 | An unhandled rejection shows `Internal error: …` in the banner (first line, stripped, redacted, 200 characters, repeats within 5 s dropped, up to 5 queued before the UI), is logged with its stack under `--debug`, and sessions keep running; `uncaughtException` stays fatal. | src/cli.ts `handleRejection`, src/ui/app/internal-errors.ts, use-internal-errors.ts | C › rejection rows; C › internal error channel; C › PTY SIGUSR2 banner then SIGTERM 143 | yes | inproc-main + PTY | KEEP |
 
 ### Ctrl+C
 
@@ -1156,6 +1172,7 @@ Owner test files: `tests/input/workspace-and-util.test.ts`; `tests/acp/subproces
 | UT-010 | `diffLines` trims common prefix/suffix, uses Myers, and puts removals before additions. Both sides can be rebuilt. | src/util/diff.ts:138 | PM › diffLines computes minimal diffs with removals before additions and reconstructs both sides | yes | pure-unit | NEW: diff edge cases it.each (move ownership to a util test) |
 | UT-011 | Pure removal (m=0). Edit limit over 2000 falls back to full remove-then-add. Leading common-run backtrack. | diff.ts:34-36, :72-75, :105-108 (uncov) | none | yes | pure-unit | same NEW (gap) |
 | UT-012 | `collapseDiffOps` keeps context and elides a run only if it is longer than head + tail + 1. `computeDiffStats`. | diff.ts:165-205 (:199-201 uncov) | SS › captures bounded tool call diffs and precomputes oversized diffs above 64KB (indirect) | yes | pure-unit | same NEW |
+| UT-027 | The suite renders in color even when the developer's shell sets `NO_COLOR`, `FORCE_COLOR=0` or `TERM=dumb` (cleared in `tests/helpers/setup.ts`); CI runs the suite once more under `NO_COLOR=1`. | tests/helpers/setup.ts, .github/workflows/ci.yml | CL › renders in color even when the developer's shell disables it | yes | U | KEEP |
 
 ### Policy checks (documented behaviors with no code row, X-)
 
