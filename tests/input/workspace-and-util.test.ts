@@ -717,6 +717,11 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
       append(repo, "a.txt", "4\n");
       return { folder: repo, files: [{ side: "unstaged", path: "a.txt", has: ["No changes left"] }], afterList: () => git(repo, "checkout", "--", "a.txt") };
     }],
+    ["an untracked file over the size cap", () => {
+      const repo = repoWith();
+      fs.writeFileSync(path.join(repo, "big.txt"), "x".repeat(1024 * 1024 + 1));
+      return { folder: repo, files: [{ side: "untracked", path: "big.txt", has: ["limit"], lacks: ["+x"] }] };
+    }],
     ["a session folder inside a work tree Git finds through inherited relative variables", () => {
       const parent = real(makeTempDir("sgy-diff-inherited-"));
       const work = path.join(parent, "work");
@@ -750,19 +755,27 @@ describe.runIf(hasCommand("git"))("/diff working-tree reader", () => {
     }
   });
 
-  it.runIf(isPosix)("lists a path with a newline, and shows an untracked link's text instead of following it", async () => {
+  it.runIf(isPosix)("lists a path with a newline, and never reads an untracked file through a link, at its end or on its way", async () => {
     const repo = repoWith();
     writeFile(repo, "two\nlines.txt", "n\n");
-    const outside = path.join(real(makeTempDir("sgy-diff-outside-")), "secret.txt");
+    writeFile(repo, "dir/test", "inside\n");
+    const outsideDir = real(makeTempDir("sgy-diff-outside-"));
+    const outside = path.join(outsideDir, "secret.txt");
     fs.writeFileSync(outside, "outside-content\n");
+    fs.writeFileSync(path.join(outsideDir, "test"), "outside-content\n");
     fs.symlinkSync(outside, path.join(repo, "link"));
     const status = await readWorkingTreeStatus(repo);
-    expect(status.kind === "repo" && status.files.map((f) => f.path).sort()).toEqual(["link", "two\nlines.txt"]);
+    expect(status.kind === "repo" && status.files.map((f) => f.path).sort()).toEqual(["dir/test", "link", "two\nlines.txt"]);
     if (status.kind !== "repo") return;
-    const link = diffText(await readFileDiff(repo, status.files.find((f) => f.path === "link")!));
+    const open = async (name: string) => diffText(await readFileDiff(repo, status.files.find((f) => f.path === name)!));
+    const link = await open("link");
     expect(link).toContain(outside);
     expect(link).not.toContain("outside-content");
-    expect(diffText(await readFileDiff(repo, status.files.find((f) => f.path !== "link")!))).toContain("+n");
+    expect(await open("two\nlines.txt")).toContain("+n");
+    // The folder of a listed file becomes a link to another folder before the file is opened.
+    fs.rmSync(path.join(repo, "dir"), { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(repo, "dir"));
+    expect(await open("dir/test")).not.toContain("outside-content");
   });
 
   it.runIf(process.platform === "linux")("keeps two file names that aren't UTF-8 apart from each other and from a name with U+FFFD", async () => {

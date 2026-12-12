@@ -364,8 +364,32 @@ export function parsePatch(patch: string): DiffHunk[] {
   return hunks;
 }
 
+/** Opened without following a last link, and without blocking on a FIFO put in its place. */
+const UNTRACKED_OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+async function readAtMost(handle: fs.promises.FileHandle, limit: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(limit);
+  let length = 0;
+  while (length < limit) {
+    const { bytesRead } = await handle.read(buffer, length, limit - length, null);
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return buffer.subarray(0, length);
+}
+
+function tooLarge(size: number): FileDiff {
+  return { kind: "notice", message: `Not shown: ${size} bytes, over the 1 MiB limit` };
+}
+
 async function readUntracked(root: string, file: string): Promise<FileDiff> {
   const full = path.join(root, file);
+  // A folder on the way may have become a link since the list was read: read only through
+  // the checkout's own folders.
+  const ownFolder = path.join(await fs.promises.realpath(root), path.dirname(file));
+  const throughOwnFolders = async () => (await fs.promises.realpath(path.dirname(full))) === ownFolder;
+  const outside: FileDiff = { kind: "notice", message: "Not shown: a folder in its path is now a link" };
+  if (!(await throughOwnFolders())) return outside;
   // Never follow a link: show where it points instead.
   const stat = await fs.promises.lstat(full);
   if (stat.isSymbolicLink()) {
@@ -373,15 +397,25 @@ async function readUntracked(root: string, file: string): Promise<FileDiff> {
     return { kind: "patch", hunks: [{ header: "", lines: [{ kind: "meta", text: `Symbolic link to ${target}` }] }] };
   }
   if (!stat.isFile()) return { kind: "notice", message: "Not a regular file" };
-  if (stat.size > UNTRACKED_MAX_BYTES) return { kind: "notice", message: `Not shown: ${stat.size} bytes, over the 1 MiB limit` };
-  const bytes = await fs.promises.readFile(full);
-  if (bytes.includes(0)) return { kind: "patch", hunks: [{ header: "", lines: [{ kind: "meta", text: "Binary file" }] }] };
-  const lines = bytes.toString("utf8").split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  return {
-    kind: "patch",
-    hunks: [{ header: `@@ -0,0 +1,${lines.length} @@`, lines: lines.map((text, i) => ({ kind: "add", text, newNo: i + 1 })) }],
-  };
+  const handle = await fs.promises.open(full, UNTRACKED_OPEN_FLAGS);
+  try {
+    // Read only the file checked above, still reached through the checkout's own folders.
+    const opened = await handle.stat();
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev) return { kind: "notice", message: "Not shown: the file was replaced while it was opened" };
+    if (!(await throughOwnFolders())) return outside;
+    if (opened.size > UNTRACKED_MAX_BYTES) return tooLarge(opened.size);
+    const bytes = await readAtMost(handle, UNTRACKED_MAX_BYTES + 1);
+    if (bytes.length > UNTRACKED_MAX_BYTES) return tooLarge(bytes.length);
+    if (bytes.includes(0)) return { kind: "patch", hunks: [{ header: "", lines: [{ kind: "meta", text: "Binary file" }] }] };
+    const lines = bytes.toString("utf8").split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    return {
+      kind: "patch",
+      hunks: [{ header: `@@ -0,0 +1,${lines.length} @@`, lines: lines.map((text, i) => ({ kind: "add", text, newNo: i + 1 })) }],
+    };
+  } finally {
+    await handle.close();
+  }
 }
 
 /** One file's diff, read only when it is opened. Never throws. */
