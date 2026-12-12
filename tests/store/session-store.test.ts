@@ -1825,18 +1825,74 @@ describe("agent text reaching the store is free of terminal escapes", () => {
     }
   });
 
-  it("joins an escape sequence split across chunks before stripping it", () => {
+  // Closed sequences in every introducer form, each wrapped as "a<seq>b".
+  const CLOSED_SEQUENCES = [
+    "\u009b31m",
+    "\u001b[31m",
+    "\u009d52;c;cHduZWQ=\u0007",
+    "\u001b]0;title\u001b\\",
+    "\u001b]52;c;cHduZWQ=\u009c",
+    "\u001bPq#0;2;0\u001b\\",
+    "\u0090q#0;2;0\u009c",
+    "\u001b_apc\u001b\\",
+    "\u009fapc\u009c",
+  ];
+  const everySplit = CLOSED_SEQUENCES.flatMap((seq) => {
+    const whole = `a${seq}b`;
+    const rows: string[][] = [];
+    for (let i = 1; i < whole.length; i++) rows.push([whole.slice(0, i), whole.slice(i)]);
+    const st = whole.lastIndexOf("\u001b\\");
+    if (st > 0) rows.push([whole.slice(0, st), "\u001b", whole.slice(st + 1)]);
+    return rows;
+  });
+
+  it.each<[string, string[], string]>([
+    ["7-bit OSC, SGR and CSI", ["one \u001b]52;c;cHdu", "ZWQ=\u0007two \u001b", "[8mthree\u001b[", "0m four"], "one two three four"],
+    ["8-bit CSI", ["a\u009b3", "1mb"], "ab"],
+    ["8-bit OSC 52", ["a\u009d52;c;cHdu", "ZWQ=\u0007b"], "ab"],
+    ["7-bit DCS", ["a\u001bPq#0;", "2;0\u001b\\b"], "ab"],
+    ["8-bit DCS", ["a\u0090q#0;", "2;0\u009cb"], "ab"],
+    ["7-bit OSC, 8-bit ST", ["a\u001b]52;c;cHdu", "ZWQ=\u009cb"], "ab"],
+    ["8-bit DCS split inside its 7-bit ST", ["a\u0090q\u001b", "\\b"], "ab"],
+    ...everySplit.map((chunks): [string, string[], string] => [`split ${JSON.stringify(chunks)}`, chunks, "ab"]),
+  ])("joins an escape sequence split across chunks before stripping it (%s)", (_name, chunks, expected) => {
     const store = storeWithSession();
-    const send = (text: string) =>
-      store.applySessionUpdate("s-1", {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text },
-      });
-    send("one \u001b]52;c;cHdu");
-    send("ZWQ=\u0007two \u001b");
-    send("[8mthree\u001b[");
-    send("0m four");
-    expect(store.getSession("s-1")!.activeTurn!.text).toBe("one two three four");
+    for (const chunk of chunks) {
+      store.applySessionUpdate("s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } });
+    }
+    const turn = store.getSession("s-1")!.activeTurn!;
+    expect(turn.text).toBe(expected);
+    for (const block of turn.blocks) {
+      if (block.kind === "text") expect(block.text).not.toMatch(/[\u001b\u0007\u0090-\u009f]/);
+    }
+  });
+
+  it.each<[string, "agent_message_chunk" | "agent_thought_chunk", string[], string]>([
+    ["an 8-bit CSI", "agent_message_chunk", ["a\u009b31"], "a"],
+    ["a 7-bit CSI", "agent_message_chunk", ["a\u001b[31;"], "a"],
+    ["an ESC with intermediates", "agent_message_chunk", ["a\u001b("], "a"],
+    ["an 8-bit CSI in a thought", "agent_thought_chunk", ["t\u009b3"], "t"],
+    ["an unclosed DCS (its body shows)", "agent_message_chunk", ["a\u0090q#0"], "aq#0"],
+  ])("releases %s held at the end of the turn", (_name, sessionUpdate, chunks, expected) => {
+    const store = storeWithSession();
+    for (const chunk of chunks) {
+      store.applySessionUpdate("s-1", { sessionUpdate, content: { type: "text", text: chunk } });
+    }
+    store.completeTurn("s-1", "end_turn");
+    const done = store.getSession("s-1")!.entries.at(-1)!;
+    const shown =
+      sessionUpdate === "agent_thought_chunk"
+        ? done.blocks.filter((b) => b.kind === "thought").map((b) => b.text).join("")
+        : done.text;
+    expect(shown).toBe(expected);
+  });
+
+  it("joins an 8-bit CSI split across user message chunks", () => {
+    const store = new SessionStore();
+    store.upsertSession(makeSession("s-1"));
+    store.applySessionUpdate("s-1", userChunk(text("a\u009b3")));
+    store.applySessionUpdate("s-1", userChunk(text("1mb")));
+    expect(store.getSession("s-1")!.activeTurn!.text).toBe("ab");
   });
 
   it("strips escapes from titles, plan entries and diff previews", () => {
